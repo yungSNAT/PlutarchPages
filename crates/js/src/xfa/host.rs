@@ -256,7 +256,7 @@ impl XHost {
             self.dropped_effects += 1;
             return;
         }
-        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::ResetData(_)) {
+        if matches!(e, XfaEffect::AddInstance { .. } | XfaEffect::RemoveInstance { .. } | XfaEffect::MoveInstance { .. } | XfaEffect::ResetData(_)) {
             self.barrier = self.effects.len() + 1;
         }
         self.effects.push(e);

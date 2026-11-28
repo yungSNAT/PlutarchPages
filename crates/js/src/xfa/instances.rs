@@ -73,7 +73,12 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
         host(ctx)?.borrow_mut().set_instances(p, &n, want as usize);
         Ok(JsValue::undefined())
     }
-    fn move_instance(_: &JsValue, _: &[JsValue], _: &JsObject, _: &mut Context) -> JsResult<JsValue> {
+    fn move_instance(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        let (p, n) = target_of(key, ctx)?;
+        let (from, to) = (arg(args, 0).to_number(ctx)?, arg(args, 1).to_number(ctx)?);
+        if from.is_finite() && from >= 0.0 && to.is_finite() && to >= 0.0 {
+            host(ctx)?.borrow_mut().move_instance(p, &n, from as usize, to as usize);
+        }
         Ok(JsValue::undefined())
     }
     fn count_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
@@ -296,6 +301,38 @@ impl XHost {
             renumber(h, inst, 0);
         }
         h.record(XfaEffect::RemoveInstance { som });
+    }
+
+    /// Move instance `from` of the subform `name` under `parent` to `to`; the instances between
+    /// shift one place (XFA 3.3 `moveInstance`). Nothing when either is out of range.
+    pub(crate) fn move_instance(&mut self, parent: usize, name: &str, from: usize, to: usize) {
+        let h = self;
+        let live = instances(h, parent, name);
+        let (Some(&moved), Some(&target)) = (live.get(from), live.get(to)) else { return };
+        if from == to {
+            return;
+        }
+        let som = h.nodes.get(moved).map(|n| n.som.to_string()).unwrap_or_default();
+        if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len()) {
+            return;
+        }
+        if let Some(p) = h.nodes.get_mut(parent) {
+            let mut kids = p.children.to_vec();
+            // Taking `moved` out shifts a later target down one, so inserting at the target's
+            // old place lands after it, and at an earlier target's place lands before it.
+            if let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) {
+                kids.remove(f);
+                kids.insert(t, moved);
+                p.children = kids.into();
+            }
+        }
+        for (k, inst) in instances(h, parent, name).into_iter().enumerate() {
+            if let Some(n) = h.nodes.get_mut(inst) {
+                n.index = k;
+            }
+            renumber(h, inst, 0);
+        }
+        h.record(XfaEffect::MoveInstance { som, to });
     }
 }
 

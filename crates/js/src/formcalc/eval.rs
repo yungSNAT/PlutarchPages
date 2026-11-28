@@ -348,6 +348,13 @@ impl Interp<'_> {
                     }
                     Ok(Val::Null)
                 }
+                "moveinstance" => {
+                    let (from, to) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?);
+                    if from.is_finite() && from >= 0.0 && to.is_finite() && to >= 0.0 {
+                        self.h.move_instance(parent, &name, from as usize, to as usize);
+                    }
+                    Ok(Val::Null)
+                }
                 "setinstances" => {
                     let want = self.arg_num(args, 0)?;
                     if want.is_finite() && want >= 0.0 {

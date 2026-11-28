@@ -349,6 +349,27 @@ fn shift_focus_after_removal(target: &mut Option<String>, prefix: &str, removed:
     }
 }
 
+/// Adjust a pending focus when instance `from` moves to `to` and the ones between shift.
+fn shift_focus_after_move(target: &mut Option<String>, prefix: &str, from: usize, to: usize) {
+    let Some((index, suffix)) = target
+        .as_deref()
+        .and_then(|som| som.strip_prefix(prefix)?.strip_prefix('[')?.split_once(']'))
+        .and_then(|(i, tail)| Some((i.parse::<usize>().ok()?, tail)))
+    else {
+        return;
+    };
+    let moved = if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        return;
+    };
+    *target = Some(format!("{prefix}[{moved}]{suffix}"));
+}
+
 /// A SOM path without its indexes (`form.page1.qty`), for matching names scripts pass.
 fn plain_som(som: &str) -> String {
     let mut out = String::with_capacity(som.len());
@@ -869,7 +890,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let tpl = self.tpl;
             let live = self.live();
             for e in effects {
-                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
+                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } | XfaEffect::MoveInstance { som, .. } = e
                     && let Some((_, parent_som, name, _)) = split_instance(tpl, som)
                 {
                     let have = count_instances(&live.root, &parent_som, &name);
@@ -932,6 +953,24 @@ impl<'a, 'b> Runner<'a, 'b> {
                         let mut path = parent;
                         path.push((name, index));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
+                    }
+                    self.changes.rows += 1;
+                    relayout = true;
+                }
+                XfaEffect::MoveInstance { som, to: shown_to } => {
+                    let Some((prefix, shown_from)) = indexed_som_tail(som) else { continue };
+                    let target = format!("{prefix}[{shown_to}]");
+                    // The data indexes, which can differ from the layout's.
+                    let (Some((parent, parent_som, name, from)), Some((.., to))) = (split_instance(self.tpl, som), split_instance(self.tpl, &target))
+                    else {
+                        continue;
+                    };
+                    // The data holds every shown instance before they are reordered.
+                    let have = counts.get(&(parent_som, name.clone())).copied().unwrap_or(0);
+                    self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
+                    self.data_op(pdfcraft_xfa::DataOp::Move { parent, name, from, to });
+                    for (_, focus) in &mut self.focus_requests {
+                        shift_focus_after_move(focus, prefix, shown_from, *shown_to);
                     }
                     self.changes.rows += 1;
                     relayout = true;

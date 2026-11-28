@@ -11,6 +11,8 @@ pub(super) enum Op<'a> {
     Values(&'a [Want]),
     /// Take the node at this path out.
     Remove(&'a DataPath),
+    /// Move child `from` of the children named so under this path to `to` ([`super::DataOp::Move`]).
+    Move(&'a DataPath, &'a str, usize, usize),
     /// Make these nodes the whole content of the `xfa:data` element (an import).
     ReplaceData(&'a [ImportNode]),
     /// Make the leaf at this path a picture: base64 text with its content type.
@@ -106,7 +108,7 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
 fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
     let wants: &[Want] = match op {
         Op::Values(w) => w,
-        Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
+        Op::Remove(_) | Op::Move(..) | Op::ReplaceData(_) | Op::Picture(..) => &[],
     };
     // Fresh data, where none exists yet (declared with the `xfa` prefix).
     let fresh_children = |warnings: &mut Vec<String>| match op {
@@ -142,7 +144,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     let mut edits = Vec::new();
     let mut data = None;
     match datasets {
-        None if matches!(op, Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+        None if matches!(op, Op::Remove(_) | Op::Move(..) | Op::Picture(..)) => return Merged::Unchanged,
         None if within == Within::Xdp => {
             let root = parsed.root_element();
             let children = fresh_children(warnings);
@@ -160,7 +162,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
         }
         Some(ds) => match ds.children().find(|n| is(n, "data")) {
             Some(d) => data = Some(d),
-            None if matches!(op, Op::Remove(_) | Op::Picture(..)) => return Merged::Unchanged,
+            None if matches!(op, Op::Remove(_) | Op::Move(..) | Op::Picture(..)) => return Merged::Unchanged,
             None => {
                 let prefix = qname(src, &ds.range()).and_then(|q| q.split_once(':')).map(|(p, _)| format!("{p}:")).unwrap_or_default();
                 let children = fresh_children(warnings);
@@ -234,6 +236,29 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                     let r = n.range();
                     let start = src.get(..r.start).map_or(r.start, |before| r.start - before.len() + before.trim_end().len());
                     edits.push(Edit { start, end: r.end, text: String::new() });
+                }
+            }
+            Op::Move(parent, name, from, to) => {
+                let mut node = Some(data);
+                for (n, i) in parent {
+                    node = node.and_then(|x| x.children().filter(|c| c.is_element() && c.tag_name().name() == n).nth(*i));
+                }
+                let rows: Vec<_> = node
+                    .into_iter()
+                    .flat_map(|n| n.children())
+                    .filter(|c| c.is_element() && c.tag_name().name() == name)
+                    .take(from.max(to).saturating_add(1))
+                    .collect();
+                // Each element with the whitespace before it, as `Op::Remove` takes it out.
+                let lead = |r: &std::ops::Range<usize>| src.get(..r.start).map_or(r.start, |before| before.trim_end().len());
+                if let (Some(m), Some(t)) = (rows.get(from), rows.get(to)) {
+                    let (m, t) = (m.range(), t.range());
+                    let start = lead(&m);
+                    let Some(moved) = src.get(start..m.end) else { return Merged::Unchanged };
+                    edits.push(Edit { start, end: m.end, text: String::new() });
+                    // After a later target, or before an earlier one.
+                    let at = if to > from { t.end } else { lead(&t) };
+                    edits.push(Edit { start: at, end: at, text: moved.to_string() });
                 }
             }
         }

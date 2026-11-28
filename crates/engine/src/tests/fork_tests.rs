@@ -622,3 +622,28 @@ fn a_deeply_nested_file_saves_and_is_checked_on_a_small_stack() {
         }
     }
 }
+
+/// An XFA script's `moveInstance` reorders the rows in the saved data, after the values the same
+/// script set, and a pending focus follows its row.
+#[test]
+fn xfa_move_instance_reorders_the_rows_in_the_data() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,
+        r#"xfa.resolveNode("table.row[0].item").rawValue = "a"; xfa.resolveNode("table.row[1].item").rawValue = "b"; xfa.resolveNode("table.row[2].item").rawValue = "c"; xfa.host.setFocus("table.row[0].item"); table._row.moveInstance(0, 2);"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("move-row.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    let out = s.run_javascript(id, "", Some("removeRow")).unwrap();
+    let saved = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+    let data = pdfcraft_xfa::data_of(&saved).unwrap();
+    let items: Vec<Option<&str>> =
+        (0..3).map(|k| data.text_at(&pdfcraft_xfa::som_to_path(&format!("form[0].page1[0].table[0].row[{k}].item[0]")))).collect();
+    assert_eq!(items, [Some("b"), Some("c"), Some("a")]);
+    let doc = s.get(id).unwrap();
+    let by_som = pdfcraft_xfa::field_objects_by_som(&doc.editor.as_ref().unwrap().cos);
+    let (name, object) = &by_som["form[0].page1[0].table[0].row[2].item[0]"];
+    assert_eq!(out.requests, [pdfcraft_js::Request::FocusField { name: name.clone(), object_id: crate::js::field_object_id(*object) }], "{out:?}");
+}

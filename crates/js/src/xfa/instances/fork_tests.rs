@@ -80,3 +80,25 @@ fn renumbering_and_cloning_stop_at_the_depth_limit() {
     let shallow = clone_subtree(&mut h, 1, Some(0), MAX_DEPTH);
     assert!(shallow.and_then(|i| h.nodes.get(i)).is_some_and(|n| n.children.is_empty()));
 }
+
+/// `moveInstance(from, to)` takes a row to its new place and renumbers the rows and what they
+/// hold; the document hears of the move once, and a move in place or out of range does nothing.
+#[test]
+fn move_instance_reorders_and_renumbers_the_rows() {
+    // Row 0 holds two `sub`s, the added rows one each.
+    assert_eq!(
+        eval(
+            "_row.setInstances(3); _row.moveInstance(0, 2); var l = this.resolveNodes('row[*]'); \
+             [l.item(0).resolveNodes('sub[*]').length, l.item(2).resolveNodes('sub[*]').length, l.item(2).somExpression, \
+              l.item(2).resolveNodes('sub[*]').item(1).somExpression, _row.count].join('|')"
+        )
+        .as_deref(),
+        Some("1|2|form1[0].row[2]|form1[0].row[2].sub[1]|3")
+    );
+    let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
+    let script = "_row.setInstances(3); _row.moveInstance(2, 0); _row.moveInstance(1, 1); _row.moveInstance(0, 3); _row.moveInstance(-1, 0)";
+    let out = run_xfa(script, &event, &XfaDoc::default(), &repeatable_form(), Limits::default());
+    assert_eq!(out.error, None);
+    let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
+    assert_eq!(moves, [&XfaEffect::MoveInstance { som: "form1[0].row[2]".into(), to: 0 }]);
+}

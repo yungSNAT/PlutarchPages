@@ -453,6 +453,12 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   scripts matching the CLI subcommands and options (`apps/pdfcraft-cli/src/completions.rs`, wired
   into `apps/pdfcraft-cli/src/main.rs` and `apps/pdfcraft-cli/src/batch.rs`; tests in
   `apps/pdfcraft-cli/tests/it/completions.rs`). Keep this when upstream changes `pdfcraft-cli`.
+- XFA `instanceManager.moveInstance(from, to)` moves a row in JavaScript and FormCalc, where
+  upstream's is a stub that moves nothing: `XHost::move_instance` (`crates/js/src/xfa/instances.rs`)
+  records `XfaEffect::MoveInstance`, and the engine applies it as `DataOp::Move`, which moves the
+  data element in the datasets packet (`crates/xfa/src/data/merge.rs`). Tests in the fork test
+  files of `crates/js/src/xfa/instances`, `crates/js/src/formcalc/eval`, `crates/xfa/src/data` and
+  `crates/engine/src/tests`. Keep this at the next merge unless upstream's move does the same.
 
 ## Fixed differently upstream
 
