@@ -312,24 +312,22 @@ impl XHost {
         if from == to {
             return;
         }
+        // `instances` read both from the parent's children, so the parent and both places exist.
+        let Some(mut kids) = h.nodes.get(parent).map(|p| p.children.to_vec()) else { return };
+        let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) else { return };
         let som = h.nodes.get(moved).map(|n| n.som.to_string()).unwrap_or_default();
         if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len()) {
             return;
         }
-        if let Some(p) = h.nodes.get_mut(parent) {
-            let mut kids = p.children.to_vec();
-            // Taking `moved` out shifts a later target down one, so inserting at the target's
-            // old place lands after it, and at an earlier target's place lands before it.
-            if let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) {
-                kids.remove(f);
-                kids.insert(t, moved);
-                p.children = kids.into();
-            }
-        }
+        // Taking `moved` out shifts a later target down one, so inserting at the target's old
+        // place lands after it, and at an earlier target's place lands before it.
+        kids.remove(f);
+        kids.insert(t, moved);
+        let Some(p) = h.nodes.get_mut(parent) else { return };
+        p.children = kids.into();
         for (k, inst) in instances(h, parent, name).into_iter().enumerate() {
-            if let Some(n) = h.nodes.get_mut(inst) {
-                n.index = k;
-            }
+            let Some(n) = h.nodes.get_mut(inst) else { continue };
+            n.index = k;
             renumber(h, inst, 0);
         }
         h.record(XfaEffect::MoveInstance { som, to });

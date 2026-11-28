@@ -102,3 +102,18 @@ fn move_instance_reorders_and_renumbers_the_rows() {
     let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
     assert_eq!(moves, [&XfaEffect::MoveInstance { som: "form1[0].row[2]".into(), to: 0 }]);
 }
+
+/// A move the run has no room left to record is not made: the rows stay as they were.
+#[test]
+fn a_move_without_room_for_its_effect_changes_nothing() {
+    let mut h = XHost::new(Arc::new(repeatable_form()), false, "form1[0]", &XfaDoc::default());
+    assert!(h.add_instance(0, "row").is_some());
+    let before = instances(&h, 0, "row");
+    // Fill the run's byte budget.
+    for step in [1 << 20, 1 << 10, 1] {
+        while h.room(step) {}
+    }
+    h.move_instance(0, "row", 0, 1);
+    assert_eq!(instances(&h, 0, "row"), before);
+    assert!(!h.effects.iter().any(|e| matches!(e, XfaEffect::MoveInstance { .. })));
+}

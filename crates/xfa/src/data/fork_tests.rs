@@ -43,3 +43,16 @@ fn a_moved_row_lands_at_its_new_place_and_the_rows_between_shift() {
         assert_eq!(items(&model), want, "{moves:?} in memory");
     }
 }
+
+/// A move in a datasets packet with no data element, or with no datasets packet at all, writes
+/// nothing: there is no row to move.
+#[test]
+fn a_move_without_data_writes_nothing() {
+    let mv = DataOp::Move { parent: som_to_path("form1[0]"), name: "row".into(), from: 0, to: 1 };
+    let empty = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"></xfa:datasets></xdp:xdp>"#;
+    for xdp in [crate::fixtures::template(2).replace("</xdp:xdp>", empty), crate::fixtures::template(2)] {
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        let r = write_data_ops(&mut doc, std::slice::from_ref(&mv), None).unwrap();
+        assert!(!r.written, "{r:?}");
+    }
+}

@@ -959,12 +959,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                 }
                 XfaEffect::MoveInstance { som, to: shown_to } => {
                     let Some((prefix, shown_from)) = indexed_som_tail(som) else { continue };
-                    let target = format!("{prefix}[{shown_to}]");
                     // The data indexes, which can differ from the layout's.
-                    let (Some((parent, parent_som, name, from)), Some((.., to))) = (split_instance(self.tpl, som), split_instance(self.tpl, &target))
-                    else {
-                        continue;
-                    };
+                    let moved = split_instance(self.tpl, som).zip(split_instance(self.tpl, &format!("{prefix}[{shown_to}]")));
+                    let Some(((parent, parent_som, name, from), (.., to))) = moved else { continue };
                     // The data holds every shown instance before they are reordered.
                     let have = counts.get(&(parent_som, name.clone())).copied().unwrap_or(0);
                     self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
@@ -1475,6 +1472,9 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
         }
     }
 }
+
+#[cfg(test)]
+mod fork_tests;
 
 #[cfg(test)]
 mod tests {

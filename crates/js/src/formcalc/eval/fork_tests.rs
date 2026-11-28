@@ -142,7 +142,12 @@ fn text_against_a_number_compares_as_numbers() {
 /// FormCalc's `moveInstance` moves a row as JavaScript's does.
 #[test]
 fn formcalc_move_instance_moves_the_row() {
-    let out = run_on(&sample_form(), "form1[0].target[0]", "_row.moveInstance(1, 0)\n_row.moveInstance(0, 9)\nrow[0].amount", Limits::default());
+    let out = run_on(
+        &sample_form(),
+        "form1[0].target[0]",
+        "_row.moveInstance(1, 0)\n_row.moveInstance(0, 9)\n_row.moveInstance(-1, 0)\nrow[0].amount",
+        Limits::default(),
+    );
     assert_eq!(out.error, None);
     assert_eq!(out.result.as_deref(), Some("20"));
     let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
