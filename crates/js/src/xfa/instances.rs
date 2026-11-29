@@ -74,12 +74,20 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
         Ok(JsValue::undefined())
     }
     fn move_instance(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        // Adobe's reference gives one syntax for both languages, 2 integers, so a call FormCalc
+        // refuses (another count, null, '', a boolean or other text) does nothing here too.
         let (p, n) = target_of(key, ctx)?;
-        let (from, to) = (arg(args, 0).to_number(ctx)?, arg(args, 1).to_number(ctx)?);
-        if from.is_finite() && from >= 0.0 && to.is_finite() && to >= 0.0 {
-            host(ctx)?.borrow_mut().move_instance(p, &n, from as usize, to as usize);
+        if let [from, to] = args
+            && let (Some(from), Some(to)) = (place(from), place(to))
+        {
+            host(ctx)?.borrow_mut().move_instance(p, &n, from, to);
         }
         Ok(JsValue::undefined())
+    }
+    /// A place as FormCalc's `moveInstance` reads one: a number or numeric text, at least 0.
+    fn place(v: &JsValue) -> Option<usize> {
+        let n = v.as_number().or_else(|| v.as_string()?.to_std_string_escaped().trim().parse().ok())?;
+        (n.is_finite() && n >= 0.0).then_some(n as usize)
     }
     fn count_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let (p, n) = target_of(key, ctx)?;
