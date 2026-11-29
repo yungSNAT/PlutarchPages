@@ -204,11 +204,17 @@ jobs:
       # XML tree is its own code since the craft-pdf sync, so its accessors are instrumented, about
       # 128 million calls in that test; on main they were roxmltree's, which is not.
       - name: Run the tests with line coverage
-        run: >
-          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast
-          --lcov --output-path coverage-rust.lcov --ignore-filename-regex '(^|/)vendor/'
-          -E 'not (package(pdfcraft-sign) & test(=pdf::revision_classification_tests::shared_annotation_arrays_are_judged_in_bounded_time))
-          and not (package(pdfcraft-xfa) & test(=proto::tests::prototype_children_that_write_nothing_still_count_against_a_budget))'
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast --no-report \
+            -E 'not (package(pdfcraft-sign) & test(=pdf::revision_classification_tests::shared_annotation_arrays_are_judged_in_bounded_time))
+            and not (package(pdfcraft-xfa) & test(=proto::tests::prototype_children_that_write_nothing_still_count_against_a_budget))'
+          # Ubuntu 24.04 includes dbus-daemon. The test starts and stops its own session bus.
+          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-report \
+            --run-ignored only --no-tests fail \
+            -E 'package(pdfcraft-platform) & test(=desktop_theme::portal::tests::private_bus_delayed_read_keeps_queued_changes_and_wakes_idle_tracker)'
+          cargo llvm-cov report --workspace --lcov --output-path coverage-rust.lcov \
+            --ignore-filename-regex '(^|/)vendor/'
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
