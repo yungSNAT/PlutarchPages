@@ -107,13 +107,15 @@ fn move_instance_reorders_and_renumbers_the_rows() {
 #[test]
 fn a_move_without_room_for_its_effect_changes_nothing() {
     let mut h = XHost::new(Arc::new(repeatable_form()), false, "form1[0]", &XfaDoc::default());
-    assert!(h.add_instance(0, "row").is_some());
-    let before = instances(&h, 0, "row");
+    let parent = h.nodes.iter().find(|n| &*n.name == "row").and_then(|n| n.parent).unwrap();
+    assert!(h.add_instance(parent, "row").is_some());
+    let before = instances(&h, parent, "row");
+    assert_eq!(before.len(), 2);
     // Fill the run's byte budget.
     for step in [1 << 20, 1 << 10, 1] {
         while h.room(step) {}
     }
-    h.move_instance(0, "row", 0, 1);
-    assert_eq!(instances(&h, 0, "row"), before);
+    h.move_instance(parent, "row", 0, 1);
+    assert_eq!(instances(&h, parent, "row"), before);
     assert!(!h.effects.iter().any(|e| matches!(e, XfaEffect::MoveInstance { .. })));
 }
