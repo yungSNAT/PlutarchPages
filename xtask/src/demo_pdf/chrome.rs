@@ -207,6 +207,9 @@ fn wait_for_settled_pdf(pdf: &Path, timeout: Duration, poll_interval: Duration, 
 mod tests {
     use super::*;
 
+    // The command and the cleanup test use the same per-process profile path.
+    static PROFILE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     struct TestDir(PathBuf);
 
     impl TestDir {
@@ -234,11 +237,65 @@ mod tests {
 
     #[test]
     fn temp_profile_is_removed_on_drop() {
+        let _guard = PROFILE_TEST.lock().unwrap();
         let profile = TempProfile::new();
         let dir = profile.0.clone();
         fs::create_dir_all(dir.join("Default")).unwrap();
         drop(profile);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn explicit_chrome_must_be_a_file() {
+        let dir = TestDir::new("explicit-chrome");
+        let bin = dir.0.join("chrome");
+        let error = find(Some(&bin)).unwrap_err();
+        assert!(error.to_string().contains("does not exist"));
+        assert!(find(Some(&dir.0)).is_err());
+        fs::write(&bin, []).unwrap();
+        assert_eq!(find(Some(&bin)).unwrap(), bin);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn print_replaces_a_stale_pdf_and_keeps_the_browser_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = PROFILE_TEST.lock().unwrap();
+        let dir = TestDir::new("headless-print");
+        let chrome = dir.0.join("chrome");
+        let html = dir.0.join("demo page.html");
+        let pdf = dir.0.join("showcase.pdf");
+        let log = dir.0.join("chrome.log");
+        fs::write(&html, "<title>Demo</title>").unwrap();
+        fs::write(&pdf, "previous output").unwrap();
+        fs::write(
+            &chrome,
+            r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in
+        --print-to-pdf=*) pdf=${arg#*=} ;;
+        --user-data-dir=*) profile=${arg#*=} ;;
+        file://*) url=$arg ;;
+    esac
+done
+test ! -e "$pdf"
+mkdir -p "$profile"
+printf '%s\n' "$url" >&2
+{ printf '%s\n' '%PDF-1.4'; printf '%1200s\n' ''; printf '%s\n' '%%EOF'; } > "$pdf"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&chrome, fs::Permissions::from_mode(0o700)).unwrap();
+
+        print_to_pdf(&chrome, &html, &pdf, &log).unwrap();
+
+        let bytes = fs::read(&pdf).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"));
+        assert!(bytes.ends_with(b"%%EOF\n"));
+        assert_eq!(fs::read_to_string(&log).unwrap().trim(), super::super::file_url(&html));
+        assert!(!TempProfile::new().0.exists());
     }
 
     #[test]
