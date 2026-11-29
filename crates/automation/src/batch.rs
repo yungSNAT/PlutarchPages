@@ -598,11 +598,39 @@ impl Folder {
         Ok(())
     }
 
-    /// Permissions for a file the batch makes: a DACL, protected from inheritance, whose one entry
-    /// gives the file's owner (OWNER RIGHTS, S-1-3-4) full access. A process that made the output
-    /// folder owns it, and permissions inherited from it would let that process read and change
-    /// the output; Unix makes outputs 0o600 for the same reason.
-    fn owner_only() -> fs_at::os::windows::SECURITY_DESCRIPTOR {
+    /// The current user's SID ([`pdfcraft_platform::owner_only::current_user_sid`], which starts
+    /// `whoami`) as the words of a binary SID, read once per process.
+    fn current_user() -> Result<&'static [u32]> {
+        static SID: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
+        if let Some(sid) = SID.get() {
+            return Ok(sid.as_slice());
+        }
+        let text = pdfcraft_platform::owner_only::current_user_sid().map_err(failed)?;
+        let sid = Self::sid_words(&text).ok_or_else(|| failed(format!("the current user's SID {text} can't be read")))?;
+        Ok(SID.get_or_init(|| sid).as_slice())
+    }
+
+    /// `S-1-<authority>-<sub-authority>…` as the little-endian words Windows reads a binary SID
+    /// from: revision 1 and the number of sub-authorities, the 48-bit authority big-endian, then
+    /// each sub-authority. `None` for anything that is not a SID with 1 to 15 sub-authorities.
+    fn sid_words(text: &str) -> Option<Vec<u32>> {
+        let mut parts = text.strip_prefix("S-1-")?.split('-');
+        let [_, _, a0, a1, a2, a3, a4, a5] = parts.next()?.parse::<u64>().ok().filter(|a| *a < 1 << 48)?.to_be_bytes();
+        let subs = parts.map(|part| part.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?;
+        let count = u8::try_from(subs.len()).ok().filter(|n| (1..=15).contains(n))?;
+        let mut words = vec![u32::from_le_bytes([1, count, a0, a1]), u32::from_le_bytes([a2, a3, a4, a5])];
+        words.extend(subs);
+        Some(words)
+    }
+
+    /// Permissions for a file the batch makes: owned by `owner`, the account that ran the batch,
+    /// with a DACL, protected from inheritance, whose one entry gives the file's owner (OWNER
+    /// RIGHTS, S-1-3-4) full access. Without the owner an elevated run's file would be owned by the
+    /// Administrators group, which the same account's unelevated processes hold deny-only, so they
+    /// could not open it. A process that made the output folder owns it, and permissions inherited
+    /// from it would let that process read and change the output; Unix makes outputs mode 0600 for
+    /// the same reason.
+    fn owner_only(owner: &'static [u32]) -> fs_at::os::windows::SECURITY_DESCRIPTOR {
         // An ACL holding one ACCESS_ALLOWED_ACE, as the little-endian words Windows reads; the
         // kernel copies it when the file is made and never writes to it.
         static OWNER_ONLY: [u32; 7] = [
@@ -620,7 +648,8 @@ impl Folder {
             Revision: 1,
             Sbz1: 0,
             Control: SE_DACL_PRESENT | SE_DACL_PROTECTED,
-            Owner: std::ptr::null_mut(),
+            // The kernel only reads the SID, which lives for the whole program.
+            Owner: owner.as_ptr().cast_mut().cast(),
             Group: std::ptr::null_mut(),
             Sacl: std::ptr::null_mut(),
             Dacl: OWNER_ONLY.as_ptr().cast_mut().cast(),
@@ -633,10 +662,11 @@ impl Folder {
         use fs_at::os::windows::OpenOptionsExt;
         use std::hash::BuildHasher;
         let (leaf, _) = self.leaf()?;
+        let descriptor = Self::owner_only(Self::current_user()?);
         for _ in 0..64 {
             let name = format!(".tmp{:016x}", std::collections::hash_map::RandomState::new().hash_one(0u8));
             let mut options = fs_at::OpenOptions::default();
-            options.create_new(true).desired_access(Self::READ_ATTRIBUTES).security_descriptor(Self::owner_only());
+            options.create_new(true).desired_access(Self::READ_ATTRIBUTES).security_descriptor(descriptor);
             match options.open_at(leaf, &name) {
                 Ok(file) => return Ok(Made(Some(file))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
