@@ -82,8 +82,9 @@ fn renumbering_and_cloning_stop_at_the_depth_limit() {
 }
 
 /// `moveInstance(from, to)` takes a row to its new place and renumbers the rows and what they
-/// hold; the document hears of the move once, and a move in place, out of range or without 2
-/// numbers does nothing.
+/// hold; the document hears of the move once, and a move in place, out of range or without
+/// exactly 2 numbers does nothing, as in FormCalc: a third argument, null, '' or a boolean is no
+/// place.
 #[test]
 fn move_instance_reorders_and_renumbers_the_rows() {
     // Row 0 holds two `sub`s, the added rows one each.
@@ -97,7 +98,8 @@ fn move_instance_reorders_and_renumbers_the_rows() {
         Some("1|2|form1[0].row[2]|form1[0].row[2].sub[1]|3|2")
     );
     let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
-    let script = "_row.setInstances(3); _row.moveInstance(2, 0); _row.moveInstance(1, 1); _row.moveInstance(0, 3); _row.moveInstance(-1, 0);                   _row.moveInstance(2); _row.moveInstance('x', 1)";
+    let script = "_row.setInstances(3); _row.moveInstance(2, 0); _row.moveInstance(1, 1); _row.moveInstance(0, 3); _row.moveInstance(-1, 0);                   _row.moveInstance(2); _row.moveInstance('x', 1); \
+                  _row.moveInstance(0, 2, 9); _row.moveInstance(null, 1); _row.moveInstance('', 1); _row.moveInstance(true, 2); _row.moveInstance(1, false)";
     let out = run_xfa(script, &event, &XfaDoc::default(), &repeatable_form(), Limits::default());
     assert_eq!(out.error, None);
     let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
