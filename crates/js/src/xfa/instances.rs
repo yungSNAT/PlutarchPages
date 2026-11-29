@@ -139,6 +139,12 @@ fn renumber(h: &mut XHost, idx: usize, depth: usize) {
     }
 }
 
+/// Bytes of the SOMs [`renumber`] rewrites from `idx` down.
+fn som_bytes(h: &XHost, idx: usize, depth: usize) -> usize {
+    let Some(n) = h.nodes.get(idx).filter(|_| depth <= MAX_DEPTH) else { return 0 };
+    n.children.iter().fold(n.som.len(), |sum, &k| sum.saturating_add(som_bytes(h, k, depth + 1)))
+}
+
 /// The SOM of instance `index` of the node `name` under a parent at `parent_som`.
 fn child_som(parent_som: String, name: &str, index: usize) -> String {
     if name.starts_with('#') || name.is_empty() {
@@ -321,10 +327,10 @@ impl XHost {
         if from == to || !h.nodes.get(moved).is_some_and(|n| n.repeatable) {
             return;
         }
-        // Only the instances from `from` to `to` change place; their renumbered names and SOMs
-        // are charged to the run's byte budget, as `add_instance` charges a copy's.
+        // Only the instances from `from` to `to` change place; the SOMs `renumber` rewrites under
+        // them are charged to the run's byte budget. A move copies no node.
         let (lo, hi) = (from.min(to), from.max(to));
-        let renamed = live.iter().take(hi + 1).skip(lo).fold(0, |sum: usize, &i| sum.saturating_add(subtree_bytes(h, i, 0)));
+        let renamed = live.iter().take(hi + 1).skip(lo).fold(0, |sum: usize, &i| sum.saturating_add(som_bytes(h, i, 0)));
         // `instances` read both from the parent's children, so the parent and both places exist.
         let Some(mut kids) = h.nodes.get(parent).map(|p| p.children.to_vec()) else { return };
         let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) else { return };

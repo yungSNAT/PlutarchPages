@@ -141,8 +141,8 @@ fn a_subform_that_does_not_repeat_does_not_move() {
 /// rows in a loop runs out of budget and stops moving them; the loop limit then ends the script.
 #[test]
 fn a_move_loop_runs_out_of_budget() {
-    // Each row holds a subform with a 64 KiB name and SOM, so a move across 3 rows charges about
-    // 384 KiB and the 32 MiB budget runs out after about 85 moves, long before 10,000 effects.
+    // Each row holds a subform with a 64 KiB SOM, so a move across 3 rows charges about 192 KiB
+    // and the 32 MiB budget runs out after about 170 moves, long before 10,000 effects.
     let long = "f".repeat(64 << 10);
     let at =
         |r: usize| row("row", format!("form1[0].row[{r}]"), r, (1, 3), vec![row(&long, format!("form1[0].row[{r}].{long}[0]"), 0, (1, 1), vec![])]);
