@@ -370,21 +370,29 @@ fn shift_focus_after_move(target: &mut Option<String>, prefix: &str, from: usize
     *target = Some(format!("{prefix}[{moved}]{suffix}"));
 }
 
-/// Move the presence and access overrides (by SOM) under the instances a move shifts, as
-/// [`shift_focus_after_move`] moves a focus; `true` when any moved.
-fn shift_overrides_after_move(ov: &mut pdfcraft_xfa::Overrides, prefix: &str, from: usize, to: usize) -> bool {
+/// Move the presence and access overrides (by SOM) as `shift` moves a pending focus
+/// ([`shift_focus_after_move`], [`shift_focus_after_removal`]); one it clears goes with its
+/// removed row. `true` when any moved or went.
+fn shift_overrides(ov: &mut pdfcraft_xfa::Overrides, shift: impl Fn(&mut Option<String>)) -> bool {
     let mut any = false;
     for overrides in [&mut ov.presence, &mut ov.access] {
-        let moved: Vec<(String, String)> = overrides
+        let moved: Vec<(String, Option<String>)> = overrides
             .keys()
             .filter_map(|som| {
                 let mut target = Some(som.clone());
-                shift_focus_after_move(&mut target, prefix, from, to);
-                target.filter(|t| t != som).map(|t| (som.clone(), t))
+                shift(&mut target);
+                (target.as_ref() != Some(som)).then(|| (som.clone(), target))
             })
             .collect();
-        let values: Vec<(String, String)> = moved.iter().filter_map(|(old, new)| Some((new.clone(), overrides.remove(old)?))).collect();
-        any |= !values.is_empty();
+        any |= !moved.is_empty();
+        let values: Vec<(String, String)> = moved
+            .into_iter()
+            .filter_map(|(old, new)| {
+                // Every old key goes; a cleared one is not put back.
+                let v = overrides.remove(&old)?;
+                Some((new?, v))
+            })
+            .collect();
         overrides.extend(values);
     }
     any
@@ -969,6 +977,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                             for (_, target) in &mut self.focus_requests {
                                 shift_focus_after_removal(target, prefix, removed);
                             }
+                            self.ov_dirty |= shift_overrides(&mut self.ov, |t| shift_focus_after_removal(t, prefix, removed));
                         }
                         let mut path = parent;
                         path.push((name, index));
@@ -991,7 +1000,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     for (_, focus) in &mut self.focus_requests {
                         shift_focus_after_move(focus, prefix, shown_from, *shown_to);
                     }
-                    self.ov_dirty |= shift_overrides_after_move(&mut self.ov, prefix, shown_from, *shown_to);
+                    self.ov_dirty |= shift_overrides(&mut self.ov, |t| shift_focus_after_move(t, prefix, shown_from, *shown_to));
                     self.changes.rows += 1;
                     relayout = true;
                 }
