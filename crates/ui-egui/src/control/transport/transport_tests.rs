@@ -11,6 +11,27 @@ fn a_failed_accept_waits_before_the_next() {
     assert_eq!(waits, 3, "one wait per failed accept");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_expired_authentication_read_leaves_the_waiting_byte_unread() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut peer = connect(listener.local_addr().unwrap().port());
+    peer.write_all(b"x").unwrap();
+    drop(peer);
+    let (stream, _) = listener.accept().unwrap();
+    let mut reader = super::Reading { stream, until: Some(Instant::now()) };
+    let mut byte = [0];
+    assert_eq!(reader.read(&mut byte).unwrap_err().kind(), ErrorKind::TimedOut);
+
+    reader.until = None;
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'x']);
+}
+
 /// Before authenticating, a line that isn't JSON gets a parse error and closes the
 /// connection, as [`super::serve`] documents for any first request other than `auth`.
 #[cfg(not(target_arch = "wasm32"))]

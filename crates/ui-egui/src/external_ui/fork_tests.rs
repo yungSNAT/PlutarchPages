@@ -27,9 +27,18 @@ const PDF: &[u8] = include_bytes!("../../tests/data/form.pdf");
 #[test]
 fn a_finished_conversion_opens_as_a_pdf_named_after_its_source() {
     let mut app = app();
-    app.spawn_external("report.docx", |_| Ok(PDF.to_vec()));
+    let (complete, pending) = std::sync::mpsc::channel();
+    app.spawn_external("report.docx", move |_| {
+        pending.recv().map_err(|error| error.to_string())?;
+        Ok(PDF.to_vec())
+    });
     assert_eq!(app.conversions_running(), 1);
     assert_eq!(toast(&app), "Converting report.docx…");
+    app.poll_external();
+    assert_eq!(app.conversions_running(), 1);
+    assert!(app.views.is_empty());
+
+    complete.send(()).unwrap();
     finish(&mut app);
     assert_eq!(app.views.len(), 1);
     assert_eq!(app.session.get(app.views[0].id).unwrap().name, "report.pdf");
