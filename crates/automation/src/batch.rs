@@ -598,6 +598,35 @@ impl Folder {
         Ok(())
     }
 
+    /// Permissions for a file the batch makes: a DACL, protected from inheritance, whose one entry
+    /// gives the file's owner (OWNER RIGHTS, S-1-3-4) full access. A process that made the output
+    /// folder owns it, and permissions inherited from it would let that process read and change
+    /// the output; Unix makes outputs 0o600 for the same reason.
+    fn owner_only() -> fs_at::os::windows::SECURITY_DESCRIPTOR {
+        // An ACL holding one ACCESS_ALLOWED_ACE, as the little-endian words Windows reads; the
+        // kernel copies it when the file is made and never writes to it.
+        static OWNER_ONLY: [u32; 7] = [
+            u32::from_le_bytes([2, 0, 28, 0]), // ACL_REVISION; the ACL is 28 bytes
+            1,                                 // 1 entry
+            u32::from_le_bytes([0, 0, 20, 0]), // ACCESS_ALLOWED_ACE_TYPE, no flags; the entry is 20 bytes
+            0x001F_01FF,                       // FILE_ALL_ACCESS
+            u32::from_le_bytes([1, 1, 0, 0]),  // SID revision 1, 1 sub-authority; authority 0, 0,
+            u32::from_le_bytes([0, 0, 0, 3]),  // 0, 0, 0, 3 (SECURITY_CREATOR_SID_AUTHORITY)
+            4,                                 // SECURITY_CREATOR_OWNER_RIGHTS_RID
+        ];
+        const SE_DACL_PRESENT: u16 = 0x0004;
+        const SE_DACL_PROTECTED: u16 = 0x1000;
+        fs_at::os::windows::SECURITY_DESCRIPTOR {
+            Revision: 1,
+            Sbz1: 0,
+            Control: SE_DACL_PRESENT | SE_DACL_PROTECTED,
+            Owner: std::ptr::null_mut(),
+            Group: std::ptr::null_mut(),
+            Sacl: std::ptr::null_mut(),
+            Dacl: OWNER_ONLY.as_ptr().cast_mut().cast(),
+        }
+    }
+
     /// A new, empty file with a free temporary name, made relative to the output folder; the
     /// handle reads attributes only and shares everything, so it pins nothing.
     fn make_temporary(&self) -> Result<Made> {
@@ -607,7 +636,7 @@ impl Folder {
         for _ in 0..64 {
             let name = format!(".tmp{:016x}", std::collections::hash_map::RandomState::new().hash_one(0u8));
             let mut options = fs_at::OpenOptions::default();
-            options.create_new(true).desired_access(Self::READ_ATTRIBUTES);
+            options.create_new(true).desired_access(Self::READ_ATTRIBUTES).security_descriptor(Self::owner_only());
             match options.open_at(leaf, &name) {
                 Ok(file) => return Ok(Made(Some(file))),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

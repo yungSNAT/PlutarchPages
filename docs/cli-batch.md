@@ -68,9 +68,10 @@ its own file at the temporary name just before that, its file can take the outpu
 output then fails and the file is left alone. Clean-up deletes only files and folders the batch
 made, each by its own handle. A process that may write to a folder on the way can make a folder the
 batch would make before it does, and the batch then writes into it (a test shows this), leaving its
-owner and permissions as they are. On Windows that process owns the folder and new files take their
-permissions from it, so it can read and change what the batch writes there: that is how Windows
-assigns owners and inherited permissions, and no test here checks it. Between outputs, when no
+owner and permissions as they are. The files the batch writes are open to the account that ran it
+only, whoever owns the folder: on Unix they are made 0o600, and on Windows they are made with
+permissions that give their owner full access, inherit nothing from the folder and give nobody else
+any (a test checks both). Between outputs, when no
 folder is held, a process can rename, move or replace a folder it may write to, as with any folder;
 a test shows that a held folder and its parent cannot be moved and that the folder can be once it is
 released. Network folders (UNC paths and drives mapped to a share) are not covered by these checks,
