@@ -82,7 +82,8 @@ fn renumbering_and_cloning_stop_at_the_depth_limit() {
 }
 
 /// `moveInstance(from, to)` takes a row to its new place and renumbers the rows and what they
-/// hold; the document hears of the move once, and a move in place or out of range does nothing.
+/// hold; the document hears of the move once, and a move in place, out of range or without 2
+/// numbers does nothing.
 #[test]
 fn move_instance_reorders_and_renumbers_the_rows() {
     // Row 0 holds two `sub`s, the added rows one each.
@@ -90,13 +91,13 @@ fn move_instance_reorders_and_renumbers_the_rows() {
         eval(
             "_row.setInstances(3); _row.moveInstance(0, 2); var l = this.resolveNodes('row[*]'); \
              [l.item(0).resolveNodes('sub[*]').length, l.item(2).resolveNodes('sub[*]').length, l.item(2).somExpression, \
-              l.item(2).resolveNodes('sub[*]').item(1).somExpression, _row.count].join('|')"
+              l.item(2).resolveNodes('sub[*]').item(1).somExpression, _row.count, l.item(2).index].join('|')"
         )
         .as_deref(),
-        Some("1|2|form1[0].row[2]|form1[0].row[2].sub[1]|3")
+        Some("1|2|form1[0].row[2]|form1[0].row[2].sub[1]|3|2")
     );
     let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
-    let script = "_row.setInstances(3); _row.moveInstance(2, 0); _row.moveInstance(1, 1); _row.moveInstance(0, 3); _row.moveInstance(-1, 0)";
+    let script = "_row.setInstances(3); _row.moveInstance(2, 0); _row.moveInstance(1, 1); _row.moveInstance(0, 3); _row.moveInstance(-1, 0);                   _row.moveInstance(2); _row.moveInstance('x', 1)";
     let out = run_xfa(script, &event, &XfaDoc::default(), &repeatable_form(), Limits::default());
     assert_eq!(out.error, None);
     let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
@@ -118,4 +119,36 @@ fn a_move_without_room_for_its_effect_changes_nothing() {
     h.move_instance(parent, "row", 0, 1);
     assert_eq!(instances(&h, parent, "row"), before);
     assert!(!h.effects.iter().any(|e| matches!(e, XfaEffect::MoveInstance { .. })));
+}
+
+/// Subforms that share a name but do not repeat are not instances to reorder, as they are not
+/// ones to add to.
+#[test]
+fn a_subform_that_does_not_repeat_does_not_move() {
+    let single = |i: usize| XfaNode { repeatable: false, ..row("s", format!("form1[0].s[{i}]"), i, (1, 1), vec![]) };
+    let mut h = XHost::new(Arc::new(form1(vec![single(0), single(1)])), false, "form1[0]", &XfaDoc::default());
+    let parent = h.nodes.iter().find(|n| &*n.name == "s").and_then(|n| n.parent).unwrap();
+    let before = instances(&h, parent, "s");
+    assert_eq!(before.len(), 2);
+    h.move_instance(parent, "s", 0, 1);
+    assert_eq!(instances(&h, parent, "s"), before);
+    assert!(h.effects.is_empty());
+}
+
+/// Each move charges the run's byte budget for the rows it renumbers, so a script that moves
+/// rows in a loop runs out of budget and stops moving them; the loop limit then ends the script.
+#[test]
+fn a_move_loop_runs_out_of_budget() {
+    // Each row holds a subform with a 64 KiB name and SOM, so a move across 3 rows charges about
+    // 384 KiB and the 32 MiB budget runs out after about 85 moves, long before 10,000 effects.
+    let long = "f".repeat(64 << 10);
+    let at =
+        |r: usize| row("row", format!("form1[0].row[{r}]"), r, (1, 3), vec![row(&long, format!("form1[0].row[{r}].{long}[0]"), 0, (1, 1), vec![])]);
+    let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
+    let script = "for (;;) _row.moveInstance(0, 2)";
+    let out = run_xfa(script, &event, &XfaDoc::default(), &form1(vec![at(0), at(1), at(2)]), Limits { loop_iterations: 5_000, recursion: 64 });
+    assert!(out.error.is_some(), "the loop limit stops it");
+    let moves = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).count();
+    assert!((1..1_000).contains(&moves), "{moves} moves");
+    assert!(out.notes.iter().any(|n| n.contains("MiB of text")), "{:?}", out.notes);
 }

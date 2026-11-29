@@ -42,6 +42,16 @@ fn a_moved_row_lands_at_its_new_place_and_the_rows_between_shift() {
         }
         assert_eq!(items(&model), want, "{moves:?} in memory");
     }
+    // The moved packet is the one the rows' values in their new order write: the moved row
+    // keeps its indentation and the rows around it keep theirs.
+    let packet = |ops: Vec<DataOp>| {
+        let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+        crate::render_into(&mut doc).unwrap();
+        write_data_ops(&mut doc, &ops, None).unwrap();
+        crate::read_packets(&doc).unwrap().unwrap().xdp
+    };
+    let in_order = ["b", "c", "a"].iter().enumerate().map(|(k, t)| DataOp::Value { path: item(k), text: t.to_string() });
+    assert_eq!(packet(fill.clone().chain([mv(0, 2)]).collect()), packet(in_order.collect()));
 }
 
 /// A move in a datasets packet with no data element, or with no datasets packet at all, writes

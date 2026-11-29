@@ -139,13 +139,14 @@ fn text_against_a_number_compares_as_numbers() {
     assert_eq!(run("\"abc\" >= -1").as_deref(), Some("1"));
 }
 
-/// FormCalc's `moveInstance` moves a row as JavaScript's does.
+/// FormCalc's `moveInstance` moves a row as JavaScript's does, and as there does nothing unless
+/// given 2 numbers: a missing place or text that is not a number is no place.
 #[test]
 fn formcalc_move_instance_moves_the_row() {
     let out = run_on(
         &sample_form(),
         "form1[0].target[0]",
-        "_row.moveInstance(1, 0)\n_row.moveInstance(0, 9)\n_row.moveInstance(-1, 0)\nrow[0].amount",
+        "_row.moveInstance(1, 0)\n_row.moveInstance(0, 9)\n_row.moveInstance(-1, 0)\n_row.moveInstance(1)\n_row.moveInstance(\"x\", 1)\n_row.moveInstance(1, 0, 0)\nrow[0].amount",
         Limits::default(),
     );
     assert_eq!(out.error, None);
