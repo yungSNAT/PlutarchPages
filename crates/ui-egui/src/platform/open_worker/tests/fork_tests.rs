@@ -5,6 +5,28 @@ use super::*;
 use crate::canvas::PageLayout;
 use crate::state::{Dialog, LeftPanel, PropsTab};
 
+#[test]
+#[allow(clippy::expect_used)]
+fn queued_open_failures_preserve_the_current_document() {
+    let (mut harness, _) = harness();
+    let active = harness.state().active_ids().expect("active PDF");
+    harness.state().inbox.lock().expect("arrival queue").push(("invalid.pdf".into(), b"not a PDF".to_vec()));
+    harness.step();
+
+    let app = harness.state();
+    assert_eq!(app.active_ids(), Some(active));
+    assert!(app.toast.as_ref().is_some_and(|(message, _)| message.starts_with("Couldn't open invalid.pdf: ")));
+    assert!(app.inbox.lock().expect("arrival queue").is_empty());
+
+    app.failed_inbox.lock().expect("failure queue").push(("unavailable.pdf".into(), "download failed".into()));
+    harness.step();
+
+    let app = harness.state();
+    assert_eq!(app.active_ids(), Some(active));
+    assert!(app.toast.as_ref().is_some_and(|(message, _)| message == "Couldn't open unavailable.pdf: download failed"));
+    assert!(app.failed_inbox.lock().expect("failure queue").is_empty());
+}
+
 fn fixture_with_named_dest(pages: usize, name: &str, target_page: usize) -> Vec<u8> {
     let target_obj = 4 + 2 * target_page;
     let mut objects = vec![format!("<< /Type /Catalog /Pages 2 0 R /Dests << /{name} [{target_obj} 0 R /Fit] >> >>")];
