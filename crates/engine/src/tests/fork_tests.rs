@@ -653,3 +653,25 @@ fn xfa_move_instance_reorders_the_rows_in_the_data() {
     let (name, object) = &by_som["form[0].page1[0].table[0].row[2].item[0]"];
     assert_eq!(out.requests, [pdfcraft_js::Request::FocusField { name: name.clone(), object_id: crate::js::field_object_id(*object) }], "{out:?}");
 }
+
+/// An XFA script's `removeInstance` drops the presence and access the script set on the removed
+/// row, and those set on later rows follow them as they move up one.
+#[test]
+fn xfa_remove_instance_moves_the_overrides_of_later_rows_up() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#,
+        r#"xfa.resolveNode("table.row[0].amount").presence = "hidden"; xfa.resolveNode("table.row[1].amount").access = "readOnly"; xfa.resolveNode("table.row[2].amount").presence = "invisible"; table._row.removeInstance(0);"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("remove-row.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    let saved = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+    let ov = pdfcraft_xfa::overrides(&saved);
+    let row = |k: usize, f: &str, v: &str| (format!("form[0].page1[0].table[0].row[{k}].{f}[0]"), v.to_string());
+    // Unshifted, row 0's "hidden" would land on the row that was row 1.
+    assert_eq!(ov.presence, std::collections::BTreeMap::from([row(1, "amount", "invisible")]));
+    assert_eq!(ov.access, std::collections::BTreeMap::from([row(0, "amount", "readOnly")]));
+}
