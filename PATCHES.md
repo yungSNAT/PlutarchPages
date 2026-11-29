@@ -453,6 +453,23 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   scripts matching the CLI subcommands and options (`apps/pdfcraft-cli/src/completions.rs`, wired
   into `apps/pdfcraft-cli/src/main.rs` and `apps/pdfcraft-cli/src/batch.rs`; tests in
   `apps/pdfcraft-cli/tests/it/completions.rs`). Keep this when upstream changes `pdfcraft-cli`.
+- XFA `instanceManager.moveInstance(from, to)` moves a row in JavaScript and FormCalc, where
+  upstream's is a stub that moves nothing: `XHost::move_instance` (`crates/js/src/xfa/instances.rs`)
+  records `XfaEffect::MoveInstance`, and the engine applies it as `DataOp::Move`, which moves the
+  data element in the datasets packet (`crates/xfa/src/data/merge.rs`). A move is an effect
+  barrier, as an add or a remove is (`crates/js/src/xfa/host.rs`, upstream's file); it moves
+  pending focus and the script's presence and access overrides with their rows, does nothing on a
+  subform that does not repeat, and charges the SOMs it renumbers to the run's byte budget. Both
+  languages take exactly 2 places, each a number or numeric text at least 0, as Adobe's XML Form
+  Object Model reference gives one 2-integer syntax for both. Tests in the
+  fork test files of `crates/js/src/xfa/instances`, `crates/js/src/formcalc/eval`,
+  `crates/xfa/src/data`, `crates/engine/src/tests` and `crates/engine/src/xfa`
+  (`crates/engine/src/xfa/fork_tests.rs`). Keep this at the next merge unless upstream's move
+  does the same. Known gaps, upstream's too: `removeInstance` leaves presence and access overrides
+  keyed by their old SOMs, so after a removal they apply to the rows that then hold those SOMs; no
+  `indexChange` script runs when an add, a remove or a move changes an instance's index (XFA 3.3
+  p. 395); and the host does not read `mergeMode`, so an add, a remove or a move goes ahead on a
+  subform under `mergeMode="matchTemplate"`, which Adobe's reference says disables them.
 
 ## Fixed differently upstream
 

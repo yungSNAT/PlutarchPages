@@ -100,12 +100,13 @@ thread_local! {
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
-    let mut removes: Vec<Option<DataPath>> = Vec::new();
+    // The removal or move that makes up each step, between runs of values.
+    let mut removes: Vec<Option<&DataOp>> = Vec::new();
     let mut run: Vec<Want> = Vec::new();
     // Instances queued in this run, by parent and name: asking for more only queues the rest.
     let mut queued: HashMap<(&DataPath, &str), usize> = HashMap::new();
     let (mut ensured, mut ensured_bytes, mut capped, mut capped_bytes) = (0usize, 0usize, false, false);
-    let flush = |run: &mut Vec<Want>, steps: &mut Vec<Vec<Want>>, removes: &mut Vec<Option<DataPath>>| {
+    let flush = |run: &mut Vec<Want>, steps: &mut Vec<Vec<Want>>, removes: &mut Vec<Option<&DataOp>>| {
         if !run.is_empty() {
             let mut seen = std::collections::HashSet::new();
             let mut kept: Vec<Want> = std::mem::take(run).into_iter().rev().filter(|w| seen.insert((w.ensure, w.path.clone()))).collect();
@@ -153,7 +154,13 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
                 flush(&mut run, &mut steps, &mut removes);
                 queued.clear();
                 steps.push(Vec::new());
-                removes.push(Some(path.clone()));
+                removes.push(Some(op));
+            }
+            DataOp::Move { from, to, .. } if from != to => {
+                flush(&mut run, &mut steps, &mut removes);
+                queued.clear();
+                steps.push(Vec::new());
+                removes.push(Some(op));
             }
             _ => {}
         }
@@ -163,8 +170,9 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
         .iter()
         .zip(&removes)
         .map(|(w, r)| match r {
-            Some(p) => Op::Remove(p),
-            None => Op::Values(w),
+            Some(DataOp::Remove(p)) => Op::Remove(p),
+            Some(DataOp::Move { parent, name, from, to }) => Op::Move(parent, name, *from, *to),
+            _ => Op::Values(w),
         })
         .collect();
     let mut written = rewrite(doc, &plan, reuse)?;

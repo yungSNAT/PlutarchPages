@@ -24,6 +24,9 @@ mod path;
 mod values;
 mod write;
 
+#[cfg(test)]
+mod fork_tests;
+
 use build::MAX_INDEX;
 pub use build::build_data;
 #[cfg(test)]
@@ -143,6 +146,9 @@ pub enum DataOp {
     Instances { parent: DataPath, name: String, count: usize },
     /// Take the node at `path` out (a script removed a row).
     Remove(DataPath),
+    /// Move child `from` of the children named `name` of `parent` to `to`; the ones between shift
+    /// one place (a script reordered rows).
+    Move { parent: DataPath, name: String, from: usize, to: usize },
 }
 
 impl DataNode {
@@ -212,6 +218,19 @@ impl DataNode {
                 if let Some(at) = node.children.iter().enumerate().filter(|(_, c)| &c.name == name).nth(*idx).map(|(at, _)| at) {
                     node.children.remove(at);
                 }
+            }
+            DataOp::Move { parent, name, from, to } => {
+                let mut node = self;
+                for (n, i) in parent {
+                    let Some(next) = node.children.iter_mut().filter(|c| &c.name == n).nth(*i) else { return };
+                    node = next;
+                }
+                let at = |k: usize| node.children.iter().enumerate().filter(|(_, c)| &c.name == name).nth(k).map(|(at, _)| at);
+                let (Some(f), Some(t)) = (at(*from), at(*to)) else { return };
+                // As `XHost::move_instance`: the target's old place is after a later target once
+                // the moved node is out, and before an earlier one.
+                let moved = node.children.remove(f);
+                node.children.insert(t, moved);
             }
         }
     }
