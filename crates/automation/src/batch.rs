@@ -816,6 +816,28 @@ mod tests {
         assert_eq!(std::fs::read_dir(base.join("out/x")).unwrap().count(), 2, "no temporary file is left");
     }
 
+    /// Only the account that ran the batch can read or change an output, whoever made its folder.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn an_output_is_open_to_its_owner_only() {
+        let (_dir, base, _) = sandbox();
+        let out = publish(&base.join("out/a.pdf"), b"%PDF-1.7").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            // The DACL as SDDL, which no locale changes: protected from inheritance, with one
+            // entry giving the owner (OW, OWNER RIGHTS) full access.
+            let script = format!("(Get-Acl -LiteralPath '{}').Sddl", out.display());
+            let got = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+            let sddl = String::from_utf8_lossy(&got.stdout);
+            assert_eq!(sddl.trim().split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{sddl}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_folder_swapped_for_a_link_after_it_was_opened_still_gets_the_file() {
