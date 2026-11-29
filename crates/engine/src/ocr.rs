@@ -1634,10 +1634,22 @@ mod tests {
     /// edited document applies.
     #[test]
     fn stale_results_are_refused_end_to_end_through_the_recognition_flow() {
+        let (recognizers, fake) = fake_recognizers();
+        check_stale_recognition(&recognizers, "word");
+        assert_eq!(fake.calls(), 2);
+    }
+
+    #[test]
+    fn installed_recognizer_refuses_stale_results_end_to_end() {
         if !available() {
             eprintln!("skipped: no OCR engine available");
             return;
         }
+        let recognizers = recognizers(&OcrSettings::default()).unwrap();
+        check_stale_recognition(&recognizers, "fox");
+    }
+
+    fn check_stale_recognition(recognizers: &Recognizers, expected_text: &str) {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let text = s.create_from_text("t", "The quick brown fox jumps over the lazy dog.").unwrap();
         let id = s.open("text.pdf", None, text, None).unwrap();
@@ -1648,8 +1660,7 @@ mod tests {
         // Recognize: the job (carrying its guard) is captured first, then the reading runs.
         let job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
         let guard = job.guard.clone();
-        let r = recognizers(&job.settings).unwrap();
-        let found = job.run(&r, |_, _| true);
+        let found = job.run(recognizers, |_, _| true);
         assert!(!found[0].words.is_empty(), "the scan was read: {:?}", found[0].skipped);
 
         // The document is edited while the result sits around; any edit rewrites the bytes.
@@ -1669,11 +1680,11 @@ mod tests {
         let job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
         let guard = job.guard.clone();
         assert_eq!(s.stale_reason(&guard), None, "a fresh job is not stale");
-        let found = job.run(&r, |_, _| true);
+        let found = job.run(recognizers, |_, _| true);
         let words = s.apply_ocr_checked(id, &found, &guard).unwrap();
         assert!(words > 0, "the re-run found the words again");
         let text = crate::tests::page_texts(&s, id)[0].to_lowercase();
-        assert!(text.contains("fox"), "{text}");
+        assert!(text.contains(expected_text), "{text}");
     }
 
     /// The selector refuses an unusable engine with its cause named, and resolves the ensemble
