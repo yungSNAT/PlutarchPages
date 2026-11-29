@@ -370,6 +370,26 @@ fn shift_focus_after_move(target: &mut Option<String>, prefix: &str, from: usize
     *target = Some(format!("{prefix}[{moved}]{suffix}"));
 }
 
+/// Move the presence and access overrides (by SOM) under the instances a move shifts, as
+/// [`shift_focus_after_move`] moves a focus; `true` when any moved.
+fn shift_overrides_after_move(ov: &mut pdfcraft_xfa::Overrides, prefix: &str, from: usize, to: usize) -> bool {
+    let mut any = false;
+    for overrides in [&mut ov.presence, &mut ov.access] {
+        let moved: Vec<(String, String)> = overrides
+            .keys()
+            .filter_map(|som| {
+                let mut target = Some(som.clone());
+                shift_focus_after_move(&mut target, prefix, from, to);
+                target.filter(|t| t != som).map(|t| (som.clone(), t))
+            })
+            .collect();
+        let values: Vec<(String, String)> = moved.iter().filter_map(|(old, new)| Some((new.clone(), overrides.remove(old)?))).collect();
+        any |= !values.is_empty();
+        overrides.extend(values);
+    }
+    any
+}
+
 /// A SOM path without its indexes (`form.page1.qty`), for matching names scripts pass.
 fn plain_som(som: &str) -> String {
     let mut out = String::with_capacity(som.len());
@@ -959,7 +979,9 @@ impl<'a, 'b> Runner<'a, 'b> {
                 }
                 XfaEffect::MoveInstance { som, to: shown_to } => {
                     let Some((prefix, shown_from)) = indexed_som_tail(som) else { continue };
-                    // The data indexes, which can differ from the layout's.
+                    // The data's parent and indexes. The indexes are the shown ones, as `data_path`
+                    // keeps a row's own; same-named rows in 2 sibling areas share one data parent,
+                    // so a move in one reorders both, as Remove and SetValue do.
                     let moved = split_instance(self.tpl, som).zip(split_instance(self.tpl, &format!("{prefix}[{shown_to}]")));
                     let Some(((parent, parent_som, name, from), (.., to))) = moved else { continue };
                     // The data holds every shown instance before they are reordered.
@@ -969,6 +991,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     for (_, focus) in &mut self.focus_requests {
                         shift_focus_after_move(focus, prefix, shown_from, *shown_to);
                     }
+                    self.ov_dirty |= shift_overrides_after_move(&mut self.ov, prefix, shown_from, *shown_to);
                     self.changes.rows += 1;
                     relayout = true;
                 }

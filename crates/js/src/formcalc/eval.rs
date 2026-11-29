@@ -206,6 +206,21 @@ impl Interp<'_> {
         Ok(self.to_num(&v))
     }
 
+    /// `moveInstance`'s 2 places, as JavaScript reads them: `None` unless there are exactly 2 and
+    /// each is a number or numeric text at least 0, where `to_num` would read null or other text
+    /// as 0.
+    fn move_places(&mut self, args: &[Expr]) -> R<Option<(usize, usize)>> {
+        let [from, to] = match args {
+            [_, _] => [self.arg(args, 0)?, self.arg(args, 1)?],
+            _ => return Ok(None),
+        }
+        .map(|v| {
+            let numeric = matches!(&v, Val::Num(n) if n.is_finite()) || matches!(&v, Val::Str(s) if is_numeric_text(s));
+            Some(self.to_num(&v)).filter(|n| numeric && *n >= 0.0)
+        });
+        Ok(from.zip(to).map(|(from, to)| (from as usize, to as usize)))
+    }
+
     pub(super) fn arg_str(&mut self, args: &[Expr], i: usize) -> R<String> {
         let v = self.arg(args, i)?;
         Ok(self.to_str(&v))
@@ -349,9 +364,8 @@ impl Interp<'_> {
                     Ok(Val::Null)
                 }
                 "moveinstance" => {
-                    let (from, to) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?);
-                    if from.is_finite() && from >= 0.0 && to.is_finite() && to >= 0.0 {
-                        self.h.move_instance(parent, &name, from as usize, to as usize);
+                    if let Some((from, to)) = self.move_places(args)? {
+                        self.h.move_instance(parent, &name, from, to);
                     }
                     Ok(Val::Null)
                 }

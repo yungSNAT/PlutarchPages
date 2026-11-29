@@ -304,19 +304,24 @@ impl XHost {
     }
 
     /// Move instance `from` of the subform `name` under `parent` to `to`; the instances between
-    /// shift one place (XFA 3.3 `moveInstance`). Nothing when either is out of range.
+    /// shift one place (XFA 3.3 `moveInstance`). Nothing when either is out of range or the
+    /// subform doesn't repeat.
     pub(crate) fn move_instance(&mut self, parent: usize, name: &str, from: usize, to: usize) {
         let h = self;
         let live = instances(h, parent, name);
         let (Some(&moved), Some(&target)) = (live.get(from), live.get(to)) else { return };
-        if from == to {
+        if from == to || !h.nodes.get(moved).is_some_and(|n| n.repeatable) {
             return;
         }
+        // Only the instances from `from` to `to` change place; their renumbered names and SOMs
+        // are charged to the run's byte budget, as `add_instance` charges a copy's.
+        let (lo, hi) = (from.min(to), from.max(to));
+        let renamed = live.iter().take(hi + 1).skip(lo).fold(0, |sum: usize, &i| sum.saturating_add(subtree_bytes(h, i, 0)));
         // `instances` read both from the parent's children, so the parent and both places exist.
         let Some(mut kids) = h.nodes.get(parent).map(|p| p.children.to_vec()) else { return };
         let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) else { return };
         let som = h.nodes.get(moved).map(|n| n.som.to_string()).unwrap_or_default();
-        if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len()) {
+        if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len().saturating_add(renamed)) {
             return;
         }
         // Taking `moved` out shifts a later target down one, so inserting at the target's old
@@ -325,7 +330,7 @@ impl XHost {
         kids.insert(t, moved);
         let Some(p) = h.nodes.get_mut(parent) else { return };
         p.children = kids.into();
-        for (k, inst) in instances(h, parent, name).into_iter().enumerate() {
+        for (k, inst) in instances(h, parent, name).into_iter().enumerate().take(hi + 1).skip(lo) {
             let Some(n) = h.nodes.get_mut(inst) else { continue };
             n.index = k;
             renumber(h, inst, 0);

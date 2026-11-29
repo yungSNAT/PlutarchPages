@@ -456,9 +456,15 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
 - XFA `instanceManager.moveInstance(from, to)` moves a row in JavaScript and FormCalc, where
   upstream's is a stub that moves nothing: `XHost::move_instance` (`crates/js/src/xfa/instances.rs`)
   records `XfaEffect::MoveInstance`, and the engine applies it as `DataOp::Move`, which moves the
-  data element in the datasets packet (`crates/xfa/src/data/merge.rs`). Tests in the fork test
-  files of `crates/js/src/xfa/instances`, `crates/js/src/formcalc/eval`, `crates/xfa/src/data` and
-  `crates/engine/src/tests`. Keep this at the next merge unless upstream's move does the same.
+  data element in the datasets packet (`crates/xfa/src/data/merge.rs`). A move is an effect
+  barrier, as an add or a remove is (`crates/js/src/xfa/host.rs`, upstream's file); it moves
+  pending focus and the script's presence and access overrides with their rows, does nothing on a
+  subform that does not repeat, and charges its renumbering to the run's byte budget. Tests in the
+  fork test files of `crates/js/src/xfa/instances`, `crates/js/src/formcalc/eval`,
+  `crates/xfa/src/data`, `crates/engine/src/tests` and `crates/engine/src/xfa`
+  (`crates/engine/src/xfa/fork_tests.rs`). Keep this at the next merge unless upstream's move
+  does the same. Known gap, upstream's too: `removeInstance` leaves presence and access overrides
+  keyed by their old SOMs, so after a removal they apply to the rows that then hold those SOMs.
 
 ## Fixed differently upstream
 
