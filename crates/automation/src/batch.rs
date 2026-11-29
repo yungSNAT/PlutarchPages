@@ -845,7 +845,8 @@ mod tests {
         assert_eq!(std::fs::read_dir(base.join("out/x")).unwrap().count(), 2, "no temporary file is left");
     }
 
-    /// Only the account that ran the batch can read or change an output, whoever made its folder.
+    /// Only the account that ran the batch can read or change an output, whoever made its folder,
+    /// elevated or not: on Windows the account owns the file and the one entry is for its owner.
     #[cfg(any(unix, windows))]
     #[test]
     fn an_output_is_open_to_its_owner_only() {
@@ -858,12 +859,24 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // The DACL as SDDL, which no locale changes: protected from inheritance, with one
-            // entry giving the owner (OW, OWNER RIGHTS) full access.
-            let script = format!("(Get-Acl -LiteralPath '{}').Sddl", out.display());
-            let got = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
-            let sddl = String::from_utf8_lossy(&got.stdout);
-            assert_eq!(sddl.trim().split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{sddl}");
+            // The owner as a full SID (SDDL writes some accounts by alias, the built-in
+            // Administrator as LA), then the DACL as SDDL, which no locale changes: protected from
+            // inheritance, with one entry giving the owner (OW, OWNER RIGHTS) full access. The
+            // owner is the user even when the batch runs elevated, as on the hosted runner, where a
+            // file's default owner is the Administrators group.
+            const SCRIPT: &str =
+                "$a = Get-Acl -LiteralPath $env:PDFCRAFT_TEST_OUT; $a.GetOwner([Security.Principal.SecurityIdentifier]).Value; $a.Sddl";
+            let got = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+                .env("PDFCRAFT_TEST_OUT", &out)
+                .output()
+                .unwrap();
+            let (stdout, stderr) = (String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&got.stderr));
+            let mut lines = stdout.lines().map(str::trim);
+            let (owner, sddl) = (lines.next(), lines.next().unwrap_or_default());
+            let me = pdfcraft_platform::owner_only::current_user_sid().unwrap();
+            assert_eq!(owner, Some(me.as_str()), "{stdout}{stderr}");
+            assert_eq!(sddl.split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{stdout}{stderr}");
         }
     }
 
