@@ -172,7 +172,8 @@ fn a_move_charges_the_soms_it_renumbers() {
         assert!(h.room(crate::xfa::model::MAX_PAYLOAD - left));
         h.move_instance(parent, "row", 0, 1);
         assert_eq!(instances(&h, parent, "row") != before, moves, "{left} bytes left");
-        assert!(!h.room(1), "{left} bytes left: the move spent them all or nothing");
+        // A made move spent every byte left; a refused one spent none.
+        assert_eq!(h.room(1), !moves, "{left} bytes left");
     }
 }
 
