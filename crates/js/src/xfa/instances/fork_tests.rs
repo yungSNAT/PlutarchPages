@@ -154,3 +154,49 @@ fn a_move_loop_runs_out_of_budget() {
     assert!((1..1_000).contains(&moves), "{moves} moves");
     assert!(out.notes.iter().any(|n| n.contains("MiB of text")), "{:?}", out.notes);
 }
+
+/// A move is charged for the SOMs it rewrites, not for a copy: the moved row's (its effect's),
+/// then every node's under the rows that change place, nested instances past the first included.
+#[test]
+fn a_move_charges_the_soms_it_renumbers() {
+    let sub = |r: usize, i: usize| row("sub", format!("form1[0].row[{r}].sub[{i}]"), i, (1, 3), vec![]);
+    let at = |r: usize| row("row", format!("form1[0].row[{r}]"), r, (1, 3), vec![sub(r, 0), sub(r, 1), sub(r, 2)]);
+    let form = Arc::new(form1(vec![at(0), at(1), at(2)]));
+    // 15 bytes for the effect's SOM, then, for each of the 2 rows, 15 for its own and 22 for
+    // each of its 3 subs'. Row 2 does not change place.
+    let charge = 15 + 2 * (15 + 3 * 22);
+    for (left, moves) in [(charge - 1, false), (charge, true)] {
+        let mut h = XHost::new(form.clone(), false, "form1[0]", &XfaDoc::default());
+        let parent = h.nodes.iter().find(|n| &*n.name == "row").and_then(|n| n.parent).unwrap();
+        let before = instances(&h, parent, "row");
+        assert!(h.room(crate::xfa::model::MAX_PAYLOAD - left));
+        h.move_instance(parent, "row", 0, 1);
+        assert_eq!(instances(&h, parent, "row") != before, moves, "{left} bytes left");
+        assert!(!h.room(1), "{left} bytes left: the move spent them all or nothing");
+    }
+}
+
+/// Rows holding many nested instances cost a move for each of them, so a loop of moves runs
+/// out of budget before the loop limit.
+#[test]
+fn a_move_loop_over_nested_instances_runs_out_of_budget() {
+    // Each row holds 64 instances of a subform with a 1 KiB name, so a move across the 2 rows
+    // charges about 128 KiB and the 32 MiB budget runs out after about 250 moves.
+    let long = "s".repeat(1 << 10);
+    let at = |r: usize| {
+        let nested = (0..64).map(|i| row(&long, format!("form1[0].row[{r}].{long}[{i}]"), i, (1, 64), vec![])).collect();
+        row("row", format!("form1[0].row[{r}]"), r, (1, 2), nested)
+    };
+    let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
+    let out = run_xfa(
+        "for (;;) _row.moveInstance(0, 1)",
+        &event,
+        &XfaDoc::default(),
+        &form1(vec![at(0), at(1)]),
+        Limits { loop_iterations: 5_000, recursion: 64 },
+    );
+    assert!(out.error.is_some(), "the loop limit stops it");
+    let moves = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).count();
+    assert!((1..1_000).contains(&moves), "{moves} moves");
+    assert!(out.notes.iter().any(|n| n.contains("MiB of text")), "{:?}", out.notes);
+}
