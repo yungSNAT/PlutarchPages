@@ -2742,7 +2742,16 @@ mod tests {
     #[test]
     fn a_cancelled_reread_is_discarded_and_keeps_the_words() {
         let (mut app, _) = app_review(vec![vec![word("one", Some(95.0))]]);
+        let context = egui::Context::default();
+        let (send_repaint, repaints) = std::sync::mpsc::channel();
+        context.set_repaint_observer(move |request| {
+            send_repaint.send(request.delay).expect("test repaint receiver");
+        });
+        app.ctx = Some(context);
         app.ocr_verify.reread = Some(Reread { page: 0, region: None, progress: std::sync::Arc::new(Mutex::new(RereadProgress::default())) });
+        with_state(&mut app, OcrVerify::poll_reread);
+        assert_eq!(repaints.try_recv().expect("waiting poll requests a repaint"), std::time::Duration::from_millis(200));
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("one"));
         with_state(&mut app, |v, _| v.cancel_reread());
         assert!(app.ocr_verify.reread.as_ref().expect("in flight").progress.lock().expect("progress").cancel, "the cancel reached the worker");
         // The worker finishes anyway; its (late) reading is discarded.
@@ -2904,6 +2913,34 @@ mod tests {
         with_state(&mut app, |v, app| v.start_reread(app, 0, Some([-50.0, -50.0, -1.0, -1.0])));
         assert!(app.ocr_verify.reread.is_none());
         assert_eq!(id, app.ocr_verify.doc.expect("the review keeps its document"));
+    }
+
+    #[test]
+    fn reread_refuses_a_missing_page_or_closed_document() {
+        let (mut app, id) = app_review(vec![vec![word("one", Some(95.0))]]);
+        with_state(&mut app, |v, app| v.start_reread(app, 1, Some([4.0, 4.0, 64.0, 32.0])));
+        assert!(toast(&mut app).contains("the page is gone"));
+        assert!(app.ocr_verify.reread.is_none());
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("one"));
+
+        app.session.close(id);
+        with_state(&mut app, |v, app| v.start_reread(app, 0, None));
+        assert!(toast(&mut app).contains("the document is no longer open"));
+        assert!(app.ocr_verify.reread.is_none());
+    }
+
+    #[test]
+    fn a_region_reread_whose_worker_cannot_start_keeps_edits() {
+        let (mut app, _) = app_review(vec![vec![word("one", Some(95.0))]]);
+        assert!(app.ocr_verify.correct((0, 0), "Edited"));
+        let old_fail_launch = FAIL_LAUNCH.with(|f| f.replace(true));
+        with_state(&mut app, |v, app| v.start_reread(app, 0, Some([4.0, 4.0, 64.0, 32.0])));
+        FAIL_LAUNCH.with(|f| f.set(old_fail_launch));
+
+        assert!(toast(&mut app).contains("the re-read could not start"));
+        assert!(app.ocr_verify.reread.is_none());
+        assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("Edited"));
     }
 
     /// Review edits are undoable within the panel, in order.
