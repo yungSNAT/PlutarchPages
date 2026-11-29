@@ -318,8 +318,9 @@ impl XHost {
     }
 
     /// Move instance `from` of the subform `name` under `parent` to `to`; the instances between
-    /// shift one place (XFA 3.3 `moveInstance`). Nothing when either is out of range or the
-    /// subform doesn't repeat.
+    /// shift one place, and the data moves with the row (`moveInstance` in Adobe's XML Form
+    /// Object Model reference, 'XFA 2.1'; XFA 3.3 does not define the method). Nothing when
+    /// either is out of range or the subform doesn't repeat.
     pub(crate) fn move_instance(&mut self, parent: usize, name: &str, from: usize, to: usize) {
         let h = self;
         let live = instances(h, parent, name);
