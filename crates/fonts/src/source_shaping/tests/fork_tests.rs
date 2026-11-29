@@ -1,7 +1,32 @@
-//! The fork's bounds on [`drawn_like_page`]: a page font whose layout is too large to size, or too
-//! large for the text it would shape, is refused before any shaping.
+//! The fork's checks on font layout before shaping page text.
 
 use super::*;
+use skrifa::raw::{FontData, FontRead, tables::layout::ChainedSequenceContext};
+
+#[test]
+fn chained_mark_rules_use_only_the_first_input_glyph() {
+    // OpenType GPOS chained sequence context, format 1. One covered glyph has no
+    // rule set, and the other has a two-glyph rule pointing to lookup 7.
+    let mut words = [
+        1u16, 28, 2, 0, 10, // format, coverage at byte 28, rule set offsets
+        1, 4, // one rule, at byte 4 within this set
+        0, 2, 11, 0, 1, 0, 7, // no backtrack or lookahead, two input glyphs, one lookup
+        1, 2, 8, 9, // coverage format 1, glyphs 8 and 9
+    ];
+    let check = |words: &[u16], start_work| {
+        let bytes = words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<_>>();
+        let table = ChainedSequenceContext::read(FontData::new(&bytes));
+        let (mut todo, mut seen, mut work) = (Vec::new(), std::collections::BTreeSet::new(), start_work);
+        let accepted = check_chain_context(table, &mut todo, &mut seen, &mut work);
+        (accepted, todo)
+    };
+    assert_eq!(check(&words, 0), (true, vec![7]));
+    assert_eq!(check(&words, (1 << 16) - 4), (true, vec![7]));
+    assert_eq!(check(&words, (1 << 16) - 3), (false, Vec::new()));
+
+    words[12] = 1; // the same lookup now targets the second input glyph
+    assert_eq!(check(&words, 0), (false, Vec::new()));
+}
 
 /// An sfnt holding only a GSUB of `lookups` lookups, each with one `SingleSubst` subtable.
 fn gsub_only(lookups: u16) -> Vec<u8> {
