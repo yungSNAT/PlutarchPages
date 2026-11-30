@@ -196,7 +196,7 @@ impl XHost {
     /// Set the presence or access of node `i` to what `e` (a [`XfaEffect::SetPresence`] or
     /// [`XfaEffect::SetAccess`]) says, in the snapshot only when the effect is kept.
     pub(crate) fn set_state(&mut self, i: usize, e: XfaEffect) {
-        if !self.reserve(&e, payload(&e)) {
+        if self.removed(i) || !self.reserve(&e, payload(&e)) {
             return;
         }
         if let Some(n) = self.nodes.get_mut(i) {
@@ -298,12 +298,19 @@ impl XHost {
         out
     }
 
+    /// Whether node `i` or one of its ancestors was removed by `removeInstance`. A reference a
+    /// script kept keeps the removed row's SOM, which now names the row that moved up into its
+    /// place, so nothing may be written through it.
+    pub(crate) fn removed(&self, i: usize) -> bool {
+        std::iter::successors(self.nodes.get(i), |n| n.parent.and_then(|p| self.nodes.get(p))).any(|n| n.gone)
+    }
+
     /// Give node `i` the value `text` when it is a field or exclusion group (nothing else
     /// holds a value; writing one into a subform would put text where another viewer expects
     /// a data group). Returns whether it was.
     pub(crate) fn set_value(&mut self, i: usize, text: String) -> bool {
         let Some(n) = self.nodes.get(i) else { return false };
-        if n.gone || !matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) {
+        if self.removed(i) || !matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) {
             return false;
         }
         let som = n.som.to_string();
