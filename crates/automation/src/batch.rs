@@ -889,24 +889,74 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            // The owner as a full SID (SDDL writes some accounts by alias, the built-in
-            // Administrator as LA), then the DACL as SDDL, which no locale changes: protected from
-            // inheritance, with one entry giving the owner (OW, OWNER RIGHTS) full access. The
-            // owner is the user even when the batch runs elevated, as on the hosted runner, where a
-            // file's default owner is the Administrators group.
-            const SCRIPT: &str =
-                "$a = Get-Acl -LiteralPath $env:PDFCRAFT_TEST_OUT; $a.GetOwner([Security.Principal.SecurityIdentifier]).Value; $a.Sddl";
-            let got = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-                .env("PDFCRAFT_TEST_OUT", &out)
-                .output()
-                .unwrap();
-            let (stdout, stderr) = (String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&got.stderr));
-            let mut lines = stdout.lines().map(str::trim);
-            let (owner, sddl) = (lines.next(), lines.next().unwrap_or_default());
+            // The DACL is protected from inheritance, with one entry giving the owner (OW, OWNER
+            // RIGHTS) full access. On the hosted runner the default owner is already the user, so
+            // this checks the SID's encoding and that Windows accepts it as owner, not the
+            // Administrators-owned case.
+            let (owner, sddl, shown) = owner_and_sddl(&out);
             let me = pdfcraft_platform::owner_only::current_user_sid().unwrap();
-            assert_eq!(owner, Some(me.as_str()), "{stdout}{stderr}");
-            assert_eq!(sddl.split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{stdout}{stderr}");
+            assert_eq!(owner, me, "{shown}");
+            assert_eq!(sddl.split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{shown}");
+        }
+    }
+
+    /// The Administrators group, S-1-5-32-544, as the words of a binary SID.
+    #[cfg(windows)]
+    static ADMINISTRATORS: [u32; 4] = [0x0201, 0x0500_0000, 32, 544];
+
+    /// The owner of `path` as a full SID (SDDL writes some accounts by alias, the built-in
+    /// Administrator as LA), its security descriptor as SDDL, which no locale changes, and all
+    /// PowerShell printed, for failure messages.
+    #[cfg(windows)]
+    fn owner_and_sddl(path: &Path) -> (String, String, String) {
+        const SCRIPT: &str = "$a = Get-Acl -LiteralPath $env:PDFCRAFT_TEST_OUT; $a.GetOwner([Security.Principal.SecurityIdentifier]).Value; $a.Sddl";
+        let got = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("PDFCRAFT_TEST_OUT", path)
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&got.stdout), String::from_utf8_lossy(&got.stderr));
+        let mut lines = stdout.lines().map(|line| line.trim().to_owned());
+        let (owner, sddl) = (lines.next().unwrap_or_default(), lines.next().unwrap_or_default());
+        (owner, sddl, format!("{stdout}{stderr}"))
+    }
+
+    /// A file the batch makes takes its owner from the descriptor `owner_only` builds, not from
+    /// the token's default owner. Given the Administrators group, which the hosted runner's
+    /// elevated token may assign as owner but whose default owner is the user, the file is owned
+    /// by the group. A token that can't assign the group (an unelevated one holds it deny-only)
+    /// refuses the create with ERROR_INVALID_OWNER, and the test is skipped.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_is_owned_by_the_owner_its_descriptor_names() {
+        use fs_at::os::windows::OpenOptionsExt;
+        const ERROR_INVALID_OWNER: i32 = 1307;
+        let (_dir, base, _) = sandbox();
+        let folder = Folder::hold_path(&base).unwrap();
+        let mut descriptor = Folder::owner_only(&ADMINISTRATORS);
+        // Red-first only: the descriptor before 3afe39bd, with no owner.
+        descriptor.Owner = std::ptr::null_mut();
+        let mut options = fs_at::OpenOptions::default();
+        options.create_new(true).desired_access(Folder::READ_ATTRIBUTES).security_descriptor(descriptor);
+        match options.open_at(&folder, "a.pdf") {
+            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_OWNER) => {
+                eprintln!("skipped: this token can't assign the Administrators group as owner");
+            }
+            made => {
+                drop(made.unwrap());
+                let (owner, _, shown) = owner_and_sddl(&base.join("a.pdf"));
+                assert_eq!(owner, "S-1-5-32-544", "{shown}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sid_is_read_into_the_words_windows_reads() {
+        assert_eq!(Folder::sid_words("S-1-5-32-544").as_deref(), Some(&ADMINISTRATORS[..]));
+        let sixteen = format!("S-1-5{}", "-1".repeat(16));
+        for refused in ["S-1-5", sixteen.as_str(), "S-1-281474976710656-1"] {
+            assert_eq!(Folder::sid_words(refused), None, "{refused}");
         }
     }
 
