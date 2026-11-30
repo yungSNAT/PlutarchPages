@@ -625,7 +625,7 @@ impl Folder {
 
     /// Permissions for a file the batch makes: owned by `owner`, the account that ran the batch,
     /// with a DACL, protected from inheritance, whose one entry gives the file's owner (OWNER
-    /// RIGHTS, S-1-3-4) full access. Without the owner an elevated run's file would be owned by the
+    /// RIGHTS, S-1-3-4) full access. Without the owner an elevated run's file can be owned by the
     /// Administrators group, which the same account's unelevated processes hold deny-only, so they
     /// could not open it. A process that made the output folder owns it, and permissions inherited
     /// from it would let that process read and change the output; Unix makes outputs mode 0600 for
@@ -933,11 +933,8 @@ mod tests {
         const ERROR_INVALID_OWNER: i32 = 1307;
         let (_dir, base, _) = sandbox();
         let folder = Folder::hold_path(&base).unwrap();
-        let mut descriptor = Folder::owner_only(&ADMINISTRATORS);
-        // Red-first only: the descriptor before 3afe39bd, with no owner.
-        descriptor.Owner = std::ptr::null_mut();
         let mut options = fs_at::OpenOptions::default();
-        options.create_new(true).desired_access(Folder::READ_ATTRIBUTES).security_descriptor(descriptor);
+        options.create_new(true).desired_access(Folder::READ_ATTRIBUTES).security_descriptor(Folder::owner_only(&ADMINISTRATORS));
         match options.open_at(&folder, "a.pdf") {
             Err(e) if e.raw_os_error() == Some(ERROR_INVALID_OWNER) => {
                 eprintln!("skipped: this token can't assign the Administrators group as owner");
