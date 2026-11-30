@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::Limits;
-use crate::fork_test_support::{form1, row};
+use crate::fork_test_support::{field, form1, row};
 use crate::xfa::{XfaDoc, XfaEvent, XfaNode, run_xfa};
 
 /// form1 > row (1 to 3 instances, one now) > sub (1 to 3 instances, two now)
@@ -200,4 +200,25 @@ fn a_move_loop_over_nested_instances_runs_out_of_budget() {
     let moves = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).count();
     assert!((1..1_000).contains(&moves), "{moves} moves");
     assert!(out.notes.iter().any(|n| n.contains("MiB of text")), "{:?}", out.notes);
+}
+
+/// A reference kept across `removeInstance` writes nothing: its SOM now names the row that moved
+/// up into the removed row's place, so a presence, access or value written through it, or through
+/// one of its children, would land on that row.
+#[test]
+fn writes_through_a_removed_row_change_nothing() {
+    let at = |r: usize| row("row", format!("form1[0].row[{r}]"), r, (1, 3), vec![field("f", &format!("form1[0].row[{r}].f[0]"), "", false)]);
+    let event = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
+    let script = "var l = this.resolveNodes('row[*]'); var gone = l.item(1); var f = gone.f; _row.removeInstance(1); \
+                  gone.presence = 'hidden'; gone.access = 'readOnly'; f.presence = 'hidden'; f.rawValue = 'x'; \
+                  l.item(0).presence = 'invisible'";
+    let out = run_xfa(script, &event, &XfaDoc::default(), &form1(vec![at(0), at(1), at(2)]), Limits::default());
+    assert_eq!(out.error, None);
+    assert_eq!(
+        out.effects,
+        [
+            XfaEffect::RemoveInstance { som: "form1[0].row[1]".into() },
+            XfaEffect::SetPresence { som: "form1[0].row[0]".into(), presence: "invisible".into() },
+        ]
+    );
 }
