@@ -10,5 +10,4 @@ engines:
     exclude_paths:
       - "**/tests/**"
       - "**/tests.rs"
-      - "**/*_tests.rs"
       - "**/examples/**"
