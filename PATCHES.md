@@ -26,6 +26,11 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   drawn content is too large or can't be read to check refuses with `Unchecked` instead. An inline widget under a mark is
   removed with its field, as upstream does (`an_inline_widget_under_a_mark_takes_its_field`).
 - **Copy-restricted documents** refuse text extraction through the tools, including `text_find`.
+- **`app.alert` replies** must be one of the alert's own button ids (1 OK, 2 Cancel, 3 No, 4 Yes).
+  Upstream turns a reply of 1 (OK) on a Yes/No or Yes/No/Cancel alert into 2 (Cancel), which a
+  Yes/No alert cannot return; here it is an invalid alert response, as any other id outside the
+  set is (`alert` in `crates/js/src/globals.rs`; test
+  `ok_on_an_alert_without_an_ok_button_is_an_invalid_answer` in `crates/js/src/globals/fork_tests.rs`).
 - **An empty password** never skips the Document Open prompt or lifts restrictions. `pdfcraft-cli
   check-one` checks before it renders.
 - **CSV exports** write formula-like cells as text, and import doesn't strip the apostrophe, so a
