@@ -129,7 +129,7 @@ impl Interp<'_> {
                 let ord = match (&a, &b) {
                     (Val::Null, Val::Null) => Some(std::cmp::Ordering::Equal),
                     (Val::Null, _) | (_, Val::Null) => None,
-                    (Val::Str(s), Val::Str(t)) if !(is_numeric_text(s) && is_numeric_text(t)) => Some(s.cmp(t)),
+                    (Val::Str(s), Val::Str(t)) => Some(s.cmp(t)),
                     _ => self.to_num(&a).partial_cmp(&self.to_num(&b)),
                 };
                 let r = match (op, ord) {

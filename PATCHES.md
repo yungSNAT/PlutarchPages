@@ -88,6 +88,15 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `the_same_line_without_an_amount_still_repeats`, `total_2000_on_every_page_runs_as_a_year` and
   `page_numbers_that_step_with_the_page_are_still_artifacts` in
   `crates/a11y/src/autotag_running/tests/fork_tests.rs`.
+- **FormCalc text** promotes to a number only when all of it, bar surrounding spaces, is one, and
+  2 strings compare as text even when both hold numbers (XFA 3.3 pp. 1061, 1063). Upstream reads
+  a numeric prefix (`"12abc" > 5` is 1) and compares numeric strings as numbers (`"10" > "9"` is
+  1); here they give 0, so a text field holding digits compares with another as text, whilst a
+  numeric field's value is a number. `whole_num` in `crates/js/src/formcalc/value.rs`, used by
+  `to_num`, `truthy` and `node_value` (`access.rs`) and the comparison in `eval.rs`; `parse_num`
+  keeps the prefix for `UnitValue` and `Parse`. Tests `two_strings_compare_as_text_even_when_they_hold_numbers`
+  and `text_promotes_to_a_number_only_when_all_of_it_is_one` in `crates/js/src/formcalc/eval/fork_tests.rs`.
+  Locale-sensitive ordering is a known gap, upstream's too: strings compare by code point.
 
 ## Only here
 
