@@ -82,7 +82,8 @@ existing file: a taken name gets a number, `kept (2).pdf`, as in `batch`, and th
 folder is opened as `batch` opens it (no links on the way; on Windows a volume mounted at a folder is
 refused too; on macOS
 12 and earlier and other systems without `O_PATH` the output folder and the folders above it must be readable,
-and a folder that has to be made needs a writable parent).
+and a folder that has to be made needs a writable parent). The files are open to the account that
+ran the command only, as `batch` makes its outputs (see [`batch`](cli-batch.md)).
 
 Each file is staged as a temporary file in the output folder and renamed into
 place. If the process is killed or the power fails mid-row, that staging file
