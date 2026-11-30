@@ -467,11 +467,18 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   (`crates/engine/src/xfa/fork_tests.rs`). Keep this at the next merge unless upstream's move
   does the same. A `removeInstance` likewise drops the presence and access overrides of the
   removed row and moves those of later rows up one, as a SOM index counts same-named siblings
-  (XFA Specification, 'Scripting Object Model', 'Repeated Elements'); upstream leaves them keyed
-  by their old SOMs (test `xfa_remove_instance_moves_the_overrides_of_later_rows_up`). Known gaps,
-  upstream's too: no `indexChange` script runs when an add, a remove or a move changes an instance's index (XFA 3.3
-  p. 395); and the host does not read `mergeMode`, so an add, a remove or a move goes ahead on a
-  subform under `mergeMode="matchTemplate"`, which Adobe's reference says disables them.
+  (XFA 3.3 p. 92, 'Repeated Elements'; the instance manager 'can delete instances', p. 353);
+  upstream leaves them keyed by their old SOMs (test
+  `xfa_remove_instance_moves_the_overrides_of_later_rows_up`). A presence, access or value written
+  through a reference a script kept to a removed row, or to anything under it, does nothing
+  (`XHost::removed` in `crates/js/src/xfa/host.rs`; test `writes_through_a_removed_row_change_nothing`):
+  the removed row keeps its old SOM, which now names the row that moved up into its place. Known
+  gaps, upstream's too: no `indexChange` script runs when an add, a remove or a move changes an
+  instance's index (XFA 3.3 p. 395); `removeInstance` keeps the last instance even under
+  `occur min="0"`, and a remove it refuses (below the minimum or out of range) does nothing and
+  raises no error (`XHost::remove_instance`); and the host does not read `mergeMode`, so an add,
+  a remove or a move goes ahead on a subform under `mergeMode="matchTemplate"`, which Adobe's
+  reference says disables them.
 
 ## Fixed differently upstream
 
