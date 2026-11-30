@@ -139,8 +139,8 @@ fn a_calculation_may_not_open_another_document() {
     assert!(!out.requests.iter().any(|r| matches!(r, Request::OpenDoc(_))), "{:?}", out.requests);
 }
 
-/// Alert replies are the button ids of Acrobat's JavaScript reference (1 OK, 2 Cancel, 3 No,
-/// 4 Yes), so OK on a set without an OK button is not a reply it can give.
+/// Alert replies are the button ids `app.alert` returns (1 OK, 2 Cancel, 3 No, 4 Yes), so OK on
+/// a set without an OK button is not a reply it can give.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn ok_on_an_alert_without_an_ok_button_is_an_invalid_answer() {
