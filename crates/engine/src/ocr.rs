@@ -1645,7 +1645,7 @@ mod tests {
             eprintln!("skipped: no OCR engine available");
             return;
         }
-        let recognizers = recognizers(&OcrSettings::default()).unwrap();
+        let recognizers = recognizers(&OcrSettings { engine: EngineChoice::Auto, ..Default::default() }).unwrap();
         check_stale_recognition(&recognizers, "fox");
     }
 
