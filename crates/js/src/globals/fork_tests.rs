@@ -138,3 +138,18 @@ fn a_calculation_may_not_open_another_document() {
     assert!(out.console.iter().any(|l| l.contains("other.pdf") && l.contains("may open another document")), "{:?}", out.console);
     assert!(!out.requests.iter().any(|r| matches!(r, Request::OpenDoc(_))), "{:?}", out.requests);
 }
+
+/// Alert replies are the button ids of Acrobat's JavaScript reference (1 OK, 2 Cancel, 3 No,
+/// 4 Yes), so OK on a set without an OK button is not a reply it can give.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ok_on_an_alert_without_an_ok_button_is_an_invalid_answer() {
+    use crate::fork_test_support::job;
+    use crate::session::ScriptSession;
+    let mut session = ScriptSession::default();
+    for set in [2, 3] {
+        let out = session.run(job(&format!("app.alert('q', 0, {set});")), &[Some("1".into())]);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("invalid alert response")), "{set}: {:?}", out.error);
+    }
+    assert_eq!(session.run(job("app.alert('q', 0, 1);"), &[Some("1".into())]).result.as_deref(), Some("1"));
+}
