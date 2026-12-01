@@ -296,6 +296,22 @@ fn only_so_many_connections_may_wait_to_authenticate() {
 
 /// After `auth` the limit no longer applies: a long line is read as before (here it isn't
 /// JSON, so it gets a parse error and the connection stays open).
+/// Blank lines before `auth` are skipped, not taken as a first request that isn't `auth`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn blank_lines_before_auth_are_skipped() {
+    use std::io::{BufRead, BufReader, Write};
+    let (_control, client) = crate::control::attach(&egui::Context::default());
+    let ep = super::serve(client).unwrap();
+    let s = std::net::TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let auth = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "auth", "params": { "token": ep.token } });
+    write!(s.try_clone().unwrap(), "\n  \r\n{auth}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap()["result"]["ok"], true, "{line}");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn long_lines_after_auth_are_still_read() {
