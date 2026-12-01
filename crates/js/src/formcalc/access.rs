@@ -1,7 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
-use super::value::{Val, num_text, parse_num};
+use super::value::{Val, num_text, whole_num};
 use super::{
     HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
     resolve_som,
@@ -68,7 +68,7 @@ impl Interp<'_> {
             return Val::Null;
         }
         if n.numeric
-            && let Some(v) = parse_num(&n.value)
+            && let Some(v) = whole_num(&n.value)
         {
             return Val::Num(v);
         }
@@ -114,7 +114,7 @@ impl Interp<'_> {
         match v {
             Val::Null => 0.0,
             Val::Num(n) => *n,
-            Val::Str(s) => parse_num(s).unwrap_or(0.0),
+            Val::Str(s) => whole_num(s).unwrap_or(0.0),
             Val::Node(i) => self.to_num(&self.node_value(*i)),
             Val::List(items) => items.first().map_or(0.0, |x| self.to_num(x)),
             _ => 0.0,
@@ -141,7 +141,7 @@ impl Interp<'_> {
         match v {
             Val::Null => false,
             Val::Num(n) => *n != 0.0 && !n.is_nan(),
-            Val::Str(s) => parse_num(s).is_some_and(|n| n != 0.0),
+            Val::Str(s) => whole_num(s).is_some_and(|n| n != 0.0),
             Val::Node(i) => {
                 let d = self.node_value(*i);
                 self.truthy(&d)
