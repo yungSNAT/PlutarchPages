@@ -680,10 +680,9 @@ fn initial_is_isolated(face: &FontRef, shaper: &harfrust::Shaper, alone: &str) -
     let outlines = face.outline_glyphs();
     let mut x = 0i64;
     for (info, p) in isolated.glyph_infos().iter().zip(isolated.glyph_positions()) {
-        let (Some(at), Some(next)) = (x.checked_add(i64::from(p.x_offset)), x.checked_add(i64::from(p.x_advance))) else {
-            return false;
-        };
-        x = next;
+        // i64 sums of i32 advances can't overflow for a letter and its marks.
+        let at = x + i64::from(p.x_offset);
+        x += i64::from(p.x_advance);
         let mut left = Left::new();
         if p.x_advance > 0
             && outlines
@@ -1569,6 +1568,7 @@ fn default_ignorable(c: char) -> bool {
 mod tests {
     use super::*;
     mod fork_tests;
+    mod initial_forms;
 
     /// Where `tag` starts in an sfnt.
     fn table(bytes: &[u8], tag: &[u8; 4]) -> usize {
