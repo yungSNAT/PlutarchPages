@@ -1226,6 +1226,36 @@ mod stem_tests {
         }
     }
 
+    // `tempfile` is a Linux-only dev-dependency here, and Linux is where coverage is measured.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn filesystem_redaction_word_lists_keep_the_current_search_when_rejected() {
+        use std::io::Write;
+
+        let mut fixture = tempfile::Builder::new().prefix("pdfcraft-redact-word-list-").suffix(".txt").tempfile().unwrap();
+        let path = fixture.path().to_path_buf();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fixture.write_all(b"Invoice label\n\nReview date\n").unwrap();
+        let mut app = crate::PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let paths = std::slice::from_ref(&path);
+
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert_eq!(app.redact_search.mode, crate::redact_ui::SearchMode::Words);
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
+
+        let oversized = crate::redact_ui::MAX_WORD_LIST_BYTES + 1;
+        fixture.as_file().set_len(oversized as u64).unwrap();
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains(&name) && t.0.contains("at most 1 MB")));
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
+
+        fixture.close().unwrap();
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("Couldn't read") && t.0.contains(&name)));
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
+    }
+
     #[test]
     fn write_files_refuses_names_that_leave_the_folder() {
         let dir = std::env::temp_dir().join(format!("pdfcraft-write-files-{}", std::process::id()));
