@@ -1226,14 +1226,15 @@ mod stem_tests {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    // `tempfile` is a Linux-only dev-dependency here, and Linux is where coverage is measured.
+    #[cfg(target_os = "linux")]
     #[test]
     fn filesystem_redaction_word_lists_keep_the_current_search_when_rejected() {
         use std::io::Write;
 
-        let path = std::env::temp_dir().join(format!("pdfcraft-redact-word-list-{}.txt", std::process::id()));
-        let name = path.file_name().unwrap().to_string_lossy();
-        let mut fixture = std::fs::File::create_new(&path).unwrap();
+        let mut fixture = tempfile::Builder::new().prefix("pdfcraft-redact-word-list-").suffix(".txt").tempfile().unwrap();
+        let path = fixture.path().to_path_buf();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
         fixture.write_all(b"Invoice label\n\nReview date\n").unwrap();
         let mut app = crate::PdfCraftApp::new();
         app.set_option("language", "en").unwrap();
@@ -1244,15 +1245,14 @@ mod stem_tests {
         assert_eq!(app.redact_search.words, "Invoice label\nReview date");
 
         let oversized = crate::redact_ui::MAX_WORD_LIST_BYTES + 1;
-        fixture.set_len(oversized as u64).unwrap();
+        fixture.as_file().set_len(oversized as u64).unwrap();
         app.use_paths(super::FilePurpose::RedactWords, paths);
-        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains(name.as_ref()) && t.0.contains("at most 1 MB")));
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains(&name) && t.0.contains("at most 1 MB")));
         assert_eq!(app.redact_search.words, "Invoice label\nReview date");
 
-        drop(fixture);
-        std::fs::remove_file(&path).unwrap();
+        fixture.close().unwrap();
         app.use_paths(super::FilePurpose::RedactWords, paths);
-        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("Couldn't read") && t.0.contains(name.as_ref())));
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("Couldn't read") && t.0.contains(&name)));
         assert_eq!(app.redact_search.words, "Invoice label\nReview date");
     }
 
