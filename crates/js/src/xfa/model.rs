@@ -100,6 +100,11 @@ pub enum XfaEffect {
     RemoveInstance {
         som: String,
     },
+    /// The instance at this SOM moves to instance `to`; the ones between shift one place.
+    MoveInstance {
+        som: String,
+        to: usize,
+    },
     /// `xfa.host.messageBox(…)`, or `app.alert(…)` in an XFA form's script.
     MessageBox(Message),
     /// `xfa.host.resetData()`: the named fields, or every field when empty.
@@ -221,7 +226,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::SetValue { som, value: s } | XfaEffect::SetPresence { som, presence: s } | XfaEffect::SetAccess { som, access: s } => {
             som.len().saturating_add(s.len())
         }
-        XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
+        XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } | XfaEffect::MoveInstance { som, .. } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),

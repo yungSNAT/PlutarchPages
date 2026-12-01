@@ -2605,6 +2605,36 @@ mod tests {
         (app, id)
     }
 
+    #[test]
+    fn a_recognition_in_progress_repaints_and_a_worker_error_allows_retry() {
+        let (mut app, _) = app_review(vec![vec![], vec![], vec![]]);
+        let context = egui::Context::default();
+        let (send_repaint, repaints) = std::sync::mpsc::channel();
+        context.set_repaint_observer(move |request| {
+            send_repaint.send(request.delay).expect("test repaint receiver");
+        });
+        app.ctx = Some(context);
+        let progress = Arc::new(Mutex::new(ocr_ui::OcrProgress { done: 1, total: 3, ..Default::default() }));
+        app.ocr_verify.phase = Phase::Running;
+        app.ocr_verify.progress = Some(progress.clone());
+
+        with_state(&mut app, OcrVerify::poll);
+        assert_eq!(app.ocr_verify.message, "Recognizing text… page 2 of 3");
+        assert!(!app.ocr_verify.can_run());
+        assert_eq!(repaints.try_recv().expect("poll requests a repaint"), std::time::Duration::from_millis(200));
+
+        progress.lock().expect("worker progress").result = Some(Err("recognition failed on page 2".into()));
+        with_state(&mut app, OcrVerify::poll);
+        assert_eq!(app.ocr_verify.phase, Phase::RecoverableError);
+        assert_eq!(app.ocr_verify.message, "recognition failed on page 2");
+        assert!(app.ocr_verify.can_run());
+        assert!(app.ocr_verify.progress.is_none());
+
+        with_state(&mut app, OcrVerify::poll);
+        assert_eq!(app.ocr_verify.message, "recognition failed on page 2");
+        assert!(repaints.try_recv().is_err());
+    }
+
     /// The status the tests see, from the app's last toast.
     fn toast(app: &mut PdfCraftApp) -> String {
         app.toast.take().map(|t| t.0).unwrap_or_default()

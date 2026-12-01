@@ -73,8 +73,21 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
         host(ctx)?.borrow_mut().set_instances(p, &n, want as usize);
         Ok(JsValue::undefined())
     }
-    fn move_instance(_: &JsValue, _: &[JsValue], _: &JsObject, _: &mut Context) -> JsResult<JsValue> {
+    fn move_instance(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        // Adobe's reference gives one syntax for both languages, 2 integers, so a call FormCalc
+        // refuses (another count, null, '', a boolean or other text) does nothing here too.
+        let (p, n) = target_of(key, ctx)?;
+        if let [from, to] = args
+            && let (Some(from), Some(to)) = (place(from), place(to))
+        {
+            host(ctx)?.borrow_mut().move_instance(p, &n, from, to);
+        }
         Ok(JsValue::undefined())
+    }
+    /// A place as FormCalc's `moveInstance` reads one: a number or numeric text, at least 0.
+    fn place(v: &JsValue) -> Option<usize> {
+        let n = v.as_number().or_else(|| v.as_string()?.to_std_string_escaped().trim().parse().ok())?;
+        (n.is_finite() && n >= 0.0).then_some(n as usize)
     }
     fn count_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let (p, n) = target_of(key, ctx)?;
@@ -124,6 +137,12 @@ fn renumber(h: &mut XHost, idx: usize, depth: usize) {
     for k in kids.iter().copied() {
         renumber(h, k, depth + 1);
     }
+}
+
+/// Bytes of the SOMs [`renumber`] rewrites from `idx` down.
+fn som_bytes(h: &XHost, idx: usize, depth: usize) -> usize {
+    let Some(n) = h.nodes.get(idx).filter(|_| depth <= MAX_DEPTH) else { return 0 };
+    n.children.iter().fold(n.som.len(), |sum, &k| sum.saturating_add(som_bytes(h, k, depth + 1)))
 }
 
 /// The SOM of instance `index` of the node `name` under a parent at `parent_som`.
@@ -296,6 +315,42 @@ impl XHost {
             renumber(h, inst, 0);
         }
         h.record(XfaEffect::RemoveInstance { som });
+    }
+
+    /// Move instance `from` of the subform `name` under `parent` to `to`; the instances between
+    /// shift one place, and the data moves with the row (`moveInstance` in Adobe's XML Form
+    /// Object Model reference, 'XFA 2.1'; XFA 3.3 does not define the method). Nothing when
+    /// either is out of range or the subform doesn't repeat.
+    pub(crate) fn move_instance(&mut self, parent: usize, name: &str, from: usize, to: usize) {
+        let h = self;
+        let live = instances(h, parent, name);
+        let (Some(&moved), Some(&target)) = (live.get(from), live.get(to)) else { return };
+        if from == to || !h.nodes.get(moved).is_some_and(|n| n.repeatable) {
+            return;
+        }
+        // Only the instances from `from` to `to` change place; the SOMs `renumber` rewrites under
+        // them are charged to the run's byte budget. A move copies no node.
+        let (lo, hi) = (from.min(to), from.max(to));
+        let renamed = live.iter().take(hi + 1).skip(lo).fold(0, |sum: usize, &i| sum.saturating_add(som_bytes(h, i, 0)));
+        // `instances` read both from the parent's children, so the parent and both places exist.
+        let Some(mut kids) = h.nodes.get(parent).map(|p| p.children.to_vec()) else { return };
+        let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) else { return };
+        let som = h.nodes.get(moved).map(|n| n.som.to_string()).unwrap_or_default();
+        if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len().saturating_add(renamed)) {
+            return;
+        }
+        // Taking `moved` out shifts a later target down one, so inserting at the target's old
+        // place lands after it, and at an earlier target's place lands before it.
+        kids.remove(f);
+        kids.insert(t, moved);
+        let Some(p) = h.nodes.get_mut(parent) else { return };
+        p.children = kids.into();
+        for (k, inst) in instances(h, parent, name).into_iter().enumerate().take(hi + 1).skip(lo) {
+            let Some(n) = h.nodes.get_mut(inst) else { continue };
+            n.index = k;
+            renumber(h, inst, 0);
+        }
+        h.record(XfaEffect::MoveInstance { som, to });
     }
 }
 

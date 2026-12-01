@@ -1676,6 +1676,39 @@ mod tests {
         assert!(text.contains("fox"), "{text}");
     }
 
+    /// The same stale-result flow with the fake recognizer, so it runs where no OCR engine is
+    /// installed.
+    #[test]
+    fn stale_results_are_refused_end_to_end_with_a_fake_recognizer() {
+        let (r, fake) = fake_recognizers();
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let text = s.create_from_text("t", "The quick brown fox jumps over the lazy dog.").unwrap();
+        let id = s.open("text.pdf", None, text, None).unwrap();
+        let png = crate::export::Exporter::new(s.get(id).unwrap()).png(0, 150.0).unwrap();
+        let scan = s.create_from_images(&[("scan.png".into(), png)]).unwrap();
+        let id = s.open("scan.pdf", None, scan, None).unwrap();
+
+        let job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
+        let guard = job.guard.clone();
+        let found = job.run(&r, |_, _| true);
+        assert!(!found[0].words.is_empty(), "the scan was read: {:?}", found[0].skipped);
+
+        s.apply(id, Edit::AddOcrText { page: 0, words: vec![] }).unwrap();
+        let after_edit = s.get(id).unwrap().bytes.clone();
+        let revisions = s.get(id).unwrap().revision_ends().len();
+        let why = s.apply_ocr_checked(id, &found, &guard).unwrap_err();
+        assert_eq!(why, "the document changed since recognition started", "{why}");
+        assert_eq!(s.get(id).unwrap().revision_ends().len(), revisions, "the refusal wrote no revision");
+        assert!(Arc::ptr_eq(&s.get(id).unwrap().bytes, &after_edit), "the refused apply wrote nothing");
+
+        let job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
+        let guard = job.guard.clone();
+        assert_eq!(s.stale_reason(&guard), None, "a fresh job is not stale");
+        let found = job.run(&r, |_, _| true);
+        assert!(s.apply_ocr_checked(id, &found, &guard).unwrap() > 0, "the re-run found the words again");
+        assert_eq!(fake.calls(), 2);
+    }
+
     /// The selector refuses an unusable engine with its cause named, and resolves the ensemble
     /// when both engines exist (here: whatever this machine has for ocrs and tesseract).
     #[test]

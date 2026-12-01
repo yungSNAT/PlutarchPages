@@ -349,6 +349,55 @@ fn shift_focus_after_removal(target: &mut Option<String>, prefix: &str, removed:
     }
 }
 
+/// Adjust a pending focus when instance `from` moves to `to` and the ones between shift.
+fn shift_focus_after_move(target: &mut Option<String>, prefix: &str, from: usize, to: usize) {
+    let Some((index, suffix)) = target
+        .as_deref()
+        .and_then(|som| som.strip_prefix(prefix)?.strip_prefix('[')?.split_once(']'))
+        .and_then(|(i, tail)| Some((i.parse::<usize>().ok()?, tail)))
+    else {
+        return;
+    };
+    let moved = if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        return;
+    };
+    *target = Some(format!("{prefix}[{moved}]{suffix}"));
+}
+
+/// Move the presence and access overrides (by SOM) as `shift` moves a pending focus
+/// ([`shift_focus_after_move`], [`shift_focus_after_removal`]); one it clears goes with its
+/// removed row. `true` when any moved or went.
+fn shift_overrides(ov: &mut pdfcraft_xfa::Overrides, shift: impl Fn(&mut Option<String>)) -> bool {
+    let mut any = false;
+    for overrides in [&mut ov.presence, &mut ov.access] {
+        let moved: Vec<(String, Option<String>)> = overrides
+            .keys()
+            .filter_map(|som| {
+                let mut target = Some(som.clone());
+                shift(&mut target);
+                (target.as_ref() != Some(som)).then(|| (som.clone(), target))
+            })
+            .collect();
+        any |= !moved.is_empty();
+        let values: Vec<(String, String)> = moved
+            .into_iter()
+            .filter_map(|(old, new)| {
+                // Every old key goes; a cleared one is not put back.
+                let v = overrides.remove(&old)?;
+                Some((new?, v))
+            })
+            .collect();
+        overrides.extend(values);
+    }
+    any
+}
+
 /// A SOM path without its indexes (`form.page1.qty`), for matching names scripts pass.
 fn plain_som(som: &str) -> String {
     let mut out = String::with_capacity(som.len());
@@ -869,7 +918,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let tpl = self.tpl;
             let live = self.live();
             for e in effects {
-                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
+                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } | XfaEffect::MoveInstance { som, .. } = e
                     && let Some((_, parent_som, name, _)) = split_instance(tpl, som)
                 {
                     let have = count_instances(&live.root, &parent_som, &name);
@@ -928,11 +977,30 @@ impl<'a, 'b> Runner<'a, 'b> {
                             for (_, target) in &mut self.focus_requests {
                                 shift_focus_after_removal(target, prefix, removed);
                             }
+                            self.ov_dirty |= shift_overrides(&mut self.ov, |t| shift_focus_after_removal(t, prefix, removed));
                         }
                         let mut path = parent;
                         path.push((name, index));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
+                    self.changes.rows += 1;
+                    relayout = true;
+                }
+                XfaEffect::MoveInstance { som, to: shown_to } => {
+                    let Some((prefix, shown_from)) = indexed_som_tail(som) else { continue };
+                    // The data's parent and indexes. The indexes are the shown ones, as `data_path`
+                    // keeps a row's own; same-named rows in 2 sibling areas share one data parent,
+                    // so a move in one reorders both, as Remove and SetValue do.
+                    let moved = split_instance(self.tpl, som).zip(split_instance(self.tpl, &format!("{prefix}[{shown_to}]")));
+                    let Some(((parent, parent_som, name, from), (.., to))) = moved else { continue };
+                    // The data holds every shown instance before they are reordered.
+                    let have = counts.get(&(parent_som, name.clone())).copied().unwrap_or(0);
+                    self.data_op(pdfcraft_xfa::DataOp::Instances { parent: parent.clone(), name: name.clone(), count: have });
+                    self.data_op(pdfcraft_xfa::DataOp::Move { parent, name, from, to });
+                    for (_, focus) in &mut self.focus_requests {
+                        shift_focus_after_move(focus, prefix, shown_from, *shown_to);
+                    }
+                    self.ov_dirty |= shift_overrides(&mut self.ov, |t| shift_focus_after_move(t, prefix, shown_from, *shown_to));
                     self.changes.rows += 1;
                     relayout = true;
                 }
@@ -1436,6 +1504,9 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
         }
     }
 }
+
+#[cfg(test)]
+mod fork_tests;
 
 #[cfg(test)]
 mod tests {

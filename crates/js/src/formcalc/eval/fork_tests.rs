@@ -138,3 +138,46 @@ fn text_against_a_number_compares_as_numbers() {
     assert_eq!(run("0 <> \"abc\"").as_deref(), Some("0"));
     assert_eq!(run("\"abc\" >= -1").as_deref(), Some("1"));
 }
+
+/// FormCalc's `moveInstance` moves a row as JavaScript's does, and as there does nothing unless
+/// given exactly 2 numbers: a missing place, a third argument, null, or text that is not a
+/// number (`""` included) is no place.
+#[test]
+fn formcalc_move_instance_moves_the_row() {
+    let out = run_on(
+        &sample_form(),
+        "form1[0].target[0]",
+        "_row.moveInstance(1, 0)\n_row.moveInstance(0, 9)\n_row.moveInstance(-1, 0)\n_row.moveInstance(1)\n_row.moveInstance(\"x\", 1)\n_row.moveInstance(1, 0, 0)\n_row.moveInstance(null, 1)\n_row.moveInstance(\"\", 1)\nrow[0].amount",
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("20"));
+    let moves: Vec<&XfaEffect> = out.effects.iter().filter(|e| matches!(e, XfaEffect::MoveInstance { .. })).collect();
+    assert_eq!(moves, [&XfaEffect::MoveInstance { som: "form1[0].row[1]".into(), to: 0 }]);
+}
+
+#[test]
+fn two_strings_compare_as_text_even_when_they_hold_numbers() {
+    // XFA 3.3 p. 1063: 'If both operands are string valued, then a locale-sensitive
+    // lexicographic string comparison is performed'; only a mixed pair is promoted to numbers.
+    let root = sample_form();
+    let run = |s: &str| run_on(&root, "form1[0].target[0]", s, Limits::default()).result;
+    assert_eq!(run("\"10\" > \"9\"").as_deref(), Some("0"));
+    assert_eq!(run("\"10\" < \"9\"").as_deref(), Some("1"));
+    assert_eq!(run("\"1.0\" == \"1\"").as_deref(), Some("0"));
+    assert_eq!(run("\"10\" > 9").as_deref(), Some("1"));
+}
+
+#[test]
+fn text_promotes_to_a_number_only_when_all_of_it_is_one() {
+    // XFA 3.3 p. 1061: 'if the non-numeric operand can be fully converted to a numeric value then
+    // that is its value; otherwise its value is zero (0)', and likewise to a boolean.
+    let root = sample_form();
+    let run = |s: &str| run_on(&root, "form1[0].target[0]", s, Limits::default()).result;
+    assert_eq!(run("\"12abc\" > 5").as_deref(), Some("0"));
+    assert_eq!(run("\"12abc\" + 1").as_deref(), Some("1"));
+    assert_eq!(run("-\"3e2xyz\"").as_deref(), Some("0"));
+    assert_eq!(run("if (\"1abc\") then 1 else 2 endif").as_deref(), Some("2"));
+    assert_eq!(run("\" 12 \" + 1").as_deref(), Some("13"));
+    assert_eq!(run("\"NaN\" + 1").as_deref(), Some("1"));
+}

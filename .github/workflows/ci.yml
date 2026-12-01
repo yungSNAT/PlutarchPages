@@ -110,7 +110,7 @@ jobs:
       !cancelled()
       && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@3fe7aa009c15e57932497b5e6d00bf20f781e5ec # main, 25 November 2026
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@a767bf90659fff712ee5a4f3edfef707ff073e32 # main, 25 November 2026
     with:
       # Windows on main (unless the push is docs-only), manual runs and pull requests labelled
       # `full-ci`. No macOS on PRs or main: the org's 5 macOS slots are kept for release builds,
@@ -173,14 +173,14 @@ jobs:
       # The gate builds with the translations at craft-i18n.rev (and requires them); without them
       # the tests that read a translated label have only English.
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@3fe7aa009c15e57932497b5e6d00bf20f781e5ec # main, 25 November 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@a767bf90659fff712ee5a4f3edfef707ff073e32 # main, 25 November 2026
       # The instrumented workspace build overflows the free space on a stock runner.
       - name: Free disk space
         run: |
           nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL </dev/null >/dev/null 2>&1 &
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@3fe7aa009c15e57932497b5e6d00bf20f781e5ec # main, 25 November 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@a767bf90659fff712ee5a4f3edfef707ff073e32 # main, 25 November 2026
         with:
           packages: *linux-packages
       # The gate's toolchain: stable, as no rust-toolchain.toml names a channel.
@@ -189,7 +189,7 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update --component llvm-tools
           rustup default stable
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
@@ -204,11 +204,17 @@ jobs:
       # XML tree is its own code since the craft-pdf sync, so its accessors are instrumented, about
       # 128 million calls in that test; on main they were roxmltree's, which is not.
       - name: Run the tests with line coverage
-        run: >
-          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast
-          --lcov --output-path coverage-rust.lcov --ignore-filename-regex '(^|/)vendor/'
-          -E 'not (package(pdfcraft-sign) & test(=pdf::revision_classification_tests::shared_annotation_arrays_are_judged_in_bounded_time))
-          and not (package(pdfcraft-xfa) & test(=proto::tests::prototype_children_that_write_nothing_still_count_against_a_budget))'
+        run: |
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast --no-report \
+            -E 'not (package(pdfcraft-sign) & test(=pdf::revision_classification_tests::shared_annotation_arrays_are_judged_in_bounded_time))
+            and not (package(pdfcraft-xfa) & test(=proto::tests::prototype_children_that_write_nothing_still_count_against_a_budget))'
+          # Ubuntu 24.04 includes dbus-daemon. The test starts and stops its own session bus.
+          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-report \
+            --run-ignored only --no-tests fail \
+            -E 'package(pdfcraft-platform) & test(=desktop_theme::portal::tests::private_bus_delayed_read_keeps_queued_changes_and_wakes_idle_tracker)'
+          cargo llvm-cov report --workspace --lcov --output-path coverage-rust.lcov \
+            --ignore-filename-regex '(^|/)vendor/'
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -11,6 +11,27 @@ fn a_failed_accept_waits_before_the_next() {
     assert_eq!(waits, 3, "one wait per failed accept");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_expired_authentication_read_leaves_the_waiting_byte_unread() {
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut peer = connect(listener.local_addr().unwrap().port());
+    peer.write_all(b"x").unwrap();
+    drop(peer);
+    let (stream, _) = listener.accept().unwrap();
+    let mut reader = super::Reading { stream, until: Some(Instant::now()) };
+    let mut byte = [0];
+    assert_eq!(reader.read(&mut byte).unwrap_err().kind(), ErrorKind::TimedOut);
+
+    reader.until = None;
+    reader.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [b'x']);
+}
+
 /// Before authenticating, a line that isn't JSON gets a parse error and closes the
 /// connection, as [`super::serve`] documents for any first request other than `auth`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -275,6 +296,22 @@ fn only_so_many_connections_may_wait_to_authenticate() {
 
 /// After `auth` the limit no longer applies: a long line is read as before (here it isn't
 /// JSON, so it gets a parse error and the connection stays open).
+/// Blank lines before `auth` are skipped, not taken as a first request that isn't `auth`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn blank_lines_before_auth_are_skipped() {
+    use std::io::{BufRead, BufReader, Write};
+    let (_control, client) = crate::control::attach(&egui::Context::default());
+    let ep = super::serve(client).unwrap();
+    let s = std::net::TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let auth = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "auth", "params": { "token": ep.token } });
+    write!(s.try_clone().unwrap(), "\n  \r\n{auth}\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap()["result"]["ok"], true, "{line}");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn long_lines_after_auth_are_still_read() {
