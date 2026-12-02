@@ -247,6 +247,23 @@ fn results_queued_before_invalidation_are_retried_privately() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_shared_render_that_outlives_its_parser_is_retried_privately() {
+    let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
+    // Hold the shared render until the parser is abandoned under it, rather than racing the two.
+    let gate = render_gate(0, true);
+    *lock(&pool.shared.render_gates) = vec![gate.clone()];
+    pool.set_queue(vec![RenderRequest { tag: 78, scale: 1.0, ..Default::default() }]);
+    gate.entered.wait();
+    pool.shared.parser.abandon();
+    gate.release.wait();
+    let page = receive_before_deadline(&pool);
+    assert_eq!((page.width, page.height, page.request.tag), (100, 50, 78));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert_eq!(pool.shared.parses.load(Ordering::Relaxed), 2, "the shared parse, then a private one");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_slow_parse_is_not_a_timeout_and_its_pages_render() {
     use std::time::Duration;
     // Shared, then the private parsers used after a shared failure.

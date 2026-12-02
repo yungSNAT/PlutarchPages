@@ -235,8 +235,11 @@ mod unit_tests {
         fs::create_dir(&real_dir)?;
         let link_dir = tmp.0.join("link_dir");
         symlink(&real_dir, &link_dir)?;
-        assert!(reset_real_dir(&link_dir).is_err());
-        assert!(reset_real_dir(&link_dir.join("child")).is_err());
+        // Each refusal must name the planted link, not a link elsewhere on the path.
+        for target in [link_dir.clone(), link_dir.join("child")] {
+            let err = reset_real_dir(&target).unwrap_err().to_string();
+            assert!(err.ends_with(&link_dir.display().to_string()), "{err}");
+        }
         let file = tmp.0.join("file.txt");
         fs::write(&file, b"x")?;
         let link_file = tmp.0.join("link.txt");

@@ -1415,6 +1415,15 @@ fn malformed_email_addresses_are_not_autolinked() {
     }
 }
 
+/// RFC 5321 caps a mailbox's local part at 64 characters: one longer is not linked.
+#[test]
+fn a_local_part_over_64_characters_is_not_autolinked() {
+    let found = |s: &str| -> Vec<String> { crate::links::find_urls(&s.chars().collect::<Vec<_>>()).into_iter().map(|(_, u)| u).collect() };
+    let fits = format!("{}@example.org", "a".repeat(64));
+    assert_eq!(found(&fits), [format!("mailto:{fits}")]);
+    assert_eq!(found(&format!("{}@example.org", "a".repeat(65))), Vec::<String>::new());
+}
+
 #[test]
 fn urls_are_found_after_length_changing_lowercase() {
     // U+0130 (İ) lowercases to "i" plus a combining dot above, so a case-folded copy is longer
