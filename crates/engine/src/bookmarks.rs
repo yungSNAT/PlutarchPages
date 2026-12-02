@@ -34,14 +34,12 @@ pub(crate) fn outline_rows(items: &[pdfcraft_render::OutlineItem]) -> Vec<Bookma
     let mut rows = Vec::new();
     // One entry per open level: its items, and how many of them have been listed.
     let mut levels: Vec<(&[pdfcraft_render::OutlineItem], usize)> = vec![(items, 0)];
-    while let Some(&(list, next)) = levels.last() {
-        let Some(item) = list.get(next) else {
+    while let Some((list, next)) = levels.last_mut() {
+        let Some(item) = list.get(*next) else {
             levels.pop();
             continue;
         };
-        if let Some(top) = levels.last_mut() {
-            top.1 += 1;
-        }
+        *next += 1;
         let path: Vec<usize> = levels.iter().map(|(_, listed)| listed.saturating_sub(1)).collect();
         rows.push(BookmarkRow {
             path,
