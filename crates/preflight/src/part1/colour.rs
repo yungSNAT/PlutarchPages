@@ -404,7 +404,12 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
             incomplete = true;
             return false;
         };
-        reads_initial_gray(doc, &decoded.join(&b'\n'), resources)
+        // Joined with a space, not a line end: a comment at the end of one stream runs on into
+        // the next, as when the streams' bytes are read one after another.
+        match decoded.as_slice() {
+            [one] => reads_initial_gray(doc, one, resources),
+            _ => reads_initial_gray(doc, &decoded.join(&b' '), resources),
+        }
     };
     let found = pages.iter().any(|p| paints(&page_streams(doc, &p.dict), p.dict.get(b"Resources")))
         || all_appearances(doc, objs, pages).into_iter().any(|r| match &*doc.get(r) {

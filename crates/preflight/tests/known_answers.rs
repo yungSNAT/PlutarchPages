@@ -1014,6 +1014,9 @@ fn part_1_initial_gray_reads_a_page_as_one_content_stream() {
     for (first, second) in [("0 0 1 rg BT /F1 12 Tf 1 Tr (a) Tj ET", ""), ("0 0 1 rg BT /F1 12 Tf 1", "Tr (a) Tj ET")] {
         assert_reported(&read(&rgb, first, second), Level::A1b, "6.2.3.3");
     }
+    // A comment at the end of a stream runs on into the next.
+    assert_not_reported(&read(&rgb, "%", "0 0 1 1 re f"), Level::A1b, "6.2.3.3");
+    assert_reported(&read(&rgb, "%", "0 0 1 rg\n0 0 1 1 re f"), Level::A1b, "6.2.3.3");
     // A graphics state saved in one stream is restored in the next.
     assert_reported(&read(&rgb, "q 0 0 1 rg", "Q 0 0 1 1 re f"), Level::A1b, "6.2.3.3");
     // `gs` selects a font through its `/Font` entry, and keeps the font when it has none.
