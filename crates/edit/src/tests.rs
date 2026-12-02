@@ -12499,6 +12499,13 @@ fn content_units_keep_a_nested_inline_image_inside_its_enclosing_unit() {
 }
 
 #[test]
+fn content_units_keep_unclosed_marked_content_to_the_scan_end() {
+    let ops = pdfcraft_content::parse(b"/Im0 Do /Artifact BMC /Span BMC /Im1 Do EMC /Im2 Do").ops;
+    assert_eq!(ops.len(), 6);
+    assert_eq!(images::content_units(&ops, 0, 5), [0..1, 1..5]);
+}
+
+#[test]
 fn send_backward_after_a_top_level_inline_image_moves_one_step() {
     // Before #3146 the inline image's unit swallowed everything after it, so SendBackward on a later
     // image acted like SendToBack: it must step behind the text only.
@@ -14440,6 +14447,46 @@ fn image_editing_frame_keeps_page_edge_outside_explicit_clips() {
             assert!(!im.contains([-5.0, 10.0]), "out-of-page pixels stay unselectable");
             assert!(im.contains([10.0, 10.0]));
         }
+    }
+}
+
+#[test]
+fn image_clip_shorthand_preserves_the_visible_triangle() {
+    let doc = image_page_with("q 0 0 m 50 0 100 0 v 50 50 0 100 y h W n 100 0 0 100 0 0 cm /Im0 Do Q");
+    for placed in [images::page_images(&doc, 0).unwrap(), images::reading_images(&doc, 0).unwrap()] {
+        assert_eq!(placed.len(), 1);
+        assert_eq!(placed[0].visible_rect, Some([0.0, 0.0, 100.0, 100.0]));
+        assert!(placed[0].contains([20.0, 25.0]));
+        assert!(!placed[0].contains([80.0, 80.0]));
+    }
+}
+
+#[test]
+fn image_hit_testing_refuses_non_finite_points_and_invisible_placements() {
+    let doc = image_page_with("q 100 0 0 100 0 0 cm /Im0 Do Q q 40 40 40 40 10 10 cm /Im0 Do Q q 100 0 0 100 650 850 cm /Im0 Do Q");
+    let placed = images::page_images(&doc, 0).unwrap();
+    assert_eq!(placed.len(), 3);
+    assert!(placed[0].contains([25.0, 25.0]));
+    assert!(!placed[0].contains([f64::NAN, 25.0]));
+    assert_eq!(placed[1].visible_rect, Some([10.0, 10.0, 90.0, 90.0]));
+    assert!(!placed[1].contains([50.0, 50.0]), "a singular image has no hittable area");
+    assert_eq!(placed[2].visible_rect, None);
+    assert!(!placed[2].contains([675.0, 875.0]), "a fully clipped image cannot receive a hit");
+}
+
+#[test]
+fn out_of_range_image_transforms_leave_the_page_unchanged() {
+    let bounded_scaling = [1e11, 0.0, 0.0, 1.0, 0.0, 0.0];
+    for (placement, transform, expected) in [
+        ("200 0 0 100 100 100", [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0], "the image transform must be finite and no larger than 1e12"),
+        ("1 0 0 1 400 100", bounded_scaling, "the image transform is too large"),
+        ("200 0 0 100 100 100", bounded_scaling, "the image transform is too large"),
+    ] {
+        let mut doc = image_page_with(&format!("q {placement} cm /Im0 Do Q"));
+        let before = joined_ops(&doc).0;
+        let result = images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(transform));
+        assert!(matches!(result, Err(EditError::Invalid(message)) if message == expected));
+        assert_eq!(joined_ops(&doc).0, before);
     }
 }
 
