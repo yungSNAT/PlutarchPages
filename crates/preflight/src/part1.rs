@@ -202,11 +202,17 @@ fn check_colour(
     if inline.bits {
         part1_issue("6.2.4", "An inline image has a BitsPerComponent other than 1, 2, 4 or 8 (1 for a mask)", None, None);
     }
-    if used.incomplete {
+    let intent = super::pdfa_intent_profile(doc);
+    // Painting in a fresh graphics state's colour uses DeviceGray too; it matters only when no
+    // PDF/A intent covers device colour and nothing else has already been found. Content it could
+    // not decode may paint there unseen.
+    let initial = if intent.is_none() && !used.any() { colour::paints_initial_gray(doc, objs, pages) } else { Some(false) };
+    if used.incomplete || initial.is_none() {
         part1_issue("6.2.3.3", "Some content could not be read for device colour", None, None);
     }
-    let (gray, rgb, cmyk) = (used.gray, used.rgb, used.cmyk);
-    match super::pdfa_intent_profile(doc) {
+    let gray = used.gray || initial == Some(true);
+    let (rgb, cmyk) = (used.rgb, used.cmyk);
+    match intent {
         None if gray || rgb || cmyk => {
             part1_issue("6.2.3.3", "Device colour is used, but there is no PDF/A output intent", None, None);
         }

@@ -1,4 +1,5 @@
-//! 6.2.3.3: which device colour no Default colour space covers, and 6.2.4 inline image rules.
+//! 6.2.3.3: which device colour no Default colour space covers (painting in a fresh graphics
+//! state's DeviceGray included), and 6.2.4 inline image rules.
 
 use std::collections::{HashMap, HashSet};
 
@@ -267,6 +268,157 @@ fn appearance_streams(doc: &Document, d: &Dict, seen_ap: &mut HashSet<ObjRef>, o
     }
 }
 
+/// Every annotation appearance stream: those of the annotations written straight into a page's
+/// `/Annots` and of every annotation object.
+fn all_appearances(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> HashSet<ObjRef> {
+    let mut appearances = HashSet::new();
+    let mut seen_ap = HashSet::new();
+    for p in pages {
+        if let Some(annots) = p.dict.get(b"Annots").map(|a| doc.resolve(a))
+            && let Some(annots) = annots.as_array()
+        {
+            for d in annots.iter().filter_map(Object::as_dict) {
+                appearance_streams(doc, d, &mut seen_ap, &mut appearances);
+            }
+        }
+    }
+    for (_, o) in objs {
+        if let Some(d) = crate::dict_of(o) {
+            appearance_streams(doc, d, &mut seen_ap, &mut appearances);
+        }
+    }
+    appearances
+}
+
+/// What decides whether painting uses a fresh graphics state's colour, DeviceGray (ISO 32000-1
+/// 8.4.1): whether a colour operator has replaced the fill or the stroke colour space, the text
+/// rendering mode (`Tr`) and whether the current font (`Tf` or `gs`) is a Type 3 font.
+#[derive(Clone, Copy, Default)]
+struct Initial {
+    fill_set: bool,
+    stroke_set: bool,
+    render: i64,
+    type3: bool,
+}
+
+impl Initial {
+    /// Applies `q`, `Q`, the colour space operators, `Tr`, `Tf` and `gs` to the state; `type3`
+    /// says whether the font a `Tf` or `gs` selects is a Type 3 font, or gives `None` for a `gs`
+    /// that selects no font. `sc` and `scn` set a colour in the current space, so only `g`, `rg`,
+    /// `k` and `cs` (`G`, `RG`, `K` and `CS` to stroke) replace it.
+    fn apply(&mut self, op: &pdfcraft_content::Op, saved: &mut Vec<Initial>, type3: impl Fn(&pdfcraft_content::Op) -> Option<bool>) {
+        match op.op.as_slice() {
+            b"q" => saved.push(*self),
+            b"Q" => {
+                if let Some(s) = saved.pop() {
+                    *self = s;
+                }
+            }
+            b"g" | b"rg" | b"k" | b"cs" => self.fill_set = true,
+            b"G" | b"RG" | b"K" | b"CS" => self.stroke_set = true,
+            b"Tr" => self.render = op.num(0).map_or(0, |m| m as i64),
+            b"Tf" | b"gs" => {
+                if let Some(t) = type3(op) {
+                    self.type3 = t;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `op` paints in a colour that is still the initial DeviceGray: a path fill or
+    /// stroke, text shown in a rendering mode that fills or strokes, or a stencil image mask
+    /// (inline, or an XObject name `mask` says is one). Text in a Type 3 font is left out: its
+    /// glyphs may set their own colour.
+    fn paints(&self, op: &pdfcraft_content::Op, mask: impl Fn(Option<&[u8]>) -> bool) -> bool {
+        let (fill, stroke) = (!self.fill_set, !self.stroke_set);
+        match op.op.as_slice() {
+            b"f" | b"F" | b"f*" => fill,
+            b"S" | b"s" => stroke,
+            b"B" | b"B*" | b"b" | b"b*" => fill || stroke,
+            b"Tj" | b"TJ" | b"'" | b"\"" => {
+                !self.type3 && ((fill && matches!(self.render, 0 | 2 | 4 | 6)) || (stroke && matches!(self.render, 1 | 2 | 5 | 6)))
+            }
+            b"BI" => {
+                fill && op
+                    .inline
+                    .as_ref()
+                    .is_some_and(|(image, _)| matches!(image.get(b"IM").or_else(|| image.get(b"ImageMask")), Some(Object::Bool(true))))
+            }
+            b"Do" => fill && mask(op.name(0)),
+            _ => false,
+        }
+    }
+}
+
+/// Whether the content `data`, read from a fresh graphics state, paints in the initial DeviceGray
+/// colour ([`Initial::paints`]), with fonts, graphics states and XObjects named in `resources`.
+fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> bool {
+    let named = |kind: &[u8], name: Option<&[u8]>| -> Option<std::sync::Arc<Object>> {
+        let map = doc.resolve(resources?.get(kind)?);
+        map.as_dict()?.get(name?).map(|o| doc.resolve(o))
+    };
+    let is_type3 = |font: &Object| font.as_dict().is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"));
+    // `Tf` names a font; a `gs` graphics state may select one as `/Font [font size]`.
+    let type3 = |op: &pdfcraft_content::Op| -> Option<bool> {
+        if op.op == b"Tf" {
+            return Some(named(b"Font", op.name(0)).as_deref().is_some_and(is_type3));
+        }
+        let gs = named(b"ExtGState", op.name(0))?;
+        let entry = doc.resolve(gs.as_dict()?.get(b"Font")?);
+        Some(is_type3(&doc.resolve(entry.as_array()?.first()?)))
+    };
+    let mask = |name: Option<&[u8]>| match named(b"XObject", name).as_deref() {
+        Some(Object::Stream(s)) => matches!(s.dict.get(b"ImageMask").map(|m| doc.resolve(m)).as_deref(), Some(Object::Bool(true))),
+        _ => false,
+    };
+    let (mut state, mut saved) = (Initial::default(), Vec::new());
+    for op in pdfcraft_content::ops(data) {
+        if state.paints(&op, mask) {
+            return true;
+        }
+        state.apply(&op, &mut saved, type3);
+    }
+    false
+}
+
+/// 6.2.3.3: whether a page's content (its streams joined into one, as operands may sit in one
+/// stream and their operator in the next) or an annotation's appearance stream, each starting
+/// from a fresh graphics state, paints in its initial DeviceGray colour under resources that give
+/// no `DefaultGray`. A form XObject or Type 3 glyph takes the colour of the content that draws
+/// it, which is not followed, so neither is read here. `None` when nothing was found to paint but
+/// some content could not be decoded.
+pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> Option<bool> {
+    let mut budget = pdfcraft_cos::DecodeBudget::new(crate::MAX_COLOUR_DECODED, usize::MAX);
+    let mut incomplete = false;
+    let mut paints = |streams: &[ObjRef], resources: Option<&Object>| {
+        let resources = resources.map(|r| doc.resolve(r));
+        let resources = resources.as_deref().and_then(Object::as_dict);
+        if resources.is_some_and(|r| Defaults::in_dict(doc, r).gray) {
+            return false;
+        }
+        let objects: Vec<_> = streams.iter().map(|r| doc.get(*r)).collect();
+        let decoded: Result<Vec<_>, _> =
+            objects.iter().filter_map(|o| if let Object::Stream(s) = &**o { Some(budget.decode(s)) } else { None }).collect();
+        let Ok(decoded) = decoded else {
+            incomplete = true;
+            return false;
+        };
+        // Joined with a space, not a line end: a comment at the end of one stream runs on into
+        // the next, as when the streams' bytes are read one after another.
+        match decoded.as_slice() {
+            [one] => reads_initial_gray(doc, one, resources),
+            _ => reads_initial_gray(doc, &decoded.join(&b' '), resources),
+        }
+    };
+    let found = pages.iter().any(|p| paints(&page_streams(doc, &p.dict), p.dict.get(b"Resources")))
+        || all_appearances(doc, objs, pages).into_iter().any(|r| match &*doc.get(r) {
+            Object::Stream(s) => paints(&[r], s.dict.get(b"Resources")),
+            _ => false,
+        });
+    (found || !incomplete).then_some(found)
+}
+
 /// Decodes each content stream in `under`, collecting uncovered device colour, inline-image 6.2.4
 /// violations and the Defaults common to every content stream that draws and may fall back to a
 /// page's resources.
@@ -345,8 +497,7 @@ fn collect_content_defaults(
 ) -> (HashMap<ObjRef, (Defaults, bool)>, Named, HashSet<ObjRef>) {
     let mut under: HashMap<ObjRef, (Defaults, bool)> = HashMap::new();
     let mut named = Named::default();
-    let mut appearances = HashSet::new();
-    let mut seen_ap = HashSet::new();
+    let appearances = all_appearances(doc, objs, pages);
     let mut add = |content: &[ObjRef], (defaults, falls_back): (Defaults, bool)| {
         for r in content {
             under.entry(*r).and_modify(|(d, f)| (*d, *f) = (d.and(defaults), *f || falls_back)).or_insert((defaults, falls_back));
@@ -357,18 +508,6 @@ fn collect_content_defaults(
         page_objs.insert(p.obj);
         let holder = named.record(doc, p.dict.get(b"Resources"), true);
         add(&page_streams(doc, &p.dict), holder);
-        if let Some(annots) = p.dict.get(b"Annots").map(|a| doc.resolve(a))
-            && let Some(annots) = annots.as_array()
-        {
-            for d in annots.iter().filter_map(Object::as_dict) {
-                appearance_streams(doc, d, &mut seen_ap, &mut appearances);
-            }
-        }
-    }
-    for (_, o) in objs {
-        if let Some(d) = crate::dict_of(o) {
-            appearance_streams(doc, d, &mut seen_ap, &mut appearances);
-        }
     }
     let mut seen_type3 = (HashSet::new(), HashSet::new());
     for (r, o) in objs {
