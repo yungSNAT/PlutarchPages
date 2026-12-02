@@ -758,6 +758,23 @@ fn ok(a: &mut Automation, tool: &str, args: Value) -> Value {
     }
 }
 
+/// Whether the ocrs models are installed. The OCR tests that read a scan need them, so they skip on
+/// this, never on `ocr_status`'s top-level `available`, which is also true with only tesseract.
+fn ocrs_ready(a: &mut Automation) -> bool {
+    ok(a, "ocr_status", json!({}))["engines"][0]["available"] == true
+}
+
+#[test]
+fn ocr_tests_skip_on_the_ocrs_models_not_on_tesseract() {
+    let dir = workdir("ocr-guard");
+    let mut a = auto(&dir);
+    let status = ok(&mut a, "ocr_status", json!({}));
+    let (ocrs, tesseract) = (status["engines"][0]["available"] == true, status["engines"][1]["available"] == true);
+    assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
+    assert_eq!(ocrs_ready(&mut a), ocrs, "the guard reads the ocrs engine alone: {status}");
+    assert_eq!(status["available"] == true, ocrs || tesseract, "available covers either engine, so it cannot guard ocrs tests: {status}");
+}
+
 fn err(a: &mut Automation, tool: &str, args: Value) -> ToolError {
     a.call(tool, &args).unwrap_err()
 }
@@ -3274,7 +3291,7 @@ fn copy_restricted_text_stays_in_the_document() {
         Err(ToolError::Failed(m)) => assert!(m.contains("don't allow copying"), "{m}"),
         other => panic!("ocr_words is refused: {other:?}"),
     }
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped the OCR part: OCR models not installed");
         return;
     }
@@ -9456,7 +9473,7 @@ fn ocr_tools_make_a_scan_searchable() {
     assert_eq!(status["languages"][0]["code"], "en");
     assert_eq!(status["engines"][0]["id"], "ocrs", "{status}");
     assert!(status["engines"][1]["id"] == "tesseract" && status["engines"][1]["available"].is_boolean(), "{status}");
-    if status["available"] != true {
+    if status["engines"][0]["available"] != true {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -9509,7 +9526,7 @@ fn ocr_tools_make_a_scan_searchable() {
 fn ocr_recognize_editable_output_writes_visible_text() {
     let dir = workdir("ocr-editable");
     let mut a = auto(&dir);
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -9536,7 +9553,7 @@ fn ocr_recognize_editable_output_writes_visible_text() {
 fn ocr_recognize_reads_pictures_on_pages_with_text() {
     let dir = workdir("ocr-hybrid");
     let mut a = auto(&dir);
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -9614,7 +9631,7 @@ fn ocr_recognize_editable_output_never_replaces_an_existing_file() {
 fn ocr_recognize_files_writes_searchable_copies() {
     let dir = workdir("ocr-files");
     let mut a = auto(&dir);
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -9676,7 +9693,7 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "one/scan.pdf" }));
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "two/other.pdf" }));
-    if ok(&mut a, "ocr_status", json!({}))["available"] == true {
+    if ocrs_ready(&mut a) {
         let r = ok(&mut a, "ocr_recognize_files", json!({ "paths": ["one/scan.pdf", "two/other.pdf"], "folder": "out" }));
         assert!(r["files"][0]["error"].is_null() && r["files"][1]["error"].is_null(), "{r}");
         assert!(dir.join("out/scan.pdf").is_file() && dir.join("out/other.pdf").is_file(), "{r}");
@@ -10039,7 +10056,7 @@ fn file_processing_keeps_javascript_off_for_xfa_open_scripts() {
     // also keep the script from changing the saved field value. Without them, the engine's
     // `ocr::tests::files_open_for_recognition_with_the_callers_javascript_preference` still
     // checks the preference `recognize_file` opens each file with.
-    if ok(&mut a, "ocr_status", json!({}))["available"] == true {
+    if ocrs_ready(&mut a) {
         ok(&mut a, "ocr_recognize_files", json!({ "paths": ["scripted.pdf"], "folder": "ocr", "skip_text_pages": false }));
         let doc = ok(&mut a, "doc_open", json!({ "path": "ocr/scripted.pdf" }))["doc"].as_u64().unwrap();
         let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
@@ -14227,7 +14244,7 @@ fn ocr_review_corrections_keep_boxes_are_guarded_and_apply_once() {
     }
     let dir = workdir("ocr-review");
     let mut a = auto(&dir);
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -14346,7 +14363,7 @@ APPLE=1
 fn ocr_retained_reviews_have_eight_document_cap_and_close_releases_slot() {
     let dir = workdir("ocr-review-cap");
     let mut a = auto(&dir);
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
+    if !ocrs_ready(&mut a) {
         eprintln!("skipped: OCR models not installed");
         return;
     }
