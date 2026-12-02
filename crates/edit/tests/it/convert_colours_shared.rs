@@ -139,7 +139,8 @@ fn calibrated_and_indexed_swatches_convert_to_device_gray() {
         let mut doc = page_of(&res, &format!("{swatch} 0 0 10 10 re f"), &[lookup]);
         assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 2, "{swatch}");
         let paint = page_paint(&doc);
-        assert!(paint.ends_with(&format!("{gray} g 0 0 10 10 re f")), "{swatch}: {paint}");
+        let tokens: Vec<_> = paint.split_whitespace().collect();
+        assert!(tokens.ends_with(&[gray, "g", "0", "0", "10", "10", "re", "f"]), "{swatch}: {paint}");
     }
 }
 
@@ -157,7 +158,8 @@ fn cmyk_profiles_use_the_alternate_or_component_count() {
         let mut doc = page_of("<< /ColorSpace << /Ink [/ICCBased 5 0 R] >> >>", "/Ink CS 0 1 1 0 SC 0 0 m 10 10 l S", &[&profile, tint]);
         convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
         let paint = page_paint(&doc);
-        assert!(paint.ends_with(&format!("{gray} G 0 0 m 10 10 l S")), "{alternate}: {paint}");
+        let tokens: Vec<_> = paint.split_whitespace().collect();
+        assert!(tokens.ends_with(&[gray, "G", "0", "0", "m", "10", "10", "l", "S"]), "{alternate}: {paint}");
     }
 }
 
@@ -173,10 +175,12 @@ fn device_operands_and_spot_tints_convert_whilst_tiling_paint_survives() {
     let mut doc = page_of(res, content, &[tint, tile]);
     convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
     let paint = page_paint(&doc);
+    let tokens: Vec<_> = paint.split_whitespace().collect();
     for swatch in
         ["0.2 g 0 0 1 1 re f", "0.587 g 1 0 1 1 re f", "0.299 g 2 0 1 1 re f", "0.25 g 3 0 1 1 re f", "/Tile cs 0 1 0 /Dots scn 4 0 1 1 re f"]
     {
-        assert!(paint.contains(swatch), "{swatch}: {paint}");
+        let expected: Vec<_> = swatch.split_whitespace().collect();
+        assert!(tokens.windows(expected.len()).any(|window| window == expected), "{swatch}: {paint}");
     }
     let page = pdfcraft_model::pages(&doc).swap_remove(0);
     let resources = doc.resolve(page.dict.get(b"Resources").unwrap());
