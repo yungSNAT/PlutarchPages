@@ -301,51 +301,38 @@ struct Initial {
     type3: bool,
 }
 
-/// Whether the content `data`, read on from `state` and the states `q` saved in `saved`, paints
-/// in the initial DeviceGray colour: a path fill or stroke, text shown in a rendering mode that
-/// fills or strokes, or a stencil image mask (inline, or named in `resources`). `sc` and `scn`
-/// set a colour in the current space, so only `g`, `rg`, `k` and `cs` (`G`, `RG`, `K` and `CS`
-/// to stroke) replace it. Text in a Type 3 font is left out: its glyphs may set their own colour.
-fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>, state: &mut Initial, saved: &mut Vec<Initial>) -> bool {
-    let named = |kind: &[u8], name: Option<&[u8]>| -> Option<std::sync::Arc<Object>> {
-        let map = doc.resolve(resources?.get(kind)?);
-        map.as_dict()?.get(name?).map(|o| doc.resolve(o))
-    };
-    for op in pdfcraft_content::ops(data) {
-        let (fill, stroke) = (!state.fill_set, !state.stroke_set);
-        let paints = match op.op.as_slice() {
-            b"q" => {
-                saved.push(*state);
-                false
-            }
+impl Initial {
+    /// Applies `q`, `Q`, the colour space operators, `Tr` and `Tf` to the state; `type3` says
+    /// whether a font name is a Type 3 font. `sc` and `scn` set a colour in the current space,
+    /// so only `g`, `rg`, `k` and `cs` (`G`, `RG`, `K` and `CS` to stroke) replace it.
+    fn apply(&mut self, op: &pdfcraft_content::Op, saved: &mut Vec<Initial>, type3: impl Fn(Option<&[u8]>) -> bool) {
+        match op.op.as_slice() {
+            b"q" => saved.push(*self),
             b"Q" => {
                 if let Some(s) = saved.pop() {
-                    *state = s;
+                    *self = s;
                 }
-                false
             }
-            b"g" | b"rg" | b"k" | b"cs" => {
-                state.fill_set = true;
-                false
-            }
-            b"G" | b"RG" | b"K" | b"CS" => {
-                state.stroke_set = true;
-                false
-            }
-            b"Tr" => {
-                state.render = op.num(0).map_or(0, |m| m as i64);
-                false
-            }
-            b"Tf" => {
-                let font = named(b"Font", op.name(0));
-                state.type3 = font.as_deref().and_then(Object::as_dict).is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"));
-                false
-            }
+            b"g" | b"rg" | b"k" | b"cs" => self.fill_set = true,
+            b"G" | b"RG" | b"K" | b"CS" => self.stroke_set = true,
+            b"Tr" => self.render = op.num(0).map_or(0, |m| m as i64),
+            b"Tf" => self.type3 = type3(op.name(0)),
+            _ => {}
+        }
+    }
+
+    /// Whether `op` paints in a colour that is still the initial DeviceGray: a path fill or
+    /// stroke, text shown in a rendering mode that fills or strokes, or a stencil image mask
+    /// (inline, or an XObject name `mask` says is one). Text in a Type 3 font is left out: its
+    /// glyphs may set their own colour.
+    fn paints(&self, op: &pdfcraft_content::Op, mask: impl Fn(Option<&[u8]>) -> bool) -> bool {
+        let (fill, stroke) = (!self.fill_set, !self.stroke_set);
+        match op.op.as_slice() {
             b"f" | b"F" | b"f*" => fill,
             b"S" | b"s" => stroke,
             b"B" | b"B*" | b"b" | b"b*" => fill || stroke,
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                !state.type3 && ((fill && matches!(state.render, 0 | 2 | 4 | 6)) || (stroke && matches!(state.render, 1 | 2 | 5 | 6)))
+                !self.type3 && ((fill && matches!(self.render, 0 | 2 | 4 | 6)) || (stroke && matches!(self.render, 1 | 2 | 5 | 6)))
             }
             b"BI" => {
                 fill && op
@@ -353,19 +340,30 @@ fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>, sta
                     .as_ref()
                     .is_some_and(|(image, _)| matches!(image.get(b"IM").or_else(|| image.get(b"ImageMask")), Some(Object::Bool(true))))
             }
-            b"Do" => {
-                let x = named(b"XObject", op.name(0));
-                let mask = match x.as_deref() {
-                    Some(Object::Stream(s)) => s.dict.get(b"ImageMask").map(|m| doc.resolve(m)),
-                    _ => None,
-                };
-                fill && matches!(mask.as_deref(), Some(Object::Bool(true)))
-            }
+            b"Do" => fill && mask(op.name(0)),
             _ => false,
-        };
-        if paints {
+        }
+    }
+}
+
+/// Whether the content `data`, read on from `state` and the states `q` saved in `saved`, paints
+/// in the initial DeviceGray colour ([`Initial::paints`]), with fonts and XObjects named in
+/// `resources`.
+fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>, state: &mut Initial, saved: &mut Vec<Initial>) -> bool {
+    let named = |kind: &[u8], name: Option<&[u8]>| -> Option<std::sync::Arc<Object>> {
+        let map = doc.resolve(resources?.get(kind)?);
+        map.as_dict()?.get(name?).map(|o| doc.resolve(o))
+    };
+    let type3 = |name: Option<&[u8]>| named(b"Font", name).as_deref().and_then(Object::as_dict).is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"));
+    let mask = |name: Option<&[u8]>| match named(b"XObject", name).as_deref() {
+        Some(Object::Stream(s)) => matches!(s.dict.get(b"ImageMask").map(|m| doc.resolve(m)).as_deref(), Some(Object::Bool(true))),
+        _ => false,
+    };
+    for op in pdfcraft_content::ops(data) {
+        if state.paints(&op, &mask) {
             return true;
         }
+        state.apply(&op, saved, &type3);
     }
     false
 }
