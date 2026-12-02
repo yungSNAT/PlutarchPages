@@ -26,6 +26,11 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   drawn content is too large or can't be read to check refuses with `Unchecked` instead. An inline widget under a mark is
   removed with its field, as upstream does (`an_inline_widget_under_a_mark_takes_its_field`).
 - **Copy-restricted documents** refuse text extraction through the tools, including `text_find`.
+- **`app.alert` replies** must be one of the alert's own button ids (1 OK, 2 Cancel, 3 No, 4 Yes).
+  Upstream turns a reply of 1 (OK) on a Yes/No or Yes/No/Cancel alert into 2 (Cancel), which a
+  Yes/No alert cannot return; here it is an invalid alert response, as any other id outside the
+  set is (`alert` in `crates/js/src/globals.rs`; test
+  `ok_on_an_alert_without_an_ok_button_is_an_invalid_answer` in `crates/js/src/globals/fork_tests.rs`).
 - **An empty password** never skips the Document Open prompt or lifts restrictions. `pdfcraft-cli
   check-one` checks before it renders.
 - **CSV exports** write formula-like cells as text, and import doesn't strip the apostrophe, so a
@@ -88,6 +93,15 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `the_same_line_without_an_amount_still_repeats`, `total_2000_on_every_page_runs_as_a_year` and
   `page_numbers_that_step_with_the_page_are_still_artifacts` in
   `crates/a11y/src/autotag_running/tests/fork_tests.rs`.
+- **FormCalc text** promotes to a number only when all of it, bar surrounding spaces, is one, and
+  2 strings compare as text even when both hold numbers (XFA 3.3 pp. 1061, 1063). Upstream reads
+  a numeric prefix (`"12abc" > 5` is 1) and compares numeric strings as numbers (`"10" > "9"` is
+  1); here they give 0, so a text field holding digits compares with another as text, whilst a
+  numeric field's value is a number. `whole_num` in `crates/js/src/formcalc/value.rs`, used by
+  `to_num`, `truthy` and `node_value` (`access.rs`) and the comparison in `eval.rs`; `parse_num`
+  keeps the prefix for `UnitValue` and `Parse`. Tests `two_strings_compare_as_text_even_when_they_hold_numbers`
+  and `text_promotes_to_a_number_only_when_all_of_it_is_one` in `crates/js/src/formcalc/eval/fork_tests.rs`.
+  Locale-sensitive ordering is a known gap, upstream's too: strings compare by code point.
 
 ## Only here
 
@@ -465,11 +479,20 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   fork test files of `crates/js/src/xfa/instances`, `crates/js/src/formcalc/eval`,
   `crates/xfa/src/data`, `crates/engine/src/tests` and `crates/engine/src/xfa`
   (`crates/engine/src/xfa/fork_tests.rs`). Keep this at the next merge unless upstream's move
-  does the same. Known gaps, upstream's too: `removeInstance` leaves presence and access overrides
-  keyed by their old SOMs, so after a removal they apply to the rows that then hold those SOMs; no
-  `indexChange` script runs when an add, a remove or a move changes an instance's index (XFA 3.3
-  p. 395); and the host does not read `mergeMode`, so an add, a remove or a move goes ahead on a
-  subform under `mergeMode="matchTemplate"`, which Adobe's reference says disables them.
+  does the same. A `removeInstance` likewise drops the presence and access overrides of the
+  removed row and moves those of later rows up one, as a SOM index counts same-named siblings
+  (XFA 3.3 p. 92, 'Repeated Elements'; the instance manager 'can delete instances', p. 353);
+  upstream leaves them keyed by their old SOMs (test
+  `xfa_remove_instance_moves_the_overrides_of_later_rows_up`). A presence, access or value written
+  through a reference a script kept to a removed row, or to anything under it, does nothing
+  (`XHost::removed` in `crates/js/src/xfa/host.rs`; test `writes_through_a_removed_row_change_nothing`):
+  the removed row keeps its old SOM, which now names the row that moved up into its place. Known
+  gaps, upstream's too: no `indexChange` script runs when an add, a remove or a move changes an
+  instance's index (XFA 3.3 p. 395); `removeInstance` keeps the last instance even under
+  `occur min="0"`, and a remove it refuses (below the minimum or out of range) does nothing and
+  raises no error (`XHost::remove_instance`); and the host does not read `mergeMode`, so an add,
+  a remove or a move goes ahead on a subform under `mergeMode="matchTemplate"`, which Adobe's
+  reference says disables them.
 
 ## Fixed differently upstream
 

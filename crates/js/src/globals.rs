@@ -98,9 +98,6 @@ fn alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         MessageButtons::YesNo => ["3", "4"].as_slice(),
         MessageButtons::YesNoCancel => ["2", "3", "4"].as_slice(),
     };
-    if answer == "1" && !accepted.contains(&"1") {
-        return Ok(JsValue::from(2));
-    }
     if !accepted.contains(&answer) {
         return Err(error("invalid alert response"));
     }

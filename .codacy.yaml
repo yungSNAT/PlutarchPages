@@ -1,0 +1,13 @@
+---
+# Fork-only file: upstream has no Codacy configuration.
+# Opengrep's security rules (temp_dir, current_exe, argument reads, a test
+# signing key) flag integration tests and examples whose inputs the test or
+# example fixes. Only Opengrep skips them; every other engine, including
+# complexity, lint and duplication, still runs there. Opengrep still scans
+# every crate's src/, including #[cfg(test)] modules inside source files.
+engines:
+  opengrep:
+    exclude_paths:
+      - "**/tests/**"
+      - "**/tests.rs"
+      - "**/examples/**"

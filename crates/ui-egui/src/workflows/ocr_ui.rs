@@ -1274,6 +1274,48 @@ mod tests {
         assert_eq!(recognize_guarded(|| Ok::<_, String>(7)), Ok(7));
     }
 
+    #[test]
+    fn cancelling_page_recognition_keeps_progress_until_the_worker_reports() {
+        let mut app = app_with(scan());
+        app.set_option("language", "en").unwrap();
+        app.ctx = Some(egui::Context::default());
+        let doc = app.active_ids().unwrap().1;
+        let guard = app.session.ocr_guard(doc).unwrap();
+        let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 3, ..Default::default() }));
+        app.ocr_run = Some(OcrRun { doc, progress: progress.clone(), guard, automatic: None, editable: false });
+
+        app.poll_ocr();
+        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("Recognizing text… page 2 of 3"));
+        app.cancel_ocr();
+        assert!(progress.lock().unwrap().cancel);
+        assert!(app.ocr_run.is_some());
+
+        progress.lock().unwrap().result = Some(Err("Recognition worker could not finish".into()));
+        app.poll_ocr();
+        assert!(app.ocr_run.is_none());
+        assert!(app.toast.as_ref().unwrap().0.contains("Recognition worker could not finish"));
+    }
+
+    #[test]
+    fn cancelling_batch_recognition_shows_the_workers_final_summary() {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.ctx = Some(egui::Context::default());
+        let progress = Arc::new(Mutex::new(BatchProgress { done: 1, total: 4, ..Default::default() }));
+        app.ocr_batch = Some(progress.clone());
+
+        app.poll_ocr();
+        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("Recognizing text… file 2 of 4"));
+        app.cancel_ocr_batch();
+        assert!(progress.lock().unwrap().cancel);
+        assert!(app.ocr_batch.is_some());
+
+        progress.lock().unwrap().message = Some("One file saved, three files skipped".into());
+        app.poll_ocr();
+        assert!(app.ocr_batch.is_none());
+        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("One file saved, three files skipped"));
+    }
+
     /// Poison `m` the way a worker that panics while it holds the lock does.
     fn poison<T: Send + 'static>(m: &Arc<Mutex<T>>) {
         let worker = m.clone();

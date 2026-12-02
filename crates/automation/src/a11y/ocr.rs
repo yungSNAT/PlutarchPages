@@ -575,6 +575,87 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod ocr_option_tests {
+    use super::*;
+    use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrPage, OcrSettings, OutputMode, PlacedWord};
+
+    #[test]
+    fn ocr_settings_normalise_engines_and_keep_explicit_strategies() {
+        let automation = Automation::new();
+        for (engine, strategy, expected_engine, expected_strategy) in [
+            (" ocrs ", None, EngineChoice::Ocrs, MergeStrategy::PrimaryOnly),
+            ("Tesseract", Some("confidence-weighted"), EngineChoice::Tesseract, MergeStrategy::ConfidenceWeighted),
+            ("ensemble", None, EngineChoice::Auto, MergeStrategy::ConfidenceWeighted),
+            ("AUTO", Some("rover-vote"), EngineChoice::Auto, MergeStrategy::RoverVote),
+            ("automatic", Some("primary-only"), EngineChoice::Auto, MergeStrategy::PrimaryOnly),
+        ] {
+            let options = json!({"engine": engine, "strategy": strategy, "output_mode": "searchable-image"});
+            let settings = automation.ocr_settings(&Args(&options)).unwrap();
+            assert_eq!((settings.engine, settings.strategy, settings.output_mode), (expected_engine, expected_strategy, OutputMode::Searchable));
+        }
+    }
+
+    #[test]
+    fn ocr_settings_identify_unsupported_options() {
+        let automation = Automation::new();
+        for name in ["language", "engine", "strategy", "output_mode"] {
+            let mut options = json!({});
+            options[name] = json!("unsupported-choice");
+            let error = automation.ocr_settings(&Args(&options)).unwrap_err();
+            let label = if name == "output_mode" { "output mode" } else { name };
+            assert!(matches!(error, ToolError::InvalidArgs(message) if message.starts_with(&format!("unsupported {label} "))));
+        }
+    }
+
+    #[test]
+    fn ocr_region_validates_coordinates_and_uses_the_page_render_scale() {
+        let mut automation = Automation::new();
+        let bytes = automation.session.create_blank(144.0, 144.0, 1).unwrap();
+        let doc = automation.session.open("region.pdf", None, bytes, None).unwrap();
+        let settings = OcrSettings { dpi: 144.0, ..OcrSettings::default() };
+        assert_eq!(automation.ocr_region(&Args(&json!({})), doc, 0, &settings).unwrap(), None);
+        for region in [json!("whole page"), json!([5, 11, 15]), json!([5, "top", 15, 19])] {
+            let result = automation.ocr_region(&Args(&json!({"region": region})), doc, 0, &settings);
+            assert!(matches!(result, Err(ToolError::InvalidArgs(_))));
+        }
+        let options = json!({"region": [5, 11, 15, 19]});
+        assert_eq!(automation.ocr_region(&Args(&options), doc, 0, &settings).unwrap(), Some([10.0, 22.0, 30.0, 38.0]));
+    }
+
+    #[test]
+    fn ocr_page_summary_preserves_notes_and_respects_copy_permission() {
+        let pages = [
+            OcrPage { page: 0, words: vec![], already_on_page: 0, skipped: Some("already searchable".into()), notes: vec![] },
+            OcrPage {
+                page: 2,
+                words: vec![PlacedWord {
+                    text: "receipt".into(),
+                    origin: [0.0, 0.0],
+                    across: [4.0, 0.0],
+                    up: [0.0, 1.0],
+                    confidence: None,
+                    source: "fixture".into(),
+                }],
+                already_on_page: 2,
+                skipped: None,
+                notes: vec!["secondary engine unavailable".into()],
+            },
+        ];
+        let restricted = Automation::ocr_pages_json(&pages, false);
+        assert_eq!(
+            restricted,
+            vec![
+                json!({"page": 1, "skipped": "already searchable"}),
+                json!({"page": 3, "words": 1, "already_on_page": 2, "notes": ["secondary engine unavailable"]}),
+            ]
+        );
+        let permitted = Automation::ocr_pages_json(&pages, true);
+        assert_eq!(permitted[0], restricted[0]);
+        assert_eq!(permitted[1]["text"], "receipt");
+    }
+}
+
+#[cfg(test)]
 mod shared_output_name_tests {
     use super::*;
 
