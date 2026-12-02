@@ -919,6 +919,86 @@ fn part_1_a_default_space_covers_only_the_content_drawn_under_it() {
     assert_reported(&a1b_no_intent(&font_page, &[&text, &type3(""), &glyph]), Level::A1b, "6.2.3.3");
 }
 
+/// A calibrated gray space, for `DefaultGray`.
+const CAL_GRAY: &str = "[/CalGray << /WhitePoint [0.9505 1 1.089] >>]";
+
+/// A TrueType font, not embedded: its glyphs paint in the current colour.
+const TRUETYPE: &str = "<< /Type /Font /Subtype /TrueType /BaseFont /Arial >>";
+
+#[test]
+fn part_1_painting_before_any_colour_operator_uses_device_gray() {
+    // 6.2.3.3: a fresh graphics state paints in DeviceGray, which needs a DefaultGray or a PDF/A
+    // output intent with a profile.
+    let text = content("q BT 50 150 Td /F1 12 Tf (Hello World) Tj ET Q");
+    let page = |spaces: &str| coloured_page(spaces, "/Font << /F1 7 0 R >>");
+    assert_reported(&a1b_no_intent(&page(""), &[&text, TRUETYPE]), Level::A1b, "6.2.3.3");
+    assert_not_reported(&a1b_no_intent(&page(&format!("/DefaultGray {CAL_GRAY}")), &[&text, TRUETYPE]), Level::A1b, "6.2.3.3");
+    assert_not_reported(&a1b(&page(""), "", &[&text, TRUETYPE]), Level::A1b, "6.2.3.3");
+    // An intent with no profile is no PDF/A intent (veraPDF corpus 6-2-2-t02-fail-a).
+    let no_profile = concat!(
+        "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (Custom) ",
+        "/RegistryName (http://www.color.org) /Info (CustomICC) >>]"
+    );
+    let doc = page_document(&page(""), Some(&xmp(1, "B", None)), no_profile, &["<< >>", &text, TRUETYPE], "");
+    assert_reported(&doc, Level::A1b, "6.2.3.3");
+    // With an sRGB intent, a path filled in the initial gray is clean.
+    let fill = content("0 0 1 1 re f");
+    a1b_case("6.2.3.3", (&drawing(""), "", &[&fill]), (&drawing(""), "", &[&content("0 0 0 1 k 0 0 1 1 re f")]));
+}
+
+#[test]
+fn part_1_initial_gray_is_tracked_for_fill_and_stroke() {
+    // With no intent and only DefaultRGB, gray is reported exactly when something paints in the
+    // initial colour.
+    let rgb_page = coloured_page(&format!("/DefaultRGB {CAL_RGB}"), "/Font << /F1 7 0 R >> /XObject << /M 8 0 R >>");
+    let mask = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /Length 1 >>\nstream\nx\nendstream";
+    let paint = |ops: &str| a1b_no_intent(&rgb_page, &[&content(ops), TRUETYPE, mask]);
+    for ops in [
+        "0 0 1 rg 0 0 1 1 re f",
+        "0 0 1 rg 0 0 1 RG 0 0 1 1 re B",
+        "q 0 0 1 rg 0 0 1 1 re f Q",
+        "0 0 1 1 re W n",
+        "0 0 1 rg BT /F1 12 Tf (a) Tj ET",
+        "BT /F1 12 Tf 3 Tr (a) Tj ET",
+        "BT /F1 12 Tf 7 Tr (a) Tj ET",
+        "0 0 1 rg BI /IM true /W 1 /H 1 ID x EI",
+        "0 0 1 rg /M Do",
+    ] {
+        assert_not_reported(&paint(ops), Level::A1b, "6.2.3.3");
+    }
+    for ops in [
+        "0 0 1 1 re f",
+        "0 0 1 rg 0 0 1 1 re S",
+        "0 0 1 RG 0 0 1 1 re B",
+        "q 0 0 1 rg Q 0 0 1 1 re f",
+        "0.5 sc 0 0 1 1 re f",
+        "BT /F1 12 Tf (a) Tj ET",
+        "0 0 1 rg BT /F1 12 Tf 1 Tr (a) Tj ET",
+        "q 0 0 1 rg 3 Tr Q BT /F1 12 Tf (a) Tj ET",
+        "BI /IM true /W 1 /H 1 ID x EI",
+        "/M Do",
+    ] {
+        assert_reported(&paint(ops), Level::A1b, "6.2.3.3");
+    }
+    // A page's streams are read as one.
+    let split = format!("<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] /Resources << /ColorSpace << /DefaultRGB {CAL_RGB} >> >> >>");
+    assert_not_reported(&a1b_no_intent(&split, &[&content("0 0 1 rg"), &content("0 0 1 1 re f")]), Level::A1b, "6.2.3.3");
+    assert_reported(&a1b_no_intent(&split, &[&content("q 0 0 1 rg Q"), &content("0 0 1 1 re f")]), Level::A1b, "6.2.3.3");
+}
+
+#[test]
+fn part_1_initial_gray_is_read_in_pages_and_appearances_not_forms() {
+    // An appearance stream starts from a fresh graphics state, under its own resources.
+    let square = "<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F 4 /AP << /N 7 0 R >> >>";
+    let fill = "0 0 1 1 re f";
+    assert_reported(&a1b_no_intent(ANNOTATED, &[square, &drawing_form("/Resources << >>", fill)]), Level::A1b, "6.2.3.3");
+    let covered = drawing_form(&format!("/Resources << /ColorSpace << /DefaultGray {CAL_GRAY} >> >>"), fill);
+    assert_not_reported(&a1b_no_intent(ANNOTATED, &[square, &covered]), Level::A1b, "6.2.3.3");
+    // A form takes the colour of the content that draws it, which is not followed.
+    let formed = coloured_page("", "/XObject << /Fm 7 0 R >>");
+    assert_not_reported(&a1b_no_intent(&formed, &[&content("/Fm Do"), &drawing_form("/Resources << >>", fill)]), Level::A1b, "6.2.3.3");
+}
+
 #[test]
 fn part_1_a_default_space_must_be_a_colour_space() {
     // A Default entry covers only as a device-independent colour space: not as no colour space, a

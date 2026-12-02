@@ -205,8 +205,12 @@ fn check_colour(
     if used.incomplete {
         part1_issue("6.2.3.3", "Some content could not be read for device colour", None, None);
     }
-    let (gray, rgb, cmyk) = (used.gray, used.rgb, used.cmyk);
-    match super::pdfa_intent_profile(doc) {
+    let intent = super::pdfa_intent_profile(doc);
+    // Painting in a fresh graphics state's colour uses DeviceGray too; it matters only when no
+    // PDF/A intent covers device colour and nothing else has already been found.
+    let gray = used.gray || (intent.is_none() && !used.any() && colour::paints_initial_gray(doc, objs, pages));
+    let (rgb, cmyk) = (used.rgb, used.cmyk);
+    match intent {
         None if gray || rgb || cmyk => {
             part1_issue("6.2.3.3", "Device colour is used, but there is no PDF/A output intent", None, None);
         }
