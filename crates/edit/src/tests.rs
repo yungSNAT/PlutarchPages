@@ -12499,6 +12499,13 @@ fn content_units_keep_a_nested_inline_image_inside_its_enclosing_unit() {
 }
 
 #[test]
+fn content_units_keep_unclosed_marked_content_to_the_scan_end() {
+    let ops = pdfcraft_content::parse(b"/Im0 Do /Artifact BMC /Span BMC /Im1 Do EMC /Im2 Do").ops;
+    assert_eq!(ops.len(), 6);
+    assert_eq!(images::content_units(&ops, 0, 5), [0..1, 1..5]);
+}
+
+#[test]
 fn send_backward_after_a_top_level_inline_image_moves_one_step() {
     // Before #3146 the inline image's unit swallowed everything after it, so SendBackward on a later
     // image acted like SendToBack: it must step behind the text only.
