@@ -227,6 +227,7 @@ jobs:
           cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast --no-report --no-tests fail \
             -E 'package(pdfcraft-ocr) or test(/ocr|recogniz|scan_fields/)
             or test(=automation::copy_restricted_text_stays_in_the_document)
+            or (package(pdfcraft-engine) & test(=tests::detecting_fields_on_a_scanned_form))
             or test(=tests::reading_a_page_at_a_time_finds_the_same_words)
             or test(=tests::native_text_only_ignores_comments_but_not_page_text)'
           cargo llvm-cov report --workspace --lcov --output-path coverage-rust.lcov \
