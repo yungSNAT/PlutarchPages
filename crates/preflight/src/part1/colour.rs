@@ -292,7 +292,7 @@ fn all_appearances(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pa
 
 /// What decides whether painting uses a fresh graphics state's colour, DeviceGray (ISO 32000-1
 /// 8.4.1): whether a colour operator has replaced the fill or the stroke colour space, the text
-/// rendering mode (`Tr`) and whether the current font (`Tf`) is a Type 3 font.
+/// rendering mode (`Tr`) and whether the current font (`Tf` or `gs`) is a Type 3 font.
 #[derive(Clone, Copy, Default)]
 struct Initial {
     fill_set: bool,
@@ -302,10 +302,11 @@ struct Initial {
 }
 
 impl Initial {
-    /// Applies `q`, `Q`, the colour space operators, `Tr` and `Tf` to the state; `type3` says
-    /// whether a font name is a Type 3 font. `sc` and `scn` set a colour in the current space,
-    /// so only `g`, `rg`, `k` and `cs` (`G`, `RG`, `K` and `CS` to stroke) replace it.
-    fn apply(&mut self, op: &pdfcraft_content::Op, saved: &mut Vec<Initial>, type3: impl Fn(Option<&[u8]>) -> bool) {
+    /// Applies `q`, `Q`, the colour space operators, `Tr`, `Tf` and `gs` to the state; `type3`
+    /// says whether the font a `Tf` or `gs` selects is a Type 3 font, or gives `None` for a `gs`
+    /// that selects no font. `sc` and `scn` set a colour in the current space, so only `g`, `rg`,
+    /// `k` and `cs` (`G`, `RG`, `K` and `CS` to stroke) replace it.
+    fn apply(&mut self, op: &pdfcraft_content::Op, saved: &mut Vec<Initial>, type3: impl Fn(&pdfcraft_content::Op) -> Option<bool>) {
         match op.op.as_slice() {
             b"q" => saved.push(*self),
             b"Q" => {
@@ -316,7 +317,11 @@ impl Initial {
             b"g" | b"rg" | b"k" | b"cs" => self.fill_set = true,
             b"G" | b"RG" | b"K" | b"CS" => self.stroke_set = true,
             b"Tr" => self.render = op.num(0).map_or(0, |m| m as i64),
-            b"Tf" => self.type3 = type3(op.name(0)),
+            b"Tf" | b"gs" => {
+                if let Some(t) = type3(op) {
+                    self.type3 = t;
+                }
+            }
             _ => {}
         }
     }
@@ -346,51 +351,67 @@ impl Initial {
     }
 }
 
-/// Whether the content `data`, read on from `state` and the states `q` saved in `saved`, paints
-/// in the initial DeviceGray colour ([`Initial::paints`]), with fonts and XObjects named in
-/// `resources`.
-fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>, state: &mut Initial, saved: &mut Vec<Initial>) -> bool {
+/// Whether the content `data`, read from a fresh graphics state, paints in the initial DeviceGray
+/// colour ([`Initial::paints`]), with fonts, graphics states and XObjects named in `resources`.
+fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> bool {
     let named = |kind: &[u8], name: Option<&[u8]>| -> Option<std::sync::Arc<Object>> {
         let map = doc.resolve(resources?.get(kind)?);
         map.as_dict()?.get(name?).map(|o| doc.resolve(o))
     };
-    let type3 = |name: Option<&[u8]>| named(b"Font", name).as_deref().and_then(Object::as_dict).is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"));
+    let is_type3 = |font: &Object| font.as_dict().is_some_and(|f| f.name(b"Subtype") == Some(b"Type3"));
+    // `Tf` names a font; a `gs` graphics state may select one as `/Font [font size]`.
+    let type3 = |op: &pdfcraft_content::Op| -> Option<bool> {
+        if op.op == b"Tf" {
+            return Some(named(b"Font", op.name(0)).as_deref().is_some_and(is_type3));
+        }
+        let gs = named(b"ExtGState", op.name(0))?;
+        let entry = doc.resolve(gs.as_dict()?.get(b"Font")?);
+        Some(is_type3(&doc.resolve(entry.as_array()?.first()?)))
+    };
     let mask = |name: Option<&[u8]>| match named(b"XObject", name).as_deref() {
         Some(Object::Stream(s)) => matches!(s.dict.get(b"ImageMask").map(|m| doc.resolve(m)).as_deref(), Some(Object::Bool(true))),
         _ => false,
     };
+    let (mut state, mut saved) = (Initial::default(), Vec::new());
     for op in pdfcraft_content::ops(data) {
         if state.paints(&op, mask) {
             return true;
         }
-        state.apply(&op, saved, type3);
+        state.apply(&op, &mut saved, type3);
     }
     false
 }
 
-/// 6.2.3.3: whether a page's content (its streams read as one) or an annotation's appearance
-/// stream, each starting from a fresh graphics state, paints in its initial DeviceGray colour
-/// under resources that give no `DefaultGray`. A form XObject or Type 3 glyph takes the colour
-/// of the content that draws it, which is not followed, so neither is read here.
-pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> bool {
+/// 6.2.3.3: whether a page's content (its streams joined into one, as operands may sit in one
+/// stream and their operator in the next) or an annotation's appearance stream, each starting
+/// from a fresh graphics state, paints in its initial DeviceGray colour under resources that give
+/// no `DefaultGray`. A form XObject or Type 3 glyph takes the colour of the content that draws
+/// it, which is not followed, so neither is read here. `None` when nothing was found to paint but
+/// some content could not be decoded.
+pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> Option<bool> {
     let mut budget = pdfcraft_cos::DecodeBudget::new(crate::MAX_COLOUR_DECODED, usize::MAX);
+    let mut incomplete = false;
     let mut paints = |streams: &[ObjRef], resources: Option<&Object>| {
         let resources = resources.map(|r| doc.resolve(r));
         let resources = resources.as_deref().and_then(Object::as_dict);
         if resources.is_some_and(|r| Defaults::in_dict(doc, r).gray) {
             return false;
         }
-        let (mut state, mut saved) = (Initial::default(), Vec::new());
-        streams.iter().any(|r| match &*doc.get(*r) {
-            Object::Stream(s) => budget.decode(s).is_ok_and(|data| reads_initial_gray(doc, &data, resources, &mut state, &mut saved)),
-            _ => false,
-        })
+        let objects: Vec<_> = streams.iter().map(|r| doc.get(*r)).collect();
+        let decoded: Result<Vec<_>, _> =
+            objects.iter().filter_map(|o| if let Object::Stream(s) = &**o { Some(budget.decode(s)) } else { None }).collect();
+        let Ok(decoded) = decoded else {
+            incomplete = true;
+            return false;
+        };
+        reads_initial_gray(doc, &decoded.join(&b'\n'), resources)
     };
-    pages.iter().any(|p| paints(&page_streams(doc, &p.dict), p.dict.get(b"Resources")))
+    let found = pages.iter().any(|p| paints(&page_streams(doc, &p.dict), p.dict.get(b"Resources")))
         || all_appearances(doc, objs, pages).into_iter().any(|r| match &*doc.get(r) {
             Object::Stream(s) => paints(&[r], s.dict.get(b"Resources")),
             _ => false,
-        })
+        });
+    (found || !incomplete).then_some(found)
 }
 
 /// Decodes each content stream in `under`, collecting uncovered device colour, inline-image 6.2.4

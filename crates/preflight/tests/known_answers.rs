@@ -991,6 +991,40 @@ fn part_1_initial_gray_is_tracked_for_fill_and_stroke() {
     assert_reported(&a1b_no_intent(&split, &[&content("q 0 0 1 rg Q"), &content("0 0 1 1 re f")]), Level::A1b, "6.2.3.3");
 }
 
+/// A Type 3 font with no glyphs.
+const TYPE3: &str = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> >>";
+
+#[test]
+fn part_1_initial_gray_reads_a_page_as_one_content_stream() {
+    // A page drawing objects 6 and 7 as its content, with `spaces` in its `/ColorSpace`, `/F1` a
+    // TrueType font (object 8), `/F3` a Type 3 font (object 9), and `/G1` and `/G0` graphics
+    // states that select `/F1` and no font.
+    let page = |spaces: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] /Resources << /ColorSpace << {spaces} >> \
+             /Font << /F1 8 0 R /F3 9 0 R >> /ExtGState << /G1 << /Font [8 0 R 12] >> /G0 << >> >> >> >>"
+        )
+    };
+    let read = |spaces: &str, first: &str, second: &str| a1b_no_intent(&page(spaces), &[&content(first), &content(second), TRUETYPE, TYPE3]);
+    // An operand in one stream belongs to the operator that starts the next.
+    let rgb = format!("/DefaultRGB {CAL_RGB}");
+    for (first, second) in [("BT /F1 12 Tf 3 Tr (a) Tj ET", ""), ("BT /F1 12 Tf 3", "Tr (a) Tj ET")] {
+        assert_not_reported(&read("", first, second), Level::A1b, "6.2.3.3");
+    }
+    for (first, second) in [("0 0 1 rg BT /F1 12 Tf 1 Tr (a) Tj ET", ""), ("0 0 1 rg BT /F1 12 Tf 1", "Tr (a) Tj ET")] {
+        assert_reported(&read(&rgb, first, second), Level::A1b, "6.2.3.3");
+    }
+    // A graphics state saved in one stream is restored in the next.
+    assert_reported(&read(&rgb, "q 0 0 1 rg", "Q 0 0 1 1 re f"), Level::A1b, "6.2.3.3");
+    // `gs` selects a font through its `/Font` entry, and keeps the font when it has none.
+    assert_reported(&read("", "BT /F3 12 Tf /G1 gs (a) Tj ET", ""), Level::A1b, "6.2.3.3");
+    assert_not_reported(&read("", "BT /F3 12 Tf /G0 gs (a) Tj ET", ""), Level::A1b, "6.2.3.3");
+    // Content that cannot be decoded may paint in the initial gray: said once, and not as gray.
+    let broken = content("0 0 1 1 re f").replace("<<", "<< /Filter /NoSuchDecode");
+    let doc = a1b_no_intent(&page(""), &[&broken, &content(""), TRUETYPE, TYPE3]);
+    assert_eq!(messages(&doc, "6.2.3.3"), ["Some content could not be read for device colour"]);
+}
+
 #[test]
 fn part_1_initial_gray_is_read_in_pages_and_appearances_not_forms() {
     // An appearance stream starts from a fresh graphics state, under its own resources.
