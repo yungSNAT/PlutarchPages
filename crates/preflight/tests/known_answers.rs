@@ -977,9 +977,14 @@ fn part_1_initial_gray_is_tracked_for_fill_and_stroke() {
         "q 0 0 1 rg 3 Tr Q BT /F1 12 Tf (a) Tj ET",
         "BI /IM true /W 1 /H 1 ID x EI",
         "/M Do",
+        "Q 0 0 1 1 re f",
     ] {
         assert_reported(&paint(ops), Level::A1b, "6.2.3.3");
     }
+    // A `Do` naming nothing in the /XObject map, or with no map at all, paints nothing.
+    assert_not_reported(&paint("/Nope Do"), Level::A1b, "6.2.3.3");
+    let no_map = coloured_page(&format!("/DefaultRGB {CAL_RGB}"), "");
+    assert_not_reported(&a1b_no_intent(&no_map, &[&content("/Nope Do")]), Level::A1b, "6.2.3.3");
     // A page's streams are read as one.
     let split = format!("<< /Type /Page /Parent 2 0 R /Contents [6 0 R 7 0 R] /Resources << /ColorSpace << /DefaultRGB {CAL_RGB} >> >> >>");
     assert_not_reported(&a1b_no_intent(&split, &[&content("0 0 1 rg"), &content("0 0 1 1 re f")]), Level::A1b, "6.2.3.3");
@@ -997,6 +1002,10 @@ fn part_1_initial_gray_is_read_in_pages_and_appearances_not_forms() {
     // A form takes the colour of the content that draws it, which is not followed.
     let formed = coloured_page("", "/XObject << /Fm 7 0 R >>");
     assert_not_reported(&a1b_no_intent(&formed, &[&content("/Fm Do"), &drawing_form("/Resources << >>", fill)]), Level::A1b, "6.2.3.3");
+    // A page content reference or an appearance state that is no stream is skipped.
+    assert_not_reported(&a1b_no_intent(&drawing(""), &["42"]), Level::A1b, "6.2.3.3");
+    let states = "<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /F 4 /AP << /N << /On 7 0 R >> >> >>";
+    assert_not_reported(&a1b_no_intent(ANNOTATED, &[states, "42"]), Level::A1b, "6.2.3.3");
 }
 
 #[test]
