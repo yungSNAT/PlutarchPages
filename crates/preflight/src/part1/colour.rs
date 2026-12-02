@@ -360,10 +360,10 @@ fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>, sta
         _ => false,
     };
     for op in pdfcraft_content::ops(data) {
-        if state.paints(&op, &mask) {
+        if state.paints(&op, mask) {
             return true;
         }
-        state.apply(&op, saved, &type3);
+        state.apply(&op, saved, type3);
     }
     false
 }
