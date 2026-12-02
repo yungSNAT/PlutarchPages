@@ -488,7 +488,14 @@ fn check_annotation(
     if d.get(b"CA").map(|a| doc.resolve(a)).is_some_and(|a| !is_one(&a)) {
         part1_issue("6.5.3", "A {} annotation has a constant alpha (CA) other than 1", Some(name.clone()), page);
     }
-    let flags = d.get(b"F").map(|f| doc.resolve(f)).and_then(|f| f.as_int()).unwrap_or(0);
+    let flags = d
+        .get(b"F")
+        .map(|f| doc.resolve(f))
+        .and_then(|f| match *f {
+            Object::Int(v) => Some(v),
+            _ => None,
+        })
+        .unwrap_or(0);
     if flags & 4 == 0 || flags & (1 | 2 | 32) != 0 {
         part1_issue("6.5.3", "A {} annotation isn't set to print, or is hidden", Some(name.clone()), page);
     }

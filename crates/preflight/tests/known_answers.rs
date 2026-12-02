@@ -570,6 +570,8 @@ fn part_1_annotations() {
     a1b_case("6.5.2", (ANNOTATED, "", &[&square("/F 4")]), (ANNOTATED, "", &[polygon]));
     // 6.5.3: printed and not hidden (no exception for any type), opaque, an appearance of N only.
     a1b_case("6.5.3", (ANNOTATED, "", &[&square("/F 4")]), (ANNOTATED, "", &[&square("")]));
+    // A real flags value is not an integer, so it doesn't set the print flag.
+    a1b_case("6.5.3", (ANNOTATED, "", &[&square("/F 4")]), (ANNOTATED, "", &[&square("/F 4.0")]));
     a1b_case("6.5.3", (ANNOTATED, "", &[&square("/F 4 /CA 1")]), (ANNOTATED, "", &[&square("/F 4 /CA 0.5")]));
     let ap = form("");
     let only_n = square("/F 4 /AP << /N 7 0 R >>");
