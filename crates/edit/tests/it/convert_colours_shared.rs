@@ -111,6 +111,90 @@ fn page_of(res: &str, content: &str, more: &[&str]) -> Document {
     pdf(&objs)
 }
 
+fn page_paint(doc: &Document) -> String {
+    let page = pdfcraft_model::pages(doc).swap_remove(0);
+    stream_text(doc, page.dict.get(b"Contents").and_then(Object::as_ref).unwrap())
+}
+
+#[test]
+fn calibrated_and_indexed_swatches_convert_to_device_gray() {
+    let white = "[0.9505 1 1.089]";
+    let lab = format!("[/Lab << /WhitePoint {white} /Range [-128 127 -128 127] >>]");
+    let res = format!(
+        "<< /ColorSpace << /CG [/CalGray << /WhitePoint {white} >>]
+           /CR [/CalRGB << /WhitePoint {white} /Matrix [0.4124 0.2126 0.0193 0.3576 0.7152 0.1192 0.1805 0.0722 0.9505] >>]
+           /L {lab} /IL [/Indexed {lab} 1 5 0 R] /IG [/Indexed /DeviceGray 1 <00CC>]
+           /IK [/Indexed /DeviceCMYK 1 <000000FF00FFFF00>] >> >>"
+    );
+    // Index 1 encodes L*=60, a*=0, b*=0. It must paint the same neutral grey as the direct Lab swatch.
+    let lookup = "<< /Filter /ASCIIHexDecode >>stream:008080998080>";
+    for (swatch, gray) in [
+        ("/CG cs 1 sc", "1"),
+        ("/CR cs 0 1 0 sc", "0.587"),
+        ("/L cs 60 0 0 sc", "0.567"),
+        ("/IL cs 1 sc", "0.567"),
+        ("/IG cs 1 sc", "0.8"),
+        ("/IK cs 1 sc", "0.299"),
+    ] {
+        let mut doc = page_of(&res, &format!("{swatch} 0 0 10 10 re f"), &[lookup]);
+        assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 2, "{swatch}");
+        let paint = page_paint(&doc);
+        let tokens: Vec<_> = paint.split_whitespace().collect();
+        assert!(tokens.ends_with(&[gray, "g", "0", "0", "10", "10", "re", "f"]), "{swatch}: {paint}");
+    }
+}
+
+#[test]
+fn cmyk_profiles_use_the_alternate_or_component_count() {
+    use std::fmt::Write;
+    let mut hex = String::new();
+    for byte in include_bytes!("../../../../vendor/hayro-interpret/assets/CGATS001Compat-v2-micro.icc") {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    // A four-ink alternate with a paper-white origin and black at the other grid corners.
+    let tint = "<< /FunctionType 0 /Domain [0 1 0 1 0 1 0 1] /Range [0 1] /Size [2 2 2 2] /BitsPerSample 8 /Filter /ASCIIHexDecode >>stream:FF000000000000000000000000000000>";
+    for (alternate, gray) in [("/Alternate [/DeviceN [/Cyan /Magenta /Yellow /Black] /DeviceGray 6 0 R]", "0"), ("", "0.299")] {
+        let profile = format!("<< /N 4 {alternate} /Filter /ASCIIHexDecode >>stream:{hex}>");
+        let mut doc = page_of("<< /ColorSpace << /Ink [/ICCBased 5 0 R] >> >>", "/Ink CS 0 1 1 0 SC 0 0 m 10 10 l S", &[&profile, tint]);
+        convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
+        let paint = page_paint(&doc);
+        let tokens: Vec<_> = paint.split_whitespace().collect();
+        assert!(tokens.ends_with(&[gray, "G", "0", "0", "m", "10", "10", "l", "S"]), "{alternate}: {paint}");
+    }
+}
+
+#[test]
+fn device_operands_and_spot_tints_convert_whilst_tiling_paint_survives() {
+    let res = "<< /ColorSpace << /Inks [/DeviceN [/InkA /InkB] /DeviceGray 5 0 R] /Tile [/Pattern /DeviceRGB] >>
+                  /Pattern << /Dots 6 0 R >> >>";
+    // Four samples of 1 - InkB on the 2 by 2 grid. At (0.25, 0.75) the grey is 0.25.
+    let tint = "<< /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8 /Filter /ASCIIHexDecode >>stream:FFFF0000>";
+    let tile = "<< /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Resources << >> >>stream:0 0 1 1 re f";
+    let content = "0 g 0.2 sc 0 0 1 1 re f 0 0 0 rg 0 1 0 sc 1 0 1 1 re f 0 0 0 0 k 0 1 1 0 sc 2 0 1 1 re f
+                   /Inks cs 0.25 0.75 scn 3 0 1 1 re f /Tile cs 0 1 0 /Dots scn 4 0 1 1 re f";
+    let mut doc = page_of(res, content, &[tint, tile]);
+    convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
+    let paint = page_paint(&doc);
+    let tokens: Vec<_> = paint.split_whitespace().collect();
+    for swatch in
+        ["0.2 g 0 0 1 1 re f", "0.587 g 1 0 1 1 re f", "0.299 g 2 0 1 1 re f", "0.25 g 3 0 1 1 re f", "/Tile cs 0 1 0 /Dots scn 4 0 1 1 re f"]
+    {
+        let expected: Vec<_> = swatch.split_whitespace().collect();
+        assert!(tokens.windows(expected.len()).any(|window| window == expected), "{swatch}: {paint}");
+    }
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let resources = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let spaces = doc.resolve(resources.as_dict().unwrap().get(b"ColorSpace").unwrap());
+    let tile_space = doc.resolve(spaces.as_dict().unwrap().get(b"Tile").unwrap());
+    assert!(tile_space.as_array().unwrap().iter().map(Object::as_name).eq([Some(b"Pattern".as_slice()), Some(b"DeviceRGB".as_slice())]));
+    let patterns = doc.resolve(resources.as_dict().unwrap().get(b"Pattern").unwrap());
+    let dots = doc.resolve(patterns.as_dict().unwrap().get(b"Dots").unwrap());
+    let Object::Stream(dots) = &*dots else { panic!("expected a tiling pattern stream") };
+    assert_eq!(dots.dict.int(b"PatternType"), Some(1));
+    assert_eq!(dots.dict.int(b"PaintType"), Some(2));
+    assert_eq!(flat(&dots.decoded().unwrap()), "0 0 1 1 re f");
+}
+
 /// The `/None` colorant paints nothing; a colour of its own would make it appear.
 #[test]
 fn the_none_colorant_stays() {
@@ -121,7 +205,7 @@ fn the_none_colorant_stays() {
     let content = "/S cs 1 scn 0 0 9 9 re f /D cs 1 1 scn 0 0 9 9 re f";
     let mut doc = page_of(&res, content, &[]);
     assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 0);
-    assert_eq!(stream_text(&doc, ObjRef { num: 4, generation: 0 }), content);
+    assert_eq!(page_paint(&doc), content);
     let mut doc = page_of(&res, "/Real cs 1 scn 0 0 9 9 re f", &[]);
     assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 2, "a real spot is converted");
 }

@@ -202,7 +202,8 @@ mod unit_tests {
         let outside = TempDir::new("pdfcraft-out-target")?;
         let root = TempDir::new("pdfcraft-out-root")?;
         std::os::unix::fs::symlink(&outside.0, root.0.join("sym"))?;
-        assert!(ensure_output_dir(&root.0.join("sym").join("child")).is_err());
+        let err = ensure_output_dir(&root.0.join("sym").join("child")).unwrap_err().to_string();
+        assert!(err.ends_with(&root.0.join("sym").display().to_string()), "{err}");
         assert!(!outside.0.join("child").exists());
         Ok(())
     }

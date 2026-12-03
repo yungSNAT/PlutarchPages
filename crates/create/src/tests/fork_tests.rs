@@ -6,6 +6,64 @@
 
 use super::*;
 
+#[test]
+fn markdown_preserves_breaks_and_wraps_code_across_pages() {
+    let word = "abcdefghijklmnopqrstuvwxyz".repeat(8);
+    let markdown = format!("### Notes\n\nsoft\nline  \nafter\n\n- [x] Paid\n- [ ] Due\n\n~~~\nleft\tright\n{word}\n~~~\n");
+    let (doc, replaced) = from_markdown("Notes", &markdown, (210.0, 185.0)).unwrap();
+    assert_eq!(replaced, 0);
+    let contents = page_contents(&reopen(&doc));
+    assert!(contents.len() > 1);
+    let stream = contents.join("\n");
+    for expected in ["Notes", "soft line", "after", "[x] Paid", "[ ] Due"] {
+        assert!(stream.contains(&format!("({expected}) Tj")), "{expected}");
+    }
+    let mut code = Vec::new();
+    let mut word_pages = 0;
+    for page in &contents {
+        let start = code.len();
+        for line in page.lines().filter(|line| line.starts_with("BT /F5 ")) {
+            code.push(line.split_once(" Td (").unwrap().1.strip_suffix(") Tj ET").unwrap());
+        }
+        if code.len() > start.max(1) {
+            word_pages += 1;
+        }
+    }
+    assert_eq!(code[0], "left    right");
+    assert!(word_pages >= 2);
+    assert_eq!(code[1..].concat(), word);
+}
+
+#[test]
+fn markdown_tables_repeat_headers_and_mark_truncated_cells() {
+    let rows: Vec<_> = (1..=12).map(|n| (format!("lot-{n:02}"), n.to_string())).collect();
+    let mut markdown = String::from("| Item | Qty |\n| --- | --- |\n");
+    for (label, qty) in &rows {
+        markdown.push_str(&format!("| {label} | {qty} |\n"));
+    }
+    markdown.push_str(&format!("| {} | end |\n", "oversized ".repeat(70)));
+    let (doc, replaced) = from_markdown("Lots", &markdown, (240.0, 194.0)).unwrap();
+    assert_eq!(replaced, 0);
+    let reopened = reopen(&doc);
+    let contents = page_contents(&reopened);
+    assert!(contents.len() > 1);
+    let mut rendered = Vec::new();
+    for page in &contents {
+        let text: Vec<_> = page.lines().filter_map(|line| line.split_once(" Td (")?.1.strip_suffix(") Tj ET")).collect();
+        assert!(text.starts_with(&["Item", "Qty"]));
+        for pair in text[2..].windows(2).filter(|pair| pair[0].starts_with("lot-")) {
+            rendered.push((pair[0].to_owned(), pair[1].to_owned()));
+        }
+    }
+    assert_eq!(rendered, rows);
+    let last_page = pages(&reopened).pop().unwrap();
+    let Object::Stream(last) = &*reopened.resolve(last_page.get(b"Contents").unwrap()) else { panic!("no content stream") };
+    let bytes = last.decoded().unwrap();
+    let (text, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(&bytes);
+    let (_, after_ellipsis) = text.split_once("oversized…) Tj").expect("the oversized cell ends in a WinAnsi ellipsis");
+    assert!(after_ellipsis.contains("(end) Tj"));
+}
+
 /// A 16-bit PNG embeds as 8-bit, each sample its high byte.
 #[test]
 fn a_16_bit_png_embeds_each_samples_high_byte() {

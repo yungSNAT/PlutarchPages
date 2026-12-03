@@ -71,8 +71,13 @@ batch would make before it does, and the batch then writes into it (a test shows
 owner and permissions as they are. On a volume that keeps permissions (on Windows NTFS or ReFS,
 not FAT32 or exFAT), the files the batch writes are open to the account that ran it only, whoever
 owns the folder: on Unix they are made mode 0600, and on Windows they are made owned by that
-account, even when the batch runs elevated, with permissions that give their owner full access,
-inherit nothing from the folder and give nobody else any (a test checks both). Between outputs, when no
+account, even when the batch runs elevated, with a discretionary access list that gives the owner
+full access, inherits nothing from the folder and gives nobody else any (a test checks both). The
+descriptor does not protect the SACL (`SE_SACL_PROTECTED` requires `SeSecurityPrivilege`, which
+ordinary unelevated accounts lack), so an inheritable mandatory integrity label on the output folder
+still propagates onto created files: a folder carrying an inheritable High mandatory label blocks
+same-user medium-integrity writes under default `NO_WRITE_UP`, though not reads unless `NO_READ_UP`
+is also set. Between outputs, when no
 folder is held, a process can rename, move or replace a folder it may write to, as with any folder;
 a test shows that a held folder and its parent cannot be moved and that the folder can be once it is
 released. Network folders (UNC paths and drives mapped to a share) are not covered by these checks,

@@ -601,26 +601,8 @@ impl Folder {
     /// The current user's SID ([`pdfcraft_platform::owner_only::current_user_sid`], which starts
     /// `whoami`) as the words of a binary SID, read once per process.
     fn current_user() -> Result<&'static [u32]> {
-        static SID: std::sync::OnceLock<Vec<u32>> = std::sync::OnceLock::new();
-        if let Some(sid) = SID.get() {
-            return Ok(sid.as_slice());
-        }
-        let text = pdfcraft_platform::owner_only::current_user_sid().map_err(failed)?;
-        let sid = Self::sid_words(&text).ok_or_else(|| failed(format!("the current user's SID {text} can't be read")))?;
-        Ok(SID.get_or_init(|| sid).as_slice())
-    }
-
-    /// `S-1-<authority>-<sub-authority>…` as the little-endian words Windows reads a binary SID
-    /// from: revision 1 and the number of sub-authorities, the 48-bit authority big-endian, then
-    /// each sub-authority. `None` for anything that is not a SID with 1 to 15 sub-authorities.
-    fn sid_words(text: &str) -> Option<Vec<u32>> {
-        let mut parts = text.strip_prefix("S-1-")?.split('-');
-        let [_, _, a0, a1, a2, a3, a4, a5] = parts.next()?.parse::<u64>().ok().filter(|a| *a < 1 << 48)?.to_be_bytes();
-        let subs = parts.map(|part| part.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?;
-        let count = u8::try_from(subs.len()).ok().filter(|n| (1..=15).contains(n))?;
-        let mut words = vec![u32::from_le_bytes([1, count, a0, a1]), u32::from_le_bytes([a2, a3, a4, a5])];
-        words.extend(subs);
-        Some(words)
+        static SID: std::sync::Mutex<Option<&'static [u32]>> = std::sync::Mutex::new(None);
+        cached_user_sid(&SID, pdfcraft_platform::owner_only::current_user_sid)
     }
 
     /// Permissions for a file the batch makes: owned by `owner`, the account that ran the batch,
@@ -630,6 +612,14 @@ impl Folder {
     /// could not open it. A process that made the output folder owns it, and permissions inherited
     /// from it would let that process read and change the output; Unix makes outputs mode 0600 for
     /// the same reason.
+    ///
+    /// Only `SE_DACL_PRESENT | SE_DACL_PROTECTED` is set, not `SE_SACL_PROTECTED`: `NtCreateFile`
+    /// fails with `ERROR_PRIVILEGE_NOT_HELD` (1314) when `SE_SACL_PROTECTED` is set without
+    /// `SeSecurityPrivilege`, which ordinary unelevated tokens lack. An inheritable mandatory
+    /// integrity label on the output folder therefore still propagates onto created files (for
+    /// example, a High mandatory label with default `NO_WRITE_UP` blocks medium-integrity writes
+    /// from the same user, though not reads unless `NO_READ_UP` is also set), depending on the
+    /// excluded output folder's SACL.
     fn owner_only(owner: &'static [u32]) -> fs_at::os::windows::SECURITY_DESCRIPTOR {
         // An ACL holding one ACCESS_ALLOWED_ACE, as the little-endian words Windows reads; the
         // kernel copies it when the file is made and never writes to it.
@@ -797,6 +787,36 @@ impl Folder {
     }
 }
 
+/// Reads and caches the current user's SID words at most once per `slot`, holding `slot`'s lock
+/// across `lookup` so concurrent first callers wait instead of starting several `whoami`
+/// processes. Failures are not cached.
+#[cfg(any(windows, test))]
+fn cached_user_sid(slot: &std::sync::Mutex<Option<&'static [u32]>>, lookup: impl FnOnce() -> std::io::Result<String>) -> Result<&'static [u32]> {
+    let mut cached = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = *cached {
+        return Ok(sid);
+    }
+    let text = lookup().map_err(failed)?;
+    let sid = sid_words(&text).ok_or_else(|| failed(format!("the current user's SID {text} can't be read")))?;
+    let sid: &'static [u32] = Box::leak(sid.into_boxed_slice());
+    *cached = Some(sid);
+    Ok(sid)
+}
+
+/// `S-1-<authority>-<sub-authority>…` as the little-endian words Windows reads a binary SID
+/// from: revision 1 and the number of sub-authorities, the 48-bit authority big-endian, then
+/// each sub-authority. `None` for anything that is not a SID with 1 to 15 sub-authorities.
+#[cfg(any(windows, test))]
+fn sid_words(text: &str) -> Option<Vec<u32>> {
+    let mut parts = text.strip_prefix("S-1-")?.split('-');
+    let [_, _, a0, a1, a2, a3, a4, a5] = parts.next()?.parse::<u64>().ok().filter(|a| *a < 1 << 48)?.to_be_bytes();
+    let subs = parts.map(|part| part.parse::<u32>().ok()).collect::<Option<Vec<_>>>()?;
+    let count = u8::try_from(subs.len()).ok().filter(|n| (1..=15).contains(n))?;
+    let mut words = vec![u32::from_le_bytes([1, count, a0, a1]), u32::from_le_bytes([a2, a3, a4, a5])];
+    words.extend(subs);
+    Some(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,7 +921,6 @@ mod tests {
     }
 
     /// The Administrators group, S-1-5-32-544, as the words of a binary SID.
-    #[cfg(windows)]
     static ADMINISTRATORS: [u32; 4] = [0x0201, 0x0500_0000, 32, 544];
 
     /// The owner of `path` as a full SID (SDDL writes some accounts by alias, the built-in
@@ -949,14 +968,113 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_sid_is_read_into_the_words_windows_reads() {
-        assert_eq!(Folder::sid_words("S-1-5-32-544").as_deref(), Some(&ADMINISTRATORS[..]));
+        assert_eq!(sid_words("S-1-5-32-544").as_deref(), Some(&ADMINISTRATORS[..]));
         let sixteen = format!("S-1-5{}", "-1".repeat(16));
         for refused in ["S-1-5", sixteen.as_str(), "S-1-281474976710656-1"] {
-            assert_eq!(Folder::sid_words(refused), None, "{refused}");
+            assert_eq!(sid_words(refused), None, "{refused}");
         }
+    }
+
+    /// The mandatory integrity label on `path` in SDDL form (`S:…`), read without requiring
+    /// `SeSecurityPrivilege` (`LABEL_SECURITY_INFORMATION`).
+    #[cfg(windows)]
+    fn label_sddl(path: &Path) -> String {
+        const SCRIPT: &str = r#"
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LabelSddl {
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    static extern uint GetNamedSecurityInfoW(string name, int objType, uint info, out IntPtr o, out IntPtr g, out IntPtr d, out IntPtr s, out IntPtr sd);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertSecurityDescriptorToStringSecurityDescriptorW(IntPtr sd, uint rev, uint info, out IntPtr str, out uint len);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr h);
+    public static string Read(string p) {
+        IntPtr o, g, d, s, sd;
+        uint rc = GetNamedSecurityInfoW(p, 1, 0x10u, out o, out g, out d, out s, out sd);
+        if (rc != 0) throw new Exception("GetNamedSecurityInfoW " + rc);
+        IntPtr str = IntPtr.Zero; uint len;
+        try {
+            if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, 1, 0x10u, out str, out len))
+                throw new Exception("ConvertSD " + Marshal.GetLastWin32Error());
+            return Marshal.PtrToStringUni(str);
+        } finally {
+            if (str != IntPtr.Zero) LocalFree(str);
+            if (sd != IntPtr.Zero) LocalFree(sd);
+        }
+    }
+}
+'@
+[LabelSddl]::Read($env:PDFCRAFT_TEST_OUT)
+"#;
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("PDFCRAFT_TEST_OUT", path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_output_keeps_its_owner_only_dacl_when_its_folder_sets_an_integrity_label() {
+        let (_dir, base, _) = sandbox();
+        let out = base.join("labeled");
+        std::fs::create_dir(&out).unwrap();
+        let set = std::process::Command::new("icacls")
+            .arg(win(&out).trim_start_matches(r"\\?\"))
+            .args(["/setintegritylevel", "(OI)(CI)L"])
+            .output()
+            .unwrap();
+        assert!(set.status.success(), "{}{}", String::from_utf8_lossy(&set.stdout), String::from_utf8_lossy(&set.stderr));
+        let file = publish(&out.join("a.pdf"), b"%PDF-1.7").unwrap();
+        let (_, sddl, shown) = owner_and_sddl(&file);
+        assert_eq!(sddl.split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{shown}");
+        let label = label_sddl(&file);
+        assert!(label.starts_with("S:") && label.contains("(ML;ID;NW;;;LW)"), "{label}");
+        std::fs::OpenOptions::new().read(true).write(true).open(&file).unwrap();
+    }
+
+    #[test]
+    fn concurrent_first_callers_read_the_current_user_sid_once() {
+        use std::sync::{
+            Arc, Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let slot: Arc<Mutex<Option<&'static [u32]>>> = Arc::new(Mutex::new(None));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(4));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (slot, calls, start) = (Arc::clone(&slot), Arc::clone(&calls), Arc::clone(&start));
+                std::thread::spawn(move || {
+                    start.wait();
+                    cached_user_sid(&slot, || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        Ok("S-1-5-32-544".to_owned())
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        for worker in workers {
+            assert_eq!(worker.join().unwrap(), &ADMINISTRATORS[..]);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn cached_user_sid_propagates_errors_without_caching_them() {
+        let slot = std::sync::Mutex::new(None);
+        assert!(cached_user_sid(&slot, || Err(std::io::Error::other("boom"))).is_err());
+        let bad = cached_user_sid(&slot, || Ok("bad".to_owned())).unwrap_err().to_string();
+        assert!(bad.contains("can't be read"), "{bad}");
+        assert_eq!(cached_user_sid(&slot, || Ok("S-1-5-32-544".to_owned())).unwrap(), &ADMINISTRATORS[..]);
     }
 
     #[cfg(unix)]
