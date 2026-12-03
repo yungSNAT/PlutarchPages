@@ -89,7 +89,7 @@ Builds are on the [latest release](https://github.com/yungSNAT/PlutarchPages/rel
 | Web | `pdfcraft-web-<ver>.zip`, a static site to host yourself |
 | Command line only | `pdfcraft-cli-<ver>-*`, for Linux and macOS. On Windows, the MSI and the portable zip include `pdfcraft-cli.exe` |
 
-**The packages are unsigned**, so Windows and macOS may warn about or block them. `SHA256SUMS.txt` on the release lists a checksum for every file. On Windows, don't install it alongside upstream PdfCraft: the 2 share some registry entries, so that isn't supported. To build from source instead, see [Development](docs/development.md).
+**The packages are unsigned**, so Windows and macOS may warn about or block them. `SHA256SUMS.txt` on the release lists a checksum for every file. A file with a build attestation can also be checked with `gh attestation verify <file> --repo yungSNAT/PlutarchPages --signer-workflow yungSNAT/PlutarchPages/.github/workflows/release.yml --source-ref refs/heads/release`, which confirms that this repository's release workflow built it from the `release` branch. Releases drafted before the workflow began attesting have none. On Windows, don't install it alongside upstream PdfCraft: the 2 share some registry entries, so that isn't supported. To build from source instead, see [Development](docs/development.md).
 
 **Flatpak users of v0.16.1 or v0.18.1:** those bundles used the app ID `io.github.EquityBot.PlutarchPages`, and later ones use `io.github.yungSNAT.PlutarchPages`, so installing a later bundle adds a second app with empty settings instead of updating the old one. To keep your settings, install the new bundle, then, before you start it for the first time, quit the old app, then remove it and move its data folder to the new ID:
 
