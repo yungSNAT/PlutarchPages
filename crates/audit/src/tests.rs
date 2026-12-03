@@ -7,6 +7,8 @@ use pdfcraft_cos::Document;
 
 use crate::{AuditFinding, FindingKind, audit_redactions};
 
+mod fork_tests;
+
 /// Minimal PDF assembler: objects are numbered 1..=n in order.
 struct Builder {
     objects: Vec<Vec<u8>>,
@@ -61,57 +63,6 @@ impl Builder {
 
 const FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 
-#[test]
-fn audit_reports_an_earlier_revision_and_metadata_counts() {
-    use pdfcraft_cos::{ObjRef, Object, PdfString, SaveOptions, write_incremental};
-    let mut b = Builder::new();
-    b.add("<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>");
-    b.add("<< /Type /Pages /Kids [] /Count 0 >>");
-    b.add_stream_with(b"<synthetic/>", "/Type /Metadata /Subtype /XML");
-    b.add("<< /Author (Synthetic Author) >>");
-    let mut doc = open(b.build());
-    assert!(crate::audit_document(&doc).unwrap().document_findings.iter().all(|f| f.kind != "earlier-revisions"));
-    doc.update_dict(ObjRef::new(1, 0), |d| d.set(b"Lang".to_vec(), Object::String(PdfString::literal("en")))).unwrap();
-    doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(ObjRef::new(4, 0)));
-    let doc = open(write_incremental(&doc, &SaveOptions::default()).unwrap());
-    let report = crate::audit_document(&doc).unwrap();
-    assert!(report.page_findings.is_empty());
-    let kinds: Vec<_> = report.document_findings.iter().map(|f| (f.kind, f.count)).collect();
-    assert_eq!(kinds, [("earlier-revisions", 1), ("document-info", 1), ("xmp-metadata", 1)]);
-}
-
-#[test]
-fn null_metadata_does_not_suppress_page_findings() {
-    use pdfcraft_cos::Object;
-    let bytes = one_page(b"BT /F1 20 Tf 100 700 Td (SECRET) Tj ET\n0 g 95 690 120 30 re f", "");
-    for indirect in [false, true] {
-        let mut doc = open(bytes.clone());
-        let value = if indirect { Object::Ref(doc.add(Object::Null)) } else { Object::Null };
-        doc.trailer_mut().set(b"Info".to_vec(), value.clone());
-        let root = doc.root().unwrap();
-        doc.update_dict(root, |d| d.set(b"Metadata".to_vec(), value)).unwrap();
-
-        let report = crate::audit_document(&doc).unwrap();
-        assert!(report.document_findings.is_empty());
-        assert_eq!(report.page_findings.len(), 1);
-        assert_eq!(report.page_findings[0].kind, FindingKind::CoveredText);
-    }
-}
-
-#[test]
-fn audit_reports_a_covered_text_advance_only_after_the_displacement() {
-    let text = "BT /F1 20 Tf 72 692 Td [-1000] TJ ET";
-    let cover = "0 g 71 688 22 21 re f";
-    let bytes = format!("{text}\n{cover}");
-    let report = crate::audit_document(&open(one_page(bytes.as_bytes(), ""))).unwrap();
-    let kinds: Vec<_> = report.page_findings.iter().map(|f| f.kind.clone()).collect();
-    assert_eq!(kinds, [FindingKind::RetainedAdvance]);
-    assert!(report.page_findings[0].covered_text.is_empty());
-    let bytes = format!("{cover}\n{text}");
-    let report = crate::audit_document(&open(one_page(bytes.as_bytes(), ""))).unwrap();
-    assert!(report.page_findings.is_empty());
-}
-
 /// One page with `content` as its stream; `page_extra` is appended inside the page dict.
 fn one_page(content: &[u8], page_extra: &str) -> Vec<u8> {
     let mut b = Builder::new();
@@ -126,12 +77,16 @@ fn one_page(content: &[u8], page_extra: &str) -> Vec<u8> {
     b.build()
 }
 
-/// One page with two content streams (`/Contents [4 0 R 5 0 R]`).
+/// One page with two content streams (`/Contents [4 0 R 5 0 R]`), and a graphics state `/M` that
+/// multiplies what is painted onto the page.
 fn two_streams(s1: &[u8], s2: &[u8]) -> Vec<u8> {
     let mut b = Builder::new();
     b.add("<< /Type /Catalog /Pages 2 0 R >>");
     b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] /Resources << /Font << /F1 6 0 R >> >> >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] \
+         /Resources << /Font << /F1 6 0 R >> /ExtGState << /M << /BM /Multiply >> >> >> >>",
+    );
     b.add_stream(s1);
     b.add_stream(s2);
     b.add(FONT);
@@ -190,22 +145,6 @@ fn black_box_without_text_is_not_a_finding() {
     // A filled rectangle with no text under it is decoration, not a faux redaction.
     let content = b"BT /F1 24 Tf 100 100 Td (far away) Tj ET\n0 g\n400 600 100 40 re f\n";
     let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
-    assert!(findings.is_empty(), "{findings:?}");
-}
-
-#[test]
-fn translucent_cover_is_not_flagged() {
-    // A rectangle drawn with a translucent ExtGState does not hide the text.
-    let content = b"/GS1 gs\nBT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n100 688 220 32 re f\n";
-    let page_extra = "/Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 6 0 R >> >>";
-    let mut b = Builder::new();
-    b.add("<< /Type /Catalog /Pages 2 0 R >>");
-    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {page_extra} >>"));
-    b.add_stream(content);
-    b.add(FONT);
-    b.add("<< /Type /ExtGState /ca 0.5 >>");
-    let findings = audit_redactions(&open(b.build())).expect("audit must run");
     assert!(findings.is_empty(), "{findings:?}");
 }
 
@@ -330,6 +269,44 @@ fn print_flag_square_annotation_is_still_a_finding() {
     assert_eq!(findings[0].kind, FindingKind::CoveredText);
 }
 
+/// A white filled Square annotation hides dark text as a white rectangle in the content does:
+/// reported as hidden under white, not passed over by the contrast test.
+#[test]
+fn white_square_annotation_over_text_is_hidden_under_white() {
+    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n";
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(content);
+    b.add(FONT);
+    b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 325 725] /C [0 0 0] /IC [1 1 1] >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::HiddenUnderWhite, [95.0, 685.0, 325.0, 725.0]));
+    assert_eq!(findings[0].covered_text, "SECRET DATA 123");
+}
+
+/// A Hidden or NoView `/Redact` mark is still an unapplied one: the flag hides the mark, the
+/// text is untouched and extractable.
+#[test]
+fn hidden_redact_mark_is_still_unapplied() {
+    for flags in ["/F 2", "/F 32"] {
+        let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n";
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(content);
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Redact /Rect [95 685 325 725] {flags} >>"));
+        let findings = audit_redactions(&open(b.build())).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{flags}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::UnappliedMark, "{flags}");
+        assert_eq!(findings[0].covered_text, "SECRET DATA 123");
+    }
+}
+
 #[test]
 fn background_before_text_is_not_flagged() {
     // An opaque dark rectangle painted *before* the text is a background, not a cover.
@@ -340,18 +317,21 @@ fn background_before_text_is_not_flagged() {
 
 #[test]
 fn light_shading_after_text_is_not_flagged() {
-    // Light table-style shading painted after the text leaves it readable: not a cover.
-    let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0.9 g\n100 688 220 32 re f\n";
-    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    // Light table-style shading multiplied onto the text after it leaves it readable: not a cover.
+    // Painted opaque, in the Normal blend mode, it would hide the text, and does
+    // (`an_opaque_cover_hides_text_whatever_its_colour` in tests/it/covers.rs).
+    let s1 = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n";
+    let s2 = b"/M gs 0.9 g\n100 688 220 32 re f\n";
+    let findings = audit_redactions(&open(two_streams(s1, s2))).expect("audit must run");
     assert!(findings.is_empty(), "{findings:?}");
 }
 
 #[test]
 fn graphics_state_carries_across_streams() {
-    // The first stream sets a white fill after the text; the second stream's rectangle over
-    // the text is therefore white, not the default black: no finding. Without the carry fix
-    // the rectangle would default to black and flag.
-    let s1 = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n1 g\n";
+    // The first stream sets a white fill multiplied onto the page after the text; the second
+    // stream's rectangle over the text is therefore a light highlight, not the default opaque
+    // black: no finding. Without the carry fix the rectangle would be black and flag.
+    let s1 = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n/M gs 1 g\n";
     let s2 = b"100 688 220 32 re f\n";
     let findings = audit_redactions(&open(two_streams(s1, s2))).expect("audit must run");
     assert!(findings.is_empty(), "{findings:?}");
@@ -476,8 +456,13 @@ fn faux_redactions_with_multiple_covers_lines_and_spacing_are_found() {
 fn rectangle_drawn_as_a_path_covers_text_like_re() {
     // The same cover as `re`, built from `m`/`l` (closed with `h`, a repeated start point, or
     // only by the fill itself), or in a scaled user space: all are faux redactions (#1510).
-    // So are `re` with a redundant `h`, and either path painted with `b`/`b*` (#1817).
-    let covers: [&[u8]; 10] = [
+    // So are `re` with a redundant `h`, and either path painted with `b`/`b*` (#1817), and a `re`
+    // filled with another drawn the same way round on the page, which can cut no hole in it: a
+    // `re` drawn backwards under a mirroring CTM, which the path keeps past `Q`, runs as one drawn
+    // forwards without it.
+    let covers: [&[u8]; 12] = [
+        b"0 g\n100 688 220 32 re 100 400 50 50 re f\n",
+        b"0 g\nq -1 0 0 1 612 0 cm 512 688 -220 32 re Q 100 400 50 50 re f\n",
         b"0 g\n100 688 220 32 re f\n",
         b"0 g\n100 688 220 32 re h f\n",
         b"0 g\n100 688 220 32 re b\n",
@@ -503,7 +488,7 @@ fn rectangle_drawn_as_a_path_covers_text_like_re() {
 #[test]
 fn non_rectangular_path_is_not_a_cover() {
     // Each path's bounding box covers the text, but the shape itself does not hide it all.
-    let covers: [&[u8]; 7] = [
+    let covers: [&[u8]; 10] = [
         // A triangle.
         b"0 g\n100 688 m 320 688 l 320 720 l h f\n",
         // A triangle painted with `b`, and a trapezoid with `b*`.
@@ -517,6 +502,12 @@ fn non_rectangular_path_is_not_a_cover() {
         b"0 g\nq 0.9962 0.0872 -0.0872 0.9962 62.15 -15.63 cm 100 688 m 320 688 l 320 720 l 100 720 l h f Q\n",
         // Two subpaths filled together: even-odd leaves the inner one as a hole.
         b"0 g\n90 680 m 330 680 l 330 730 l 90 730 l h 100 688 m 320 688 l 320 720 l 100 720 l h f*\n",
+        // The same rotated rectangle drawn with `re`, and the hole drawn as a second `re`.
+        b"0 g\nq 0.9962 0.0872 -0.0872 0.9962 62.15 -15.63 cm 100 688 220 32 re f Q\n",
+        b"0 g\n90 680 240 50 re 100 688 220 32 re f*\n",
+        // The hole drawn forwards, its frame forwards under a mirroring CTM the path keeps past
+        // `Q`: on the page they run opposite ways, so even the nonzero rule leaves the hole.
+        b"0 g\nq -1 0 0 1 612 0 cm 282 680 240 50 re Q 100 688 220 32 re f\n",
     ];
     for cover in covers {
         let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n".to_vec();
@@ -532,6 +523,7 @@ fn finding_kind_ids_are_stable() {
     // formats). They must not change; add a variant instead of renaming.
     assert_eq!(FindingKind::CoveredText.id(), "covered-text");
     assert_eq!(FindingKind::UnappliedMark.id(), "unapplied-mark");
+    assert_eq!(FindingKind::HiddenUnderWhite.id(), "hidden-under-white");
 }
 
 #[test]
@@ -644,6 +636,231 @@ fn reading_blocks_respect_stream_comments_and_split_operands() {
     }
 }
 
+/// #2385: a thick black stroke along the text (a "marker" line) paints the same rectangle a
+/// filled one would, and a white one whites the text out; a hairline doesn't hide it, a
+/// translucent stroke doesn't either, and a stroked rectangle only outlines.
+#[test]
+fn thick_stroke_over_text_is_a_cover() {
+    let text = &b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..];
+    let audit = |cover: &[u8]| audit_redactions(&open(one_page(&[text, cover].concat(), ""))).expect("audit must run");
+    let findings = audit(b"0 G 20 w 70 705 m 400 705 l S\n");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::CoveredText, [70.0, 695.0, 400.0, 715.0]));
+    assert!(findings[0].covered_text.contains("IBAN"), "{:?}", findings[0].covered_text);
+    // Fill and stroke together. A vertical marker over most of the first word hides that word
+    // (#2662), as a filled box there would; a narrow one over its first letter does not.
+    assert_eq!(audit(b"0 G 20 w 70 705 m 400 705 l B\n").len(), 1);
+    assert_eq!(audit(b"0 G 20 w 80 690 m 80 720 l S\n").len(), 1, "a vertical stroke over most of IBAN");
+    assert!(audit(b"0 G 6 w 75 690 m 75 720 l S\n").is_empty(), "a vertical stroke hides only the first letter");
+    for not_a_cover in [&b"0 G 1 w 70 705 m 400 705 l S\n"[..], b"0 G 20 w 70 695 330 20 re S\n"] {
+        assert!(audit(not_a_cover).is_empty(), "{:?}", String::from_utf8_lossy(not_a_cover));
+    }
+    // A white marker whites the text out, like a white rectangle.
+    let findings = audit(b"1 G 20 w 70 705 m 400 705 l S\n");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::HiddenUnderWhite);
+    // A translucent stroke (`/CA`) is not a cover; `/ca` does not apply to strokes.
+    let content = [&b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..], b"/GS1 gs 0 G 20 w 70 705 m 400 705 l S\n"].concat();
+    for (state, found) in [("<< /Type /ExtGState /CA 0.5 >>", 0), ("<< /Type /ExtGState /ca 0.5 >>", 1)] {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 6 0 R >> >> >>");
+        b.add_stream(&content);
+        b.add(FONT);
+        b.add(state);
+        assert_eq!(audit_redactions(&open(b.build())).expect("audit must run").len(), found, "{state}");
+    }
+}
+
+/// #2385: a black, opaque Highlight annotation over the text hides it like a cover; a yellow one
+/// or a translucent one doesn't, and a hidden one isn't drawn at all.
+#[test]
+fn black_highlight_annotation_over_text_is_a_cover() {
+    let content = b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n";
+    let audit = |extra: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(content);
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [70 695 400 715] /F 4 /QuadPoints [70 715 400 715 70 695 400 695] {extra} >>"));
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let findings = audit("/C [0 0 0]");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::CoveredText, [70.0, 695.0, 400.0, 715.0]));
+    assert!(findings[0].covered_text.contains("IBAN"), "{:?}", findings[0].covered_text);
+    assert_eq!(audit("/C [0]").len(), 1, "a gray level");
+    for not_a_cover in ["/C [1 1 0]", "/C [0 0 0] /CA 0.5", "/C [0 0 0] /F 2", ""] {
+        assert!(audit(not_a_cover).is_empty(), "{not_a_cover}");
+    }
+}
+
+/// #2385: an opaque white rectangle painted after dark text makes it invisible, the way a form is
+/// "whited out"; that is its own kind, apart from the dark covers, so callers can decide. Here an
+/// opaque cover hides text whatever its colour, so light shading painted opaque (`0.9 g`) is a
+/// cover too, not white enough to be reported as one.
+#[test]
+fn white_rectangle_over_text_is_reported_as_hidden_under_white() {
+    let text = &b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..];
+    let audit = |cover: &[u8]| audit_redactions(&open(one_page(&[text, cover].concat(), ""))).expect("audit must run");
+    let findings = audit(b"1 g 70 695 330 20 re f\n");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::HiddenUnderWhite, [70.0, 695.0, 400.0, 715.0]));
+    assert_eq!(findings[0].kind.clone().id(), "hidden-under-white");
+    assert!(findings[0].covered_text.contains("IBAN"), "{:?}", findings[0].covered_text);
+    let shading = audit(b"0.9 g 70 695 330 20 re f\n");
+    assert_eq!(shading.iter().map(|f| f.kind.clone()).collect::<Vec<_>>(), [FindingKind::CoveredText], "opaque shading");
+    assert!(
+        audit(b"1 g 70 695 330 20 re f BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n").len() == 1,
+        "the second copy of the text is drawn after the white"
+    );
+}
+
+/// One page with `content` and `/ExtGState << /GS1 6 0 R /GS2 7 0 R >>` holding `states`.
+fn page_with_states(content: &[u8], states: [&str; 2]) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 6 0 R /GS2 7 0 R >> >> >>");
+    b.add_stream(content);
+    b.add(FONT);
+    for s in states {
+        b.add(s);
+    }
+    b.build()
+}
+
+/// A `gs` sets only the parameters its dictionary names: `/LW` is the line width as `w` is, and
+/// an alpha it leaves out keeps the value an earlier `gs` set (ISO 32000-2 §8.4.5).
+#[test]
+fn ext_gstate_sets_line_width_and_keeps_omitted_alphas() {
+    let text = &b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..];
+    let audit = |cover: &[u8], states| audit_redactions(&open(page_with_states(&[text, cover].concat(), states))).expect("audit must run");
+    let findings = audit(b"/GS1 gs 0 G 70 705 m 400 705 l S\n", ["<< /LW 20 >>", "<< >>"]);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::CoveredText, [70.0, 695.0, 400.0, 715.0]));
+    assert!(audit(b"/GS1 gs /GS2 gs 0 G 20 w 70 705 m 400 705 l S\n", ["<< /CA 0.5 >>", "<< /ca 0.5 >>"]).is_empty(), "/CA 0.5 still applies");
+    assert!(audit(b"/GS1 gs /GS2 gs 0 g 70 695 330 20 re f\n", ["<< /ca 0.5 >>", "<< /LW 20 >>"]).is_empty(), "/ca 0.5 still applies");
+}
+
+/// The line width is measured across the stroke after the CTM: under `4 0 0 1 0 0 cm` a
+/// horizontal stroke keeps its width and a vertical one is four times as wide.
+#[test]
+fn stroke_width_follows_a_non_uniform_ctm_across_the_segment() {
+    let text = &b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..];
+    let audit = |cover: &[u8]| audit_redactions(&open(one_page(&[text, cover].concat(), ""))).expect("audit must run");
+    let rects = |cover: &[u8]| audit(cover).into_iter().map(|f| f.rect).collect::<Vec<_>>();
+    assert_eq!(rects(b"q 4 0 0 1 0 0 cm 0 G 20 w 17.5 705 m 100 705 l S Q\n"), [[70.0, 695.0, 400.0, 715.0]]);
+    assert_eq!(rects(b"q 4 0 0 1 0 0 cm 0 G 5 w 20 690 m 20 720 l S Q\n"), [[70.0, 690.0, 90.0, 720.0]]);
+}
+
+/// A round or projecting square cap (`1 J`, `2 J`, or `/LC` in an ExtGState) paints half the
+/// line width past each end of the stroke, so the text under a cap is hidden too; a butt cap
+/// (the default, and `0 J` again) paints none. Under a CTM the cap is the pen's extent along
+/// the stroke: four times the width under `4 0 0 1 0 0 cm`. A stroke under a CTM that doesn't
+/// keep the axes (a shear) is no cover here, caps or not: the box the audit would keep for it
+/// isn't what it paints.
+#[test]
+fn stroke_caps_lengthen_the_cover() {
+    let text = &b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n"[..];
+    let rects = |cover: &[u8]| {
+        audit_redactions(&open(one_page(&[text, cover].concat(), ""))).expect("audit must run").into_iter().map(|f| f.rect).collect::<Vec<_>>()
+    };
+    assert_eq!(rects(b"0 G 20 w 80 705 m 400 705 l S\n"), [[80.0, 695.0, 400.0, 715.0]], "butt");
+    assert_eq!(rects(b"0 G 1 J 20 w 80 705 m 400 705 l S\n"), [[70.0, 695.0, 410.0, 715.0]], "round");
+    assert_eq!(rects(b"0 G 2 J 20 w 80 705 m 400 705 l S\n"), [[70.0, 695.0, 410.0, 715.0]], "projecting square");
+    assert_eq!(rects(b"0 G 1 J 0 J 20 w 80 705 m 400 705 l S\n"), [[80.0, 695.0, 400.0, 715.0]], "butt again");
+    assert_eq!(rects(b"0 G 1 J 20 w 80 700 m 80 720 l S\n"), [[70.0, 690.0, 90.0, 730.0]], "vertical");
+    assert_eq!(rects(b"q 4 0 0 1 0 0 cm 0 G 1 J 20 w 20 705 m 100 705 l S Q\n"), [[40.0, 695.0, 440.0, 715.0]], "scaled along the stroke");
+    assert!(rects(b"q 1 0 1 1 0 0 cm 0 G 1 J 20 w -625 705 m -305 705 l S Q\n").is_empty(), "sheared");
+    // The cap is state like the width: `/LC` sets it, a `gs` without it leaves it, `Q` restores it.
+    let states = |cover: &[u8], states| {
+        audit_redactions(&open(page_with_states(&[text, cover].concat(), states)))
+            .expect("audit must run")
+            .into_iter()
+            .map(|f| f.rect)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(b"/GS1 gs /GS2 gs 0 G 80 705 m 400 705 l S\n", ["<< /LC 1 /LW 20 >>", "<< >>"]), [[70.0, 695.0, 410.0, 715.0]]);
+    assert_eq!(rects(b"q 1 J Q 0 G 20 w 80 705 m 400 705 l S\n"), [[80.0, 695.0, 400.0, 715.0]], "restored");
+    // The cap alone can hide a word: with butt caps the stroke stops short of IBAN, the round cap reaches it.
+    let hidden = |cover: &[u8]| {
+        audit_redactions(&open(one_page(&[text, cover].concat(), "")))
+            .expect("audit must run")
+            .into_iter()
+            .map(|f| f.covered_text)
+            .collect::<Vec<_>>()
+    };
+    assert!(hidden(b"0 G 30 w 20 705 m 84 705 l S\n").is_empty(), "butt: under a third of IBAN");
+    assert_eq!(hidden(b"0 G 1 J 30 w 20 705 m 84 705 l S\n"), ["IBAN IT60X0542811101000000123456"], "the cap reaches over most of IBAN");
+}
+
+/// A white cover is `hidden-under-white` whatever the text's color: white text on a dark page,
+/// whited out, is not a dark cover just because text and cover have no contrast.
+#[test]
+fn white_cover_over_white_text_is_hidden_under_white() {
+    let content = b"0 g 0 0 612 792 re f\n1 g BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n1 g 70 695 330 20 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!((findings[0].kind.clone(), findings[0].rect), (FindingKind::HiddenUnderWhite, [70.0, 695.0, 400.0, 715.0]));
+}
+
+/// A highlight paints its `/QuadPoints`, not its `/Rect`: a line inside the rectangle but
+/// outside every quadrilateral is not hidden. Without `/QuadPoints` the `/Rect` is used.
+#[test]
+fn highlight_covers_its_quad_points_not_its_rect() {
+    let content = b"BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj 0 -30 Td (Account holder Jane Doe) Tj ET\n";
+    let audit = |quads: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(content);
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [70 660 400 715] /C [0 0 0] {quads} >>"));
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let findings = audit("/QuadPoints [70 715 400 715 70 695 400 695]");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "IBAN IT60X0542811101000000123456");
+    assert_eq!(audit("")[0].covered_text, "IBAN IT60X0542811101000000123456 Account holder Jane Doe");
+}
+
+/// A highlight reports the words under its quadrilaterals, not the words its `/Rect` spans: a
+/// `/Rect` over two lines with quads on part of one reports that part (#4164 for marks with
+/// several areas).
+#[test]
+fn highlight_reports_the_words_under_its_quad_points() {
+    let audit = |quads: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(
+            b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET
+BT /F1 24 Tf 200 700 Td (tail) Tj ET
+BT /F1 24 Tf 100 660 Td (Jane) Tj ET
+",
+        );
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [98 650 260 720] /C [0 0 0] /QuadPoints [{quads}] >>"));
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let secret = "98 720 192 720 98 688 192 688";
+    let jane = "98 680 160 680 98 650 160 650";
+    for (quads, covered) in [(secret.to_owned(), "SECRET"), (format!("{secret} {jane}"), "SECRET Jane")] {
+        let findings = audit(&quads);
+        assert_eq!(
+            findings.iter().map(|f| (f.rect, f.covered_text.as_str())).collect::<Vec<_>>(),
+            [([98.0, 650.0, 260.0, 720.0], covered)],
+            "{quads}"
+        );
+    }
+}
+
 /// The current path is not graphics state: a rectangle built before `Q` and filled after it
 /// paints the box, so it is a cover.
 #[test]
@@ -728,7 +945,8 @@ fn covered_text_leaves_out_the_words_beside_the_cover() {
 #[test]
 fn covered_text_across_findings_is_bounded() {
     let text = "X".repeat(60_000);
-    let mut content = format!("BT /F1 1 Tf 0 700 Td ({text}) Tj ET\n0 g\n").into_bytes();
+    // Squeezed across, so the 40,000 pt line lies on the page, where the clip leaves the covers.
+    let mut content = format!("0.01 0 0 1 0 0 cm BT /F1 1 Tf 0 700 Td ({text}) Tj ET\n0 g\n").into_bytes();
     for i in 0..1_200 {
         content.extend_from_slice(format!("-{i} 690 50000 20 re f\n").as_bytes());
     }
@@ -755,6 +973,32 @@ fn cover_and_line_comparisons_are_bounded() {
     assert!(crate::audit(&doc, limits).expect("within the budget").is_empty());
 }
 
+/// A highlight is compared with the page once per quad, so it is charged once per quad: one
+/// annotation with a few hundred thousand `/QuadPoints` must not be checked for the price of one
+/// cover (review on #2408). 20 quads against 20 two-word lines are 800; the `/Rect` alone is 40.
+#[test]
+fn a_highlights_quads_count_against_the_comparison_bound() {
+    let mut content = Vec::new();
+    for i in 0..20 {
+        content.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
+    }
+    let audit = |quads: usize, comparisons: usize| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(&content);
+        b.add(FONT);
+        let quads = "0 10 10 10 0 0 10 0 ".repeat(quads);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [0 0 10 10] /C [0 0 0] /QuadPoints [{quads}] >>"));
+        crate::audit(&open(b.build()), crate::Limits { comparisons, covered_text: usize::MAX })
+    };
+    assert!(matches!(audit(20, 799), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(20, 800).expect("within the budget").is_empty());
+    assert!(matches!(audit(0, 39), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(0, 40).expect("within the budget").is_empty());
+}
+
 /// A run that draws no word still costs a comparison: the covered text walks every run of a
 /// covered line, so a word followed by many `( ) Tj` must not be checked for free (review on
 /// #4198).
@@ -769,7 +1013,7 @@ fn runs_without_words_count_against_the_comparison_bound() {
 ",
     );
     let doc = open(one_page(&content, ""));
-    let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
+    let lines = pdfcraft_edit::glyph_text(&doc, &pdfcraft_model::pages(&doc)[0], false).expect("text").lines;
     assert_eq!(lines.iter().map(|l| (l.ink.len(), l.runs().count())).collect::<Vec<_>>(), [(1, 51)]);
     // Plus the hidden line's text, read once to copy it.
     let text = lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
@@ -822,13 +1066,13 @@ fn copy_restricted_documents_withhold_covered_text() {
 fn withheld_covered_text_is_not_assembled() {
     const PAGE: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n", ""));
-    let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    let lines: Vec<_> = pdfcraft_edit::text_lines(&doc, 0).expect("text").into_iter().map(|line| crate::Painted::new(0, line)).collect();
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &PAGE, |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &PAGE, |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &PAGE, |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false).expect("within the budget"), None);
+    let copied = budget.hidden_text(&lines, true, &[PAGE], |_| true).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -853,7 +1097,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let mut doc = Document::new_empty();
     let spaces = doc.add(Stream::flate(Dict::new(), &vec![b' '; 1 << 20]));
     let contents: Dict = [(b"Contents".to_vec(), Object::Array(vec![Object::Ref(spaces); 300]))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &contents).is_err(), "repeated content streams");
+    assert!(crate::cover::filled_rects(&doc, &contents, [0.0, 0.0, 612.0, 792.0], 0, &[]).is_err(), "repeated content streams");
 
     let form_dict: Dict = [(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()))].into_iter().collect();
     let form = doc.add(Stream::flate(form_dict, &vec![b' '; 1 << 20]));
@@ -861,7 +1105,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &page).is_err(), "repeated form draws");
+    assert!(crate::cover::filled_rects(&doc, &page, [0.0, 0.0, 612.0, 792.0], 0, &[]).is_err(), "repeated form draws");
 }
 
 #[test]
@@ -875,15 +1119,16 @@ fn form_entries_past_the_page_allowance_fail_the_audit() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(matches!(crate::cover::filled_rects(&doc, &page), Err(crate::AuditError::TooManyForms)));
+    assert!(matches!(crate::cover::filled_rects(&doc, &page, [0.0, 0.0, 612.0, 792.0], 0, &[]), Err(crate::AuditError::TooManyForms)));
 }
 
 /// Copying a covered line's text walks all of it, padding included, so a long padded line under
 /// many covers costs its bytes once per cover, not one run per cover (CodeRabbit).
 #[test]
 fn covered_text_bytes_count_against_the_comparison_bound() {
-    // One run: 20 KiB of spaces around a word, which trims to the word alone.
-    let mut content = b"BT /F1 24 Tf 100 700 Td (".to_vec();
+    // One run: 20 KiB of spaces around a word, which trims to the word alone, squeezed across so
+    // that it lies on the page, where the clip leaves the covers.
+    let mut content = b"0.004 0 0 1 0 0 cm BT /F1 24 Tf 100 700 Td (".to_vec();
     content.extend_from_slice(&[b' '; 10_000]);
     content.extend_from_slice(b"SECRET");
     content.extend_from_slice(&[b' '; 10_000]);
@@ -892,7 +1137,7 @@ fn covered_text_bytes_count_against_the_comparison_bound() {
         content.extend_from_slice(b"-1 688 1000000 32 re f\n");
     }
     let doc = open(one_page(&content, ""));
-    let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
+    let lines = pdfcraft_edit::glyph_text(&doc, &pdfcraft_model::pages(&doc)[0], false).expect("text").lines;
     assert_eq!(lines.len(), 1);
     let bytes = lines[0].text.len();
     assert!(bytes > 20_000, "{bytes} bytes of text");

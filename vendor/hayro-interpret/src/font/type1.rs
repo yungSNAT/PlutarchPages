@@ -1,7 +1,10 @@
 use crate::font::blob::{CffFontBlob, Type1FontBlob};
 use crate::font::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::font::true_type::{Width, read_encoding, read_widths};
-use crate::font::{Encoding, FallbackFontQuery, glyph_name_to_text, glyph_name_to_unicode, normalized_glyph_name, read_to_unicode};
+use crate::font::{
+    Encoding, FallbackFontQuery, glyph_name_to_text, glyph_name_to_unicode, normalized_glyph_name,
+    numbered_glyph_name_at_its_code, numbered_names_name_their_codes, read_to_unicode,
+};
 use crate::{CMapResolverFn, CacheKey, FontResolverFn};
 use hayro_cmap::{BfString, CMap};
 use hayro_syntax::object::Dict;
@@ -10,13 +13,24 @@ use hayro_syntax::object::dict::keys::{FONT_DESC, FONT_FILE, FONT_FILE3};
 use kurbo::BezPath;
 use skrifa::GlyphId;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
-pub(crate) struct Type1Font(u128, Kind, Option<CMap>);
+pub(crate) struct Type1Font(
+    u128,
+    Kind,
+    Option<CMap>,
+    /// PdfCraft patch: whether the font's numbered glyph names all name their own codes
+    /// (`numbered_names_name_their_codes`), worked out on first use.
+    OnceLock<bool>,
+);
 
 impl Type1Font {
-    pub(crate) fn new(dict: &Dict<'_>, resolver: &FontResolverFn, cmap_resolver: &CMapResolverFn) -> Option<Self> {
+    pub(crate) fn new(
+        dict: &Dict<'_>,
+        resolver: &FontResolverFn,
+        cmap_resolver: &CMapResolverFn,
+    ) -> Option<Self> {
         let cache_key = dict.cache_key();
 
         let to_unicode = read_to_unicode(dict, cmap_resolver);
@@ -28,27 +42,44 @@ impl Type1Font {
 
             warn!(
                 "unable to load font {}, falling back to {}",
-                fallback_query.post_script_name.unwrap_or("(no name)".to_string()),
+                fallback_query
+                    .post_script_name
+                    .unwrap_or("(no name)".to_string()),
                 standard_font.as_str()
             );
 
-            Some(Self(cache_key, Kind::Standard(StandardKind::new_with_standard(dict, standard_font, true, resolver)?), to_unicode.clone()))
+            Some(Self(
+                cache_key,
+                Kind::Standard(StandardKind::new_with_standard(
+                    dict,
+                    standard_font,
+                    true,
+                    resolver,
+                )?),
+                to_unicode.clone(),
+                OnceLock::new(),
+            ))
         };
 
         let inner = if is_cff(dict) {
             if let Some(cff) = CffKind::new(dict) {
-                Self(cache_key, Kind::Cff(cff), to_unicode)
+                Self(cache_key, Kind::Cff(cff), to_unicode, OnceLock::new())
             } else {
                 return fallback();
             }
         } else if is_type1(dict) {
             if let Some(f) = Type1Kind::new(dict) {
-                Self(cache_key, Kind::Type1(f), to_unicode)
+                Self(cache_key, Kind::Type1(f), to_unicode, OnceLock::new())
             } else {
                 return fallback();
             }
         } else if let Some(standard) = StandardKind::new(dict, resolver) {
-            Self(cache_key, Kind::Standard(standard), to_unicode)
+            Self(
+                cache_key,
+                Kind::Standard(standard),
+                to_unicode,
+                OnceLock::new(),
+            )
         } else {
             return fallback();
         };
@@ -60,7 +91,7 @@ impl Type1Font {
         let dict = Dict::default();
         let standard = StandardKind::new_with_standard(&dict, font, true, resolver)?;
 
-        Some(Self(0, Kind::Standard(standard), None))
+        Some(Self(0, Kind::Standard(standard), None, OnceLock::new()))
     }
 
     pub(crate) fn map_code(&self, code: u8) -> GlyphId {
@@ -87,8 +118,17 @@ impl Type1Font {
         }
     }
 
-    /// For a standard font, the character named by the encoding used to select the outline.
-    /// This deliberately ignores /ToUnicode, which is a separate source of extracted text.
+    /// Craft patch (flatten): the bare CFF bytes of a `FontFile3/Type1C` font, which the glyph
+    /// ids index. Type 1 and standard fonts have none.
+    pub(crate) fn font_data(&self) -> Option<crate::font::FontData> {
+        match &self.1 {
+            Kind::Cff(c) => Some(c.font.font_data()),
+            Kind::Standard(_) | Kind::Type1(_) => None,
+        }
+    }
+
+    /// PdfCraft patch (fork #74): for a standard font, the character named by the encoding used to
+    /// select the outline. This deliberately ignores /ToUnicode, a separate source of extracted text.
     pub(crate) fn standard_encoding_char(&self, char_code: u32) -> Option<char> {
         let Kind::Standard(font) = &self.1 else { return None };
         font.char_code_to_unicode(u8::try_from(char_code).ok()?)
@@ -117,15 +157,30 @@ impl Type1Font {
         }
         // PdfCraft patch (#3169, #3170): a name outside the glyph list still reads by the
         // glyph list specification's full mapping (`f_i`, `hyphen.case`). A name that only
-        // numbers the glyph (`C39`, `c251`) says nothing about the character and reads as
-        // nothing: the code's StandardEncoding character would be a guess, wrong wherever the
-        // font's /Encoding puts the glyph elsewhere (review on #3239).
-        let name = match &self.1 {
+        // numbers the glyph (`C39`, `c251`) reads as the code's Latin-1 character only when its
+        // number is that code (`C39` at 39) and every numbered name in the font names its own
+        // code, as pdftotext, PDFium and MuPDF read it. Anywhere else the number is no
+        // evidence and reads as nothing: the code's StandardEncoding character would be a
+        // guess, wrong wherever the font's /Encoding puts the glyph elsewhere (review on #3239).
+        let name = self.code_to_ps_name(code)?;
+        glyph_name_to_text(name).or_else(|| {
+            let own_codes = *self.3.get_or_init(|| {
+                numbered_names_name_their_codes(
+                    (0..=u8::MAX).filter_map(|c| Some((c, self.code_to_ps_name(c)?))),
+                )
+            });
+            own_codes
+                .then(|| numbered_glyph_name_at_its_code(name, code))
+                .flatten()
+        })
+    }
+
+    fn code_to_ps_name(&self, code: u8) -> Option<&str> {
+        match &self.1 {
             Kind::Standard(s) => s.code_to_ps_name(code),
             Kind::Cff(c) => c.code_to_ps_name(code),
             Kind::Type1(t) => t.code_to_ps_name(code),
-        }?;
-        glyph_name_to_text(name)
+        }
     }
 }
 
@@ -143,11 +198,15 @@ enum Kind {
 }
 
 fn is_cff(dict: &Dict<'_>) -> bool {
-    dict.get::<Dict<'_>>(FONT_DESC).map(|dict| dict.contains_key(FONT_FILE3)).unwrap_or(false)
+    dict.get::<Dict<'_>>(FONT_DESC)
+        .map(|dict| dict.contains_key(FONT_FILE3))
+        .unwrap_or(false)
 }
 
 fn is_type1(dict: &Dict<'_>) -> bool {
-    dict.get::<Dict<'_>>(FONT_DESC).map(|dict| dict.contains_key(FONT_FILE)).unwrap_or(false)
+    dict.get::<Dict<'_>>(FONT_DESC)
+        .map(|dict| dict.contains_key(FONT_FILE))
+        .unwrap_or(false)
 }
 
 #[derive(Debug)]
@@ -171,9 +230,21 @@ impl Type1Kind {
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
         let standard_font = select_standard_font(dict, &descriptor).map(|(f, _)| f);
 
-        let name_to_gid: HashMap<String, GlyphId> = font.table().glyph_names().map(|(gid, name)| (name.to_string(), gid)).collect();
+        let name_to_gid: HashMap<String, GlyphId> = font
+            .table()
+            .glyph_names()
+            .map(|(gid, name)| (name.to_string(), gid))
+            .collect();
 
-        Some(Self { font, encoding, widths, missing_width, encodings, name_to_gid, standard_font })
+        Some(Self {
+            font,
+            encoding,
+            widths,
+            missing_width,
+            encodings,
+            name_to_gid,
+            standard_font,
+        })
     }
 
     fn name_to_glyph(&self, name: &str) -> Option<GlyphId> {
@@ -186,7 +257,10 @@ impl Type1Kind {
         } else {
             match self.encoding {
                 Encoding::BuiltIn => self.font.table().encoding().and_then(|e| e.map(code)),
-                _ => self.encoding.map_code(code).and_then(|name| self.name_to_glyph(name)),
+                _ => self
+                    .encoding
+                    .map_code(code)
+                    .and_then(|name| self.name_to_glyph(name)),
             }
         }
         .unwrap_or(GlyphId::NOTDEF)
@@ -197,10 +271,17 @@ impl Type1Kind {
     }
 
     fn code_to_ps_name(&self, code: u8) -> Option<&str> {
-        self.encodings.get(&code).map(String::as_str).or_else(|| match self.encoding {
-            Encoding::BuiltIn => self.font.table().encoding().and_then(|e| e.glyph_name(code)),
-            _ => self.encoding.map_code(code),
-        })
+        self.encodings
+            .get(&code)
+            .map(String::as_str)
+            .or_else(|| match self.encoding {
+                Encoding::BuiltIn => self
+                    .font
+                    .table()
+                    .encoding()
+                    .and_then(|e| e.glyph_name(code)),
+                _ => self.encoding.map_code(code),
+            })
     }
 
     fn glyph_width(&self, code: u8) -> Option<f32> {
@@ -210,7 +291,8 @@ impl Type1Kind {
             _ => {
                 // If font looks like a standard font, get the width from there.
                 let sf = self.standard_font?;
-                self.code_to_ps_name(code).and_then(|name| sf.get_width(name))
+                self.code_to_ps_name(code)
+                    .and_then(|name| sf.get_width(name))
             }
         }
     }
@@ -246,7 +328,11 @@ impl CffKind {
         let data = descriptor.get::<Stream<'_>>(FONT_FILE3)?;
         let bytes = data.decoded().ok()?.to_vec();
         // PdfCraft patch (69): an OpenType-wrapped program carries its CFF in a table.
-        let font = if bytes.starts_with(b"OTTO") { CffFontBlob::from_open_type(&bytes)? } else { CffFontBlob::new(Arc::new(bytes))? };
+        let font = if bytes.starts_with(b"OTTO") {
+            CffFontBlob::from_open_type(&bytes)?
+        } else {
+            CffFontBlob::new(Arc::new(bytes))?
+        };
 
         let (encoding, encodings) = read_encoding(dict);
         let (widths, missing_width) = read_widths(dict, &descriptor)?;
@@ -259,11 +345,25 @@ impl CffKind {
             .map(|(gid, name)| (name, gid))
             .collect();
 
-        Some(Self { font, encoding, widths, missing_width, encodings, name_to_gid, gid_to_name, standard_font })
+        Some(Self {
+            font,
+            encoding,
+            widths,
+            missing_width,
+            encodings,
+            name_to_gid,
+            gid_to_name,
+            standard_font,
+        })
     }
 
     fn map_code(&self, code: u8) -> GlyphId {
-        let get_glyph = |entry: &str| self.name_to_gid.get(entry).copied().or_else(|| self.name_to_gid.get(normalized_glyph_name(entry)).copied());
+        let get_glyph = |entry: &str| {
+            self.name_to_gid
+                .get(entry)
+                .copied()
+                .or_else(|| self.name_to_gid.get(normalized_glyph_name(entry)).copied())
+        };
 
         if let Some(entry) = self.encodings.get(&code) {
             get_glyph(entry)
@@ -285,9 +385,11 @@ impl CffKind {
             Some(entry.as_str())
         } else {
             match self.encoding {
-                Encoding::BuiltIn => {
-                    self.font.glyph_index(code).and_then(|gid| self.gid_to_name.get(gid.to_u32() as usize)).and_then(|name| name.as_deref())
-                }
+                Encoding::BuiltIn => self
+                    .font
+                    .glyph_index(code)
+                    .and_then(|gid| self.gid_to_name.get(gid.to_u32() as usize))
+                    .and_then(|name| name.as_deref()),
                 _ => self.encoding.map_code(code),
             }
         }
@@ -300,7 +402,8 @@ impl CffKind {
             _ => {
                 // If font looks like a standard font, get the width from there.
                 let sf = self.standard_font?;
-                self.code_to_ps_name(code).and_then(|name| sf.get_width(name))
+                self.code_to_ps_name(code)
+                    .and_then(|name| sf.get_width(name))
             }
         }
     }

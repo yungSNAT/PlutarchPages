@@ -235,7 +235,7 @@ fn to_user(xf: &PageXform, info: &DocInfo, page: usize, p: Pos2) -> [f64; 2] {
 /// Redact tool input on a page. Presses on text are left to text selection (the selection is
 /// marked when it ends, see [`after_text`]); presses nobody holds (`free`) elsewhere draw a box.
 /// Returns `true` when the gesture is a box.
-pub(crate) fn page_input(cx: PageToolContext<'_>, over_text: impl Fn(Pos2) -> bool, free: bool, view: &mut DocView) -> bool {
+pub(crate) fn page_input(cx: PageToolContext<'_>, tool: crate::QuickTool, over_text: impl Fn(Pos2) -> bool, free: bool, view: &mut DocView) -> bool {
     let PageToolContext { resp, xf, ptr, page, info, .. } = cx;
     let pointer = ptr.pos;
     if let Some((dp, start)) = view.redact_drag
@@ -247,7 +247,7 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, over_text: impl Fn(Pos2) -> bo
             let r = Rect::from_two_pos(start, end).intersect(xf.rect);
             if r.width() >= 3.0 && r.height() >= 3.0 {
                 let (a, b) = (to_user(xf, info, page, r.min), to_user(xf, info, page, r.max));
-                view.pending_redaction = Some((page, vec![rect_quad([a[0], a[1], b[0], b[1]])]));
+                view.pending_redaction = Some((tool, vec![(page, vec![rect_quad([a[0], a[1], b[0], b[1]])])], page));
             }
         }
         return true;
@@ -268,13 +268,20 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, over_text: impl Fn(Pos2) -> bo
 }
 
 /// A finished text selection with the Redact tool becomes a mark.
+/// Across pages: a mark on each page it covers, once all are read; refused when one of them could
+/// not be read, rather than leave it unmarked.
 pub(crate) fn after_text(resp: &egui::Response, page: usize, info: &DocInfo, view: &mut DocView) {
-    if !(resp.drag_stopped_by(egui::PointerButton::Primary) || resp.double_clicked()) || view.redact_drag.is_some() {
+    if view.redact_drag.is_some() {
         return;
     }
-    if let Some((p, quads)) = view.selection_quads(info).filter(|(p, _)| *p == page) {
-        view.clear_selection();
-        view.pending_redaction = Some((p, quads));
+    let finished = resp.drag_stopped_by(egui::PointerButton::Primary) || resp.double_clicked();
+    match view.tool_marks(crate::QuickTool::Redact, finished, Some(page), true, info) {
+        crate::canvas::ToolMarks::Marks(marks, head) => {
+            view.clear_selection();
+            view.pending_redaction = Some((crate::QuickTool::Redact, marks, head));
+        }
+        crate::canvas::ToolMarks::Unreadable => view.redaction_refused = true,
+        crate::canvas::ToolMarks::None => {}
     }
 }
 
@@ -290,7 +297,8 @@ pub(crate) fn paint(painter: &egui::Painter, page: usize, view: &DocView, pointe
 }
 
 impl PdfCraftApp {
-    /// Mark every match of the search draft on every page; returns how many were marked.
+    /// Mark every match of the search draft on every page, searching with each of the engine's
+    /// `redaction_search_layers` whatever the view shows; returns how many were marked.
     pub fn redact_search(&mut self) -> usize {
         let Some((_, id)) = self.active_ids() else { return 0 };
         let Some(doc) = self.session.get(id) else { return 0 };
@@ -303,21 +311,30 @@ impl PdfCraftApp {
         if d.mode != SearchMode::Patterns && needles.is_empty() {
             return 0;
         }
-        let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..Default::default() };
-        let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
         let mut edits = Vec::new();
         let author = self.comment_prefs.author.clone();
-        for (page, page_info) in doc.info.pages.iter().enumerate() {
-            let out = r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
-            let Some(text) = out.text else { continue };
-            let hits = match d.mode {
-                SearchMode::Patterns => text.find_with(|c| pdfcraft_engine::find_pattern(d.pattern, c)),
-                _ => needles.iter().flat_map(|w| text.find_for_redaction(w, d.case_sensitive, d.whole_words)).collect(),
-            };
-            for h in hits {
-                let quads: Vec<[f64; 8]> = text.line_rects(h).into_iter().map(|r| page_info.view_rect_to_quad(r)).collect();
-                if !quads.is_empty() {
-                    edits.push(self.redact_prefs.mark(page, quads, &author));
+        // A word that finds the same text with more than one layer choice marks it once.
+        let mut seen = std::collections::HashSet::new();
+        for layers in pdfcraft_engine::redaction_search_layers(&doc.info.layers) {
+            let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), layers, ..Default::default() };
+            let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config);
+            for (page, page_info) in doc.info.pages.iter().enumerate() {
+                let out =
+                    r.render(pdfcraft_render::RenderRequest { page, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() });
+                let Some(text) = out.text else { continue };
+                let hits: Vec<(Option<usize>, _)> = match d.mode {
+                    SearchMode::Patterns => text.find_with(|c| pdfcraft_engine::find_pattern(d.pattern, c)).into_iter().map(|h| (None, h)).collect(),
+                    _ => needles
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, w)| text.find_for_redaction(w, d.case_sensitive, d.whole_words).into_iter().map(move |h| (Some(i), h)))
+                        .collect(),
+                };
+                for (word, h) in hits {
+                    let quads: Vec<[f64; 8]> = text.line_rects(h).into_iter().map(|r| page_info.view_rect_to_quad(r)).collect();
+                    if !quads.is_empty() && seen.insert((page, word, quads.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>())) {
+                        edits.push(self.redact_prefs.mark(page, quads, &author));
+                    }
                 }
             }
         }

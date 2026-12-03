@@ -77,29 +77,9 @@ impl Stamp {
     pub fn from_unix(secs: i64) -> Self {
         let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
         let (h, mi, s) = (rem / 3600, rem % 3600 / 60, rem % 60);
-        let (y, m, d) = Self::civil_from_days(days);
+        let (y, m, d) = pdfcraft_cos::civil_from_days(days);
         // `{y:04}` rather than `%Y`, which writes a `+` before years past 9999.
-        Stamp { unix: secs, pdf: format!("D:{y:04}{m:02}{d:02}{h:02}{mi:02}{s:02}Z"), iso: format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z") }
-    }
-
-    /// Days since 1970-01-01 → proleptic Gregorian (year, month, day).
-    ///
-    /// Past `NaiveDate`'s ±262143-year range the old hand-rolled converter still produced a date,
-    /// which both stamps formatted directly; a `from_timestamp` epoch fallback would change it.
-    /// The Gregorian calendar repeats every 400 years (146_097 days), so chrono converts the day
-    /// within one cycle and whole cycles go back into the year (an `i128` so the extremes can't
-    /// overflow), keeping chrono as the only calendar logic. 1970-01-01 is `num_days_from_ce` 719_163.
-    fn civil_from_days(days: i64) -> (i64, u32, u32) {
-        use chrono::Datelike;
-        let (cycles, rest) = (days.div_euclid(146_097), days.rem_euclid(146_097));
-        // `rest + 719_163` is 719_163..865_259, always a valid CE day.
-        match i32::try_from(rest + 719_163).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt) {
-            Some(d) => {
-                let y = i128::from(d.year()) + i128::from(cycles) * 400;
-                (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), d.month(), d.day())
-            }
-            None => (1970, 1, 1), // unreachable
-        }
+        Stamp { unix: secs, pdf: pdfcraft_cos::pdf_date(secs), iso: format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z") }
     }
 
     /// The same moment shifted by `minutes` (used to order threaded replies).
@@ -463,5 +443,102 @@ mod tests {
         let want: Vec<u8> = (0x80..=0x9f).filter(|b| ![0x81, 0x8d, 0x8f, 0x90, 0x9d].contains(b)).collect();
         assert_eq!(winansi(high), want);
         assert_eq!(winansi("č"), b"?");
+    }
+
+    #[test]
+    fn text_strings_are_literal_for_ascii_and_utf16_otherwise() {
+        assert_eq!(text("Plain"), Object::string_literal("Plain"));
+        assert_eq!(text("Ü€"), Object::String(vec![0xfe, 0xff, 0x00, 0xdc, 0x20, 0xac], StringFormat::Hexadecimal));
+    }
+
+    #[test]
+    fn the_current_stamp_is_after_this_code_was_written() {
+        let now = Stamp::now();
+        assert!(now.unix > 1_790_000_000, "{}", now.unix);
+        assert_eq!(Stamp::from_unix(now.unix).iso, now.iso);
+        assert!(now.pdf.starts_with("D:20") && now.iso.ends_with('Z'), "{now:?}");
+    }
+
+    #[test]
+    fn widths_follow_each_fonts_metrics() {
+        let close = |font: Font, s: &str, want: f32| assert!((font.width(s, 10.0) - want).abs() < 1e-4, "{font:?} {s}");
+        close(Font::Courier, "ab", 12.0);
+        close(Font::ZapfDingbats, "a", 8.0);
+        close(Font::Times, "a", 5.0);
+        close(Font::TimesItalic, "a", 5.0);
+        close(Font::Helv, "i", 2.22);
+        close(Font::HelvBold, "i", 2.78);
+        // The non-ASCII punctuation the showcase sets, and the fallback for anything else.
+        close(Font::Helv, "\u{2014}", 10.0);
+        close(Font::Helv, "\u{2013}", 5.56);
+        close(Font::Helv, "\u{2022}", 3.5);
+        close(Font::Helv, "é", 5.56);
+    }
+
+    #[test]
+    fn fonts_register_resources_and_measure_widths() {
+        let mut doc = Document::with_version("1.7");
+        let fonts = Fonts::add_to(&mut doc);
+        let dict = fonts.dict();
+        assert_eq!(dict.len(), Font::ALL.len());
+        assert!(fonts.resources().has(b"Font"));
+
+        for font in Font::ALL {
+            let id = fonts.id(font);
+            let fdict = doc.get_dictionary(id).unwrap();
+            assert_eq!(fdict.get(b"Subtype").unwrap().as_name().unwrap(), b"Type1");
+            assert_eq!(fdict.has(b"Encoding"), font != Font::ZapfDingbats);
+            assert!(!font.res().is_empty());
+            assert!(font.width("Az \u{2014}\u{2013}\u{2022}\u{00e9}", 10.0) > 0.0);
+        }
+        assert!((Font::Courier.width("ab", 10.0) - 12.0).abs() < 1e-4);
+        assert!(Font::HelvBold.width("M", 10.0) > Font::Helv.width("i", 10.0));
+        assert!(Font::Times.width("Hello", 10.0) < Font::Helv.width("Hello", 10.0));
+        assert!((Font::Times.width("Hi", 10.0) - Font::TimesItalic.width("Hi", 10.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn content_stream_and_form_xobject_emit_expected_operators() {
+        assert_eq!(num(-0.0001), "0");
+        assert_eq!(num(2.5), "2.5");
+        assert_eq!(num(10.0), "10");
+
+        let mut c = Content::new();
+        c.save()
+            .gs("G1")
+            .fill_color(colors::INK)
+            .stroke_color(colors::ACCENT)
+            .line_width(1.5)
+            .dash(4.0, 2.0)
+            .round_caps()
+            .cm(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+            .rect(0.0, 0.0, 10.0, 10.0)
+            .clip()
+            .move_to(0.0, 0.0)
+            .line_to(5.0, 5.0)
+            .curve_to(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+            .close()
+            .fill()
+            .stroke()
+            .fill_stroke()
+            .rounded_rect(1.0, 1.0, 20.0, 10.0, 3.0)
+            .ellipse(10.0, 10.0, 5.0, 4.0)
+            .text(Font::Helv, 10.0, 2.0, 3.0, "Hello")
+            .tracked_text(Font::HelvBold, 8.0, 2.0, 12.0, 1.2, "TITLE")
+            .restore();
+        let bytes = c.into_bytes();
+        let s = String::from_utf8(bytes).unwrap();
+        for token in ["q\n", "/G1 gs\n", "[4 2] 0 d\n", "1 J 1 j\n", "W n\n", "Tj ET\n", "Tc ", "Q\n"] {
+            assert!(s.contains(token), "missing {token:?} in:\n{s}");
+        }
+
+        let mut doc = Document::with_version("1.7");
+        let fonts = Fonts::add_to(&mut doc);
+        let mut ap = Content::new();
+        ap.rect(0.0, 0.0, 30.0, 15.0).fill();
+        let xo = form_xobject(&mut doc, 30.0, 15.0, ap, fonts.resources());
+        let stream = doc.get_object(xo).unwrap().as_stream().unwrap();
+        assert_eq!(stream.dict.get(b"Subtype").unwrap().as_name().unwrap(), b"Form");
+        assert_eq!(stream.dict.get(b"FormType").unwrap().as_i64().unwrap(), 1);
     }
 }

@@ -1,0 +1,41 @@
+[package]
+name = "pdfcraft-audit-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Detached from the PdfCraft workspace: run with `cargo +nightly fuzz run content`
+# from crates/audit/.
+[workspace]
+
+# A detached workspace skips the root [patch.crates-io], so repeat its hayro entries: the
+# fuzzer then runs the code PdfCraft ships.
+[patch.crates-io]
+hayro-interpret = { path = "../../../vendor/hayro-interpret" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9eb02be84f21898e247daeb2af5827c9fe85a3a0" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9eb02be84f21898e247daeb2af5827c9fe85a3a0" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9eb02be84f21898e247daeb2af5827c9fe85a3a0" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "e7873217287876f76a045550369c90a541693c33" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9eb02be84f21898e247daeb2af5827c9fe85a3a0" }
+
+# The root [patch] that swaps in the vendored, patched craft-pdf does not reach a detached
+# workspace either (vendor/craft-pdf/PATCHES.md).
+[patch."https://github.com/storytold/craft-libs"]
+craft-pdf = { path = "../../../vendor/craft-pdf" }
+
+[dependencies]
+libfuzzer-sys = "0.4"
+pdfcraft-audit = { path = ".." }
+pdfcraft-cos = { path = "../../cos" }
+pdfcraft-testkit = { path = "../../testkit" }
+
+[[bin]]
+name = "content"
+path = "fuzz_targets/content.rs"
+test = false
+doc = false
+bench = false

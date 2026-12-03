@@ -4,6 +4,8 @@ use pdfcraft_cos::{SaveOptions, write_full};
 
 use super::*;
 
+mod fork_tests;
+
 fn reopen(doc: &Document) -> Document {
     let bytes = write_full(doc, &SaveOptions::default()).unwrap();
     hayro_syntax::Pdf::new(bytes.clone()).expect("parses");
@@ -22,21 +24,15 @@ fn media(d: &Dict) -> Vec<f64> {
 
 /// A tiny PNG: 4×2 RGBA with one transparent pixel, 144 dpi.
 fn png_bytes(alpha: bool) -> Vec<u8> {
-    let mut out = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut out, 4, 2);
-        enc.set_color(if alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
-        enc.set_depth(png::BitDepth::Eight);
-        enc.set_pixel_dims(Some(png::PixelDimensions { xppu: 5669, yppu: 5669, unit: png::Unit::Meter }));
-        let mut w = enc.write_header().unwrap();
-        let n = if alpha { 4 } else { 3 };
-        let mut data = vec![200u8; 8 * n];
-        if alpha {
-            data[3] = 0;
-        }
-        w.write_image_data(&data).unwrap();
+    let layout = if alpha { craft_image_codecs::ChannelLayout::Rgba } else { craft_image_codecs::ChannelLayout::Rgb };
+    let n = if alpha { 4 } else { 3 };
+    let mut data = vec![200u8; 8 * n];
+    if alpha {
+        data[3] = 0;
     }
-    out
+    let mut img = craft_image_codecs::Image::from_u8(4, 2, layout, data).unwrap();
+    img.meta.dpi = Some((144.0, 144.0));
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
 }
 
 /// A minimal baseline JPEG header (SOI, JFIF at 300 dpi, SOF0 3×2 RGB, EOI). Only the headers
@@ -163,7 +159,7 @@ fn text_keeps_leading_spaces_and_tabs() {
 fn text_helvetica_cannot_draw_is_refused_or_escaped() {
     let err = from_text("notes", "Café —\tok\r\n\u{c}第二页 notes", LETTER, 11.0).unwrap_err();
     let CreateError::Invalid(msg) = &err else { panic!("{err:?}") };
-    assert!(msg.contains("(line 2)") && msg.contains("\"第\" (U+7B2C)") && msg.contains("Western European"), "{msg}");
+    assert!(msg.contains("(line 2)") && msg.contains("\"第\" (U+7B2C)") && msg.contains("Cyrillic letters"), "{msg}");
     // Western European text, tabs, CRLF and form feeds included, still converts.
     from_text("notes", "Café —\tok\r\n\u{c}Seite zwei: Grüße", LETTER, 11.0).unwrap();
     let (doc, escaped) = from_text_escaped("Summary of Comments on 报告.pdf", "Comment: 签名 ok\nPage 2", LETTER, 11.0).unwrap();
@@ -183,6 +179,99 @@ fn text_helvetica_cannot_draw_is_refused_or_escaped() {
     assert!(!String::from_utf8_lossy(&s.decoded().unwrap()).contains("U+XXXX"));
 }
 
+/// The decoded content of each page.
+fn page_contents(doc: &Document) -> Vec<String> {
+    pages(doc)
+        .iter()
+        .map(|p| {
+            let Object::Stream(s) = &*doc.resolve(p.get(b"Contents").unwrap()) else { panic!("no content stream") };
+            String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+        })
+        .collect()
+}
+
+/// The text each page shows, read back through its font's `ToUnicode`, one line per `Tj`.
+fn page_text(doc: &Document, page: &Dict) -> Vec<String> {
+    let res = doc.resolve(page.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let fonts = doc.resolve(res.get(b"Font").unwrap()).as_dict().cloned().unwrap();
+    let font = doc.resolve(fonts.get(b"F1").unwrap()).as_dict().cloned().unwrap();
+    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font);
+    let Object::Stream(s) = &*doc.resolve(page.get(b"Contents").unwrap()) else { panic!("no content stream") };
+    let content = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    content
+        .split("> Tj")
+        .filter_map(|part| part.rsplit_once('<').map(|(_, hex)| hex))
+        .map(|hex| {
+            let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+            metrics.decode(&bytes)
+        })
+        .collect()
+}
+
+const PANGRAM: &str = "Жълтата дюля беше щастлива, че пухът, който цъфна, замръзна като гьон.";
+
+/// Cyrillic text was refused (Helvetica can't draw it). Text with letters Helvetica lacks is set
+/// in the bundled Inter face when that draws all of it, its Latin lines too, with Helvetica's
+/// page, margins, line height, wrapping, tabs and form feeds; it reads back as typed.
+#[test]
+fn text_with_cyrillic_is_set_in_the_bundled_face() {
+    let long: String = (0..120).map(|i| format!("Ред {i}: {PANGRAM}\n")).collect();
+    let text = format!("{long}\tТаб, „кавички“, № 5 и Ελληνικά\u{c}Нова страница");
+    let doc = reopen(&from_text("бележки", &text, LETTER, 11.0).unwrap());
+    let fonts: Vec<_> = doc.scan_objects().filter_map(|(_, o)| o.as_dict().and_then(|d| d.name(b"BaseFont").map(<[u8]>::to_vec))).collect();
+    assert!(fonts.iter().any(|f| f == b"Inter") && !fonts.iter().any(|f| f == b"Helvetica"), "{fonts:?}");
+    let programs = doc.scan_objects().filter(|(_, o)| matches!(o.as_ref(), Object::Stream(s) if s.dict.get(b"PCFullFont").is_some())).count();
+    assert_eq!(programs, 1, "one copy of the face for every page");
+    let p = pages(&doc);
+    let contents = page_contents(&doc);
+    assert!(p.len() >= 4, "{} pages", p.len());
+    assert_eq!(media(&p[0]), [0.0, 0.0, 612.0, 792.0]);
+    // The same page set-up as Helvetica's: 11 pt, 1.25 line height, 1-inch margins.
+    assert!(contents[0].starts_with("BT /F1 11 Tf 13.750 TL 72 709.000 Td\n<"), "{}", contents[0]);
+    assert!(contents.iter().all(|c| !c.contains('?') && !c.contains("[U+")));
+    // Each line fits between the margins in Inter's widths, and long lines wrap.
+    let lines: Vec<String> = p.iter().flat_map(|page| page_text(&doc, page)).collect();
+    assert!(lines.len() > 120, "{} lines", lines.len());
+    assert!(lines.iter().all(|l| pdfcraft_fonts::inter_width(l, 11.0) <= 612.0 - 144.0 + 1e-6), "{lines:?}");
+    let joined = lines.join(" ");
+    assert!(joined.contains("Ред 0: Жълтата дюля") && joined.contains("Ред 119:"), "{joined}");
+    assert!(joined.contains("    Таб, „кавички“, № 5 и Ελληνικά"), "a tab is four spaces: {joined}");
+    assert_eq!(page_text(&doc, p.last().unwrap()), ["Нова страница"], "a form feed starts a page");
+    // As many lines on a page as in Helvetica.
+    let latin: String = (0..120).map(|i| format!("Row {i}\n")).collect();
+    let cyrillic: String = (0..120).map(|i| format!("Ред {i}\n")).collect();
+    let per_page =
+        |text: &str| page_contents(&from_text("t", text, LETTER, 11.0).unwrap()).iter().map(|c| c.matches("Tj T*").count()).collect::<Vec<_>>();
+    assert_eq!(per_page(&cyrillic), per_page(&latin));
+}
+
+/// Text the bundled face can't draw all of keeps the Helvetica way: refused, naming the first
+/// character neither face draws, or, for text PdfCraft generates, escaped as before. Text it draws
+/// all of is set in it with nothing escaped, and Western European text stays in Helvetica.
+#[test]
+fn text_the_bundled_face_cannot_draw_is_refused_or_escaped_as_before() {
+    let err = from_text("t", "Бележка\nПодпис: 签名", LETTER, 11.0).unwrap_err();
+    let CreateError::Invalid(msg) = &err else { panic!("{err:?}") };
+    assert!(msg.contains("(line 2)") && msg.contains("\"签\" (U+7B7E)"), "{msg}");
+    let (doc, escaped) = from_text_escaped("r", "Бележка: 签名", LETTER, 11.0).unwrap();
+    assert_eq!(escaped, 9, "every character Helvetica can't draw, as before");
+    let shown = page_contents(&reopen(&doc)).join("\n");
+    assert!(shown.contains(&format!("({ESCAPED_NOTE}) Tj")) && shown.contains("([U+0411][U+0435]"), "{shown}");
+    let (doc, escaped) = from_text_escaped("Обобщение на коментарите", &format!("Коментар: {PANGRAM}\nPage 2"), LETTER, 11.0).unwrap();
+    assert_eq!(escaped, 0);
+    let doc = reopen(&doc);
+    let shown = page_contents(&doc).join("\n");
+    assert!(!shown.contains("[U+") && !shown.contains(ESCAPED_NOTE), "{shown}");
+    assert_eq!(page_text(&doc, &pages(&doc)[0]), [format!("Коментар: {PANGRAM}"), "Page 2".to_string()]);
+    // A soft hyphen, which Inter lacks, is drawn as the hyphen Helvetica draws for it.
+    let doc = reopen(&from_text("t", "при\u{ad}мер", LETTER, 11.0).unwrap());
+    assert_eq!(page_text(&doc, &pages(&doc)[0]), ["при-мер"]);
+    // Western European text is still set in Helvetica, exactly as before.
+    let doc = from_text("t", "Café 5€ ™", LETTER, 11.0).unwrap();
+    let fonts: Vec<_> = doc.scan_objects().filter_map(|(_, o)| o.as_dict().and_then(|d| d.name(b"BaseFont").map(<[u8]>::to_vec))).collect();
+    assert_eq!(fonts, [b"Helvetica".to_vec()]);
+}
+
 fn image_of(doc: &Document, page: usize) -> Dict {
     let p = &pages(doc)[page];
     let res = doc.resolve(p.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
@@ -195,28 +284,43 @@ fn image_of(doc: &Document, page: usize) -> Dict {
 
 #[test]
 fn bmp_gif_and_multi_page_tiff_images() {
-    use image::{ImageEncoder, Rgba, RgbaImage};
     // BMP: 3×2 opaque colour.
-    let mut bmp = Vec::new();
-    image::codecs::bmp::BmpEncoder::new(&mut bmp).write_image(&[10, 20, 30].repeat(6), 3, 2, image::ExtendedColorType::Rgb8).unwrap();
+    let bmp_img = craft_image_codecs::Image::from_u8(3, 2, craft_image_codecs::ChannelLayout::Rgb, [10, 20, 30].repeat(6)).unwrap();
+    let bmp = craft_image_codecs::encode(&bmp_img, craft_image_codecs::Format::Bmp, &craft_image_codecs::EncodeOptions::default()).unwrap();
     // GIF: 2×2 with a transparent pixel.
-    let mut gif = Vec::new();
-    {
-        let mut img = RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
-        img.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
-        let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
-        enc.encode(img.as_raw(), 2, 2, image::ExtendedColorType::Rgba8).unwrap();
-    }
+    let gif_img = craft_image_codecs::Image::from_u8(
+        2,
+        2,
+        craft_image_codecs::ChannelLayout::Rgba,
+        vec![0, 0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255],
+    )
+    .unwrap();
+    let gif = craft_image_codecs::encode(&gif_img, craft_image_codecs::Format::Gif, &craft_image_codecs::EncodeOptions::default()).unwrap();
     // TIFF: two 8-bit gray pages, one at 144 dpi and one of only black and white.
-    let mut tif = std::io::Cursor::new(Vec::new());
-    {
-        let mut enc = tiff::encoder::TiffEncoder::new(&mut tif).unwrap();
-        let mut im = enc.new_image::<tiff::encoder::colortype::Gray8>(4, 2).unwrap();
-        im.resolution(tiff::tags::ResolutionUnit::Inch, tiff::encoder::Rational { n: 144, d: 1 });
-        im.write_data(&[128; 8]).unwrap();
-        enc.write_image::<tiff::encoder::colortype::Gray8>(2, 2, &[0, 255, 255, 0]).unwrap();
-    }
-    let doc = from_images(&[("a.bmp".into(), bmp), ("b.gif".into(), gif), ("scan.tif".into(), tif.into_inner())]).unwrap();
+    let tif = {
+        let w = craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false);
+        let mut p1 = craft_tiff::IfdBuilder::new()
+            .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![4]))
+            .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![2]))
+            .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+            .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::RESOLUTION_UNIT, craft_tiff::Value::Short(vec![2]))
+            .with(craft_tiff::tags::X_RESOLUTION, craft_tiff::Value::Rational(vec![(144, 1)]))
+            .with(craft_tiff::tags::Y_RESOLUTION, craft_tiff::Value::Rational(vec![(144, 1)]));
+        p1.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 2, strips: vec![vec![128; 8]] });
+        let mut p2 = craft_tiff::IfdBuilder::new()
+            .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![2]))
+            .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![2]))
+            .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+            .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+        p2.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 2, strips: vec![vec![0, 255, 255, 0]] });
+        w.write(&[p1, p2]).unwrap()
+    };
+    let doc = from_images(&[("a.bmp".into(), bmp), ("b.gif".into(), gif), ("scan.tif".into(), tif)]).unwrap();
     let doc = reopen(&doc);
     assert_eq!(pages(&doc).len(), 4, "one page per BMP and GIF, two for the TIFF");
     assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 3.0, 2.0]);
@@ -231,10 +335,9 @@ fn bmp_gif_and_multi_page_tiff_images() {
 /// the intact file, not shifted by the header bytes.
 #[test]
 fn a_bmp_with_a_zero_pixel_offset_is_placed_like_the_intact_file() {
-    use image::ImageEncoder;
-    let mut bmp = Vec::new();
     let pixels: Vec<u8> = (0..18).map(|i| i * 13).collect();
-    image::codecs::bmp::BmpEncoder::new(&mut bmp).write_image(&pixels, 3, 2, image::ExtendedColorType::Rgb8).unwrap();
+    let bmp_img = craft_image_codecs::Image::from_u8(3, 2, craft_image_codecs::ChannelLayout::Rgb, pixels).unwrap();
+    let bmp = craft_image_codecs::encode(&bmp_img, craft_image_codecs::Format::Bmp, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let mut zero = bmp.clone();
     zero[10..14].copy_from_slice(&0u32.to_le_bytes());
     let samples = |data: Vec<u8>| {
@@ -316,19 +419,47 @@ fn a_tiny_png_claiming_huge_dimensions_is_refused_before_allocating() {
     }
 }
 
+#[test]
+fn a_small_png_claiming_a_large_frame_is_refused_before_zero_filling() {
+    // 100 MP RGBA = 400 MB is under the 2 GiB ceiling, but 68 bytes cannot hold it.
+    let r = from_images(&[("big.png".into(), png_claiming(10_000, 10_000))]);
+    assert!(matches!(&r, Err(CreateError::Image(_, m)) if m.contains("too large")));
+}
+
 /// Likewise a PNG: the png crate's limits don't cover the frame buffer, which its header sizes
+fn png_crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(data);
+    let crc = png_crc32(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
 /// (60000x60000 RGBA is 14.4 GB). Refused before anything is allocated, not after.
 #[test]
 fn a_png_claiming_enormous_dimensions_is_refused() {
-    let mut png = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut png, 60_000, 60_000);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut w = enc.write_header().unwrap();
-        // A zlib stream holding one zero byte: far too little data, but a well-formed start.
-        w.write_chunk(png::chunk::IDAT, &[0x78, 0x01, 0x01, 0x01, 0x00, 0xFE, 0xFF, 0x00, 0x00, 0x01, 0x00, 0x01]).unwrap();
-    }
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&60_000u32.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    push_png_chunk(&mut png, *b"IHDR", &ihdr);
+    // A zlib stream holding one zero byte: far too little data, but a well-formed start.
+    push_png_chunk(&mut png, *b"IDAT", &[0x78, 0x01, 0x01, 0x01, 0x00, 0xFE, 0xFF, 0x00, 0x00, 0x01, 0x00, 0x01]);
+    push_png_chunk(&mut png, *b"IEND", &[]);
     match from_images(&[("huge.png".into(), png)]) {
         Err(CreateError::Image(_, m)) => assert!(m.contains("too large"), "{m}"),
         other => panic!("expected a refusal, got {:?}", other.map(|_| ())),
@@ -346,11 +477,10 @@ fn images_export_as_jpeg_unchanged_and_others_as_png() {
     assert_eq!(kinds, [(0, "png", 4, 2), (1, "jpg", 3, 2), (2, "png", 4, 2)]);
     assert_eq!(out.images[1].data, jpeg_bytes(), "JPEG data is written as is");
     // The PNG round-trips the pixels, with the soft mask as alpha.
-    let dec = png::Decoder::new(std::io::Cursor::new(out.images[0].data.clone()));
-    let mut r = dec.read_info().unwrap();
-    let mut buf = vec![0; r.output_buffer_size().unwrap()];
-    let info = r.next_frame(&mut buf).unwrap();
-    assert_eq!(info.color_type, png::ColorType::Rgba);
+    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, &out.images[0].data, &craft_image_codecs::DecodeOptions::default())
+        .unwrap();
+    assert_eq!(img.layout(), craft_image_codecs::ChannelLayout::Rgba);
+    let buf = img.as_u8().unwrap();
     assert_eq!(&buf[..8], &[200, 200, 200, 0, 200, 200, 200, 200]);
     // Pages filter; small images can be left out.
     assert_eq!(extract_images(&doc, &[2], 0).images.len(), 1);
@@ -382,10 +512,9 @@ fn indexed_and_one_bit_images_decode() {
     );
     doc.set(r, Object::Stream(Stream::from_raw(d, vec![0b0101_0000])));
     let out = extract_images(&doc, &[0], 0);
-    let dec = png::Decoder::new(std::io::Cursor::new(out.images[0].data.clone()));
-    let mut rd = dec.read_info().unwrap();
-    let mut buf = vec![0; rd.output_buffer_size().unwrap()];
-    rd.next_frame(&mut buf).unwrap();
+    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, &out.images[0].data, &craft_image_codecs::DecodeOptions::default())
+        .unwrap();
+    let buf = img.as_u8().unwrap();
     assert_eq!(&buf[..12], &[255, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255]);
 }
 
@@ -479,14 +608,10 @@ fn source_kind_tells_pdfs_images_and_text_apart() {
 /// BigTIFF (version 43, used for large scans) is detected and converted like a classic TIFF.
 #[test]
 fn bigtiff_images_become_pages() {
-    let mut tif = std::io::Cursor::new(Vec::new());
-    {
-        let mut enc = tiff::encoder::TiffEncoder::new_big(&mut tif).unwrap();
-        let mut im = enc.new_image::<tiff::encoder::colortype::Gray8>(4, 2).unwrap();
-        im.resolution(tiff::tags::ResolutionUnit::Inch, tiff::encoder::Rational { n: 144, d: 1 });
-        im.write_data(&[128; 8]).unwrap();
-    }
-    let tif = tif.into_inner();
+    let mut img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Gray, vec![128; 8]).unwrap();
+    img.meta.dpi = Some((144.0, 144.0));
+    let opts = craft_image_codecs::EncodeOptions { tiff_bigtiff: true, ..Default::default() };
+    let tif = craft_image_codecs::encode(&img, craft_image_codecs::Format::Tiff, &opts).unwrap();
     assert!(tif.starts_with(b"II+\0"), "the encoder wrote a BigTIFF");
     assert_eq!(source_kind("scan.tif", &tif), Some(SourceKind::Image));
     let doc = reopen(&from_images(&[("scan.tif".into(), tif)]).unwrap());
@@ -677,15 +802,9 @@ fn embedded_icc_profiles_tag_the_image_colour_space() {
     let jpeg = cmyk_jpeg_bytes(&cmyk);
     let rgb = icc_profile(b"RGB ");
     let png = {
-        let mut out = Vec::new();
-        let mut info = png::Info::with_size(2, 1);
-        info.color_type = png::ColorType::Rgb;
-        info.bit_depth = png::BitDepth::Eight;
-        info.icc_profile = Some(rgb.clone().into());
-        let mut w = png::Encoder::with_info(&mut out, info).unwrap().write_header().unwrap();
-        w.write_image_data(&[10, 20, 30, 40, 50, 60]).unwrap();
-        w.finish().unwrap();
-        out
+        let mut img = craft_image_codecs::Image::from_u8(2, 1, craft_image_codecs::ChannelLayout::Rgb, vec![10, 20, 30, 40, 50, 60]).unwrap();
+        img.icc = Some(rgb.clone());
+        craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
     };
     let doc = reopen(&from_images(&[("a.jpg".into(), jpeg.clone()), ("b.jpg".into(), jpeg.clone()), ("c.png".into(), png)]).unwrap());
     let (n, alt, data, first) = icc_of(&doc, &image_of(&doc, 0)).expect("the CMYK JPEG is ICC-tagged");
@@ -754,20 +873,9 @@ fn exported_rgba(doc: &Document) -> (&'static str, Vec<u8>) {
     let out = extract_images(doc, &[0], 0);
     assert!(out.skipped.is_empty(), "{:?}", out.skipped);
     let img = &out.images[0];
-    if img.extension == "jpg" {
-        return ("jpg", image::load_from_memory(&img.data).unwrap().into_rgba8().into_raw());
-    }
-    let dec = png::Decoder::new(std::io::Cursor::new(img.data.clone()));
-    let mut r = dec.read_info().unwrap();
-    let mut buf = vec![0; r.output_buffer_size().unwrap()];
-    let info = r.next_frame(&mut buf).unwrap();
-    buf.truncate(info.buffer_size());
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        other => panic!("unexpected {other:?}"),
-    };
-    ("png", rgba)
+    let ext = if img.extension == "jpg" { "jpg" } else { "png" };
+    let decoded = craft_image_codecs::decode(&img.data).unwrap().to_rgba8();
+    (ext, decoded)
 }
 
 fn alphas(rgba: &[u8]) -> Vec<u8> {
@@ -776,9 +884,9 @@ fn alphas(rgba: &[u8]) -> Vec<u8> {
 
 /// A 4×2 grey JPEG (mid grey).
 fn real_jpeg() -> Vec<u8> {
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95).encode(&[128u8; 8], 4, 2, image::ExtendedColorType::L8).unwrap();
-    out
+    let img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Gray, vec![128u8; 8]).unwrap();
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: 95, ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &opts).unwrap()
 }
 
 #[test]
@@ -967,23 +1075,40 @@ fn a_cyclic_indexed_colour_space_is_refused() {
 }
 
 #[test]
-fn indexed_colour_spaces_that_refer_to_each_other_are_refused() {
+fn a_jpeg_with_thousands_of_extended_xmp_chunks_keeps_its_mask() {
+    // Export decodes a JPEG with a soft mask, or a JPEG soft mask, to make a PNG with alpha. A JPEG
+    // whose Extended XMP chunks would take the decoder quadratic time is decoded without them,
+    // which is linear in what is left, so the mask survives; a JPEG mask past the same bound is
+    // still left out, without reaching the decoder.
+    let flood = crate::upright_image::tests::with_extended_xmp_chunks(&real_jpeg(), 5_000);
     let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
-    // [/Indexed b 255 <00>] and [/Indexed a 255 <00>]: a cycle through two objects.
-    let (a, b) = (doc.add(Object::Null), doc.add(Object::Null));
-    let indexed =
-        |base| Object::Array(vec![Object::name("Indexed"), Object::Ref(base), Object::Int(255), Object::String(PdfString::literal(vec![0]))]);
-    doc.set(a, indexed(b));
-    doc.set(b, indexed(a));
-    with_image(&mut doc, |_| {
-        let mut dict = image_dict(1, 1, "DeviceGray", 8);
-        dict.set(b"ColorSpace".to_vec(), Object::Ref(a));
-        Stream::from_raw(dict, vec![0])
+    with_image(&mut doc, |doc| {
+        let mask = doc.add(Object::Stream(Stream::from_raw(image_dict(4, 2, "DeviceGray", 8), vec![0; 8])));
+        let mut d = image_dict(4, 2, "DeviceGray", 8);
+        d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        d.set(b"SMask".to_vec(), Object::Ref(mask));
+        Stream::from_raw(d, flood.clone())
     });
+    crate::extract::JPEGS_DECODED.with(|n| n.set(0));
     let out = extract_images(&doc, &[0], 0);
-    assert!(out.images.is_empty());
-    assert_eq!(out.skipped.len(), 1, "{:?}", out.skipped);
-    assert_eq!(out.skipped[0].2, "nested indexed colour spaces aren't valid");
+    assert_eq!(out.images[0].extension, "png");
+    assert_eq!(crate::extract::JPEGS_DECODED.with(std::cell::Cell::get), 1);
+    // The chunks themselves are gone, so the decoder never saw them.
+    assert!(!out.images[0].data.windows(5).any(|w| w == b"http:"));
+
+    crate::extract::JPEGS_DECODED.with(|n| n.set(0));
+
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let mut md = image_dict(4, 2, "DeviceGray", 8);
+        md.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let mask = doc.add(Object::Stream(Stream::from_raw(md, flood.clone())));
+        let mut d = image_dict(4, 2, "DeviceRGB", 8);
+        d.set(b"SMask".to_vec(), Object::Ref(mask));
+        Stream::from_raw(d, vec![10; 24])
+    });
+    assert_eq!(alphas(&exported_rgba(&doc).1), [255; 8]);
+    assert_eq!(crate::extract::JPEGS_DECODED.with(std::cell::Cell::get), 0);
 }
 
 #[test]
@@ -1014,12 +1139,8 @@ fn indexed_image_export_clamps_samples_to_hival() {
 }
 
 fn exported_png_pixels(bytes: &[u8]) -> Vec<u8> {
-    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    let mut reader = decoder.read_info().unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-    let info = reader.next_frame(&mut pixels).unwrap();
-    pixels.truncate(info.buffer_size());
-    pixels
+    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, bytes, &craft_image_codecs::DecodeOptions::default()).unwrap();
+    img.as_u8().unwrap().to_vec()
 }
 
 fn indexed_export_fixture(
@@ -1151,6 +1272,43 @@ fn assert_decode_pixels(dict: Dict, samples: Vec<u8>, expected: &[u8]) {
 
 fn decode_array(values: &[f64]) -> Object {
     Object::Array(values.iter().copied().map(Object::Real).collect())
+}
+
+fn calibrated_space(name: &str) -> Object {
+    let mut parameters = Dict::new();
+    parameters.set(b"WhitePoint".to_vec(), decode_array(&[0.95047, 1., 1.08883]));
+    if name == "CalRGB" {
+        // The sRGB primaries at D65 keep pure red and blue stable through colour conversion.
+        parameters.set(b"Matrix".to_vec(), decode_array(&[0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505]));
+    }
+    Object::Array(vec![Object::name(name), Object::Dict(parameters)])
+}
+
+#[test]
+fn calibrated_rgb_exports_inverted_soft_mask_samples() {
+    for (bits, samples) in [(2, &[0x1b][..]), (4, &[0x05, 0xaf]), (16, &[0, 0, 0x55, 0x55, 0xaa, 0xaa, 0xff, 0xff])] {
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |doc| {
+            let mut mask = image_dict(4, 1, "DeviceGray", bits);
+            mask.set(b"Decode".to_vec(), decode_array(&[1., 0.]));
+            let mask = doc.add(Object::Stream(Stream::from_raw(mask, samples.to_vec())));
+            let mut image = image_dict(4, 1, "CalRGB", 8);
+            image.set(b"ColorSpace".to_vec(), calibrated_space("CalRGB"));
+            image.set(b"SMask".to_vec(), Object::Ref(mask));
+            Stream::from_raw(image, vec![255, 255, 255, 255, 0, 0, 0, 0, 255, 0, 0, 0])
+        });
+        let (ext, pixels) = exported_rgba(&reopen(&doc));
+        assert_eq!(ext, "png");
+        assert_eq!(pixels, [255, 255, 255, 255, 255, 0, 0, 170, 0, 0, 255, 85, 0, 0, 0, 0], "{bits}-bit mask");
+    }
+}
+
+#[test]
+fn calibrated_gray_palette_entries_export_in_index_order() {
+    let mut image = image_dict(2, 1, "Indexed", 1);
+    let palette = Object::String(PdfString::literal(vec![255, 0]));
+    image.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), calibrated_space("CalGray"), Object::Int(1), palette]));
+    assert_decode_pixels(image, vec![0x40], &[255, 255, 255, 0, 0, 0]);
 }
 
 #[test]
@@ -1391,14 +1549,17 @@ fn cmyk_and_ycck_jpegs_export_in_the_colours_the_page_shows() {
 /// A 60 x 20 JPEG at `dpi` x 72 dpi, tagged with EXIF `orientation` (6: shown turned 90 degrees
 /// clockwise).
 pub(crate) fn phone_jpeg(orientation: u8, dpi: u16) -> Vec<u8> {
-    use image::codecs::jpeg::{JpegEncoder, PixelDensity, PixelDensityUnit};
-    let mut jpeg = Vec::new();
-    let mut encoder = JpegEncoder::new(&mut jpeg);
-    encoder.set_pixel_density(PixelDensity { density: (dpi, 72), unit: PixelDensityUnit::Inches });
-    encoder.encode_image(&image::RgbImage::from_pixel(60, 20, image::Rgb([20, 20, 20]))).unwrap();
+    let rgb = craft_image_codecs::Image::from_u8(60, 20, craft_image_codecs::ChannelLayout::Rgb, vec![20; 60 * 20 * 3]).unwrap();
+    let jpeg = craft_image_codecs::encode(&rgb, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
     exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
     let mut out = jpeg[..2].to_vec();
+    // JFIF APP0 with pixel density in inches (`dpi` x 72 dpi).
+    out.extend_from_slice(&[0xff, 0xe0, 0x00, 0x10]);
+    out.extend_from_slice(b"JFIF\0\x01\x01\x01");
+    out.extend_from_slice(&dpi.to_be_bytes());
+    out.extend_from_slice(&72u16.to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
     out.extend_from_slice(&[0xff, 0xe1]);
     out.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
     out.extend_from_slice(&exif);
@@ -1465,15 +1626,34 @@ fn a_one_bit_tiff_is_stored_as_group_4() {
 
 /// A TIFF of `pages` 64×64 gray pages, then (with `unreadable`) one whose samples Create can't read.
 fn gray_tiff(pages: usize, unreadable: bool) -> Vec<u8> {
-    let mut tif = std::io::Cursor::new(Vec::new());
-    let mut enc = tiff::encoder::TiffEncoder::new(&mut tif).unwrap();
+    let mut ifds = Vec::with_capacity(pages + usize::from(unreadable));
     for _ in 0..pages {
-        enc.write_image::<tiff::encoder::colortype::Gray8>(64, 64, &[128; 64 * 64]).unwrap();
+        let mut ifd = craft_tiff::IfdBuilder::new()
+            .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![64]))
+            .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![64]))
+            .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+            .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+        ifd.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 64, strips: vec![vec![128; 64 * 64]] });
+        ifds.push(ifd);
     }
     if unreadable {
-        enc.write_image::<tiff::encoder::colortype::RGB32Float>(1, 1, &[0.5; 3]).unwrap();
+        // 32-bit IEEE float RGB (SampleFormat = 3), unreadable by Create.
+        let mut ifd = craft_tiff::IfdBuilder::new()
+            .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![1]))
+            .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![1]))
+            .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![32, 32, 32]))
+            .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![2]))
+            .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![3]))
+            .with(craft_tiff::tags::SAMPLE_FORMAT, craft_tiff::Value::Short(vec![3, 3, 3]));
+        let f = 0.5f32.to_le_bytes();
+        let px: Vec<u8> = [f, f, f].concat();
+        ifd.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 1, strips: vec![px] });
+        ifds.push(ifd);
     }
-    tif.into_inner()
+    craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&ifds).unwrap()
 }
 
 /// Many small IFDs can each decode to a large page: the pages a TIFF keeps in memory together
@@ -1507,18 +1687,79 @@ fn a_tiny_gif_on_a_huge_screen_is_refused() {
     assert_eq!(media(&pages(&doc)[0]), [0.0, 0.0, 40.0, 30.0]);
 }
 
-/// A PNG of `w` × `h` samples `data` in `color` at `depth`, with a palette or an ICC profile.
-fn png_of(w: u32, h: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8], palette: Option<Vec<u8>>, icc: Option<Vec<u8>>) -> Vec<u8> {
-    let mut out = Vec::new();
-    {
-        let mut info = png::Info::with_size(w, h);
-        info.color_type = color;
-        info.bit_depth = depth;
-        info.palette = palette.map(Into::into);
-        info.icc_profile = icc.map(Into::into);
-        let mut writer = png::Encoder::with_info(&mut out, info).unwrap().write_header().unwrap();
-        writer.write_image_data(data).unwrap();
+#[derive(Clone, Copy)]
+enum TestPngColor {
+    Grayscale,
+    Rgb,
+    Indexed,
+}
+
+#[derive(Clone, Copy)]
+enum TestPngDepth {
+    One,
+    Eight,
+}
+
+fn zlib_uncompressed(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[][..]] } else { data.chunks(65_535).collect() };
+    for (i, chunk) in chunks.iter().enumerate() {
+        let last = u8::from(i + 1 == chunks.len());
+        let len = chunk.len() as u16;
+        out.push(last);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(chunk);
     }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in data {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    out
+}
+
+/// A PNG of `w` × `h` samples `data` in `color` at `depth`, with a palette or an ICC profile.
+fn png_of(w: u32, h: u32, color: TestPngColor, depth: TestPngDepth, data: &[u8], palette: Option<Vec<u8>>, icc: Option<Vec<u8>>) -> Vec<u8> {
+    let color_byte = match color {
+        TestPngColor::Grayscale => 0u8,
+        TestPngColor::Rgb => 2,
+        TestPngColor::Indexed => 3,
+    };
+    let bit_depth = match depth {
+        TestPngDepth::One => 1u8,
+        TestPngDepth::Eight => 8,
+    };
+    let row_bytes = match (color, depth) {
+        (TestPngColor::Grayscale | TestPngColor::Indexed, TestPngDepth::One) => (w as usize).div_ceil(8),
+        (TestPngColor::Grayscale | TestPngColor::Indexed, TestPngDepth::Eight) => w as usize,
+        (TestPngColor::Rgb, TestPngDepth::Eight) => w as usize * 3,
+        (TestPngColor::Rgb, TestPngDepth::One) => panic!("one-bit RGB is not a valid PNG test fixture"),
+    };
+    let mut raw = Vec::with_capacity((1 + row_bytes) * h as usize);
+    for row in data.chunks_exact(row_bytes) {
+        raw.push(0); // filter type None
+        raw.extend_from_slice(row);
+    }
+    let idat = zlib_uncompressed(&raw);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[bit_depth, color_byte, 0, 0, 0]);
+    push_png_chunk(&mut out, *b"IHDR", &ihdr);
+    if let Some(icc) = icc {
+        let compressed = zlib_uncompressed(&icc);
+        let mut iccp = b"test\0\0".to_vec();
+        iccp.extend_from_slice(&compressed);
+        push_png_chunk(&mut out, *b"iCCP", &iccp);
+    }
+    if let Some(palette) = palette {
+        push_png_chunk(&mut out, *b"PLTE", &palette);
+    }
+    push_png_chunk(&mut out, *b"IDAT", &idat);
+    push_png_chunk(&mut out, *b"IEND", &[]);
     out
 }
 
@@ -1581,17 +1822,16 @@ fn strokes(w: u32, h: u32) -> Vec<u8> {
 /// The one-bit samples (true for white) a Group 4 image stream decodes to, through an
 /// independent decoder.
 fn g4_rows(s: &Stream) -> Vec<Vec<bool>> {
-    struct Rows(Vec<Vec<bool>>, Vec<bool>, usize);
+    struct Rows(Vec<Vec<bool>>, usize);
     impl hayro_ccitt::Decoder for Rows {
-        fn push_pixel(&mut self, white: bool) {
-            self.1.push(white);
-        }
-        fn push_pixel_chunk(&mut self, white: bool, chunks: u32) {
-            self.1.extend(std::iter::repeat_n(white, chunks as usize * 8));
-        }
-        fn next_line(&mut self) {
-            let mut row = std::mem::take(&mut self.1);
-            row.truncate(self.2);
+        // A row starts white and changes colour at each position; the pixels from an even-indexed
+        // change up to the next one (or the row's end) are black.
+        fn push_row(&mut self, changes: &[u32]) {
+            let mut row = vec![true; self.1];
+            for run in changes.chunks(2) {
+                let end = run.get(1).map_or(self.1, |&e| e as usize);
+                row[run[0] as usize..end].fill(false);
+            }
             self.0.push(row);
         }
     }
@@ -1603,9 +1843,9 @@ fn g4_rows(s: &Stream) -> Vec<Vec<bool>> {
         end_of_line: false,
         rows_are_byte_aligned: false,
         encoding: hayro_ccitt::EncodingMode::Group4,
-        invert_black: false,
+        strict: true,
     };
-    let mut out = Rows(Vec::new(), Vec::new(), w as usize);
+    let mut out = Rows(Vec::new(), w as usize);
     hayro_ccitt::decode(&s.raw, &mut out, &mut hayro_ccitt::DecoderContext::new(settings)).unwrap();
     out.0
 }
@@ -1627,7 +1867,8 @@ fn image_stream(doc: &Document, page: usize) -> Stream {
 /// stored as before.
 #[test]
 fn black_and_white_images_are_stored_at_one_bit() {
-    use png::{BitDepth, ColorType};
+    use TestPngColor as ColorType;
+    use TestPngDepth as BitDepth;
     let (w, h) = (1200u32, 240u32);
     let bits = strokes(w, h);
     let stride = (w as usize).div_ceil(8);
@@ -1675,13 +1916,35 @@ fn black_and_white_images_are_stored_at_one_bit() {
     assert_eq!(kept[3], (Some(1), Some(b"FlateDecode".to_vec())), "Group 4 isn't smaller for 2 × 2");
 }
 
+/// Group 4 keeps black that touches a row's edges: a row that starts black, one that ends black
+/// and one that is black all through decode to the picture's bits.
+#[test]
+fn group4_keeps_black_at_row_edges() {
+    let (w, h) = (1200u32, 240u32);
+    let mut bits = strokes(w, h);
+    let stride = (w as usize).div_ceil(8);
+    let mut black = |x: usize, y: usize| bits[y * stride + x / 8] &= !(0x80 >> (x % 8));
+    for y in 0..h as usize {
+        black(0, y);
+        if y % 2 == 0 {
+            black(w as usize - 1, y);
+        }
+    }
+    (0..w as usize).for_each(|x| black(x, 7));
+    let white = |x: usize, y: usize| bits[y * stride + x / 8] & (0x80 >> (x % 8)) != 0;
+    let expected: Vec<Vec<bool>> = (0..h as usize).map(|y| (0..w as usize).map(|x| white(x, y)).collect()).collect();
+    let png = png_of(w, h, TestPngColor::Grayscale, TestPngDepth::One, &bits, None, None);
+    let doc = reopen(&from_images(&[("edges.png".to_string(), png)]).unwrap());
+    let s = image_stream(&doc, 0);
+    assert_eq!(s.dict.name(b"Filter"), Some(&b"CCITTFaxDecode"[..]));
+    assert_eq!(g4_rows(&s), expected);
+}
+
 /// The pixels of an exported PNG (RGB), as true for white.
 fn exported_white(png_data: &[u8]) -> Vec<bool> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png_data.to_vec())).read_info().unwrap();
-    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-    let frame = reader.next_frame(&mut buf).unwrap();
-    assert_eq!(frame.color_type, png::ColorType::Rgb);
-    buf[..frame.buffer_size()].as_chunks::<3>().0.iter().map(|p| *p == [255, 255, 255]).collect()
+    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, png_data, &craft_image_codecs::DecodeOptions::default()).unwrap();
+    assert_eq!(img.layout(), craft_image_codecs::ChannelLayout::Rgb);
+    img.as_u8().unwrap().as_chunks::<3>().0.iter().map(|p| *p == [255, 255, 255]).collect()
 }
 
 /// Export ▸ Images reads CCITT fax images: a page created from a 1-bit PNG (Group 4 now) exports as
@@ -1691,7 +1954,8 @@ fn exported_white(png_data: &[u8]) -> Vec<bool> {
 /// its width is skipped, not misread.
 #[test]
 fn ccitt_fax_images_export_as_their_picture() {
-    use png::{BitDepth, ColorType};
+    use TestPngColor as ColorType;
+    use TestPngDepth as BitDepth;
     let (w, h) = (1200u32, 240u32);
     let bits = strokes(w, h);
     let stride = (w as usize).div_ceil(8);
@@ -1886,7 +2150,8 @@ enum Fill {
 /// the same with their `/DecodeParms` given by reference as direct.
 #[test]
 fn group_3_ccitt_masks_and_parameters_by_reference_export_as_their_picture() {
-    use png::{BitDepth, ColorType};
+    use TestPngColor as ColorType;
+    use TestPngDepth as BitDepth;
     let (w, h) = (64u32, 16u32);
     let rows: Vec<&[u32]> = (0..h).map(|y| if y % 2 == 0 { &[32u32, 32][..] } else { &[16, 16, 32][..] }).collect();
     let mut bits = vec![0u8; 8 * h as usize];
@@ -2430,12 +2695,107 @@ fn flate_images_past_the_exports_allowance_are_left_out_with_the_reason() {
     assert!(refused.contains("more image decoding than"), "{refused}");
     assert_eq!(budget.refused(), 1);
 
-    let jpeg = image::RgbImage::from_pixel(2, 2, image::Rgb([9, 9, 9]));
-    let mut bytes = Vec::new();
-    jpeg.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Jpeg).unwrap();
+    let jpeg_img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![9; 2 * 2 * 3]).unwrap();
+    let bytes = craft_image_codecs::encode(&jpeg_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
     let jpeg = doc.add(Object::Stream(image("DCTDecode", bytes)));
     assert!(crate::extract::image_file_within(&doc, jpeg, &mut budget).is_ok(), "nothing charged");
     assert_eq!(budget.refused(), 1);
+}
+
+/// An indexed image's lookup table, given as a stream, is read within the export's allowance as
+/// the image's samples are: each image reads it again, and its filters can do work that makes
+/// nothing (Flate over empty blocks). Past the allowance the image is left out with the reason.
+#[test]
+fn a_lookup_table_is_read_within_the_exports_allowance() {
+    use pdfcraft_cos::{Dict, Document, ImageBudget, Object, PdfString, Stream};
+    let table = [255, 0, 0, 0, 0, 255];
+    let lookup = Stream::flate(Dict::new(), &table);
+    let exported = |as_stream: bool, work: u64| {
+        let mut doc = Document::new_empty();
+        let table = if as_stream { Object::Ref(doc.add(Object::Stream(lookup.clone()))) } else { Object::String(PdfString::literal(table.to_vec())) };
+        let mut dict = Dict::new();
+        dict.set(b"Subtype".to_vec(), Object::name("Image"));
+        dict.set(b"Width".to_vec(), Object::Int(2));
+        dict.set(b"Height".to_vec(), Object::Int(1));
+        dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        dict.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), table]));
+        let image = doc.add(Object::Stream(Stream::flate(dict, &[0, 1])));
+        let mut budget = ImageBudget::with_work(work);
+        let file = crate::extract::image_file_within(&doc, image, &mut budget);
+        (file, work - budget.work_left(), budget.refused())
+    };
+    let (direct, image_alone, _) = exported(false, u64::MAX);
+    let (streamed, both, _) = exported(true, u64::MAX);
+    assert_eq!(streamed.unwrap(), direct.unwrap(), "the same picture");
+    let read = (lookup.raw.len() + table.len()) as u64 + pdfcraft_filters::FLATE_READ_WORK * lookup.raw.len() as u64;
+    assert_eq!(both, image_alone + read, "the table is paid for as it is read");
+    let (refused, _, count) = exported(true, image_alone);
+    assert!(refused.unwrap_err().contains("more image decoding than"));
+    assert_eq!(count, 1);
+}
+
+/// A JPEG's colour space is read once for an export, its lookup table paid for once: whether it is
+/// CMYK (a negative as is) and what its samples are both come from that reading. An indexed JPEG
+/// isn't valid, and is written as it is, but its soft mask makes it go on past the first. With the
+/// mask, a table the allowance can't pay for leaves the image out, with the reason.
+#[test]
+fn a_jpegs_lookup_table_is_paid_for_once() {
+    use pdfcraft_cos::{Dict, Document, ImageBudget, Object, PdfString, Stream};
+    let table = [255, 0, 0, 0, 0, 255];
+    let lookup = Stream::flate(Dict::new(), &table);
+    let jpeg = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(2, 1, craft_image_codecs::ChannelLayout::Gray, vec![1, 1]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &craft_image_codecs::EncodeOptions::default(),
+    )
+    .unwrap();
+    // `given`: None leaves the colour space out, Some(true) gives the table as a stream.
+    let exported = |given: Option<bool>, work: u64| {
+        let mut doc = Document::new_empty();
+        let table = given.map(|as_stream| {
+            if as_stream { Object::Ref(doc.add(Object::Stream(lookup.clone()))) } else { Object::String(PdfString::literal(table.to_vec())) }
+        });
+        let mut mask = Dict::new();
+        for (k, v) in
+            [("Subtype", Object::name("Image")), ("Width", Object::Int(2)), ("Height", Object::Int(1)), ("BitsPerComponent", Object::Int(8))]
+        {
+            mask.set(k.as_bytes().to_vec(), v);
+        }
+        mask.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let mask = doc.add(Object::Stream(Stream::flate(mask, &[255, 128])));
+        let mut dict = Dict::new();
+        for (k, v) in
+            [("Subtype", Object::name("Image")), ("Width", Object::Int(2)), ("Height", Object::Int(1)), ("BitsPerComponent", Object::Int(8))]
+        {
+            dict.set(k.as_bytes().to_vec(), v);
+        }
+        if let Some(table) = table {
+            dict.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), table]));
+        }
+        dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        dict.set(b"SMask".to_vec(), Object::Ref(mask));
+        let image = doc.add(Object::Stream(Stream::from_raw(dict, jpeg.clone())));
+        let mut budget = ImageBudget::with_work(work);
+        let file = crate::extract::image_file_within(&doc, image, &mut budget);
+        (file, work - budget.work_left(), budget.refused())
+    };
+    let (direct, direct_cost, _) = exported(Some(false), u64::MAX);
+    let (streamed, streamed_cost, _) = exported(Some(true), u64::MAX);
+    assert_eq!(direct, Ok(("jpg", jpeg.clone())), "written as it is");
+    assert_eq!(streamed, direct);
+    let read = (lookup.raw.len() + table.len()) as u64 + pdfcraft_filters::FLATE_READ_WORK * lookup.raw.len() as u64;
+    assert_eq!(streamed_cost, direct_cost + read, "one reading of the table");
+
+    // Without a colour space nothing is read after the soft mask, so this is what the mask costs.
+    let (none, mask, _) = exported(None, u64::MAX);
+    assert_eq!(none.unwrap_err(), "the image has no colour space");
+    // Read first, the table would be refused a step short of the mask too, and the mask after it.
+    assert!(read >= mask, "the table costs at least what the mask does");
+    assert_eq!(exported(Some(true), mask - 1).2, 1, "the mask is read first, and refused alone");
+    let (refused, _, count) = exported(Some(true), mask + read - 1);
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("more image decoding than"), "{refused}");
+    assert_eq!(count, 1, "refused at the table, and nothing after it asks to be paid for");
 }
 
 /// A JPEG is written as it is, at no cost, unless something means decoding it, here a mask: that
@@ -2444,8 +2804,12 @@ fn flate_images_past_the_exports_allowance_are_left_out_with_the_reason() {
 #[test]
 fn a_jpeg_that_has_to_be_decoded_shares_the_allowance() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
-    let mut jpeg = Vec::new();
-    image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9])).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let jpeg = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 4, craft_image_codecs::ChannelLayout::Rgb, vec![9; 4 * 4 * 3]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &craft_image_codecs::EncodeOptions::default(),
+    )
+    .unwrap();
     let image_dict = |extra: Option<(&[u8], Object)>| {
         let mut d = Dict::new();
         d.set(b"Subtype".to_vec(), Object::name("Image"));
@@ -2490,8 +2854,12 @@ fn a_jpeg_that_has_to_be_decoded_shares_the_allowance() {
 #[test]
 fn a_jpeg_mask_pays_for_its_samples() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
-    let mut jpeg = Vec::new();
-    image::GrayImage::from_pixel(4, 4, image::Luma([90])).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let jpeg = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 4, craft_image_codecs::ChannelLayout::Gray, vec![90; 4 * 4]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &craft_image_codecs::EncodeOptions::default(),
+    )
+    .unwrap();
     let mut mask = Dict::new();
     mask.set(b"Subtype".to_vec(), Object::name("Image"));
     mask.set(b"Width".to_vec(), Object::Int(4));
@@ -2526,8 +2894,12 @@ fn a_jpeg_mask_pays_for_its_samples() {
 #[test]
 fn a_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
-    let mut jpeg = Vec::new();
-    image::RgbImage::from_pixel(4, 4, image::Rgb([9, 9, 9])).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let jpeg = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(4, 4, craft_image_codecs::ChannelLayout::Rgb, vec![9; 4 * 4 * 3]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &craft_image_codecs::EncodeOptions::default(),
+    )
+    .unwrap();
     // A colour key means decoding it, to find the pixels it hides.
     let keyed = |side: i64| {
         let mut d = Dict::new();
@@ -2587,8 +2959,12 @@ fn an_image_whose_jbig2_mask_is_past_the_allowance_is_left_out() {
     let mut doc = Document::new_empty();
     let mask = doc.add(Object::Stream(Stream::from_raw(mask, pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap())));
     // A JPEG, read for nothing until its mask is, so only the mask can be what stops it.
-    let mut jpeg = Vec::new();
-    image::RgbImage::from_pixel(1, 1, image::Rgb([9, 9, 9])).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
+    let jpeg = craft_image_codecs::encode(
+        &craft_image_codecs::Image::from_u8(1, 1, craft_image_codecs::ChannelLayout::Rgb, vec![9, 9, 9]).unwrap(),
+        craft_image_codecs::Format::Jpeg,
+        &craft_image_codecs::EncodeOptions::default(),
+    )
+    .unwrap();
     let mut image = Dict::new();
     image.set(b"Subtype".to_vec(), Object::name("Image"));
     image.set(b"Width".to_vec(), Object::Int(1));
@@ -2686,11 +3062,11 @@ fn a_mask_of_other_proportions_than_its_image_is_scaled_without_the_memory_of_bo
         let image = doc.add(Object::Stream(image));
         let (name, png) = crate::image_file(&doc, image).unwrap_or_else(|e| panic!("{mask_w} × {mask_h} on {w} × {h}: {e}"));
         assert_eq!(name, "png");
-        let mut reader = ::png::Decoder::new(std::io::Cursor::new(&png)).read_info().unwrap();
-        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut rgba).unwrap();
-        assert_eq!((info.width as usize, info.height as usize, info.color_type), (w, h, ::png::ColorType::Rgba));
-        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3].abs_diff(0x80) <= 1), "{mask_w} × {mask_h} on {w} × {h}");
+        let decoded =
+            craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, &png, &craft_image_codecs::DecodeOptions::default()).unwrap();
+        assert_eq!((decoded.width() as usize, decoded.height() as usize, decoded.layout()), (w, h, craft_image_codecs::ChannelLayout::Rgba));
+        let rgba = decoded.as_u8().unwrap();
+        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3].abs_diff(0x80u8) <= 1), "{mask_w} × {mask_h} on {w} × {h}");
     }
 }
 
@@ -2724,4 +3100,134 @@ fn proportions_up_to_the_limit_scale_as_they_did() {
     // A mask of its image's size comes through as it is.
     let mask = noise(20, 10);
     assert_eq!(crate::extract::scaled(&mask, 20, 10), mask);
+}
+
+/// A CMYK JPEG past the decoder's Extended XMP bound is still decoded (its chunks left out) and
+/// exported with the colours the page shows, not written as stored, which inverts them.
+#[test]
+fn a_cmyk_jpeg_flooded_with_extended_xmp_is_exported_in_its_colours() {
+    let jpeg = crate::upright_image::tests::with_extended_xmp_chunks(&flat_four_component_jpeg([255, 0, 0, 0], 0), 5_000);
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let mut d = image_dict(8, 8, "DeviceCMYK", 8);
+        d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let m = doc.add(Object::Stream(Stream::from_raw(image_dict(8, 8, "DeviceGray", 8), vec![255; 64])));
+        d.set(b"SMask".to_vec(), Object::Ref(m));
+        Stream::from_raw(d, jpeg.clone())
+    });
+    let (_, rgba) = exported_rgba(&doc);
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[0] <= 6 && p[1] >= 249 && p[2] >= 249), "{:?}", &rgba[..4]);
+}
+
+/// Stripping leaves everything but the Extended XMP chunks, byte for byte.
+#[test]
+fn stripping_extended_xmp_leaves_the_rest_of_the_jpeg() {
+    let plain = flat_four_component_jpeg([255, 0, 0, 0], 0);
+    let flooded = crate::upright_image::tests::with_extended_xmp_chunks(&plain, 3);
+    assert_ne!(flooded, plain);
+    // The helper puts a stray byte before the chunks, which the decoder skips: it stays.
+    assert_eq!(crate::upright_image::without_extended_xmp(&flooded), [&plain[..2], b"\0".as_slice(), &plain[2..]].concat());
+}
+
+#[test]
+fn convertible_is_the_image_and_text_extensions() {
+    // The fork's CONVERTIBLE goes on with CSV, Markdown, email, HTML and the Office files it
+    // offers ([`OFFICE_FILES`], which leaves out LibreOffice's macro-enabled and template formats).
+    let both: Vec<&str> = IMAGE_EXTENSIONS.iter().chain(TEXT_EXTENSIONS.iter()).copied().collect();
+    assert_eq!(both, CONVERTIBLE[..both.len()].to_vec());
+    assert!(OFFICE_FILES.iter().all(|e| OFFICE_EXTENSIONS.contains(e) && CONVERTIBLE.contains(e)));
+    assert!(OFFICE_EXTENSIONS.iter().all(|e| *e != "pdf" && (OFFICE_FILES.contains(e) || !CONVERTIBLE.contains(e))));
+}
+
+#[test]
+fn office_documents_are_their_own_kind() {
+    assert_eq!(source_kind("Report.docx", b"PK\x03\x04\x14\x00"), Some(SourceKind::Office));
+    assert_eq!(source_kind("Budget.xls", &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]), Some(SourceKind::Office));
+    // A PDF saved with a Word name is still a PDF; a ZIP that isn't named like Office is nothing.
+    assert_eq!(source_kind("Report.docx", b"%PDF-1.7\n"), Some(SourceKind::Pdf));
+    assert_eq!(source_kind("photos.zip", b"PK\x03\x04\x14\x00"), None);
+}
+
+#[test]
+fn flate_wrapped_jpeg_exports_with_and_without_a_soft_mask() {
+    for masked in [false, true] {
+        let jpeg = real_jpeg();
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |doc| {
+            let mut d = image_dict(4, 2, "DeviceGray", 8);
+            d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+            if masked {
+                let mask = Stream::from_raw(image_dict(4, 2, "DeviceGray", 8), vec![0, 255, 0, 255, 255, 0, 255, 0]);
+                d.set(b"SMask".to_vec(), Object::Ref(doc.add(Object::Stream(mask))));
+            }
+            Stream::from_raw(d, pdfcraft_filters::encode_flate(&jpeg))
+        });
+        let doc = reopen(&doc);
+        let out = crate::extract::extract_images(&doc, &[0], 0);
+        assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+        assert_eq!(out.images.len(), 1);
+        if masked {
+            assert_eq!(out.images[0].extension, "png");
+            assert_eq!(alphas(&exported_png_pixels(&out.images[0].data)), vec![0, 255, 0, 255, 255, 0, 255, 0]);
+        } else {
+            assert_eq!(out.images[0].extension, "jpg");
+            assert_eq!(out.images[0].data, jpeg);
+        }
+    }
+}
+
+#[test]
+fn flate_wrapped_jpeg_rejects_corruption_and_spent_budget() {
+    for corrupt in [false, true] {
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |_| {
+            let mut d = image_dict(4, 2, "DeviceGray", 8);
+            d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+            let bytes = if corrupt { vec![1, 2, 3] } else { pdfcraft_filters::encode_flate(&real_jpeg()) };
+            Stream::from_raw(d, bytes)
+        });
+        let doc = reopen(&doc);
+        let mut budget = pdfcraft_cos::ImageBudget::with_work(if corrupt { u64::MAX } else { 0 });
+        let out = crate::extract::extract_images_within(&doc, &[0], 0, &mut budget, usize::MAX);
+        assert!(out.images.is_empty());
+        assert_eq!(out.skipped.len(), 1, "{:?}", out.skipped);
+    }
+}
+
+#[test]
+fn shared_pcx_keeps_monochrome_policy_and_resolution() {
+    let mut bytes = pcx_header(2, 1, 1, 2, 2, 1);
+    bytes[16..22].copy_from_slice(&[100, 20, 30, 10, 200, 40]);
+    bytes[12..14].copy_from_slice(&144u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&288u16.to_le_bytes());
+    bytes.extend_from_slice(&[0x80, 0]);
+    let image = super::pcx("legacy.pcx", &bytes).unwrap();
+    assert_eq!(image.data, [255, 255, 255, 0, 0, 0]);
+    assert_eq!(image.dpi, (144.0, 288.0));
+    bytes[12..14].fill(0);
+    assert_eq!(super::pcx("legacy.pcx", &bytes).unwrap().dpi, (72.0, 72.0));
+}
+
+#[test]
+fn shared_pcx_rejects_zero_length_runs_and_oversized_planes() {
+    let mut zero = pcx_header(5, 8, 3, 1, 1, 1);
+    zero.extend_from_slice(&[0xC0, 9, 1, 2, 3]);
+    assert!(super::pcx("zero.pcx", &zero).is_err());
+    let oversized = pcx_header(5, 8, 3, u16::MAX, 1, u16::MAX);
+    assert!(super::pcx("large.pcx", &oversized).is_err());
+    let rgba = pcx_header(5, 8, 4, 1, 1, 1);
+    assert!(super::pcx("rgba.pcx", &rgba).is_err(), "do not silently expand accepted layouts");
+}
+
+#[test]
+fn shared_pcx_keeps_version_four_rgb_and_palette_pixels() {
+    let mut rgb = pcx_header(4, 8, 3, 1, 1, 1);
+    rgb.extend_from_slice(&[10, 20, 30]);
+    assert!(super::is_image(&rgb));
+    assert_eq!(super::pcx("windows.pcx", &rgb).unwrap().data, [10, 20, 30]);
+    let mut palette = pcx_header(4, 1, 2, 1, 1, 1);
+    palette[25..28].copy_from_slice(&[4, 5, 6]);
+    palette.extend_from_slice(&[0x80, 0x80]);
+    assert_eq!(super::pcx("windows.pcx", &palette).unwrap().data, [4, 5, 6]);
+    assert!(from_images(&[("windows.pcx".into(), rgb)]).is_ok());
 }

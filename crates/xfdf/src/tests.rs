@@ -4,8 +4,11 @@ use pdfcraft_annot::{Markup, Meta, NewAnnotation, Shape, Style, TextReplacement,
 use pdfcraft_cos::{SaveOptions, write_full, write_incremental};
 use pdfcraft_forms::{NewField, add_field, fields, set_value};
 
+use super::common::walk_xfdf;
 use super::xfdf::PDFCRAFT_NS;
 use super::*;
+
+mod fork_tests;
 
 /// Two blank pages with three fields (text, check box, list).
 fn blank() -> Document {
@@ -143,9 +146,10 @@ fn values(doc: &Document) -> Vec<(String, Vec<String>)> {
     fields(doc).into_iter().map(|f| (f.name, f.value)).collect()
 }
 
-/// #2666: Replace Text writes a StrikeOut and a Caret that replies to it. XFDF names a reply by
-/// the `/NM` of what it replies to, so when both carried one id the caret's `inreplyto` was its
-/// own `name`: importing it found a comment replying to itself and the pair was lost.
+/// #2666: Replace Text writes a Caret and a StrikeOut grouped with it (`/IRT`, `/RT /Group`). XFDF
+/// names the `/IRT` annotation by its `/NM`, so when both carried one id the strikeout's
+/// `inreplyto` was its own `name`: importing it found a comment replying to itself and the pair
+/// was lost.
 #[test]
 fn a_replace_text_pair_survives_an_xfdf_round_trip() {
     let mut src = blank();
@@ -170,8 +174,8 @@ fn a_replace_text_pair_survives_an_xfdf_round_trip() {
 
     let xfdf = export_xfdf(&src, true, false, "a.pdf");
     assert!(xfdf.contains("name=\"strike\"") && xfdf.contains("name=\"caret\""), "each gets its own name: {xfdf}");
-    assert!(xfdf.contains("inreplyto=\"strike\""), "the caret replies to the strikeout: {xfdf}");
-    assert!(!xfdf.contains("inreplyto=\"caret\""), "never a reply to itself");
+    assert!(xfdf.contains("inreplyto=\"caret\""), "the strikeout is grouped with the caret: {xfdf}");
+    assert!(!xfdf.contains("inreplyto=\"strike\""), "never a reply to itself");
 
     let mut dst = blank();
     let r = import(&mut dst, xfdf.as_bytes()).unwrap();
@@ -180,6 +184,136 @@ fn a_replace_text_pair_survives_an_xfdf_round_trip() {
     let kinds: Vec<&str> = found.iter().map(|s| s.subtype.as_str()).collect();
     assert!(kinds.contains(&"StrikeOut") && kinds.contains(&"Caret"), "{kinds:?}");
     assert_eq!(comment_view(&dst), comment_view(&src), "the pair and its thread survive");
+    assert!(found.iter().any(|s| s.subtype == "StrikeOut" && s.is_group_member()), "still grouped (/RT /Group) with the caret: {found:?}");
+    // Review on #5689 (CodeRabbit): the intents travel too, so the imported pair is still
+    // Replace Text, and deleting its strikeout takes the caret and its replacement with it.
+    assert!(xfdf.contains("intent=\"Replace\"") && xfdf.contains("intent=\"StrikeOutTextEdit\""), "{xfdf}");
+    let strike = summaries(&dst).into_iter().find(|s| s.subtype == "StrikeOut").expect("the strikeout");
+    pdfcraft_annot::delete_annotation(&mut dst, 0, strike.index).unwrap();
+    assert!(summaries(&dst).iter().all(|s| s.subtype != "Caret"), "the caret goes with the strikeout");
+}
+
+/// Review on #5689 (CodeRabbit): XFDF links a reply to its target by the target's `name`, so a
+/// group whose primary has no `/NM` lost its `inreplyto` on export and came back as two loose
+/// comments. Both layouts: the caret primary (this PR) and the strikeout primary (older files).
+#[test]
+fn an_unnamed_group_primary_gets_an_export_only_name() {
+    for caret_primary in [true, false] {
+        let mut src = blank();
+        let quads = [[100.0, 720.0, 200.0, 720.0, 100.0, 706.0, 200.0, 706.0]];
+        let style = Style { color: [0.89, 0.13, 0.13], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+        let unnamed = Meta { date: None, id: String::new() };
+        add_text_replacement(
+            &mut src,
+            TextReplacement {
+                page: 0,
+                quads: &quads,
+                replacement: "new words",
+                author: "Ada",
+                strike: &style,
+                caret: &style,
+                strike_meta: &unnamed,
+                caret_meta: &unnamed,
+            },
+        )
+        .unwrap();
+        let page = pdfcraft_model::pages(&src)[0].obj;
+        let annots = src.get(page).as_dict().unwrap().get(b"Annots").and_then(|a| src.resolve(a).as_array().cloned()).unwrap();
+        let refs: Vec<ObjRef> = annots.iter().filter_map(Object::as_ref).collect();
+        let is = |doc: &Document, r: ObjRef, s: &[u8]| doc.get(r).as_dict().and_then(|d| d.name(b"Subtype")) == Some(s);
+        let strike = *refs.iter().find(|r| is(&src, **r, b"StrikeOut")).unwrap();
+        let caret = *refs.iter().find(|r| is(&src, **r, b"Caret")).unwrap();
+        let (primary, sub) = if caret_primary { (caret, strike) } else { (strike, caret) };
+        if !caret_primary {
+            src.update_dict(strike, |d| {
+                d.remove(b"IRT");
+                d.remove(b"RT");
+            })
+            .unwrap();
+            src.update_dict(caret, |d| {
+                d.set(b"IRT".to_vec(), Object::Ref(strike));
+                d.set(b"RT".to_vec(), Object::name("Group"));
+            })
+            .unwrap();
+        }
+        // A comment already named what the made-up name would be: the two must not collide.
+        let clash = format!("pdfcraft-export-{}-{}", primary.num, primary.generation);
+        let note = NewAnnotation {
+            page: 0,
+            shape: Shape::Note { at: [300.0, 300.0], icon: Default::default() },
+            style: style.clone(),
+            contents: "note".into(),
+            author: "Ada".into(),
+        };
+        add_annotation(&mut src, &note, &Meta { date: None, id: clash.clone() }).unwrap();
+
+        let xfdf = export_xfdf(&src, true, false, "a.pdf");
+        let doc = common::parse_form_xml(&xfdf).unwrap();
+        let el = |t: &str| doc.descendants().find(|n| n.local() == t).unwrap_or_else(|| panic!("no <{t}>: {xfdf}"));
+        let (tag, sub_tag) = if caret_primary { ("caret", "strikeout") } else { ("strikeout", "caret") };
+        let name = el(tag).attr("name").unwrap_or_else(|| panic!("the unnamed primary gets a name ({caret_primary}): {xfdf}"));
+        assert_eq!(el(sub_tag).attr("inreplyto"), Some(name), "{xfdf}");
+        assert_ne!(name, clash, "a made-up name never repeats a real /NM");
+        assert_eq!(doc.descendants().filter(|n| n.attr("name") == Some(name)).count(), 1, "{xfdf}");
+        assert!(src.get(primary).as_dict().unwrap().get(b"NM").is_none(), "the name is for the export only");
+        assert!(src.get(sub).as_dict().unwrap().get(b"NM").is_none());
+
+        let mut dst = blank();
+        import(&mut dst, xfdf.as_bytes()).unwrap();
+        // The imported subordinate is grouped under the imported primary again.
+        let dpage = pdfcraft_model::pages(&dst)[0].obj;
+        let dannots = dst.get(dpage).as_dict().unwrap().get(b"Annots").and_then(|a| dst.resolve(a).as_array().cloned()).unwrap();
+        let drefs: Vec<ObjRef> = dannots.iter().filter_map(Object::as_ref).collect();
+        let (p_sub, s_sub): (&[u8], &[u8]) = if caret_primary { (b"Caret", b"StrikeOut") } else { (b"StrikeOut", b"Caret") };
+        let dprimary = *drefs.iter().find(|r| is(&dst, **r, p_sub)).unwrap();
+        let dsub = *drefs.iter().find(|r| is(&dst, **r, s_sub)).unwrap();
+        let irt = dst.get(dsub).as_dict().unwrap().get(b"IRT").and_then(Object::as_ref);
+        assert_eq!(irt, Some(dprimary), "the group survives the round trip ({caret_primary})");
+    }
+}
+
+/// An annotation written inline in `/Annots` (a direct dictionary, not a reference) is exported
+/// under its `/NM` too, so a made-up name must not repeat it either.
+#[test]
+fn an_export_only_name_never_repeats_an_inline_annotations_nm() {
+    let mut src = blank();
+    let quads = [[100.0, 720.0, 200.0, 720.0, 100.0, 706.0, 200.0, 706.0]];
+    let style = Style { color: [0.89, 0.13, 0.13], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+    let unnamed = Meta { date: None, id: String::new() };
+    add_text_replacement(
+        &mut src,
+        TextReplacement {
+            page: 0,
+            quads: &quads,
+            replacement: "new words",
+            author: "Ada",
+            strike: &style,
+            caret: &style,
+            strike_meta: &unnamed,
+            caret_meta: &unnamed,
+        },
+    )
+    .unwrap();
+    let page = pdfcraft_model::pages(&src)[0].obj;
+    let mut annots = src.get(page).as_dict().unwrap().get(b"Annots").and_then(|a| src.resolve(a).as_array().cloned()).unwrap();
+    let primary =
+        annots.iter().filter_map(Object::as_ref).find(|r| src.get(*r).as_dict().and_then(|d| d.name(b"Subtype")) == Some(&b"Caret"[..])).unwrap();
+    // An inline note already named what the made-up name would be.
+    let clash = format!("pdfcraft-export-{}-{}", primary.num, primary.generation);
+    let mut note = Dict::new();
+    note.set(b"Type".to_vec(), Object::name("Annot"));
+    note.set(b"Subtype".to_vec(), Object::name("Text"));
+    note.set(b"NM".to_vec(), PdfString::text(&clash));
+    note.set(b"Rect".to_vec(), Object::Array(vec![300.into(), 300.into(), 320.into(), 320.into()]));
+    annots.push(Object::Dict(note));
+    src.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(annots))).unwrap();
+
+    let xfdf = export_xfdf(&src, true, false, "a.pdf");
+    let doc = common::parse_form_xml(&xfdf).unwrap();
+    let caret = doc.descendants().find(|n| n.local() == "caret").unwrap_or_else(|| panic!("no <caret>: {xfdf}"));
+    let name = caret.attr("name").unwrap_or_else(|| panic!("the unnamed primary gets a name: {xfdf}"));
+    assert_ne!(name, clash, "a made-up name never repeats an inline annotation's /NM: {xfdf}");
+    assert_eq!(doc.descendants().filter(|n| n.attr("name") == Some(&clash[..])).count(), 1, "{xfdf}");
 }
 
 #[test]
@@ -187,15 +321,15 @@ fn xml_exports_drop_xml_noncharacters() {
     let mut src = filled();
     set_value(&mut src, "Name", &FieldValue::Text("a\u{FFFE}b\u{FFFF}c".into())).unwrap();
     let xfdf = export_xfdf(&src, false, true, "f.pdf");
-    let doc = roxmltree::Document::parse(&xfdf).unwrap_or_else(|e| panic!("XFDF is not well-formed: {e}: {xfdf:?}"));
+    let doc = common::parse_form_xml(&xfdf).unwrap_or_else(|e| panic!("XFDF is not well-formed: {e}: {xfdf:?}"));
     let value = doc
         .descendants()
-        .find(|n| n.has_tag_name("field") && n.attribute("name") == Some("Name"))
-        .and_then(|n| n.children().find(|c| c.has_tag_name("value")))
-        .and_then(|n| n.text());
-    assert_eq!(value, Some("abc"));
+        .find(|n| n.local() == "field" && n.attr("name") == Some("Name"))
+        .and_then(|n| n.child(craft_xml::Local("value")))
+        .map(|n| n.text());
+    assert_eq!(value.as_deref(), Some("abc"));
     let data = export_data(&src, Format::Xml);
-    roxmltree::Document::parse(&data).unwrap_or_else(|e| panic!("XML is not well-formed: {e}: {data:?}"));
+    common::parse_form_xml(&data).unwrap_or_else(|e| panic!("XML is not well-formed: {e}: {data:?}"));
 }
 
 #[test]
@@ -216,15 +350,11 @@ fn xml_exports_preserve_whitespace_in_field_names() {
     let src = Document::open(Arc::new(source_bytes.clone())).unwrap();
     for format in [Format::Xml, Format::Xfdf] {
         let exported = if format == Format::Xfdf { export_xfdf(&src, false, true, "form.pdf") } else { export_data(&src, format) };
-        let xml = roxmltree::Document::parse(&exported).unwrap();
+        let xml = common::parse_form_xml(&exported).unwrap();
         let exported_names: Vec<_> = if format == Format::Xfdf {
-            xml.descendants().filter(|n| n.has_tag_name("field")).map(|n| n.attribute("name").unwrap()).collect()
+            xml.descendants().filter(|n| n.local() == "field").map(|n| n.attr("name").unwrap()).collect()
         } else {
-            xml.root_element()
-                .children()
-                .filter(|n| n.is_element())
-                .map(|n| n.attribute(("http://ns.adobe.com/xfdf-transition/", "original")).unwrap())
-                .collect()
+            xml.elements().map(|n| n.attr("xfdf:original").unwrap()).collect()
         };
         assert_eq!(exported_names, names, "{format:?}: {exported}");
         let mut dst = Document::open(Arc::new(source_bytes.clone())).unwrap();
@@ -278,14 +408,14 @@ fn xfdf_exports_preserve_whitespace_in_comment_attributes() {
     let mut dst = Document::open(Arc::new(source_bytes)).unwrap();
     let file = "form\twith\nlines.pdf";
     let xfdf = export_xfdf(&dst, true, false, file);
-    let xml = roxmltree::Document::parse(&xfdf).unwrap();
-    let notes: Vec<_> = xml.descendants().filter(|n| n.has_tag_name("text")).collect();
-    assert_eq!(notes.iter().map(|n| n.attribute("name").unwrap()).collect::<Vec<_>>(), names);
+    let xml = common::parse_form_xml(&xfdf).unwrap();
+    let notes: Vec<_> = xml.descendants().filter(|n| n.local() == "text").collect();
+    assert_eq!(notes.iter().map(|n| n.attr("name").unwrap()).collect::<Vec<_>>(), names);
     for note in notes {
-        assert_eq!(note.attribute("title"), Some(author));
-        assert_eq!(note.attribute("subject"), Some(subject));
+        assert_eq!(note.attr("title"), Some(author));
+        assert_eq!(note.attr("subject"), Some(subject));
     }
-    assert_eq!(xml.descendants().find(|n| n.has_tag_name("f")).unwrap().attribute("href"), Some(file));
+    assert_eq!(xml.descendants().find(|n| n.local() == "f").unwrap().attr("href"), Some(file));
     let before = annotation_refs(&dst);
     let report = import(&mut dst, xfdf.as_bytes()).unwrap();
     assert_eq!(report.comments, names.len());
@@ -438,8 +568,10 @@ fn fdf_keeps_replies_and_review_status_on_their_note() {
     // Every cross-reference entry points at its object (other readers trust the table).
     let tail = std::str::from_utf8(&fdf[fdf.windows(5).position(|w| w == b"xref\n").unwrap()..]).unwrap();
     let xref: usize = tail.lines().skip_while(|l| *l != "startxref").nth(1).unwrap().parse().unwrap();
-    assert!(fdf[xref..].starts_with(b"xref\n0 6\n"), "{tail}");
-    for (num, line) in tail.lines().skip(3).take(5).enumerate() {
+    // The root, the four comments and their appearance streams.
+    let count: usize = tail.lines().nth(1).and_then(|l| l.strip_prefix("0 ")).unwrap().parse().unwrap();
+    assert!(fdf[xref..].starts_with(b"xref\n") && count >= 6, "{tail}");
+    for (num, line) in tail.lines().skip(3).take(count - 1).enumerate() {
         let at: usize = line[..10].parse().unwrap();
         assert!(fdf[at..].starts_with(format!("{} 0 obj\n", num + 1).as_bytes()), "object {}: {line}", num + 1);
     }
@@ -513,12 +645,12 @@ fn xml_field_names_remain_valid_and_round_trip_without_collisions() {
     let want = values(&src);
     for format in [Format::Xml, Format::Xdp] {
         let text = export_data(&src, format);
-        let xml = roxmltree::Document::parse(&text).unwrap();
-        let children: Vec<_> = xml.root_element().children().filter(|n| n.is_element()).collect();
+        let xml = common::parse_form_xml(&text).unwrap();
+        let children: Vec<_> = xml.elements().collect();
         assert_eq!(children.len(), names.len());
         for (child, (original, tag)) in children.iter().zip(names) {
-            assert_eq!(child.tag_name().name(), tag);
-            assert_eq!(child.attribute(("http://ns.adobe.com/xfdf-transition/", "original")), (original != tag).then_some(original));
+            assert_eq!(child.local(), tag);
+            assert_eq!(child.attr("xfdf:original"), (original != tag).then_some(original));
         }
         assert!(!src.is_modified(), "export must not change the source PDF");
         assert_eq!(src.bytes().as_slice(), source.as_slice());
@@ -621,37 +753,6 @@ fn csv_exports_preserve_carriage_returns_in_names_and_values() {
         let reopened = Document::open(Arc::new(write_full(&dst, &SaveOptions::default()).unwrap())).unwrap();
         assert_eq!(values(&reopened), [(name.to_string(), vec![value.to_string()])]);
         assert_eq!(csv, expected, "CSV must quote CR as well as LF, commas and quotes");
-    }
-}
-
-/// Export Data as CSV writes a name or value that a spreadsheet would run as a formula with a
-/// leading `'`, by the same rule as Merge Data Files.
-#[test]
-fn one_field_exports_never_start_a_formula() {
-    for (name, value, expected) in [
-        ("Name", "=1+1", "Name\n'=1+1\n"),
-        ("Name", "@SUM(A1:A2)", "Name\n'@SUM(A1:A2)\n"),
-        ("Name", "+1 555 0100", "Name\n'+1 555 0100\n"),
-        ("Name", "-A1", "Name\n'-A1\n"),
-        ("Name", " =1+1", "Name\n' =1+1\n"),
-        ("Name", "\t=1+1", "Name\n\"'\t=1+1\"\n"),
-        ("Name", "\r=1+1", "Name\n\"'\r=1+1\"\n"),
-        ("Name", "=1,2", "Name\n\"'=1,2\"\n"),
-        ("Name", "'=1+1", "Name\n'=1+1\n"),
-        ("Name", "-12.5", "Name\n-12.5\n"),
-        ("Name", "+1", "Name\n+1\n"),
-        ("Name", "'-5", "Name\n'-5\n"),
-        ("Name", "'plain", "Name\n'plain\n"),
-        ("Name", "a=b", "Name\na=b\n"),
-        ("=Name", "Ada", "'=Name\nAda\n"),
-    ] {
-        let mut src = one_field();
-        let field = fields(&src)[0].obj;
-        src.update_dict(field, |d| d.set(b"T".to_vec(), PdfString::text(name))).unwrap();
-        set_value(&mut src, name, &FieldValue::Text(value.into())).unwrap();
-        let source = Arc::new(write_full(&src, &SaveOptions::default()).unwrap());
-        let src = Document::open(source).unwrap();
-        assert_eq!(export_data(&src, Format::Csv), expected, "{value:?}");
     }
 }
 
@@ -1145,114 +1246,82 @@ fn xfdf_keeps_callout_leader_inset_and_ending() {
 }
 
 /// Cell text and how both CSV writers must write it: a cell a spreadsheet would run as a formula
-/// gets a leading `'`, before the usual quoting.
-const FORMULA_CELLS: [(&str, &str); 20] = [
+/// gets a leading `'`, before the usual quoting. `LEADING_CELLS` gives the ones written another way
+/// as the first of several cells in a record.
+const FORMULA_CELLS: [(&str, &str); 37] = [
     ("=1+1", "'=1+1"),
     ("@SUM(A1)", "'@SUM(A1)"),
     ("+1+cmd", "'+1+cmd"),
     ("-2+3", "'-2+3"),
-    // Leading whitespace is skipped before looking for a formula, as upstream does.
-    ("\t=1+1", "\"'\t=1+1\""),
-    ("\r=1+1", "\"'\r=1+1\""),
+    // Leading whitespace is skipped before looking for a formula, as upstream does. A tab or line
+    // break also starts a cell where a spreadsheet splits there (below), so what follows gets its own.
+    ("\t=1+1", "\"'\t'=1+1\""),
+    ("\r=1+1", "\"'\r'=1+1\""),
     (" =1+1", "' =1+1"),
     // Leading whitespace before ordinary text adds no `'`; tabs and line breaks are quoted.
     ("\tAda", "\"\tAda\""),
     ("\rAda", "\"\rAda\""),
-    // A tab is quoted, so a spreadsheet that also splits on tabs can't start a cell there.
-    ("Ada\t=1+1", "\"Ada\t=1+1\""),
+    // A spreadsheet that splits on `;` or tabs starts a cell after one, and some importers start a
+    // row at a line break inside quotes: quoting alone doesn't stop a formula there, nor does a
+    // quote mark. The new cell runs on into the next ones, so a number there gets a `'` too.
+    ("Ada\t=1+1", "\"Ada\t'=1+1\""),
+    ("x;=1+1", "x;'=1+1"),
+    ("x;-1", "x;'-1"),
+    ("x; +A1", "x;' +A1"),
+    ("x;\"@SUM(1)", "\"x;'\"\"@SUM(1)\""),
+    ("Ada\n=1+1", "\"Ada\n'=1+1\""),
+    ("Ada\r\n-1", "\"Ada\r\n'-1\""),
+    ("x;\t=1+1", "\"x;\t'=1+1\""),
+    ("a;b\tc", "\"a;b\tc\""),
+    ("x;'=1+1", "x;'=1+1"),
     // Plain numbers stay numbers.
     ("-12.50", "-12.50"),
     ("+3", "+3"),
     (" -4", " -4"),
+    // So do amounts with thousands separators or a dollar sign, which a spreadsheet reads as numbers.
+    ("-1,234.56", "\"-1,234.56\""),
+    ("-$50.00", "-$50.00"),
+    ("+$12345", "+$12345"),
+    // Anything else after the sign still runs as a formula.
+    ("-1,23", "\"'-1,23\""),
+    ("-1234,567", "\"'-1234,567\""),
+    ("-1,,234", "\"'-1,,234\""),
+    ("-$5+cmd", "'-$5+cmd"),
+    ("-$", "'-$"),
     // A genuine leading apostrophe is written as it is.
     ("'=1+1", "'=1+1"),
     ("'plain", "'plain"),
     // Quoting still applies to the neutralised text.
     ("=1,2", "\"'=1,2\""),
     ("=\"x\"", "\"'=\"\"x\"\"\""),
-    // A lone carriage return is quoted, so a spreadsheet can't start a new row (and cell) there.
-    ("Ada\r=1+1", "\"Ada\r=1+1\""),
+    // A lone carriage return is quoted, and what follows it is neutralised like a line break.
+    ("Ada\r=1+1", "\"Ada\r'=1+1\""),
     ("a=b", "a=b"),
     ("Ada", "Ada"),
 ];
 
-#[test]
-fn exported_csv_cells_never_start_a_formula() {
-    for (text, cell) in FORMULA_CELLS {
-        // As a value.
-        let mut doc = blank();
-        set_value(&mut doc, "Name", &FieldValue::Text(text.into())).unwrap();
-        assert_eq!(export_data(&doc, Format::Csv), format!("Name,Agree,Pick\n{cell},Off,\n"), "value {text:?}");
-        // As a field name.
-        let mut doc = blank();
-        let field = fields(&doc).into_iter().find(|f| f.name == "Name").unwrap().obj;
-        doc.update_dict(field, |d| d.set(b"T".to_vec(), PdfString::text(text))).unwrap();
-        assert_eq!(export_data(&doc, Format::Csv), format!("{cell},Agree,Pick\n,Off,\n"), "name {text:?}");
-    }
+/// A signed number that is the first of several cells in a record gets a leading space: a
+/// spreadsheet that splits on `;` or tabs would run it on into the next cell (`-1,5+A1` is the
+/// formula `=-1.5+A1`), and the space keeps that text whilst a comma split still reads a number.
+const LEADING_CELLS: [(&str, &str); 5] =
+    [("-12.50", " -12.50"), ("+3", " +3"), ("-1,234.56", "\" -1,234.56\""), ("-$50.00", " -$50.00"), ("+$12345", " +$12345")];
+
+/// How `text` is written as the first of several cells in a record.
+fn leading_cell(text: &str, cell: &'static str) -> &'static str {
+    LEADING_CELLS.iter().find(|(t, _)| *t == text).map_or(cell, |(_, c)| c)
 }
 
 #[test]
 fn merged_spreadsheet_cells_never_start_a_formula() {
     for (text, cell) in FORMULA_CELLS {
+        let lead = leading_cell(text, cell);
         let csv = merge_csv(&[vec![("Name".to_string(), vec![text.to_string()]), (text.to_string(), vec!["v".to_string()])]]);
-        assert_eq!(csv, format!("Name,{cell}\n{cell},v\n"), "{text:?}");
+        assert_eq!(csv, format!("Name,{cell}\n{lead},v\n"), "{text:?}");
     }
     // Merged data files are read as text, so a leading byte order mark can reach the first cell; a
     // spreadsheet that drops it would see `=`. (Form values lose it before export.)
     let csv = merge_csv(&[vec![("\u{feff}=1+1".to_string(), vec!["v".to_string()])]]);
     assert_eq!(csv, "'\u{feff}=1+1\nv\n");
-}
-
-/// Import keeps a leading `'`: it can't tell the one export added from one the value had.
-#[test]
-fn csv_import_keeps_a_leading_apostrophe() {
-    let mut src = blank();
-    set_value(&mut src, "Name", &FieldValue::Text("=1+1".into())).unwrap();
-    let mut dst = blank();
-    import(&mut dst, export_data(&src, Format::Csv).as_bytes()).unwrap();
-    assert_eq!(values(&dst)[0].1, ["'=1+1"]);
-}
-
-#[test]
-fn a_csv_header_with_a_quoted_tab_is_read_as_csv() {
-    // CSV export quotes a field name holding a tab; import must not take that tab as a delimiter.
-    let rename = |doc: &mut Document| {
-        let field = fields(doc).into_iter().find(|f| f.name == "Name").unwrap().obj;
-        doc.update_dict(field, |d| d.set(b"T".to_vec(), PdfString::text("First\tName"))).unwrap();
-    };
-    let mut src = blank();
-    rename(&mut src);
-    set_value(&mut src, "First\tName", &FieldValue::Text("Ada".into())).unwrap();
-    let csv = export_data(&src, Format::Csv);
-    assert!(csv.starts_with("\"First\tName\",Agree,"), "{csv}");
-    let mut dst = blank();
-    rename(&mut dst);
-    let r = import(&mut dst, csv.as_bytes()).unwrap();
-    assert!(r.rejected.is_empty(), "{r:?}");
-    assert_eq!(values(&dst)[0].1, ["Ada"]);
-    // Tab-delimited text stays tab-delimited when a name holds a quote or a comma (text export
-    // writes both as they are), an unclosed leading quote included.
-    for name in ["Na\"me, x", "\"Name\"", "\"Name"] {
-        let mut dst = blank();
-        let r = import(&mut dst, format!("{name}\tAgree\r\nv\tYes\r\n").as_bytes()).unwrap();
-        assert_eq!(values(&dst)[1].1, ["Yes"], "{name:?}: {r:?}");
-    }
-    // Names `"Name` and `Agree"` put the header's only tab between quotes; the value row's bare
-    // tab shows the file is tab-delimited.
-    let mut dst = blank();
-    for (from, to) in [("Name", "\"Name"), ("Agree", "Agree\"")] {
-        let field = fields(&dst).into_iter().find(|f| f.name == from).unwrap().obj;
-        dst.update_dict(field, |d| d.set(b"T".to_vec(), PdfString::text(to))).unwrap();
-    }
-    let r = import(&mut dst, b"\"Name\tAgree\"\r\nv\tYes\r\n").unwrap();
-    assert!(r.rejected.is_empty(), "{r:?}");
-    assert_eq!((values(&dst)[0].1.clone(), values(&dst)[1].1.clone()), (vec!["v".to_string()], vec!["Yes".to_string()]));
-    // A comma outside quotes in the header keeps it CSV even when a value holds a bare tab.
-    let mut dst = blank();
-    rename(&mut dst);
-    let r = import(&mut dst, b"\"First\tName\",Agree\r\nAda\tMary,Yes\r\n").unwrap();
-    assert!(r.rejected.is_empty(), "{r:?}");
-    assert_eq!((values(&dst)[0].1.clone(), values(&dst)[1].1.clone()), (vec!["Ada\tMary".to_string()], vec!["Yes".to_string()]));
 }
 
 /// Run `f` on a thread with a small stack, as a deep recursion would overflow it.
@@ -1678,6 +1747,43 @@ fn xml_form_import_preserves_text_around_comments_and_instructions() {
     }
 }
 
+/// Page discovery accepts a leaf without /Type, so a comment's nested reference to one must not
+/// carry the page or its content into the export.
+#[test]
+fn fdf_export_nulls_a_nested_link_to_a_page_without_a_type() {
+    let source = {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let tree = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        let contents = doc.add(pdfcraft_cos::Stream::from_raw(Dict::new(), b"% private-page-content\n".repeat(4_096)));
+        let mut page = Dict::new();
+        page.set(b"Parent".to_vec(), Object::Ref(tree));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+        page.set(b"Contents".to_vec(), Object::Ref(contents));
+        let page = doc.add(page);
+        doc.update_dict(tree, |d| {
+            d.set(b"Type".to_vec(), Object::name("Pages"));
+            d.set(b"Count".to_vec(), Object::Int(1));
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+        })
+        .unwrap();
+        let mut target = Dict::new();
+        target.set(b"Label".to_vec(), PdfString::text("kept"));
+        target.set(b"Target".to_vec(), Object::Ref(page));
+        fdf_note_with_data(&mut doc, Object::Array(vec![Object::Dict(target)]));
+        write_full(&doc, &SaveOptions::default()).unwrap()
+    };
+    let source = Document::open(Arc::new(source)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&source).len(), 1);
+    let bytes = export_fdf(&source, true, false, "source.pdf").unwrap();
+    assert!(bytes.len() < 4_096, "the untyped page's content must stay in the PDF ({} bytes)", bytes.len());
+    let fdf = Document::open(Arc::new(bytes)).unwrap();
+    let data = exported_note_data(&fdf);
+    let target = data.as_array().unwrap()[0].as_dict().unwrap();
+    assert_eq!(target.get(b"Label").unwrap().as_string().unwrap().to_text(), "kept");
+    assert_eq!(*fdf.resolve(target.get(b"Target").unwrap()), Object::Null);
+}
+
 #[test]
 fn fdf_export_nulls_nested_page_links_without_copying_the_source_page_tree() {
     for indirect_type in [false, true] {
@@ -1892,21 +1998,6 @@ fn an_imported_rect_only_or_transparent_redaction_mark_is_drawn_for_review() {
     }
 }
 
-#[test]
-fn merged_cells_in_every_column_never_start_a_formula() {
-    let row = vec![
-        ("=HYPERLINK(\"http://x\")".to_string(), vec!["@SUM(A1)".to_string()]),
-        ("Total".to_string(), vec!["-2+3".to_string()]),
-        ("Plus".to_string(), vec!["\t+1+cmd".to_string()]),
-        ("Balance".to_string(), vec!["-12.5".to_string()]),
-        ("\tName".to_string(), vec!["Ada".to_string()]),
-    ];
-    let csv = merge_csv(&[row]);
-    let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[0], "\"'=HYPERLINK(\"\"http://x\"\")\",Total,Plus,Balance,\"\tName\"");
-    assert_eq!(lines[1], "'@SUM(A1),'-2+3,\"'\t+1+cmd\",-12.5,Ada");
-}
-
 fn imported_redact_mark(data: &[u8]) -> Dict {
     let mut doc = blank();
     assert_eq!(import(&mut doc, data).unwrap().comments, 1);
@@ -2034,11 +2125,11 @@ fn xfdf_line_ending_names_are_escaped() {
     let line = doc.add(line);
     doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(line)]))).unwrap();
     let xml = export_xfdf(&doc, true, false, "form.pdf");
-    let parsed = roxmltree::Document::parse(&xml).unwrap();
-    assert!(!parsed.descendants().any(|n| n.has_tag_name("field")), "{xml}");
-    let el = parsed.descendants().find(|n| n.has_tag_name("line")).unwrap();
+    let parsed = common::parse_form_xml(&xml).unwrap();
+    assert!(!parsed.descendants().any(|n| n.local() == "field"), "{xml}");
+    let el = parsed.descendants().find(|n| n.local() == "line").unwrap();
     let want = String::from_utf8(hostile).unwrap();
-    assert_eq!((el.attribute("head"), el.attribute("tail")), (Some(want.as_str()), Some(want.as_str())));
+    assert_eq!((el.attr("head"), el.attr("tail")), (Some(want.as_str()), Some(want.as_str())));
 }
 
 /// A comment locked through an indirect `/F` is as protected from a same-named import as one
@@ -2204,6 +2295,143 @@ fn an_fdf_comment_popup_without_a_rect_is_dropped() {
     assert_eq!(popups, 0);
 }
 
+/// Tab-delimited export guards a formula-like cell as CSV does, and the import takes the guard
+/// off, so a spreadsheet never runs form data and the value survives the round trip.
+#[test]
+fn tab_delimited_export_guards_formula_cells_and_round_trips() {
+    let mut doc = blank();
+    set_value(&mut doc, "Name", &FieldValue::Text("=SUM(A1:A9)".into())).unwrap();
+    let text = export_data(&doc, Format::Txt);
+    let row = text.lines().nth(1).unwrap();
+    assert!(row.starts_with("'=SUM(A1:A9)"), "{row:?}");
+    let mut again = blank();
+    import(&mut again, text.as_bytes()).unwrap();
+    // Fork: import keeps the apostrophe, so the cell doesn't turn back into a formula (PATCHES.md).
+    assert_eq!(values(&again).iter().find(|(k, _)| k == "Name").map(|(_, v)| v.clone()), Some(vec!["'=SUM(A1:A9)".to_string()]));
+}
+
+/// Merging many files with many distinct names stays linear: every column once, in first-seen
+/// order, and a row looks its names up rather than scanning them.
+#[test]
+fn merge_csv_lists_each_column_once_in_order() {
+    let files: Vec<Vec<(String, Vec<String>)>> =
+        (0..3).map(|f| (0..4).map(|i| (format!("c{}", (i + f) % 5), vec![format!("{f}-{i}")])).collect()).collect();
+    let csv = merge_csv(&files);
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some("c0,c1,c2,c3,c4"));
+    assert_eq!(lines.next(), Some("0-0,0-1,0-2,0-3,"));
+    assert_eq!(lines.next(), Some(",1-0,1-1,1-2,1-3"));
+    assert_eq!(lines.next(), Some("2-3,,2-0,2-1,2-2"));
+}
+
+/// A long parent name is written into every descendant's full name: past the import's text
+/// bound the file is refused rather than expanded.
+#[test]
+fn xfdf_field_names_past_the_text_bound_are_refused() {
+    let parent = "p".repeat(1 << 20);
+    let kids: String = (0..100).map(|i| format!("<field name=\"k{i}\"><value>v</value></field>")).collect();
+    let xfdf =
+        format!("<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"{parent}\">{kids}</field></fields></xfdf>");
+    let mut doc = blank();
+    match import(&mut doc, xfdf.as_bytes()) {
+        Err(DataError::Malformed(m)) => assert!(m.contains("64 MiB"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A same-name import never replaces a widget whose field type is inherited, or whose subtype is
+/// written as a reference: the field keeps its dictionary and the import goes beside it.
+#[test]
+fn same_name_import_keeps_a_widget_with_an_inherited_field_type() {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    // A field with one widget kid: /FT on the field, the widget names it as /Parent.
+    let mut field = Dict::new();
+    field.set(b"FT".to_vec(), Object::name("Tx"));
+    field.set(b"T".to_vec(), Object::String(PdfString::text("inherited")));
+    let field = doc.add(field);
+    let subtype = doc.add(Object::name("Widget"));
+    let mut widget = Dict::new();
+    widget.set(b"Type".to_vec(), Object::name("Annot"));
+    widget.set(b"Subtype".to_vec(), Object::Ref(subtype));
+    widget.set(b"Rect".to_vec(), arr(&[10.0, 10.0, 60.0, 30.0]));
+    widget.set(b"NM".to_vec(), Object::String(PdfString::text("w1")));
+    widget.set(b"Parent".to_vec(), Object::Ref(field));
+    let widget = doc.add(widget);
+    doc.update_dict(field, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(widget)]))).unwrap();
+    doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(widget)]))).unwrap();
+    let mut note = Dict::new();
+    note.set(b"Type".to_vec(), Object::name("Annot"));
+    note.set(b"Subtype".to_vec(), Object::name("Text"));
+    note.set(b"Rect".to_vec(), arr(&[10.0, 10.0, 30.0, 30.0]));
+    note.set(b"NM".to_vec(), Object::String(PdfString::text("w1")));
+    let added = xfdf::place(&mut doc, page, note).unwrap();
+    assert_ne!(added, widget);
+    assert_eq!(doc.get(widget).as_dict().unwrap().name(b"Type"), Some(b"Annot".as_slice()));
+    assert!(doc.get(widget).as_dict().unwrap().reference(b"Parent").is_some(), "the widget was replaced");
+    let annots = doc.get(page).as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap().len();
+    assert_eq!(annots, 2);
+}
+
+#[test]
+fn a_field_type_up_to_64_parents_away_protects_the_annotation() {
+    // the forms crate follows /Parent 64 levels: so does the import's protection check
+    let mut doc = blank();
+    let mut top = Dict::new();
+    top.set(b"FT".to_vec(), Object::name("Tx"));
+    let mut parent = doc.add(Object::Dict(top));
+    for _ in 0..40 {
+        let mut d = Dict::new();
+        d.set(b"Parent".to_vec(), Object::Ref(parent));
+        parent = doc.add(Object::Dict(d));
+    }
+    let mut annot = Dict::new();
+    annot.set(b"Parent".to_vec(), Object::Ref(parent));
+    assert!(crate::xfdf::is_field(&doc, &annot));
+}
+
+/// A check box field whose two kids have the on states `A` and `B`.
+fn check_box_kids() -> Document {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>",
+        "<< /Fields [5 0 R] >>",
+        "<< /FT /Btn /T (pair) /V /Off /Kids [6 0 R 7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [50 700 64 714] /P 3 0 R /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [80 700 94 714] /P 3 0 R /AP << /N << /B 8 0 R /Off 8 0 R >> >> >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Imported data that names a check box kid's on state ticks that kid (ISO 32000-2 §12.7.5.2.3:
+/// the field's value is the on state of the kid that is on), not the first kid.
+#[test]
+fn imported_values_tick_the_check_box_kid_they_name() {
+    let mut src = check_box_kids();
+    set_value(&mut src, "pair", &pdfcraft_forms::FieldValue::Text("B".into())).unwrap();
+    let xfdf = export_xfdf(&src, false, true, "form.pdf");
+    let mut dst = check_box_kids();
+    import(&mut dst, xfdf.as_bytes()).unwrap();
+    let all = fields(&dst);
+    let pair = all.iter().find(|f| f.name == "pair").unwrap();
+    assert_eq!(pair.value, ["B"], "{xfdf}");
+    assert_eq!((pair.widget_on(0), pair.widget_on(1)), (false, true));
+}
+
 /// Copy: the chosen comments travel with their replies and nothing else.
 #[test]
 fn exporting_selected_comments_takes_them_and_their_replies() {
@@ -2256,6 +2484,19 @@ fn importing_comments_as_copies_adds_them_on_the_page_with_fresh_names() {
     import_comments(&mut other, &xfdf, None, None, None).unwrap();
     import_comments(&mut other, &xfdf, None, None, None).unwrap();
     assert_eq!(summaries(&other).len(), 4, "the named import replaced its own earlier copy");
+}
+
+/// Comment import never takes the file's field values, whatever the placement (a non-finite
+/// offset, which is ignored, and no page or prefix made it the full import).
+#[test]
+fn comment_import_leaves_field_values_alone() {
+    let xfdf = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><text page="0" rect="10,10,30,30" name="n"/></annots><fields><field name="Name"><value>from the file</value></field></fields></xfdf>"#;
+    for offset in [Some([f64::NAN, 0.0]), None] {
+        let mut doc = one_field_named("Name", "mine");
+        let r = import_comments(&mut doc, xfdf, None, None, offset).unwrap();
+        assert_eq!((r.comments, r.fields), (1, 0), "{offset:?}: {r:?}");
+        assert_eq!(values(&doc), [("Name".to_string(), vec!["mine".to_string()])], "{offset:?}");
+    }
 }
 
 /// Other tools write comments straight into the page's `/Annots` array, without an object of
@@ -2522,4 +2763,101 @@ fn copies_keep_their_intent_cloud_and_pdfcraft_keys() {
     assert_eq!(got[0].get(b"PCAngle").and_then(Object::as_f64), Some(45.0));
     assert_eq!(got[0].name(b"Subtype"), Some(b"Square".as_slice()), "not taken from the attribute");
     assert!(got[0].get(b"PCRef").is_none() && got[1].get(b"PCAngle").is_none(), "{got:?}");
+}
+
+#[test]
+fn xfdf_charges_non_emitted_parent_names_before_recursing() {
+    let fields = common::parse_form_xml("<fields><field name='parent'><value-richtext/></field></fields>").unwrap();
+    let mut out = Vec::new();
+    let mut bytes = common::MAX_XFDF_TEXT - 5;
+    assert!(walk_xfdf(&fields, "", &mut out, 0, &mut bytes).is_err());
+    assert!(out.is_empty());
+    let mut bytes = common::MAX_XFDF_TEXT - 6;
+    walk_xfdf(&fields, "", &mut out, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, common::MAX_XFDF_TEXT);
+}
+
+#[test]
+fn xfdf_charges_split_text_before_copying_values() {
+    let fields = common::parse_form_xml("<fields><field name='x'><value>a<!--split-->bc</value></field></fields>").unwrap();
+    let mut out = Vec::new();
+    let mut bytes = common::MAX_XFDF_TEXT - 3;
+    assert!(walk_xfdf(&fields, "", &mut out, 0, &mut bytes).is_err());
+    assert!(out.is_empty());
+}
+
+#[test]
+fn merge_csv_keeps_first_repeated_value() {
+    let rows = vec![("Name".into(), vec!["first".into()]), ("Name".into(), vec!["second".into()])];
+    assert_eq!(merge_csv(&[rows]), "Name\nfirst\n");
+}
+
+#[test]
+fn shared_xfdf_fields_match_retained_reader() -> Result<(), Box<dyn std::error::Error>> {
+    // Independent retained app walker remains used by annotation imports.
+    for xml in [
+        "<xfdf/>",
+        "<xfdf><fields><field name='parent'><field name='child'><value>a<!--split-->b</value><value>c</value></field></field><field name='empty'/><field name='rich'><value-richtext>skip</value-richtext></field><field name='parent.child'><value>last</value></field></fields></xfdf>",
+        "<x:xfdf xmlns:x='urn:xfdf'><x:fields><x:field name='n'><x:value>v</x:value></x:field></x:fields></x:xfdf>",
+    ] {
+        let root = parse_form_xml(xml)?;
+        let mut expected = Vec::new();
+        if let Some(fields) = root.child(craft_xml::Local("fields")) {
+            walk_xfdf(fields, "", &mut expected, 0, &mut 0)?;
+        }
+        assert_eq!(data_values(xml.as_bytes())?, expected);
+    }
+    assert!(matches!(data_values(b"<other/>"), Err(DataError::UnknownFormat)));
+    assert!(matches!(data_values(b"<xfdf a='1' a='2'/>"), Err(DataError::UnknownFormat)));
+    let deep = format!("<xfdf><fields>{}{}</fields></xfdf>", "<field name='n'>".repeat(65), "</field>".repeat(65));
+    assert!(matches!(data_values(deep.as_bytes()), Err(DataError::Malformed(_))));
+    assert_eq!(
+        data_values(b"\xef\xbb\xbf <xfdf><fields><field name='n'><value>\xff</value></field></fields></xfdf>")?,
+        vec![("n".into(), vec!["\u{fffd}".into()])]
+    );
+    Ok(())
+}
+
+#[test]
+fn xfdf_annotation_formatting_round_trips_via_shared_grammar() {
+    let mut src = blank();
+    let shape = Shape::Rectangle { rect: [24.0, 48.0, 144.0, 108.0] };
+    add_annotation(
+        &mut src,
+        &NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "Dashed box".into(), author: "Ada".into() },
+        &Meta { id: "fmt-rt-1".into(), date: Some("D:20261119120000Z".into()) },
+    )
+    .unwrap();
+    let page = pdfcraft_model::pages(&src)[0].obj;
+    let annot_ref =
+        src.get(page).as_dict().unwrap().get(b"Annots").map(|a| src.resolve(a)).unwrap().as_array().unwrap().last().unwrap().as_ref().unwrap();
+    let mut bs = Dict::new();
+    bs.set(b"W".to_vec(), Object::Real(2.5));
+    bs.set(b"S".to_vec(), Object::name("D"));
+    bs.set(b"D".to_vec(), Object::Array(vec![Object::Real(4.0), Object::Real(2.0)]));
+    src.update_dict(annot_ref, |d| {
+        d.set(b"BS".to_vec(), Object::Dict(bs));
+        d.set(b"F".to_vec(), Object::Int(4 | 128));
+    })
+    .unwrap();
+
+    let xfdf = export_xfdf(&src, true, false, "fmt.pdf");
+    assert!(is_xfdf_comments(&xfdf), "{xfdf}");
+    assert!(xfdf.contains("style=\"dash\""), "{xfdf}");
+    assert!(xfdf.contains("dashes=\"4,2\""), "{xfdf}");
+    assert!(xfdf.contains("flags=\"print,locked\""), "{xfdf}");
+
+    let mut dst = blank();
+    let report = import_comments(&mut dst, &xfdf, None, None, None).unwrap();
+    assert_eq!(report.comments, 1, "{report:?}");
+    let dst_page = pdfcraft_model::pages(&dst)[0].obj;
+    let dst_ref =
+        dst.get(dst_page).as_dict().unwrap().get(b"Annots").map(|a| dst.resolve(a)).unwrap().as_array().unwrap().last().unwrap().as_ref().unwrap();
+    let dst_obj = dst.get(dst_ref);
+    let dst_dict = dst_obj.as_dict().unwrap();
+    assert_eq!(dst_dict.get(b"F").and_then(|f| dst.resolve(f).as_int()), Some(4 | 128));
+    let dst_bs = dst_dict.get(b"BS").map(|o| dst.resolve(o)).unwrap();
+    let dst_bs = dst_bs.as_dict().unwrap();
+    assert_eq!(dst_bs.name(b"S"), Some(b"D".as_slice()));
+    assert_eq!(dst_bs.get(b"W").and_then(|w| dst.resolve(w).as_f64()), Some(2.5));
 }

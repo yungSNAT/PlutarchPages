@@ -9,7 +9,7 @@
 //! one, a ciphertext cut short by a damaged `/Length`, and keys of a length `create` never builds.
 //!
 //! - plaintext survives encryption at every length, for each algorithm and each crypt filter;
-//! - truncated or mutated ciphertext produces bytes rather than a panic (`AGENTS.md` §4: PdfCraft
+//! - truncated or mutated ciphertext produces bytes rather than a panic (app-agents.md rule 13: PdfCraft
 //!   opens files from strangers, and encrypted streams in the wild do get truncated);
 //! - object keys are scoped to their object, and AES-256's documented exception still holds;
 //! - a file opens for exactly the passwords whose effective bytes match, stated as a rule over
@@ -19,9 +19,11 @@
 
 use pdfcraft_crypt::{
     Algorithm, Auth, CryptError, Method, NewEncryption, PADDING, SecurityHandler, StreamKind, aes_cbc_decrypt, aes_cbc_encrypt, create,
-    effective_password, pdfdoc_byte, rc4,
+    create_legacy, effective_password, pdfdoc_byte, rc4,
 };
 use proptest::prelude::*;
+
+mod fork_tests;
 
 /// The first element of `/ID`, which every R2–R4 derivation hashes in (Algorithm 2).
 const ID: &[u8] = b"\x01\x23\x45\x67\x89\xab\xcd\xef\x0f\xed\xcb\xa9\x87\x65\x43\x21";
@@ -92,8 +94,11 @@ fn expected_auth(algorithm: Algorithm, user_target: &[u8], owner_target: &[u8], 
 }
 
 fn make(algorithm: Algorithm, user: &str, owner: &str) -> SecurityHandler {
-    create(&NewEncryption { algorithm, user_password: user, owner_password: owner, permissions: -1, encrypt_metadata: true, seed: [0x5e; 32] }, ID)
-        .unwrap()
+    create_legacy(
+        &NewEncryption { algorithm, user_password: user, owner_password: owner, permissions: -1, encrypt_metadata: true, seed: [0x5e; 32] },
+        ID,
+    )
+    .unwrap()
 }
 
 proptest! {
@@ -457,39 +462,8 @@ proptest! {
         }
 
         // Revisions below 4 always encrypt metadata, whatever the caller asked for.
-        let legacy = create(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
+        let legacy = create_legacy(&NewEncryption { algorithm: Algorithm::Rc4_128, user_password: "user", owner_password: "owner", permissions: -1, encrypt_metadata: false, seed: [0x5e; 32] }, ID).unwrap();
         prop_assert!(legacy.dict().encrypt_metadata && legacy.encrypts_metadata(), "V<4 always encrypts metadata, as create() documents");
     }
 
-}
-
-/// The hand-written RC4 that `rc4` replaced with RustCrypto's, kept as the oracle for the test below.
-fn reference_rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
-    if key.is_empty() {
-        return data.to_vec();
-    }
-    let mut s: [u8; 256] = std::array::from_fn(|i| i as u8);
-    let mut j: u8 = 0;
-    for i in 0..256 {
-        j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
-        s.swap(i, j as usize);
-    }
-    let (mut i, mut j) = (0u8, 0u8);
-    data.iter()
-        .map(|b| {
-            i = i.wrapping_add(1);
-            j = j.wrapping_add(s[i as usize]);
-            s.swap(i as usize, j as usize);
-            b ^ s[s[i as usize].wrapping_add(s[j as usize]) as usize]
-        })
-        .collect()
-}
-
-proptest! {
-    /// Byte for byte the output of the implementation it replaced, for every key length a damaged
-    /// file could pass: empty, the 5 to 16 bytes the handler derives, and past the 256 RC4 reads.
-    #[test]
-    fn rc4_matches_the_implementation_it_replaced(key in prop::collection::vec(any::<u8>(), 0..300), data in prop::collection::vec(any::<u8>(), 0..600)) {
-        prop_assert_eq!(rc4(&key, &data), reference_rc4(&key, &data));
-    }
 }

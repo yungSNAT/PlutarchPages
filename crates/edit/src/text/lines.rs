@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use super::fallback::{same_font, same_paint};
-use super::interp::{Carry, LayerScope, Origin, Pen, Shown, TextState, Ts, direction, interpret, to_frame, union};
+use super::fallback::{adopt_source_font, continues_font, same_paint};
+use super::interp::{
+    CachedFont, Carry, Clip, FontKey, LayerScope, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame,
+    union,
+};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, ObjRef, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
 impl TextLine {
@@ -10,13 +13,13 @@ impl TextLine {
         self.origin.baseline
     }
 
-    /// Paint position of the line's first operator: `(content-stream index, operator index in
-    /// the page's joined stream)`. A line joins runs painted at different times, so anything
-    /// painted after this position may lie on top of part of it.
-    /// (Lines from `text_lines` never come from form XObjects, so `stream` is always a
-    /// page content-stream index and `ops` are indices into the joined operator list.)
-    pub fn first_paint_pos(&self) -> (usize, usize) {
-        (self.stream, self.ops.iter().min().copied().unwrap_or(0))
+    /// Paint position of the line's first operator: the index of each `Do` that drew the form it
+    /// is in, outermost first, then the operator's index in the page's joined stream or in the
+    /// form's. Positions compare in paint order lexicographically (`Iterator::cmp`). A line joins
+    /// runs painted at different times, so anything painted after this position may lie on top
+    /// of part of it.
+    pub fn paint_order(&self) -> impl Iterator<Item = usize> + '_ {
+        self.drawn_by.iter().copied().chain(std::iter::once(self.ops.iter().min().copied().unwrap_or(0)))
     }
 
     /// The runs of text the line joins, in content order: each run's text as its glyphs show it,
@@ -37,7 +40,14 @@ impl TextLine {
     /// sequence, in content order: one per run of [`TextLine::runs`], also when the line was
     /// reordered and that lists none.
     pub fn run_modes(&self) -> impl Iterator<Item = (i64, bool)> + '_ {
-        self.modes.iter().map(|(mode, ocr, _)| (*mode, *ocr))
+        self.modes.iter().map(|(mode, ocr, _, _)| (*mode, *ocr))
+    }
+
+    /// Each run's paint position, as [`TextLine::paint_order`] gives the line's, in content order:
+    /// one per run of [`TextLine::run_modes`]. A run joined to a line can be painted long after the
+    /// line starts.
+    pub fn run_paint_orders(&self) -> impl Iterator<Item = Vec<usize>> + '_ {
+        self.modes.iter().map(|&(_, _, _, op)| self.drawn_by.iter().copied().chain(std::iter::once(op)).collect())
     }
 
     /// For each line, whether optional content hides each run of [`TextLine::run_modes`].
@@ -58,7 +68,7 @@ impl TextLine {
                     }
                     hidden
                 });
-                line.modes.iter().map(|(_, _, index)| scopes[*index]).collect()
+                line.modes.iter().map(|(_, _, index, _)| scopes[*index]).collect()
             })
             .collect()
     }
@@ -97,16 +107,37 @@ impl TextLine {
     }
 }
 
-/// The page's content streams as listed, each with its decoded data (empty when it doesn't
-/// decode), within one page's [`DecodeBudget`]. An error when the content runs past it: reading
-/// or rewriting a page from part of its content would lose the rest.
-pub(crate) fn content_streams(doc: &Document, page: &Dict) -> Result<Vec<(Object, Vec<u8>)>, EditError> {
+/// One entry of a page's `/Contents`, and what it decoded to.
+pub(crate) struct ContentStream {
+    /// The entry as listed.
+    pub(crate) entry: Object,
+    /// Its decoded data, empty when it doesn't decode.
+    pub(crate) data: Vec<u8>,
+    /// How much of it decoded.
+    pub(crate) read: Read,
+}
+
+/// How much of a content stream decoded ([`rewritten_contents`] says what each allows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Whole,
+    /// Damaged partway: the data is what decoded before the damage. What follows it is unknown,
+    /// the graphics state and syntax the later streams start in too.
+    Damaged,
+    /// Not at all (a filter this reader lacks, say): the data is empty.
+    Unread,
+}
+
+/// The page's content streams as listed, each with its decoded data, within one page's
+/// [`DecodeBudget`]. An error when the content runs past it: reading or rewriting a page from
+/// part of its content would lose the rest.
+pub(crate) fn content_streams(doc: &Document, page: &Dict) -> Result<Vec<ContentStream>, EditError> {
     content_streams_within(doc, page, &mut DecodeBudget::page())
 }
 
 /// [`content_streams`], decoded against `budget`, which a walk of the page's forms then goes on
 /// spending.
-pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Result<Vec<(Object, Vec<u8>)>, EditError> {
+pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Result<Vec<ContentStream>, EditError> {
     let list: Vec<Object> = match page.get(b"Contents") {
         None => Vec::new(),
         Some(c) => match &*doc.resolve(c) {
@@ -115,18 +146,164 @@ pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut D
         },
     };
     let mut out = Vec::with_capacity(list.len());
-    for o in list {
-        let data = match &*doc.resolve(&o) {
-            Object::Stream(s) => match budget.decode(s) {
-                Ok(data) => data,
+    for entry in list {
+        let (data, read) = match &*doc.resolve(&entry) {
+            Object::Stream(s) => match budget.decode_with_damage(doc, s, usize::MAX) {
+                Ok((data, damaged)) => (data, if damaged { Read::Damaged } else { Read::Whole }),
                 Err(e) if budget.remaining() == 0 => return Err(EditError::Invalid(format!("the page content is too large to read: {e}"))),
-                Err(_) => Vec::new(),
+                Err(_) => (Vec::new(), Read::Unread),
             },
-            _ => Vec::new(),
+            // Nothing to lose: a null or missing entry draws nothing.
+            _ => (Vec::new(), Read::Whole),
         };
-        out.push((o, data));
+        out.push(ContentStream { entry, data, read });
     }
     Ok(out)
+}
+
+/// What a text-showing operator does besides showing text (ISO 32000-2 §9.4.3, Table 107): `'`
+/// moves to the next line (`T*`), and `"` first sets the word and character spacing (`aw Tw`,
+/// `ac Tc`). Text after it relies on both, so a dropped `'` or `"` leaves these in its place.
+pub(crate) fn show_side_effects(op: &Op) -> Vec<Op> {
+    let mut out = Vec::new();
+    if op.is("\"") {
+        out.extend(op.num(0).map(|aw| Op::new("Tw", vec![pdfcraft_content::num(aw)])));
+        out.extend(op.num(1).map(|ac| Op::new("Tc", vec![pdfcraft_content::num(ac)])));
+    }
+    if op.is("'") || op.is("\"") {
+        out.push(Op::new("T*", vec![]));
+    }
+    out
+}
+
+/// For a paragraph or region rewrite: what dropped operator `i` must leave behind
+/// ([`show_side_effects`]), so the text after it keeps its line and spacing. `split_at` is the
+/// operator the text object was split at: the rewrite's `Tm` and state there already include
+/// that operator's effects.
+pub(crate) fn dropped_side_effects(ops: &[Op], i: usize, keep: bool, split_at: Option<usize>) -> Vec<Op> {
+    if keep || split_at == Some(i) {
+        return Vec::new();
+    }
+    ops.get(i).map(show_side_effects).unwrap_or_default()
+}
+
+/// For a paragraph or region rewrite that splits a text object: what reopens it after the
+/// rewritten paragraph, so the text after it starts where it did. `tlm` and `tm` are the line and
+/// text matrices where the paragraph began, and `size` and `scale` the font size (`Tf`) and
+/// horizontal scaling (`Tz` / 100) in force there. A `Tm` restores the line matrix, which a later
+/// `Td` or `T*` moves from; a kept run before the paragraph on the same baseline had already
+/// advanced the pen beyond it (ISO 32000-2 §9.4.4), so a numeric `TJ` then moves the text matrix
+/// alone by that advance. Only an advance along a horizontal baseline is expressible that way;
+/// one that isn't (a vertical run's, or one at a zero size) leaves the pen at the line matrix.
+pub(crate) fn reopen_text_object(tlm: [f64; 6], tm: [f64; 6], size: Option<f64>, scale: f64) -> Vec<Op> {
+    let n = pdfcraft_content::num;
+    let mut out = vec![Op::new("BT", vec![]), Op::new("Tm", tlm.iter().map(|v| n(*v)).collect())];
+    // tm = [1 0 0 1 tx ty] x tlm: solve for the advance (tx, ty) in text space.
+    let (dx, dy) = (tm[4] - tlm[4], tm[5] - tlm[5]);
+    let det = tlm[0] * tlm[3] - tlm[1] * tlm[2];
+    let tx = (dx * tlm[3] - dy * tlm[2]) / det;
+    let ty = (dy * tlm[0] - dx * tlm[1]) / det;
+    let denominator = size.unwrap_or(0.0) * scale;
+    let adjustment = -1000.0 * tx / denominator;
+    if tx.is_finite() && ty.is_finite() && tx.abs() > 1e-9 && ty.abs() <= 1e-9 && denominator != 0.0 && adjustment.is_finite() {
+        out.push(Op::new("TJ", vec![Object::Array(vec![n(adjustment)])]));
+    }
+    out
+}
+
+/// For a paragraph or region rewrite: a numeric `TJ` per dropped show operator in `drop`, moving
+/// the text matrix as far as that operator's text did without drawing anything (as
+/// [`super::clear_block`] does). Text shown later in the same text object without its own `Td`
+/// or `Tm`, such as a run in another style or column on the same baseline, then stays where it
+/// was. Only an advance such a run relies on is kept: none when the text object ends, or its next
+/// kept run starts a line of its own (`Td`, `TD`, `Tm`, `T*`, `'`, `"`), first. An advance a `TJ`
+/// can't express (spacing at a zero font size) is left out. `resources` is the page's resource
+/// dictionary. This reads the glyphs without `/ActualText`, which can come to more text than the
+/// reading the edit was laid out from; a page whose text that way exceeds the page's text budget
+/// keeps no advances rather than refusing an edit the reading allowed.
+pub(crate) fn dropped_advances(doc: &Document, ops: &[Op], resources: &Dict, drop: &std::collections::HashSet<usize>) -> HashMap<usize, Op> {
+    dropped_advances_within(doc, ops, resources, drop, None)
+}
+
+/// [`dropped_advances`] with `text_left` in place of the page's text budget (tests make it small).
+pub(crate) fn dropped_advances_within(
+    doc: &Document,
+    ops: &[Op],
+    resources: &Dict,
+    drop: &std::collections::HashSet<usize>,
+    text_left: Option<usize>,
+) -> HashMap<usize, Op> {
+    let mut out = HashMap::new();
+    let mut carry = Carry::new();
+    if let Some(left) = text_left {
+        carry.text_left = left;
+    }
+    let follows = kept_run_follows(ops, drop);
+    let Ok(shown) = interpret(doc, ops, resources, None, &mut HashMap::new(), &mut carry, None, None) else {
+        return out;
+    };
+    for s in shown {
+        if !drop.contains(&s.op) || s.advance == 0.0 || !follows.get(s.op).copied().unwrap_or(false) {
+            continue;
+        }
+        let denominator = s.state.size * s.state.scale;
+        let adjustment = -1000.0 * s.advance / denominator;
+        if denominator != 0.0 && adjustment.is_finite() {
+            out.entry(s.op).or_insert_with(|| Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
+        }
+    }
+    out
+}
+
+/// For each operator: whether a run shown after it in its text object, and not in `drop`, is
+/// placed by the pen it left rather than by a line move of its own (see [`dropped_advances`]).
+/// A `Q` puts back the text matrices its `q` saved (as [`interpret`] reads it), so a line move
+/// between them doesn't count for the text after the `Q`. Leaving an advance in is harmless where
+/// nothing turns out to use it. One pass from the end, so a page of many dropped runs stays linear.
+fn kept_run_follows(ops: &[Op], drop: &std::collections::HashSet<usize>) -> Vec<bool> {
+    // The `q` and `Q` that pair up: [`interpret`] ignores a `Q` with nothing saved, so only a
+    // `Q` that restores something is a boundary here.
+    let mut paired = vec![false; ops.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        if op.is("q") {
+            open.push(i);
+        } else if op.is("Q")
+            && let Some(q) = open.pop()
+        {
+            for at in [q, i] {
+                if let Some(slot) = paired.get_mut(at) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    let mut out = vec![false; ops.len()];
+    let mut follows = false;
+    // What followed each `Q` still open (read backwards), restored at its `q`.
+    let mut after_restore: Vec<bool> = Vec::new();
+    for (i, op) in ops.iter().enumerate().rev() {
+        if let Some(slot) = out.get_mut(i) {
+            *slot = follows;
+        }
+        let pairs = paired.get(i).copied().unwrap_or(false);
+        match op.op.as_slice() {
+            b"Q" if pairs => {
+                after_restore.push(follows);
+                follows = false;
+            }
+            b"q" if pairs => follows = follows || after_restore.pop().unwrap_or(false),
+            b"ET" | b"BT" | b"Td" | b"TD" | b"Tm" | b"T*" | b"'" | b"\"" => follows = false,
+            b"Tj" | b"TJ" if !drop.contains(&i) => follows = true,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The page's streams joined into the one stream they are: an operator may span two of them.
+pub(crate) fn joined(streams: &[ContentStream]) -> Pieces {
+    Pieces::join(&streams.iter().map(|s| s.data.as_slice()).collect::<Vec<_>>())
 }
 
 /// Rewrite a page's content (its streams joined, see [`Pieces`]): `edit(i)` gives the operators
@@ -156,26 +333,108 @@ pub(crate) fn splice(pieces: &Pieces, ops: &[Op], mut edit: impl FnMut(usize) ->
     pieces.splice(edits)
 }
 
+/// An error when content at `/Contents` index `at` (a stream there, or one inserted there) is drawn
+/// after a stream not read whole, damaged partway or not decoding at all: what wasn't read can
+/// change how it reads, the graphics state it draws in among it.
+pub(crate) fn drawn_before_damage(streams: &[ContentStream], at: usize) -> Result<(), EditError> {
+    if at > first_damaged(streams) {
+        return Err(EditError::Invalid(
+            "this change comes after a content stream that is damaged or can't be decoded, and what wasn't read can change how the rest of the page reads"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The index of the first stream not read whole, or the number of streams.
+fn first_damaged(streams: &[ContentStream]) -> usize {
+    streams.iter().position(|s| s.read != Read::Whole).unwrap_or(streams.len())
+}
+
+/// The index of the first of `ops`, parsed from `pieces` (the [`joined`] `streams`), drawn after a
+/// stream not read whole, or `ops.len()`. A `q … Q` still open there may hold what wasn't read,
+/// painting in the state it sets. An operator counts by its keyword: one whose operands start
+/// before such a stream takes them from around what wasn't read.
+pub(crate) fn first_op_after_damage(streams: &[ContentStream], pieces: &Pieces, ops: &[Op]) -> usize {
+    let damaged = first_damaged(streams);
+    ops.iter().position(|op| pieces.pieces_of(op).1 > damaged).unwrap_or(ops.len())
+}
+
+/// Whether `new` changes a text object still open at the first stream not read whole. The text
+/// object goes on in it, and the text it shows there starts where this text ends: a change of this
+/// text moves it. A change before the text object doesn't.
+fn changes_text_open_into_damage(streams: &[ContentStream], new: &[Vec<u8>]) -> bool {
+    let upto = first_damaged(streams).saturating_add(1);
+    if upto > streams.len() {
+        return false;
+    }
+    let before = Pieces::join(&streams.iter().take(upto).map(|s| s.data.as_slice()).collect::<Vec<_>>());
+    let mut open = None;
+    for op in before.parse().ops {
+        match op.op.as_slice() {
+            b"BT" => open = Some(op.span.start),
+            b"ET" => open = None,
+            _ => {}
+        }
+    }
+    let Some(at) = open else { return false };
+    let after = Pieces::join(&new.iter().take(upto).map(Vec::as_slice).collect::<Vec<_>>());
+    // Unchanged from the text object's start to the stream not read whole: it ends the same.
+    !before.data().get(at..).is_some_and(|text| after.data().ends_with(text))
+}
+
 /// The page's `/Contents` after a [`splice`]: pieces whose bytes changed become new streams
-/// (keeping their dictionaries), the others stay as they were.
-pub(crate) fn rewritten_contents(doc: &mut Document, streams: &[(Object, Vec<u8>)], new: Vec<Vec<u8>>) -> Object {
-    let mut contents: Vec<Object> = Vec::with_capacity(streams.len());
-    for ((obj, old), data) in streams.iter().zip(new) {
-        if *old == data {
-            contents.push(obj.clone());
+/// (keeping their dictionaries), the others stay as they were. An error, before anything is
+/// added, when a piece that changed is a stream that didn't decode whole, or comes after one.
+/// Written from what decoded, a damaged stream would lose everything after the damage, and one
+/// that doesn't decode all of it. What follows the damage is unknown, so a later stream may not
+/// read as it seems: a string or comment the damage left open runs on into it, and operators the
+/// damage hides can change the graphics state it draws in. A stream that doesn't decode hides its
+/// operators all the same.
+pub(crate) fn rewritten_contents(doc: &mut Document, streams: &[ContentStream], new: Vec<Vec<u8>>) -> Result<Object, EditError> {
+    // The last stream that changed: when it is drawn before the damage, so are the others.
+    if let Some(i) = streams.iter().zip(&new).rposition(|(s, data)| s.data != *data) {
+        drawn_before_damage(streams, i)?;
+    }
+    if changes_text_open_into_damage(streams, &new) {
+        return Err(EditError::Invalid(
+            "this change is in a text object that goes on in a content stream that is damaged or can't be decoded, whose text starts where this text ends"
+                .into(),
+        ));
+    }
+    for (s, data) in streams.iter().zip(&new) {
+        if s.data == *data {
             continue;
         }
-        let mut dict = match &*doc.resolve(obj) {
+        match s.read {
+            Read::Whole => {}
+            Read::Damaged => {
+                return Err(EditError::Invalid(
+                    "this change is in a content stream that is damaged partway, and rewriting it would lose what follows the damage".into(),
+                ));
+            }
+            Read::Unread => {
+                return Err(EditError::Invalid("this change is in a content stream that can't be decoded, and rewriting it would lose it".into()));
+            }
+        }
+    }
+    let mut contents: Vec<Object> = Vec::with_capacity(streams.len());
+    for (s, data) in streams.iter().zip(new) {
+        if s.data == data {
+            contents.push(s.entry.clone());
+            continue;
+        }
+        let mut dict = match &*doc.resolve(&s.entry) {
             Object::Stream(s) => s.dict.clone(),
             _ => Dict::new(),
         };
         dict.remove(b"Length");
         contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &data)))));
     }
-    match <[Object; 1]>::try_from(contents) {
+    Ok(match <[Object; 1]>::try_from(contents) {
         Ok([one]) => one,
         Err(many) => Object::Array(many),
-    }
+    })
 }
 
 pub(crate) fn page_dict(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
@@ -218,59 +477,77 @@ fn fill_color(fill: &[Op]) -> [f64; 3] {
 
 /// The lines of text on a page (0-based), in content order.
 pub fn text_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, &page_dict(doc, page)?, true, None)
+    Ok(text_lines_in(doc, &page_dict(doc, page)?, Reading::Editor { invisible_apart: false })?.lines)
 }
 
-/// The lines `page`'s glyphs show, in content order, without `/ActualText` replacements: what the
-/// page draws, not what its marked-content metadata says the glyphs mean. For checks that must
-/// not trust that metadata (the redaction audit). Takes the page itself, so a caller going
-/// through every page doesn't walk the page tree again for each.
-pub fn glyph_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<Vec<TextLine>, EditError> {
-    text_lines_in(doc, page, false, None)
+/// [`text_lines`] with every show of invisible text a line of its own, however alike its
+/// neighbours: an OCR layer's words, which an edit can keep or change one by one.
+pub(crate) fn word_lines(doc: &Document, page: usize) -> Result<Vec<TextLine>, EditError> {
+    Ok(text_lines_in(doc, &page_dict(doc, page)?, Reading::Editor { invisible_apart: true })?.lines)
+}
+
+/// What a page's glyphs show, for checks that must not trust its marked-content metadata (the
+/// redaction audit): see [`glyph_text`].
+pub struct GlyphText {
+    /// The page's own lines, then those of the forms it draws, in content order.
+    pub lines: Vec<TextLine>,
+    /// Its forward `TJ` adjustments that paint no glyphs, when asked for.
+    pub gaps: Vec<GlyphAdvanceGap>,
+    /// Some form's text is missing from `lines`: a form drawn inside itself, one whose content
+    /// doesn't decode cleanly, or forms past [`MAX_FORM_DEPTH`], [`MAX_FORM_VISITS`] or the page's decode
+    /// budget.
+    pub unread_forms: bool,
 }
 
 /// A forward text adjustment that painted no glyphs, in page user space.
 pub struct GlyphAdvanceGap {
-    pub paint_pos: (usize, usize),
+    /// Where it is painted, as [`TextLine::paint_order`] gives it for a line.
+    pub paint_pos: Vec<usize>,
     pub from: (f64, f64),
     pub to: (f64, f64),
 }
 
-/// Extract the drawn glyphs and their large numeric `TJ` adjustments for a redaction audit.
-pub fn glyph_text_with_gaps(doc: &Document, page: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, Vec<GlyphAdvanceGap>), EditError> {
-    let mut gaps = Vec::new();
-    let lines = text_lines_in(doc, page, false, Some(&mut gaps))?;
-    Ok((lines, gaps))
+/// The lines `page`'s glyphs show, in content order, the text of the form XObjects it draws
+/// included, without `/ActualText` replacements: what the page draws, not what its marked-content
+/// metadata says the glyphs mean. With `gaps`, its large numeric `TJ` adjustments too. Takes the
+/// page itself, so a caller going through every page doesn't walk the page tree again for each.
+pub fn glyph_text(doc: &Document, page: &pdfcraft_model::Page, gaps: bool) -> Result<GlyphText, EditError> {
+    text_lines_in(doc, page, Reading::Glyphs { gaps })
 }
 
-/// [`text_lines`] of `p`; with `actual_text`, `/ActualText` replaces the glyphs it spans.
-fn text_lines_in(
-    doc: &Document,
-    p: &pdfcraft_model::Page,
-    actual_text: bool,
-    gaps: Option<&mut Vec<GlyphAdvanceGap>>,
-) -> Result<Vec<TextLine>, EditError> {
+/// How [`text_lines_in`] reads a page.
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    /// The page's own content, with `/ActualText` replacing the glyphs it spans: what the editor
+    /// can rewrite. With `invisible_apart`, no show of invisible text joins the one before it.
+    Editor { invisible_apart: bool },
+    /// The glyphs alone, those its forms draw included, with or without the advance gaps.
+    Glyphs { gaps: bool },
+}
+
+/// The lines of `p`, read as `reading` says.
+fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, reading: Reading) -> Result<GlyphText, EditError> {
+    let glyphs = matches!(reading, Reading::Glyphs { .. });
+    let want_gaps = reading == Reading::Glyphs { gaps: true };
+    let invisible_apart = reading == Reading::Editor { invisible_apart: true };
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut cache = HashMap::new();
     let mut lines: Vec<TextLine> = Vec::new();
     let mut carry = Carry::new();
-    if gaps.is_some() {
+    if want_gaps {
         carry.advance_gaps = Some(Vec::new());
     }
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
-    let pieces = Pieces::join(&content_streams(doc, &p.dict)?.into_iter().map(|(_, d)| d).collect::<Vec<_>>());
+    let mut decode = DecodeBudget::page();
+    let pieces = joined(&content_streams_within(doc, &p.dict, &mut decode)?);
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
-    let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
+    let mut invoked = Vec::new();
+    let shown = interpret(doc, &ops, &res, None, &mut cache, &mut carry, glyphs.then_some(&mut invoked), (!glyphs).then_some(&properties))?;
     let layer_scopes = Arc::<[LayerScope]>::from(carry.layer_scopes);
-    if let (Some(gaps), Some(adjustments)) = (gaps, carry.advance_gaps) {
-        gaps.extend(adjustments.into_iter().map(|gap| GlyphAdvanceGap {
-            paint_pos: (ops.get(gap.op).map_or(0, |op| pieces.pieces_of(op).0), gap.op),
-            from: gap.from,
-            to: gap.to,
-        }));
-    }
+    let mut gaps: Vec<GlyphAdvanceGap> =
+        carry.advance_gaps.into_iter().flatten().map(|gap| GlyphAdvanceGap { paint_pos: vec![gap.op], from: gap.from, to: gap.to }).collect();
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     for mut s in shown {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
@@ -290,7 +567,7 @@ fn text_lines_in(
             piece == si
                 && lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.logical_order == s.logical_order)
                 && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
-                && (s.text.trim().is_empty() || lines.last().is_some_and(|l| same_font(l, &s.font, &s.base_font, s.face.as_deref())))
+                && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
                 && (s.text.trim().is_empty()
                     || lines.last().is_some_and(|l| {
                         (s.size - l.size).abs() < 0.01
@@ -302,7 +579,7 @@ fn text_lines_in(
                 && near
                 // An OCR layer is one text object over the whole scan: its words continue a line
                 // only across a word space, not across a table cell or a tab stop.
-                && (s.state.render_mode != 3 || gap < pen.size * 0.6)
+                && (s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
         });
         if joins && let Some(l) = lines.last_mut() {
             let gap = last.map_or(0.0, |(_, pen)| pen.continues(&s, 0.0).1);
@@ -315,7 +592,7 @@ fn text_lines_in(
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
             l.runs.push((s.text.clone(), l.ink.len(), spaced));
-            l.modes.push((s.state.render_mode, s.ocr_layer, s.oc));
+            l.modes.push((s.state.render_mode, s.ocr_layer, s.oc, s.op));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -325,6 +602,7 @@ fn text_lines_in(
             if l.unreadable_mode.is_none() {
                 l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
             }
+            adopt_source_font(l, &s);
             // Spaces may use a separate subset font; they do not change the visible style.
         } else {
             lines.push(TextLine {
@@ -342,6 +620,7 @@ fn text_lines_in(
                 visual_order: s.visual_order,
                 face: s.face.clone(),
                 stream: si,
+                drawn_by: Vec::new(),
                 scope: s.scope,
                 paint: s.paint.clone(),
                 logical_order: s.logical_order,
@@ -349,11 +628,12 @@ fn text_lines_in(
                 clips: s.state.render_mode >= 4,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
                 runs: vec![(s.text.clone(), s.ink.len(), false)],
-                modes: vec![(s.state.render_mode, s.ocr_layer, s.oc)],
+                modes: vec![(s.state.render_mode, s.ocr_layer, s.oc, s.op)],
                 layer_scopes: Arc::clone(&layer_scopes),
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
+                edited: s.edited,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
                     tm: s.tm.0,
@@ -370,6 +650,17 @@ fn text_lines_in(
         }
         last = Some((si, Pen::after(&s)));
     }
+    // The forms the page draws, each read from the state at its `Do`, on the page's text budget.
+    // Strictly: a form read leniently past corrupt data could lose text a cover hides.
+    let mut budget = FormBudget::new(decode);
+    budget.strict = true;
+    let mut forms = FormWalk::new(doc, pieces.len(), budget, false, want_gaps);
+    forms.fonts = cache;
+    for (at, name, ts, saved) in invoked {
+        forms.enter(&res, None, at, &name, ts, saved, &mut carry.text_left)?;
+    }
+    lines.append(&mut forms.lines);
+    gaps.append(&mut forms.gaps);
     // Content streams draw right-to-left lines in visual order; the editor works in typing order.
     for l in lines.iter_mut().filter(|l| !l.logical_order) {
         // A visual-order Indic font draws pre-base vowel signs before their consonant.
@@ -385,7 +676,7 @@ fn text_lines_in(
     }
     // Lines of only spaces aren't editable text.
     lines.retain(|l| !l.text.trim().is_empty());
-    Ok(lines)
+    Ok(GlyphText { lines, gaps, unread_forms: forms.budget.truncated || forms.budget.skipped })
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
@@ -408,13 +699,13 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 }
 
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
-/// (`bt`, baseline, end x, size).
-fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize, layer_scopes: &Arc<[LayerScope]>) {
+/// (`bt`, baseline, end x, size). `drawn_by` is [`TextLine::drawn_by`] for a new line.
+fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize, layer_scopes: &Arc<[LayerScope]>, drawn_by: &[usize]) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
         lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.logical_order == s.logical_order)
             && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
-            && (s.text.trim().is_empty() || lines.last().is_some_and(|l| same_font(l, &s.font, &s.base_font, s.face.as_deref())))
+            && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
             && (s.text.trim().is_empty()
                 || lines.last().is_some_and(|l| {
                     (s.size - l.size).abs() < 0.01
@@ -436,7 +727,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
         l.runs.push((s.text.clone(), l.ink.len(), spaced));
-        l.modes.push((s.state.render_mode, s.ocr_layer, s.oc));
+        l.modes.push((s.state.render_mode, s.ocr_layer, s.oc, s.op));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -446,6 +737,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         if l.unreadable_mode.is_none() {
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
         }
+        adopt_source_font(l, &s);
     } else {
         lines.push(TextLine {
             text: s.text.clone(),
@@ -462,6 +754,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             visual_order: s.visual_order,
             face: s.face.clone(),
             stream,
+            drawn_by: drawn_by.to_vec(),
             scope: s.scope,
             paint: s.paint.clone(),
             logical_order: s.logical_order,
@@ -469,11 +762,12 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
             runs: vec![(s.text.clone(), s.ink.len(), false)],
-            modes: vec![(s.state.render_mode, s.ocr_layer, s.oc)],
+            modes: vec![(s.state.render_mode, s.ocr_layer, s.oc, s.op)],
             layer_scopes: Arc::clone(layer_scopes),
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
+            edited: s.edited,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {
                 tm: s.tm.0,
@@ -512,17 +806,24 @@ pub(crate) struct FormBudget {
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
     /// [`MAX_FORM_VISITS`] or past the decode budget: what it draws is missing from the walk.
     pub(crate) truncated: bool,
+    /// A form was passed over because it is drawn inside itself, or read as empty because its
+    /// content doesn't decode. Export goes on without it; the audit can't vouch for what it draws.
+    pub(crate) skipped: bool,
+    /// Decode forms as [`DecodeBudget::decode_strict`] does, so that corrupt data counts as a
+    /// form that doesn't decode rather than as the part read before it.
+    pub(crate) strict: bool,
 }
 
 impl FormBudget {
     /// The walk of a page's forms, spending what `decode` has left after the page's content.
     pub(crate) fn new(decode: DecodeBudget) -> Self {
-        Self { visits: 0, decode, truncated: false }
+        Self { visits: 0, decode, truncated: false, skipped: false, strict: false }
     }
 }
 
-/// A form XObject a page draws: its object, content, resources and its matrix composed with the
-/// CTM at the `Do`.
+/// A form XObject a page draws: its object, content, resources, its matrix composed with the
+/// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
+/// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
 pub(crate) struct FormCall {
     pub(crate) obj: Option<pdfcraft_cos::ObjRef>,
     pub(crate) data: Vec<u8>,
@@ -531,6 +832,7 @@ pub(crate) struct FormCall {
     form: Arc<Object>,
     own: Option<Arc<Object>>,
     pub(crate) ctm: Matrix,
+    bbox: Option<Clip>,
 }
 
 impl FormCall {
@@ -538,11 +840,16 @@ impl FormCall {
     /// it was drawn with (PDF 1.1 files). Read in place, as a page can draw a form thousands of times:
     /// a copy for each took time in the square of them.
     pub(crate) fn resources<'a>(&'a self, drawn_with: &'a Dict) -> &'a Dict {
+        self.own_resources().unwrap_or(drawn_with)
+    }
+
+    /// Its own resources, if it has them: see [`FormCall::resources`].
+    fn own_resources(&self) -> Option<&Dict> {
         let direct = || match &*self.form {
             Object::Stream(s) => s.dict.get(b"Resources").and_then(Object::as_dict),
             _ => None,
         };
-        self.own.as_deref().and_then(Object::as_dict).or_else(direct).unwrap_or(drawn_with)
+        self.own.as_deref().and_then(Object::as_dict).or_else(direct)
     }
 }
 
@@ -582,11 +889,13 @@ pub(crate) fn form_call(
     // Only a reference can name a stream, so nothing else needs reading, or copying.
     let obj = Some(o.as_ref()?);
     if obj.is_some_and(|r| path.contains(&r)) {
+        budget.skipped = true;
         return None;
     }
     let form = doc.resolve(o);
     let Object::Stream(s) = &*form else { return None };
-    if s.dict.name(b"Subtype") != Some(b"Form") {
+    // The subtype may be a reference to the name, like any other value.
+    if s.dict.get(b"Subtype").map(|t| doc.resolve(t)).as_deref().and_then(Object::as_name) != Some(b"Form") {
         return None;
     }
     // Only a form left unread loses content; an image at the limit is still read by its caller.
@@ -600,16 +909,153 @@ pub(crate) fn form_call(
         <[f64; 6]>::try_from(v).ok().filter(|v| v.iter().all(|x| x.is_finite()))
     });
     let own = s.dict.get(b"Resources").filter(|r| matches!(r, Object::Ref(_))).map(|r| doc.resolve(r));
-    let data = match budget.decode.decode(s) {
+    // Four finite numbers, or no bound at all: a member that isn't one makes the box unknown, and
+    // reading the numbers around it would invent a clip.
+    let bbox = s.dict.get(b"BBox").map(|b| doc.resolve(b)).and_then(|b| {
+        let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+        <[f64; 4]>::try_from(values).ok()
+    });
+    let decoded = if budget.strict { budget.decode.decode_strict(doc, s) } else { budget.decode.decode(s) };
+    let data = match decoded {
         Ok(data) => data,
         Err(_) if budget.decode.remaining() == 0 => {
             budget.truncated = true;
             return None;
         }
-        Err(_) => Vec::new(),
+        Err(_) => {
+            budget.skipped = true;
+            Vec::new()
+        }
     };
     budget.visits = budget.visits.saturating_add(1);
-    Some(FormCall { obj, data, form, own, ctm: m.map_or(ctm, |m| Matrix(m).then(&ctm)) })
+    let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
+    Some(FormCall { obj, data, form, own, ctm, bbox: bbox.and_then(|b| region(&ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] }) })
+}
+
+/// A walk through the form XObjects a page draws, collecting the lines of text they show. Lines
+/// from a form carry a stream number past the page's streams, one per form drawn.
+struct FormWalk<'a> {
+    doc: &'a Document,
+    lines: Vec<TextLine>,
+    gaps: Vec<GlyphAdvanceGap>,
+    next_stream: usize,
+    path: Vec<pdfcraft_cos::ObjRef>,
+    /// The `Do` that drew each form being read, outermost first: [`TextLine::drawn_by`].
+    calls: Vec<usize>,
+    budget: FormBudget,
+    /// The fonts read so far, kept for the whole page: a form drawn thousands of times would
+    /// otherwise read its fonts, CMaps and font programs again each time.
+    fonts: HashMap<FontKey, CachedFont>,
+    /// Read `/ActualText` and named optional content as a reader does, or the glyphs alone.
+    logical_text: bool,
+    want_gaps: bool,
+}
+
+impl<'a> FormWalk<'a> {
+    fn new(doc: &'a Document, next_stream: usize, budget: FormBudget, logical_text: bool, want_gaps: bool) -> Self {
+        FormWalk {
+            doc,
+            lines: Vec::new(),
+            gaps: Vec::new(),
+            next_stream,
+            path: Vec::new(),
+            calls: Vec::new(),
+            budget,
+            fonts: HashMap::new(),
+            logical_text,
+            want_gaps,
+        }
+    }
+
+    /// `stream` gives the stream number of the operator at an index of `ops`; `resources_of` the
+    /// form whose resources `resources` are, `None` for the page's.
+    fn walk(
+        &mut self,
+        ops: &[Op],
+        resources: &Dict,
+        resources_of: Option<ObjRef>,
+        carry: &mut Carry,
+        stream: &dyn Fn(usize) -> usize,
+    ) -> Result<(), EditError> {
+        let mut invoked = Vec::new();
+        let (mut held, none) = (None, Dict::new());
+        let properties = if self.logical_text { Some(resource_dict(self.doc, resources, b"Properties", &mut held).unwrap_or(&none)) } else { None };
+        let shown = interpret(self.doc, ops, resources, resources_of, &mut self.fonts, carry, Some(&mut invoked), properties)?;
+        for gap in carry.advance_gaps.take().into_iter().flatten() {
+            let paint_pos = self.calls.iter().copied().chain(std::iter::once(gap.op)).collect();
+            self.gaps.push(GlyphAdvanceGap { paint_pos, from: gap.from, to: gap.to });
+        }
+        let layer_scopes = Arc::<[LayerScope]>::from(std::mem::take(&mut carry.layer_scopes));
+        let mut last = None;
+        let mut last_stream = None;
+        let mut forms = invoked.into_iter().peekable();
+        for s in shown {
+            while let Some((at, name, ts, saved)) = forms.next_if(|f| f.0 < s.op) {
+                self.enter(resources, resources_of, at, &name, ts, saved, &mut carry.text_left)?;
+                // Text after a form starts a new line.
+                last = None;
+            }
+            // A run that the clips in force (forms' `/BBox`es and content-stream `re`/`W`/`n`
+            // clips, intersected) hide is not drawn, so it is not read either (#3503). The glyph
+            // reading keeps it: the redaction audit checks what the file holds, not what shows.
+            if self.logical_text && s.state.clip.as_ref().is_some_and(|clip| !clip_shows(s.rect, clip)) {
+                last = None;
+                continue;
+            }
+            let si = stream(s.op);
+            // Text from another stream starts a new line, as when each stream was read alone.
+            if last_stream.replace(si).is_some_and(|prev| prev != si) {
+                last = None;
+            }
+            add_shown(&mut self.lines, &mut last, s, si, &layer_scopes, &self.calls);
+        }
+        for (at, name, ts, saved) in forms {
+            self.enter(resources, resources_of, at, &name, ts, saved, &mut carry.text_left)?;
+        }
+        Ok(())
+    }
+
+    /// Read the form `name` that the `Do` at index `at` draws with state `ts` and `saved` graphics
+    /// states saved. `text_left`: the page's text budget, shared with the forms the page draws.
+    /// `resources_of`: as for [`FormWalk::walk`].
+    #[allow(clippy::too_many_arguments)]
+    fn enter(
+        &mut self,
+        resources: &Dict,
+        resources_of: Option<ObjRef>,
+        at: usize,
+        name: &[u8],
+        ts: Ts,
+        saved: usize,
+        text_left: &mut usize,
+    ) -> Result<(), EditError> {
+        let Some(form) = form_call(self.doc, resources, name, ts.ctm, &self.path, &mut self.budget) else { return Ok(()) };
+        let ops = parse(&form.data).ops;
+        // The form starts with the graphics state at its `Do`, its own matrix applied.
+        // Its content is clipped to its `/BBox` within whatever clips the page had in force at the
+        // `Do`. It starts with a stack of its own, so no `Q` of its own can lift that clip.
+        let clip = match (&ts.clip, &form.bbox) {
+            (Some(outer), Some(own)) => Some(clip_within(outer, own)),
+            (outer, own) => outer.clone().or_else(|| own.clone()),
+        };
+        let advance_gaps = self.want_gaps.then(Vec::new);
+        let mut carry = Carry { ts: Ts { ctm: form.ctm, clip, ..ts }, text_left: *text_left, advance_gaps, saved_outside: saved, ..Carry::new() };
+        let stream = self.next_stream;
+        self.next_stream = self.next_stream.saturating_add(1);
+        if let Some(r) = form.obj {
+            self.path.push(r);
+        }
+        self.calls.push(at);
+        // A form with no resources of its own uses those it was drawn with, and their fonts.
+        let (resources, resources_of) = form.own_resources().map_or((resources, resources_of), |own| (own, form.obj));
+        self.walk(&ops, resources, resources_of, &mut carry, &|_| stream)?;
+        self.calls.pop();
+        *text_left = carry.text_left;
+        if form.obj.is_some() {
+            self.path.pop();
+        }
+        Ok(())
+    }
 }
 
 /// The lines a page shows as it reads, including text drawn by form XObjects (which
@@ -617,74 +1063,20 @@ pub(crate) fn form_call(
 /// form carry a stream number past the page's streams, one per form drawn. The flag is `true`
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
 pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
-    struct Walk<'a> {
-        doc: &'a Document,
-        lines: Vec<TextLine>,
-        next_stream: usize,
-        path: Vec<pdfcraft_cos::ObjRef>,
-        budget: FormBudget,
-    }
-    /// `stream` gives the stream number of the operator at an index of `ops`.
-    fn walk(w: &mut Walk, ops: &[Op], resources: &Dict, carry: &mut Carry, stream: &dyn Fn(usize) -> usize) -> Result<(), EditError> {
-        let mut cache = HashMap::new();
-        let mut invoked = Vec::new();
-        let (mut held, none) = (None, Dict::new());
-        let properties = resource_dict(w.doc, resources, b"Properties", &mut held).unwrap_or(&none);
-        let shown = interpret(w.doc, ops, resources, &mut cache, carry, Some(&mut invoked), Some(properties))?;
-        let layer_scopes = Arc::<[LayerScope]>::from(std::mem::take(&mut carry.layer_scopes));
-        let mut last = None;
-        let mut last_stream = None;
-        let mut forms = invoked.into_iter().peekable();
-        for s in shown {
-            while let Some((_, name, ts)) = forms.next_if(|f| f.0 < s.op) {
-                enter(w, resources, &name, ts, &mut carry.text_left)?;
-                // Text after a form starts a new line.
-                last = None;
-            }
-            let si = stream(s.op);
-            // Text from another stream starts a new line, as when each stream was read alone.
-            if last_stream.replace(si).is_some_and(|prev| prev != si) {
-                last = None;
-            }
-            add_shown(&mut w.lines, &mut last, s, si, &layer_scopes);
-        }
-        for (_, name, ts) in forms {
-            enter(w, resources, &name, ts, &mut carry.text_left)?;
-        }
-        Ok(())
-    }
-    /// `text_left`: the page's text budget, shared with the forms the page draws.
-    fn enter(w: &mut Walk, resources: &Dict, name: &[u8], ts: Ts, text_left: &mut usize) -> Result<(), EditError> {
-        let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
-        let ops = parse(&form.data).ops;
-        // The form starts with the graphics state at its `Do`, its own matrix applied.
-        let mut carry = Carry { ts: Ts { ctm: form.ctm, ..ts }, text_left: *text_left, ..Carry::new() };
-        let stream = w.next_stream;
-        w.next_stream = w.next_stream.saturating_add(1);
-        if let Some(r) = form.obj {
-            w.path.push(r);
-        }
-        walk(w, &ops, form.resources(resources), &mut carry, &|_| stream)?;
-        *text_left = carry.text_left;
-        if form.obj.is_some() {
-            w.path.pop();
-        }
-        Ok(())
-    }
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
-    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode) };
+    let mut w = FormWalk::new(doc, streams.len(), FormBudget::new(decode), true, false);
     let mut carry = Carry::new();
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
     // do: a comment, an operator's operands or a marked-content sequence (its /ActualText too)
     // can run on from one stream into the next. Text still counts as the stream its operator
     // starts in, which keeps lines from different streams apart.
-    let pieces = Pieces::join(&streams.into_iter().map(|(_, data)| data).collect::<Vec<_>>());
+    let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
-    walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
+    w.walk(&ops, &res, None, &mut carry, &stream_of)?;
     let mut lines = w.lines;
     // A visual-order Indic font draws pre-base vowel signs before their consonant.
     for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {

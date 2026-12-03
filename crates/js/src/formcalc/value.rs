@@ -95,6 +95,15 @@ pub(super) fn parse_num(s: &str) -> Option<f64> {
     t.get(..end).and_then(|p| p.parse::<f64>().ok()).filter(|v| v.is_finite())
 }
 
-pub(super) fn is_numeric_text(s: &str) -> bool {
-    s.trim().parse::<f64>().is_ok_and(f64::is_finite)
+/// The number a string holds when all of it, bar surrounding spaces, is one: how an operator
+/// promotes text (XFA 3.3 p. 1061: text that cannot be fully converted is 0).
+pub(super) fn whole_num(s: &str) -> Option<f64> {
+    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
+
+pub(super) fn is_numeric_text(s: &str) -> bool {
+    whole_num(s).is_some()
+}
+
+#[cfg(test)]
+mod fork_tests;

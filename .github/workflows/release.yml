@@ -2,14 +2,25 @@ name: Release
 
 # Builds unsigned Windows, Linux, macOS, FreeBSD and web packages. A push to `release` also drafts
 # the GitHub release; publishing the draft is a person's decision. A push to `ryan/release-*` is a
-# dry run: it builds and tests the same packages and drafts nothing.
+# dry run: it builds and tests the same packages and drafts nothing. A manual run is a dry run too,
+# and `targets` limits it to the packages being worked on, as each full run takes 300 to 700
+# runner-minutes (macOS counted at 10). Before pushing to `release`, make one full dry run of the
+# commit: a push to `ryan/release-*`, or a manual run with `targets` empty.
 on:
+  # A nightly dry run on main: every release build except macOS, nothing signed or released
+  # (craft-common-actions release.yml `dry-run`). Finds release-only breakage before release day.
+  schedule:
+    - cron: "20 2 * * *"
   push:
     branches: [release, "ryan/release-*"]
   workflow_dispatch:
     inputs:
       version:
         description: "Version override for a test run, e.g. 0.2.0-rc.1 (empty: Cargo.toml)"
+        type: string
+        default: ""
+      targets:
+        description: "Build only these: windows linux macos riscv64 freebsd web (linux includes Flatpak and Arch; empty: all)"
         type: string
         default: ""
 
@@ -39,6 +50,8 @@ jobs:
       date: ${{ steps.resolve.outputs.date }}
       prerelease: ${{ steps.resolve.outputs.prerelease }}
       i18n: ${{ steps.resolve.outputs.i18n }}
+      # The selected targets, separated by spaces.
+      targets: ${{ steps.resolve.outputs.targets }}
     steps:
       # A push to release builds and drafts only a commit whose ci.yml run on a push to main passed,
       # so an untested commit can't reach a release. Every build job needs this one. Dry runs skip it.
@@ -59,7 +72,17 @@ jobs:
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_TARGETS: ${{ inputs.targets }}
         run: |
+          all="windows linux macos riscv64 freebsd web"
+          read -ra targets <<<"${INPUT_TARGETS//,/ }"
+          [ "${#targets[@]}" -gt 0 ] || read -ra targets <<<"$all"
+          for t in "${targets[@]}"; do
+            if [[ " $all " != *" $t "* ]]; then
+              echo "::error::unknown target '$t'; choose from: $all"
+              exit 1
+            fi
+          done
           . packaging/env.sh
           v="${INPUT_VERSION#v}"
           v="${v:-$VERSION}"
@@ -80,11 +103,13 @@ jobs:
             echo "date=$(date -u +%Y-%m-%d)"
             echo "prerelease=$pre"
             echo "i18n=$i18n"
+            echo "targets=${targets[*]}"
           } >>"$GITHUB_OUTPUT"
 
   windows:
     name: Windows ${{ matrix.arch }}
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' windows ')
     runs-on: windows-latest
     timeout-minutes: 90
     strategy:
@@ -204,6 +229,7 @@ jobs:
   linux:
     name: Linux ${{ matrix.arch }}
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' linux ')
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -276,6 +302,7 @@ jobs:
   macos:
     name: macOS universal
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' macos ')
     runs-on: macos-15
     timeout-minutes: 120
     env:
@@ -342,6 +369,9 @@ jobs:
         with:
           name: release-linux-${{ matrix.arch }}
           path: dist/linux
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
       - name: Install flatpak-builder
         run: |
           sudo apt-get update
@@ -386,11 +416,11 @@ jobs:
           # The helper runs on the container host architecture for both packages.
           rustc --edition=2024 -D warnings -C target-feature=+crt-static packaging/linux/arch-package.rs \
             -o "$RUNNER_TEMP/plutarch-arch-package"
-          docker run --rm -e PDFCRAFT_VERSION -e PDFCRAFT_ARCH_HELPER=/opt/plutarch-arch-package \
+          docker run --rm -e PDFCRAFT_VERSION \
             -v "$RUNNER_TEMP/plutarch-arch-package:/opt/plutarch-arch-package:ro" \
             -v "$GITHUB_WORKSPACE:/workspace" -w /workspace "$ARCH_IMAGE" \
-            bash packaging/linux/arch-package.sh "$TARGET_ARCH" "dist/linux/pdfcraft-$VERSION-linux-$TARGET_ARCH.tar.gz"
-      # Arch publishes no arm64 image, and arch-package.sh has already checked the aarch64 package's contents.
+            /opt/plutarch-arch-package "$TARGET_ARCH" "dist/linux/pdfcraft-$VERSION-linux-$TARGET_ARCH.tar.gz"
+      # Arch publishes no arm64 image, and the helper has already checked the aarch64 package's contents.
       - name: Install it on Arch and run it
         if: matrix.arch == 'x86_64'
         run: |
@@ -410,6 +440,7 @@ jobs:
   linux-riscv64:
     name: Linux riscv64
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' riscv64 ')
     # Not 22.04 like the other Linux jobs: Ubuntu never built jammy's ncurses security update for
     # riscv64, so the amd64 and riscv64 libtinfo6 can't match and the cross dependencies don't install.
     runs-on: ubuntu-24.04
@@ -509,6 +540,7 @@ jobs:
   freebsd:
     name: FreeBSD ${{ matrix.arch }}
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' freebsd ')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -541,7 +573,7 @@ jobs:
           path: craft-i18n
           persist-credentials: false
       - name: Start the FreeBSD VM
-        uses: vmactions/freebsd-vm@c46abacb49f09938ca4e1702d15d836285d694cc # v1.5.9
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: "15.1"
           # Always an x86_64 guest, which KVM accelerates: aarch64 is cross-compiled in it, because an
@@ -550,6 +582,10 @@ jobs:
           cpu: 4
           mem: 12288
           copyback: false
+          # No cached VM image or apt packages: a release restores nothing that another workflow
+          # wrote (freebsd.yml runs shared actions at @main on main, in the same cache), and a
+          # release branch saves no 1 GB copy of its own.
+          disable-cache: true
           envs: "VERSION INPUT_VERSION PDFCRAFT_VERSION PDFCRAFT_BUILD_DATE PDFCRAFT_BUILD_SHA CARGO_HOME CARGO_TARGET_DIR CARGO_INCREMENTAL CARGO_BUILD_JOBS"
           prepare: |
             # Keep rustup and its proxies outside the Cargo data directory.
@@ -562,7 +598,9 @@ jobs:
               printf 'FreeBSD-ports: { url: "https://pkg.FreeBSD.org/${ABI}/quarterly" }\n' > /usr/local/etc/pkg/repos/FreeBSD.conf
               pkg update -f -q
             fi
-            pkg install -y bash git curl pkgconf cmake python3 libxkbcommon wayland libX11 libXcursor libXrandr libXi libxcb mesa-libs vulkan-loader gtk3 fontconfig freetype2 alsa-lib
+            # cmake-core, not the cmake metaport: the metaport also needs cmake-doc and cmake-man, and a
+            # branch whose cmake-doc failed to build (amd64 quarterly, November 2026) has no cmake at all.
+            pkg install -y bash git curl pkgconf cmake-core python3 libxkbcommon wayland libX11 libXcursor libXrandr libXi libxcb mesa-libs vulkan-loader gtk3 fontconfig freetype2 alsa-lib
             # aarch64-unknown-freebsd is a tier-3 Rust target: rustup publishes no toolchain or standard
             # library for it, so use FreeBSD's lang/rust package.
             if [ "${{ matrix.arch }}" = aarch64 ]; then
@@ -658,6 +696,7 @@ jobs:
   web:
     name: Web (wasm)
     needs: [version]
+    if: contains(format(' {0} ', needs.version.outputs.targets), ' web ')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -701,16 +740,19 @@ jobs:
         run: |
           unzip -q "dist/release/pdfcraft-web-$VERSION.zip" -d "$RUNNER_TEMP/web"
           cd "$RUNNER_TEMP/web/pdfcraft-web-$VERSION"
-          wasm=(*.wasm)
-          if [ ! -f "${wasm[0]}" ] || [ "${#wasm[@]}" != 1 ]; then echo "::error::expected 1 wasm file: ${wasm[*]}"; exit 1; fi
+          # The app's wasm; the OCR worker's (pdfcraft-ocr-worker-*) is fetched below.
+          wasm=(pdfcraft-web-*_bg.wasm)
+          if [ ! -f "${wasm[0]}" ] || [ "${#wasm[@]}" != 1 ]; then echo "::error::expected 1 app wasm file: $(echo *.wasm)"; exit 1; fi
           python3 -m http.server 8766 --bind 127.0.0.1 &
           server=$!
           trap 'kill "$server"' EXIT
           base=http://127.0.0.1:8766
           curl -fsS --retry 5 --retry-connrefused --retry-delay 1 -o "$RUNNER_TEMP/index.html" "$base/index.html"
           grep -F "${wasm[0]}" "$RUNNER_TEMP/index.html"
-          curl -fsS -o "$RUNNER_TEMP/app.wasm" "$base/${wasm[0]}"
-          cmp <(head -c 4 "$RUNNER_TEMP/app.wasm") <(printf '\0asm')
+          for file in *.wasm; do
+            curl -fsS -o "$RUNNER_TEMP/app.wasm" "$base/$file"
+            cmp <(head -c 4 "$RUNNER_TEMP/app.wasm") <(printf '\0asm')
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-web
@@ -718,6 +760,7 @@ jobs:
           if-no-files-found: error
 
   # Runs on dry runs too, which never reach the draft job: a missing or stray file fails here first.
+  # A run limited by `targets` skips it, as its build jobs are skipped.
   assets:
     name: Check the package list
     needs: [version, windows, windows-install, linux, macos, flatpak, arch, linux-riscv64, freebsd, web]

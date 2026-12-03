@@ -1,4 +1,4 @@
-//! `cargo xtask assets`: enforce the asset policy (AGENTS.md §1).
+//! `cargo xtask assets`: enforce the asset policy (clean-room.md and licences.md).
 //!
 //! `ATTRIBUTION.toml` lists every asset: committed or vendored files (`[[asset]]`), files that
 //! Cargo dependencies compile into PdfCraft (`[[bundled]]`), and files xtask downloads at build
@@ -6,7 +6,7 @@
 //! - an asset-like file in the repository has no entry, or its SHA-256 is missing or differs;
 //! - a licence is not on the allowlist, or a declared licence file is missing;
 //! - an icon, image or font names Adobe as author or source, or an `adobe_data` entry is not on
-//!   the closed list approved in AGENTS.md §1.1;
+//!   the closed list approved in clean-room.md;
 //! - a `[[bundled]]` crate version is not the one in Cargo.lock;
 //! - `ATTRIBUTION.md` is out of date (`--write` regenerates it).
 
@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-/// Licences allowed by AGENTS.md §1.2 (SPDX identifiers).
+/// Licences allowed by licences.md (SPDX identifiers).
 pub const ALLOWED_LICENCES: &[&str] = &[
     "ISC",
     "MIT",
@@ -29,16 +29,17 @@ pub const ALLOWED_LICENCES: &[&str] = &[
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "Bitstream-Vera",
+    "Unicode-3.0",
     "CC0-1.0",
     "CC-BY-4.0",
     "CC-BY-SA-4.0",
     "LicenseRef-Public-Domain",
 ];
 
-/// The closed list of Adobe-authored, non-visual technical data (AGENTS.md §1.1): (crate, path).
+/// The closed list of Adobe-authored, non-visual technical data (clean-room.md): (crate, path).
 /// Storyteller's own brand marks (the ArtCraft name and logos): shipped in the app and docs, but
 /// not licensed for reuse by forks. Allowed only for `kind = "logo"` entries under `docs/brand/`
-/// (AGENTS.md §1.2).
+/// (licences.md).
 pub const BRAND_LICENCE: &str = "LicenseRef-Storyteller-Trademark";
 
 pub const ADOBE_DATA_ALLOWED: &[(&str, &str)] = &[("hayro-cmap", "assets/cmaps.brotli"), ("hayro-interpret", "src/font/generated/metrics.rs")];
@@ -47,7 +48,7 @@ pub const ADOBE_DATA_ALLOWED: &[(&str, &str)] = &[("hayro-cmap", "assets/cmaps.b
 /// technical data we hold ourselves rather than through a dependency. Each still needs an
 /// `[[asset]]` entry with `adobe_data = true`, so its SHA-256 is checked and any change to the
 /// table has to be re-attested deliberately.
-pub const ADOBE_DATA_FILES: &[&str] = &["crates/fonts/src/std14_metrics.rs", "vendor/hayro-cmap/assets/cmaps.brotli"];
+pub const ADOBE_DATA_FILES: &[&str] = &[];
 
 /// File extensions that count as assets wherever they appear in the repository.
 const ASSET_EXTENSIONS: &[&str] = &[
@@ -232,10 +233,10 @@ fn mentions_adobe(s: &str) -> bool {
 pub fn check(root: &Path, m: &Manifest, repo_files: &[String], lock: &BTreeSet<(String, String)>) -> Vec<String> {
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
-    // Kinds that may never come from Adobe (AGENTS.md §1.1): visual design, and UI translations
+    // Kinds that may never come from Adobe (clean-room.md): visual design, and UI translations
     // (which must be clean-room, never taken from a product's string tables).
     let visual = |kind: &str| matches!(kind, "icon" | "image" | "font" | "logo" | "cursor" | "video" | "translation");
-    // Typefaces under the SIL Open Font License are allowed whoever designed them (AGENTS.md §1.1).
+    // Typefaces under the SIL Open Font License are allowed whoever designed them (clean-room.md).
     let ofl_font =
         |kind: &str, licence: &str| kind == "font" && licence_ids(licence).next().is_some() && licence_ids(licence).all(|id| id == "OFL-1.1");
     let licence_ok = |what: &str, licence: &str, problems: &mut Vec<String>| {
@@ -469,24 +470,30 @@ mod mirror_tests {
     }
 }
 
-/// `cargo xtask models [DIR]`: fetch the OCR models (`kind = "model"`) into `assets/models/` (git-ignored),
+/// `cargo xtask models [--arabic] [DIR]`: fetch the OCR models (`kind = "model"`) into `assets/models/` (git-ignored),
 /// where the app and tests look for them. Each comes with its licence (`<file>.LICENCE.txt`), and
 /// `ATTRIBUTION.txt` credits them all, so the release packages can ship the directory as it is.
+/// `--arabic` adds the Arabic model (`kind = "arabic-model"`), which only a build with
+/// `pdfcraft-ocr`'s `arabic` feature reads; the packages leave it out.
 pub fn models(args: &[String]) -> Result<()> {
     let root = root();
     let m = load(&root)?;
-    let dir = args.first().map(PathBuf::from).unwrap_or_else(|| root.join("assets/models"));
-    for p in fetch_all(&m, &dir, "model")? {
-        println!("models: {}", p.display());
+    let arabic = args.iter().any(|a| a == "--arabic");
+    let dir = args.iter().find(|a| *a != "--arabic").map(PathBuf::from).unwrap_or_else(|| root.join("assets/models"));
+    let kinds: &[&str] = if arabic { &["model", "arabic-model"] } else { &["model"] };
+    for kind in kinds {
+        for p in fetch_all(&m, &dir, kind)? {
+            println!("models: {}", p.display());
+        }
     }
-    std::fs::write(dir.join("ATTRIBUTION.txt"), models_attribution(&m))?;
+    std::fs::write(dir.join("ATTRIBUTION.txt"), models_attribution(&m, kinds))?;
     Ok(())
 }
 
-/// The credits shipped beside the models (their licences require attribution).
-fn models_attribution(m: &Manifest) -> String {
+/// The credits shipped beside the models of `kinds` (their licences require attribution).
+fn models_attribution(m: &Manifest, kinds: &[&str]) -> String {
     let mut s = String::from("PdfCraft's text recognition (Scan & OCR) uses these models, unmodified.\n");
-    for f in m.fetched.iter().filter(|f| f.kind == "model") {
+    for f in m.fetched.iter().filter(|f| kinds.contains(&f.kind.as_str())) {
         let _ = write!(
             s,
             "\n{}\n  {}\n  by {}\n  from {}\n  licence: {} ({}; full text in {}.LICENCE.txt)\n",
@@ -570,12 +577,19 @@ mod tests {
     #[test]
     fn models_attribution_credits_every_model() {
         let m = load(&root()).unwrap();
-        let text = models_attribution(&m);
-        let models: Vec<_> = m.fetched.iter().filter(|f| f.kind == "model").collect();
-        assert!(!models.is_empty());
-        for f in models {
-            assert!(text.contains(&f.file) && text.contains(&f.author) && text.contains(&f.licence), "{}", f.file);
+        for kinds in [&["model"][..], &["model", "arabic-model"]] {
+            let text = models_attribution(&m, kinds);
+            let models: Vec<_> = m.fetched.iter().filter(|f| kinds.contains(&f.kind.as_str())).collect();
+            assert!(!models.is_empty());
+            for f in models {
+                assert!(text.contains(&f.file) && text.contains(&f.author) && text.contains(&f.licence), "{}", f.file);
+            }
         }
+        // The packages' models (no --arabic) credit no model they leave out.
+        let arabic: Vec<_> = m.fetched.iter().filter(|f| f.kind == "arabic-model").collect();
+        assert!(!arabic.is_empty());
+        let text = models_attribution(&m, &["model"]);
+        assert!(arabic.iter().all(|f| !text.contains(&f.file)));
     }
 
     fn asset(path: &str, author: &str, kind: &str, licence: &str) -> Asset {
@@ -713,23 +727,21 @@ mod tests {
     #[test]
     fn first_party_adobe_data_only_on_the_closed_list() {
         let l = lock(&[]);
-        // The generated standard-14 table is on the list, as `kind = "data"`.
-        let mut ok = asset("crates/fonts/src/std14_metrics.rs", "Adobe (Core14 AFM metrics); tables by the PdfCraft contributors", "data", "MIT");
-        ok.adobe_data = true;
-        let m = Manifest { asset: vec![ok], ..Default::default() };
-        assert!(check(&root(), &m, &[], &l).is_empty(), "{:?}", check(&root(), &m, &[], &l));
+        assert!(ADOBE_DATA_FILES.is_empty());
 
-        // Any other first-party file claiming it is refused.
+        // Any first-party file claiming adobe_data is refused now that the closed list is empty.
         let mut sneaky = asset("Cargo.toml", "Adobe", "data", "MIT");
         sneaky.adobe_data = true;
         let m = Manifest { asset: vec![sneaky], ..Default::default() };
         assert!(check(&root(), &m, &[], &l).iter().any(|p| p.contains("closed list")));
 
-        // Even on the list, it may only be data — never a typeface.
-        let mut wrong_kind = asset("crates/fonts/src/std14_metrics.rs", "Adobe", "font", "MIT");
+        // A visual asset from Adobe is also forbidden.
+        let mut wrong_kind = asset("Cargo.toml", "Adobe", "font", "MIT");
         wrong_kind.adobe_data = true;
         let m = Manifest { asset: vec![wrong_kind], ..Default::default() };
-        assert!(!check(&root(), &m, &[], &l).is_empty());
+        let problems = check(&root(), &m, &[], &l);
+        assert!(problems.iter().any(|p| p.contains("forbidden")));
+        assert!(problems.iter().any(|p| p.contains("closed list")));
     }
 
     #[test]
@@ -741,5 +753,153 @@ mod tests {
     #[test]
     fn spdx_expressions_split() {
         assert_eq!(licence_ids("(MIT OR Apache-2.0) AND OFL-1.1").collect::<Vec<_>>(), ["MIT", "Apache-2.0", "OFL-1.1"]);
+    }
+
+    #[test]
+    fn check_covers_duplicate_missing_hash_and_fetched_validation_rules() {
+        let mut missing_hash = asset("Cargo.toml", "Author", "data", "MIT");
+        missing_hash.sha256 = None;
+        let dup = asset("Cargo.toml", "Author", "data", "MIT");
+
+        let mut bad_bundled = bundled("k", "p.dat", "Author", "data", false);
+        bad_bundled.sha256 = "short".into();
+
+        let bad_fetched = Fetched {
+            file: "../bad.png".into(),
+            url: "http://example.org/a".into(),
+            mirror_url: Some("http://example.org/a".into()),
+            title: "Adobe Icon".into(),
+            author: "Adobe".into(),
+            source: "https://example.org".into(),
+            licence: "MIT".into(),
+            licence_url: "http://example.org/lic".into(),
+            licence_sha256: "short".into(),
+            kind: "icon".into(),
+            usage: "u".into(),
+            sha256: "short".into(),
+        };
+        let dup_mirror = Fetched {
+            file: "ok.dat".into(),
+            url: "https://example.org/same".into(),
+            mirror_url: Some("https://example.org/same".into()),
+            title: "Ok".into(),
+            author: "Author".into(),
+            source: "https://example.org".into(),
+            licence: "MIT".into(),
+            licence_url: "https://example.org/lic".into(),
+            licence_sha256: "a".repeat(64),
+            kind: "data".into(),
+            usage: "u".into(),
+            sha256: "b".repeat(64),
+        };
+        let bad_input = BuildInput {
+            name: "adobe-icons".into(),
+            option: "OPT".into(),
+            title: "Icons".into(),
+            author: "Adobe".into(),
+            source: "https://example.org".into(),
+            licence: "MIT".into(),
+            attribution: "https://example.org/attr".into(),
+            kind: "icon".into(),
+            usage: "u".into(),
+        };
+        let m = Manifest {
+            asset: vec![missing_hash, dup],
+            bundled: vec![bad_bundled],
+            fetched: vec![bad_fetched, dup_mirror],
+            build_input: vec![bad_input],
+        };
+        let problems = check(&root(), &m, &[], &lock(&[("k", "1.0.0")])).join("\n");
+        for needle in [
+            "listed twice",
+            "sha256 is missing",
+            "sha256 must be 64 hex digits",
+            "invalid fetched asset filename",
+            "icon from Adobe is forbidden",
+            "sha256 and licence_sha256 must be 64 hex digits",
+            "URLs must be https",
+            "mirror_url must be a distinct HTTPS URL",
+        ] {
+            assert!(problems.contains(needle), "missing {needle:?} in:\n{problems}");
+        }
+        // A mirror that repeats its own URL is refused on its own count, not only through the http mirror.
+        assert!(problems.contains("ok.dat: mirror_url must be a distinct HTTPS URL"), "{problems}");
+    }
+
+    #[test]
+    fn fetch_all_uses_verified_cache_and_rejects_bad_filenames() {
+        let dir = crate::gates::PrivateDir::new("assets-fetch-all").unwrap();
+        let payload = b"cached-model-bytes";
+        let lic = b"MIT licence text";
+        std::fs::write(dir.path().join("cached.rten"), payload).unwrap();
+        std::fs::write(dir.path().join("cached.rten.LICENCE.txt"), lic).unwrap();
+        let m = Manifest {
+            fetched: vec![Fetched {
+                file: "cached.rten".into(),
+                url: "https://example.invalid/model".into(),
+                mirror_url: None,
+                title: "Model".into(),
+                author: "Author".into(),
+                source: "https://example.invalid".into(),
+                licence: "MIT".into(),
+                licence_url: "https://example.invalid/lic".into(),
+                licence_sha256: sha256_hex(lic),
+                kind: "model".into(),
+                usage: "ocr".into(),
+                sha256: sha256_hex(payload),
+            }],
+            ..Default::default()
+        };
+        let paths = fetch_all(&m, dir.path(), "model").unwrap();
+        assert_eq!(paths, vec![dir.path().join("cached.rten")]);
+
+        let mut bad_entry = m.fetched.into_iter().next().unwrap();
+        bad_entry.file = "../escape.rten".into();
+        let bad = Manifest { fetched: vec![bad_entry], ..Default::default() };
+        assert!(fetch_all(&bad, dir.path(), "model").unwrap_err().to_string().contains("invalid fetched asset filename"));
+    }
+
+    #[test]
+    fn render_markdown_and_read_only_run_succeed() {
+        let mut a = asset("Cargo.toml", "A|B", "data", "MIT");
+        a.title = "T|1".into();
+        let m = Manifest {
+            asset: vec![a],
+            bundled: vec![bundled("hayro-cmap", "assets/cmaps.brotli", "Adobe", "data", true), bundled("other", "f.ttf", "Author", "font", false)],
+            fetched: vec![Fetched {
+                file: "m.rten".into(),
+                url: "https://example.org/m".into(),
+                mirror_url: None,
+                title: "M|title".into(),
+                author: "Auth".into(),
+                source: "https://example.org".into(),
+                licence: "MIT".into(),
+                licence_url: "https://example.org/l".into(),
+                licence_sha256: "a".repeat(64),
+                kind: "model".into(),
+                usage: "ocr".into(),
+                sha256: "b".repeat(64),
+            }],
+            build_input: vec![BuildInput {
+                name: "fonts".into(),
+                option: "CRAFT_FONTS_DIR".into(),
+                title: "Fonts|Set".into(),
+                author: "Authors".into(),
+                source: "https://example.org/s".into(),
+                licence: "OFL-1.1".into(),
+                attribution: "https://example.org/a".into(),
+                kind: "font".into(),
+                usage: "pdf".into(),
+            }],
+        };
+        let md = render_markdown(&m);
+        assert!(md.contains("T\\|1") && md.contains("A\\|B") && md.contains("M\\|title") && md.contains("Fonts\\|Set"));
+        assert!(md.contains("(non-visual data, AGENTS.md §1.1)"));
+        assert!(md.contains("## In this repository (1)"));
+        assert!(md.contains("## Compiled in through dependencies (2)"));
+        assert!(md.contains("## Downloaded at build time (1)"));
+        assert!(md.contains("## Optional build inputs (1)"));
+
+        run(&[]).unwrap();
     }
 }

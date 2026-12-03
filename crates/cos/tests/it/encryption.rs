@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Algorithm, Auth, CosError, Document, NewEncryption, ObjRef, Object, PdfString, SaveOptions, write_full, write_incremental};
 
+mod fork_tests;
+
 const SECRET: &str = "BT /F1 18 Tf 20 100 Td (Secret page) Tj ET";
 
 fn fixture() -> Vec<u8> {
@@ -41,7 +43,7 @@ fn fixture_with(extra: &str) -> Vec<u8> {
 
 fn protect(alg: Algorithm, user: &str, owner: &str, permissions: i32) -> Vec<u8> {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: alg,
         user_password: user,
         owner_password: owner,
@@ -160,7 +162,7 @@ fn changing_and_removing_passwords() {
     let bytes = protect(Algorithm::Rc4_128, "old", "old-owner", -1);
     // Change: decrypt with the old handler, encrypt with the new one.
     let mut doc = Document::open_with_password(Arc::new(bytes), Some("old-owner")).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "new",
         owner_password: "new-owner",
@@ -188,7 +190,7 @@ fn changing_and_removing_passwords() {
 #[test]
 fn unencrypted_metadata_is_left_readable() {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "",
         owner_password: "o",
@@ -287,7 +289,7 @@ fn signature_contents_stay_unencrypted() {
             c.set(b"Test".to_vec(), Object::Array(vec![Object::Ref(sig), Object::Ref(untyped), Object::Ref(note)]))
         })
         .unwrap();
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: alg,
             user_password: "",
             owner_password: "owner",
@@ -328,7 +330,7 @@ fn a_byte_range_does_not_exempt_an_annotation() {
         note.set(b"ByteRange".to_vec(), Object::Array(Vec::new()));
         let note = doc.add(Object::Dict(note));
         doc.update_dict(doc.root().unwrap(), |c| c.set(b"Test".to_vec(), Object::Ref(note))).unwrap();
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -353,7 +355,7 @@ fn protecting_drops_inherited_crypt_filter_selectors() {
     for selector in [" /Filter /Crypt /DecodeParms << /Name /MyCF >>", " /Filter [/Crypt] /DecodeParms [<< /Name /Identity >>]", " /Filter /Crypt"] {
         let mut doc = Document::open(Arc::new(fixture_with(selector))).unwrap();
         assert_eq!(content(&doc), SECRET, "{selector}");
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -423,7 +425,7 @@ fn an_earlier_revision_opens_with_the_documents_own_credentials() {
         // Another file, encrypted with other keys: the document's key is no use, and it says so.
         let other = {
             let mut doc = Document::open(Arc::new(fixture())).unwrap();
-            doc.set_encryption(&NewEncryption {
+            doc.set_encryption_legacy(&NewEncryption {
                 algorithm: alg,
                 user_password: "user",
                 owner_password: "owner",
@@ -444,7 +446,7 @@ fn an_earlier_revision_opens_with_the_documents_own_credentials() {
 /// instead of as an indirect object.
 fn protect_inline(alg: Algorithm, user: &str, owner: &str) -> Vec<u8> {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: alg,
         user_password: user,
         owner_password: owner,
@@ -482,7 +484,7 @@ fn removing_an_inline_encrypt_dictionary_leaves_an_unencrypted_file() {
 #[test]
 fn a_stream_labelled_xref_is_encrypted_when_saved() {
     let mut doc = Document::open(Arc::new(fixture_with(" /Type /XRef"))).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "u",
         owner_password: "o",
@@ -566,7 +568,7 @@ fn holds(bytes: &[u8], text: &str) -> bool {
 #[test]
 fn an_edited_object_that_encrypt_names_is_encrypted() {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes128,
         user_password: "",
         owner_password: "owner",
@@ -686,7 +688,7 @@ fn an_identity_crypt_filter_selected_by_reference_leaves_a_stream_alone() {
 #[test]
 fn protecting_drops_a_crypt_filter_selected_by_reference() {
     let protected = |doc: &mut Document| {
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -761,7 +763,7 @@ fn protecting_copies_no_large_object_into_every_stream() {
         streams.push(Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(by_filter, b"41>".to_vec())))));
     }
     doc.update_dict(doc.root().unwrap(), |c| c.set(b"Test".to_vec(), Object::Array(streams))).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
@@ -779,7 +781,7 @@ fn protecting_copies_no_large_object_into_every_stream() {
 #[test]
 fn a_file_identifier_of_many_references_is_two_strings() {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes128,
         user_password: "",
         owner_password: "owner",
@@ -792,184 +794,6 @@ fn a_file_identifier_of_many_references_is_two_strings() {
     doc.trailer_mut().set(b"ID".to_vec(), Object::Array(vec![Object::Ref(large); 500]));
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(bytes.len() < 1 << 20, "{} bytes", bytes.len());
-}
-
-/// What a file can do with those references: point a stream's selector at the stream itself, at
-/// nothing, or at what is no selector. That says nothing about the stream. Upstream reads it as
-/// absent, so a stream with `/Crypt` is `/Identity` and saved in the clear. Here it follows the
-/// document's filter, as one with no `/Crypt` does, and a save takes `/Crypt` out, or a full save
-/// would leave a null there that is `/Identity`. Loading ends in every case.
-#[test]
-fn a_crypt_filter_reference_that_cannot_be_read_is_the_documents_own_filter() {
-    let named = |n: Object| {
-        let mut d = pdfcraft_cos::Dict::new();
-        d.set(b"Name".to_vec(), n);
-        Object::Dict(d)
-    };
-    for what in [
-        "/Filter to itself",
-        "/Filter nowhere",
-        "/DecodeParms to itself",
-        "/DecodeParms nowhere",
-        "/DecodeParms to a number",
-        "a /DecodeParms entry nowhere",
-        "/Name to itself",
-        "/Name nowhere",
-        "/Name to a number",
-        "/Name that /CF does not hold",
-    ] {
-        let mut doc = Document::open(Arc::new(protect(Algorithm::Aes128, "", "owner", -1))).unwrap();
-        let me = Object::Ref(contents_of(&doc));
-        let nowhere = Object::Ref(ObjRef::new(9_999, 0));
-        let number = Object::Ref(doc.add(Object::Int(7)));
-        let crypt = Object::name("Crypt");
-        select(
-            &mut doc,
-            match what {
-                "/Filter to itself" => (me, Object::Null),
-                "/Filter nowhere" => (nowhere, Object::Null),
-                "/DecodeParms to itself" => (crypt, me),
-                "/DecodeParms nowhere" => (crypt, nowhere),
-                "/DecodeParms to a number" => (crypt, number),
-                "a /DecodeParms entry nowhere" => (Object::Array(vec![crypt]), Object::Array(vec![nowhere])),
-                "/Name to itself" => (crypt, named(me)),
-                "/Name nowhere" => (crypt, named(nowhere)),
-                "/Name that /CF does not hold" => (crypt, named(Object::name("Missing"))),
-                _ => (crypt, named(number)),
-            },
-        );
-        let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
-        assert!(!holds(&saved, "Secret page"), "{what}: saved encrypted");
-        let back = Document::open(Arc::new(saved)).unwrap();
-        assert_eq!(raw_content(&back), SECRET, "{what}: read back");
-        let contents = back.get(contents_of(&back));
-        assert_eq!(contents.as_dict().unwrap().contains(b"Filter"), what.starts_with("/Filter"), "{what}: /Crypt taken out");
-        let full = write_full(&back, &SaveOptions::default()).unwrap();
-        assert!(!holds(&full, "Secret page"), "{what}: renumbered, encrypted");
-        assert_eq!(raw_content(&Document::open(Arc::new(full)).unwrap()), SECRET, "{what}: renumbered");
-    }
-}
-
-/// `/StmF`, `/StrF` and `/EFF` name `/Identity` or an entry of `/CF`. A name that isn't there would
-/// be `/Identity`, so the file doesn't open: its streams or strings would be saved in the clear.
-#[test]
-fn a_selector_naming_a_filter_cf_does_not_hold_refuses_the_file() {
-    for key in ["StmF", "StrF", "EFF"] {
-        let mut doc = Document::open(Arc::new(protect(Algorithm::Aes128, "", "owner", -1))).unwrap();
-        let encrypt = doc.trailer().reference(b"Encrypt").unwrap();
-        let mut dict = doc.get(encrypt).as_dict().cloned().unwrap();
-        dict.set(key.as_bytes().to_vec(), Object::name("Missing"));
-        doc.set(encrypt, Object::Dict(dict));
-        let saved = write_incremental(&doc, &SaveOptions::default()).unwrap();
-        assert!(matches!(Document::open(Arc::new(saved)), Err(CosError::Security(_))), "{key}");
-    }
-}
-
-/// Where `/StmF` is `/Identity` the document's filter is no filter, so a `/Name` that `/CF` doesn't
-/// hold leaves the stream's bytes as the file holds them. Nothing was decrypted, so a save shows
-/// nothing the file didn't.
-#[test]
-fn an_unknown_name_under_an_identity_stmf_keeps_the_bytes_the_file_holds() {
-    // Object streams would be encrypted, and unreadable once `/StmF` changes.
-    let doc = Document::open(Arc::new(protect(Algorithm::Aes128, "", "owner", -1))).unwrap();
-    let unpacked = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    let mut doc = Document::open(Arc::new(unpacked)).unwrap();
-    let encrypt = doc.trailer().reference(b"Encrypt").unwrap();
-    doc.update_dict(encrypt, |e| e.set(b"StmF".to_vec(), Object::name("Identity"))).unwrap();
-    let mut doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
-    let held = raw_content(&doc);
-    let mut parms = pdfcraft_cos::Dict::new();
-    parms.set(b"Name".to_vec(), Object::name("Missing"));
-    select(&mut doc, (Object::name("Crypt"), Object::Dict(parms)));
-    for saved in [write_incremental(&doc, &SaveOptions::default()).unwrap(), write_full(&doc, &SaveOptions::default()).unwrap()] {
-        assert!(!holds(&saved, "Secret page"), "no plaintext appears");
-        assert_eq!(raw_content(&Document::open(Arc::new(saved)).unwrap()), held, "the bytes stay");
-    }
-}
-
-/// The same in a file from elsewhere, whose stream keeps such a `/Crypt`: its ciphertext isn't read
-/// as data, and a full save neither writes it in the clear nor leaves it to read as `/Identity`.
-#[test]
-fn a_stored_stream_whose_crypt_filter_cannot_be_read_is_decrypted() {
-    let file = classic_file();
-    let doc = Document::open(Arc::new(file.bytes.clone())).unwrap();
-    let contents = contents_of(&doc);
-    let find = |from: usize, what: &[u8]| from + file.bytes[from..].windows(what.len()).position(|w| w == what).unwrap();
-    let object = find(0, format!("\n{} 0 obj", contents.num).as_bytes());
-    let data = find(object, b"stream\n") + b"stream\n".len();
-    let ciphertext = &file.bytes[data..find(data, b"\nendstream")];
-    let mut body = format!("<< /Length {} /Filter /Crypt /DecodeParms << /Name 9999 0 R >> >>\nstream\n", ciphertext.len()).into_bytes();
-    body.extend_from_slice(ciphertext);
-    body.extend_from_slice(b"\nendstream");
-    let trailer = format!("/Root {} 0 R /Encrypt {} 0 R /ID [<{id}> <{id}>]", file.root.num, file.encrypt.num, id = hex(&file.id));
-    let source = Document::open(Arc::new(updated(&file.bytes, &[(contents.num, body)], &trailer))).unwrap();
-    assert_eq!(raw_content(&source), SECRET, "read");
-    let full = write_full(&source, &SaveOptions::default()).unwrap();
-    assert!(!holds(&full, "Secret page"), "renumbered, encrypted");
-    assert_eq!(raw_content(&Document::open(Arc::new(full)).unwrap()), SECRET, "renumbered");
-}
-
-/// What selects a crypt filter in `/Encrypt` can be given by reference, and one that can't be read
-/// says nothing about how the file is protected. Upstream reads it as absent, which is `/Identity`,
-/// so the file's streams read as they are and are saved in the clear. Here the file doesn't open.
-/// Below `/V 4` those entries mean nothing, and it does.
-#[test]
-fn an_encrypt_entry_by_a_reference_that_cannot_be_read_refuses_the_file() {
-    let saved = |alg: Algorithm, edit: &dyn Fn(&mut Document, &mut pdfcraft_cos::Dict)| {
-        let mut doc = Document::open(Arc::new(protect(alg, "", "owner", -1))).unwrap();
-        let encrypt = doc.trailer().reference(b"Encrypt").unwrap();
-        let mut dict = doc.get(encrypt).as_dict().cloned().unwrap();
-        edit(&mut doc, &mut dict);
-        doc.set(encrypt, Object::Dict(dict));
-        write_incremental(&doc, &SaveOptions::default()).unwrap()
-    };
-    let refused = |file: Vec<u8>| matches!(Document::open(Arc::new(file)), Err(CosError::Security(_)));
-    let nowhere = Object::Ref(ObjRef::new(9_999, 0));
-    let std_cf = |d: &mut pdfcraft_cos::Dict, entry: Object| {
-        let mut cf = d.get(b"CF").unwrap().as_dict().cloned().unwrap();
-        cf.set(b"StdCF".to_vec(), entry);
-        d.set(b"CF".to_vec(), Object::Dict(cf));
-    };
-    for key in ["StmF", "StrF", "EFF", "CF"] {
-        assert!(refused(saved(Algorithm::Aes128, &|_, d| d.set(key.as_bytes().to_vec(), nowhere.clone()))), "/{key} nowhere");
-    }
-    assert!(refused(saved(Algorithm::Aes128, &|_, d| std_cf(d, nowhere.clone()))), "the filter nowhere");
-    let method_nowhere = |_: &mut Document, d: &mut pdfcraft_cos::Dict| {
-        let mut filter = d.get(b"CF").unwrap().as_dict().unwrap().get(b"StdCF").unwrap().as_dict().cloned().unwrap();
-        filter.set(b"CFM".to_vec(), nowhere.clone());
-        std_cf(d, Object::Dict(filter));
-    };
-    assert!(refused(saved(Algorithm::Aes128, &method_nowhere)), "/CFM nowhere");
-    assert!(refused(saved(Algorithm::Aes128, &|doc, d| d.set(b"StmF".to_vec(), Object::Ref(doc.add(Object::Int(7)))))), "/StmF to a number");
-    let to_itself = |doc: &mut Document, d: &mut pdfcraft_cos::Dict| {
-        let a = doc.add(Object::Null);
-        doc.set(a, Object::Ref(a));
-        d.set(b"StmF".to_vec(), Object::Ref(a));
-    };
-    assert!(refused(saved(Algorithm::Aes128, &to_itself)), "/StmF to itself");
-    let v2 = saved(Algorithm::Rc4_128, &|_, d| d.set(b"StmF".to_vec(), nowhere.clone()));
-    assert_eq!(content(&Document::open(Arc::new(v2)).unwrap()), SECRET, "below /V 4");
-}
-
-/// `/Encrypt` can refer to more than any file needs. Stopping there would leave an indirect `/O` or
-/// `/U` out of what reads as stored, and a full save would corrupt it, so the file doesn't open.
-#[test]
-fn an_encrypt_dictionary_of_too_many_references_refuses_the_file() {
-    let saved = |refer: &dyn Fn(&mut Document, u32) -> Object, count: u32| {
-        let mut doc = Document::open(Arc::new(protect(Algorithm::Aes128, "", "owner", -1))).unwrap();
-        let encrypt = doc.trailer().reference(b"Encrypt").unwrap();
-        let mut dict = doc.get(encrypt).as_dict().cloned().unwrap();
-        let extra = (0..count).map(|i| refer(&mut doc, i)).collect();
-        dict.set(b"Extra".to_vec(), Object::Array(extra));
-        doc.set(encrypt, Object::Dict(dict));
-        write_incremental(&doc, &SaveOptions::default()).unwrap()
-    };
-    let objects = |doc: &mut Document, i: u32| Object::Ref(doc.add(Object::Int(i64::from(i))));
-    let nowhere = |_: &mut Document, i: u32| Object::Ref(ObjRef::new(10_000 + i, 0));
-    let refused = |file: Vec<u8>| matches!(Document::open(Arc::new(file)), Err(CosError::Security(_)));
-    assert!(refused(saved(&objects, 4_097)), "objects");
-    assert!(refused(saved(&nowhere, 4_097)), "references to nothing, each a scan of the file");
-    assert_eq!(content(&Document::open(Arc::new(saved(&objects, 32))).unwrap()), SECRET, "within the limit");
 }
 
 /// A lone parameter dictionary belongs to the first filter, so `/Crypt` behind another filter has
@@ -996,7 +820,7 @@ fn protecting_keeps_the_parameters_of_the_filter_before_a_crypt_filter() {
         let mut parms = pdfcraft_cos::Dict::new();
         parms.set(b"Name".to_vec(), Object::name("MyCF"));
         select(&mut doc, (Object::Array(filters), Object::Dict(parms)));
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -1022,7 +846,7 @@ fn protecting_leaves_a_parameter_array_too_short_for_the_crypt_filter() {
         let short = Object::Array(vec![Object::Null]);
         let parms = if by_reference { Object::Ref(doc.add(short)) } else { short };
         select(&mut doc, (Object::Array(vec![Object::name("ASCIIHexDecode"), Object::name("Crypt")]), parms));
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes256,
             user_password: "",
             owner_password: "owner",
@@ -1069,7 +893,7 @@ fn a_stream_type_given_by_reference_picks_its_crypt_filter() {
     let Object::Stream(mut s) = doc.get(meta).as_ref().clone() else { panic!("no metadata stream") };
     s.dict.set(b"Type".to_vec(), Object::Ref(ty));
     doc.set(meta, Object::Stream(s));
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "",
         owner_password: "o",
@@ -1131,7 +955,7 @@ fn a_signature_dictionary_is_known_in_every_form() {
     other.set(b"Contents".to_vec(), Object::String(PdfString { bytes: vec![0xAB, 0xCD], hex: true }));
     signatures.push(Object::Ref(doc.add(Object::Dict(other))));
     doc.update_dict(doc.root().unwrap(), |c| c.set(b"Test".to_vec(), Object::Array(signatures))).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
@@ -1160,7 +984,7 @@ struct Classic {
 
 fn classic_file() -> Classic {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
-    doc.set_encryption(&NewEncryption {
+    doc.set_encryption_legacy(&NewEncryption {
         algorithm: Algorithm::Aes128,
         user_password: "",
         owner_password: "owner",
@@ -1395,7 +1219,7 @@ fn a_file_identifier_given_by_reference_is_read() {
 fn a_direct_encrypt_dictionary_keeps_what_it_refers_to() {
     for object_streams in [false, true] {
         let mut doc = Document::open(Arc::new(fixture())).unwrap();
-        doc.set_encryption(&NewEncryption {
+        doc.set_encryption_legacy(&NewEncryption {
             algorithm: Algorithm::Aes128,
             user_password: "",
             owner_password: "owner",

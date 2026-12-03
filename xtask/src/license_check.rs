@@ -201,7 +201,7 @@ fn check(root: &Path, docs: &Documents, attribution: &assets::Manifest) -> Vec<S
             }
         }
     }
-    for required in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "vendor/hayro-interpret/assets/LICENSE_FOXIT"]
+    for required in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT"]
         .into_iter()
         .chain(attribution.asset.iter().map(|a| a.licence_file.as_str()))
     {
@@ -251,7 +251,7 @@ fn check(root: &Path, docs: &Documents, attribution: &assets::Manifest) -> Vec<S
 
 fn check_model_metadata(attribution: &assets::Manifest, problems: &mut Vec<String>) {
     let mut model_paths = BTreeSet::new();
-    for f in attribution.fetched.iter().filter(|f| f.kind == "model") {
+    for f in attribution.fetched.iter().filter(|f| matches!(f.kind.as_str(), "model" | "arabic-model")) {
         if [f.title.as_str(), &f.author, &f.source, &f.usage, &f.licence].iter().any(|v| v.trim().is_empty())
             || !hash(&f.sha256)
             || !hash(&f.licence_sha256)
@@ -281,7 +281,7 @@ mod tests {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!("pdfcraft-license-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&root).unwrap();
-        let document = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "vendor/hayro-interpret/assets/LICENSE_FOXIT"]
+        let document = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT"]
             .into_iter()
             .map(|p| {
                 let path = root.join(p);
@@ -468,5 +468,98 @@ mod tests {
         assert!(check(&root, &docs, &assets::Manifest::default()).iter().any(|p| p.contains("outside checkout")));
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
+    fn run_and_validate_cover_real_repo_and_error_paths() {
+        assert!(run(&["--write".into()]).is_err());
+        run(&[]).unwrap();
+
+        let dir = crate::gates::PrivateDir::new("license-validate").unwrap();
+        std::fs::write(dir.path().join("LICENSES.toml"), "document = []\nbundled = []\n").unwrap();
+        std::fs::write(dir.path().join("ATTRIBUTION.toml"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join("crates/ocr/src")).unwrap();
+        std::fs::write(
+            dir.path().join("crates/ocr/src/ocrs.rs"),
+            "pub const DETECTION_MODEL: &str = \"det.rten\";\npub const RECOGNITION_MODEL: &str = \"rec.rten\";\n",
+        )
+        .unwrap();
+        let err = validate(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("source licensing errors"), "{err:#}");
+    }
+
+    #[test]
+    fn check_and_ocr_metadata_cover_remaining_validation_branches() {
+        let dir = crate::gates::PrivateDir::new("license-branches").unwrap();
+        let document = ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "vendor/hayro-interpret/assets/LICENSE_FOXIT"]
+            .into_iter()
+            .map(|p| {
+                let path = dir.path().join(p);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, "synthetic licence text\n").unwrap();
+                Document {
+                    source: p.into(),
+                    destination: p.into(),
+                    sha256: assets::sha256_hex(b"synthetic licence text\n"),
+                    licences: match p {
+                        "LICENSE-MIT" => vec!["MIT".into(), "MIT".into(), "NotAllowed".into()],
+                        "LICENSE-APACHE" => vec!["Apache-2.0".into()],
+                        _ => vec![],
+                    },
+                    origin: (p == "NOTICE").then(|| "http://insecure.example".into()),
+                }
+            })
+            .collect();
+        let mut docs = Documents { document, bundled: vec![] };
+        docs.bundled.push(Bundled {
+            krate: "k".into(),
+            path: "p.ttf".into(),
+            licence: "MIT WITH extra".into(),
+            documents: vec!["LICENSE-MIT".into()],
+        });
+        docs.bundled.push(Bundled { krate: "k".into(), path: "p.ttf".into(), licence: "MIT".into(), documents: vec!["LICENSE-MIT".into()] });
+        let mut m = assets::Manifest::default();
+        m.asset.push(assets::Asset {
+            path: "assets/icons/x.svg".into(),
+            title: "x".into(),
+            author: "Lucide".into(),
+            source: "https://example.org".into(),
+            licence: "ISC".into(),
+            licence_file: "assets/icons/LICENSE-lucide.txt".into(),
+            kind: "icon".into(),
+            usage: "ui".into(),
+            sha256: Some("0".repeat(64)),
+            adobe_data: false,
+        });
+        let problems = check(dir.path(), &docs, &m);
+        let joined = problems.join("\n");
+        for needle in [
+            "invalid document origin",
+            "invalid or duplicate audited licence",
+            "duplicate bundled mapping",
+            "unsupported bundle licence",
+            "Lucide collection must credit ISC and Feather MIT",
+        ] {
+            assert!(joined.contains(needle), "missing {needle:?} in:\n{joined}");
+        }
+
+        let ocr_src = "pub const DETECTION_MODEL: &str = \"det.rten\";\npub const RECOGNITION_MODEL: &str = \"rec.rten\";\n";
+        let fetched = |file: &str| assets::Fetched {
+            file: file.into(),
+            url: "https://example.org/m".into(),
+            mirror_url: None,
+            title: "m".into(),
+            author: "a".into(),
+            source: "https://example.org/s".into(),
+            licence: "MIT".into(),
+            licence_url: "https://example.org/l".into(),
+            licence_sha256: "a".repeat(64),
+            kind: "model".into(),
+            usage: "ocr".into(),
+            sha256: "b".repeat(64),
+        };
+        let dup = assets::Manifest { fetched: vec![fetched("det.rten"), fetched("det.rten"), fetched("rec.rten")], ..Default::default() };
+        let ocr_probs = check_required_ocr_metadata(ocr_src, &dup).unwrap();
+        assert!(ocr_probs.iter().any(|p| p.contains("must have exactly one entry")), "{ocr_probs:?}");
     }
 }

@@ -2,6 +2,52 @@ use super::*;
 use crate::control;
 
 impl PdfCraftApp {
+    /// Cancel pending session-restore focus and background activation when the user explicitly
+    /// chooses Home, Combine or a document tab, without suppressing explicit CLI, tool, link or
+    /// recovery opens.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn suppress_session_restore_activation(&mut self) {
+        self.session_restore_needs_focus = false;
+        for pending in &mut self.pending_opens {
+            if pending.from_session_restore {
+                pending.activate = false;
+            }
+        }
+        for deferred in &mut self.deferred_opens {
+            if deferred.from_session_restore {
+                deferred.activate = false;
+            }
+        }
+        if let Some(prompt) = self.password_prompt.as_mut()
+            && prompt.from_session_restore
+        {
+            prompt.activate = false;
+        }
+    }
+
+    /// Navigate explicitly to Home, cancelling any pending session-restore focus or activation.
+    pub(crate) fn select_home(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.suppress_session_restore_activation();
+        self.active = None;
+        self.combine_tab.focused = false;
+    }
+
+    /// Focus an open document tab, cancelling any pending session-restore focus or activation.
+    pub(crate) fn select_tab(&mut self, index: usize) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.suppress_session_restore_activation();
+        self.active = Some(index);
+        self.combine_tab.focused = false;
+    }
+
+    /// Attach the host's [`egui::Context`] before the first frame so startup file opens run on
+    /// the background open worker instead of blocking the UI thread.
+    pub fn attach_context(&mut self, ctx: &egui::Context) {
+        self.ctx = Some(ctx.clone());
+        self.apply_status_captions(i18n::Lang::from_pref(&self.language));
+    }
+
     /// Enable the UI control channel on `ctx` (opt-in; see [`control`]). Returns a client that
     /// sends requests to this app; [`control::serve`] exposes it on loopback.
     pub fn attach_control(&mut self, ctx: &egui::Context) -> control::ControlClient {
@@ -96,7 +142,7 @@ impl PdfCraftApp {
             }
             ("left", _) => self.left_open = value != "closed",
             ("home", _) => {
-                self.active = None;
+                self.select_home();
                 // With no document open the expanded All tools view covers Home itself, so no
                 // other tab comes forward to put it away.
                 self.all_tools_full = false;
@@ -116,6 +162,7 @@ impl PdfCraftApp {
                     "header-footer" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::HeaderFooter)),
                     "watermark" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::Watermark)),
                     "background" => Some(Dialog::Marks(pdfcraft_engine::MarkKind::Background)),
+                    "printer-marks" => Some(Dialog::PrinterMarks),
                     "export-image" => Some(Dialog::Export(export_ui::ExportKind::Image)),
                     "word-count" => Some(Dialog::WordCount),
                     "export-text" => Some(Dialog::Export(export_ui::ExportKind::Text)),
@@ -142,6 +189,13 @@ impl PdfCraftApp {
                         self.execute("page.number");
                         Some(Dialog::NumberPages)
                     }
+                    "convert-colours" => Some(Dialog::ConvertColours),
+                    "fix-hairlines" => {
+                        // Through the command, so it is refused with no document or none that
+                        // can be modified, as the menu is.
+                        self.execute("prepress.hairlines");
+                        return Ok(());
+                    }
                     "page-properties" => {
                         // Same path as the panel, so the selected pages and their order are seeded.
                         self.execute("page.properties");
@@ -153,6 +207,7 @@ impl PdfCraftApp {
                 if let Some(Dialog::Marks(kind)) = self.dialog {
                     self.marks_draft.opened(kind);
                 }
+                dialogs::discard_inactive_password_drafts(self);
             }
             ("tools", _) if value == "full" => self.expand_all_tools(),
             ("tools", _) => {
@@ -181,6 +236,20 @@ impl PdfCraftApp {
                     _ => return Err("page-gaps must be on or off".into()),
                 };
                 self.set_active_page_gaps(show);
+            }
+            ("full-screen-escape", _) => {
+                self.full_screen_escape_exits = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("full-screen-escape must be on or off".into()),
+                };
+            }
+            ("full-screen-fill", _) => {
+                self.view_defaults.full_screen_fill = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("full-screen-fill must be on or off".into()),
+                };
             }
             ("default-page-gaps", _) => {
                 self.view_defaults.show_page_gaps = match value {
@@ -351,6 +420,7 @@ impl PdfCraftApp {
                 };
             }
             ("author", _) => self.comment_prefs.author = value.to_string(),
+            ("folder-collapsed", _) => self.set_folder_collapsed(value)?,
             ("comment-tool-pinned", _) => {
                 self.comment_prefs.pinned = match value {
                     "true" => true,
@@ -363,6 +433,13 @@ impl PdfCraftApp {
                     "true" => true,
                     "false" => false,
                     _ => return Err("hide-empty-highlight-hover must be true or false".into()),
+                };
+            }
+            ("text-links", _) => {
+                self.text_links = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("text-links must be true or false".into()),
                 };
             }
             ("ui-scale", _) => self.ui_scale = ui_scale::parse(value)?,

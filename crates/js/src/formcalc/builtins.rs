@@ -2,7 +2,7 @@ use super::ast::Expr;
 use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
-use super::words::word_num;
+use super::words::{decode_entities, word_num};
 use super::{Interp, MAX_STRING, R, STRING_TOO_LONG, XfaKind, is_limit};
 
 impl Interp<'_> {
@@ -200,7 +200,8 @@ impl Interp<'_> {
                 let kind = if args.len() > 1 { self.arg_str(args, 1)?.to_ascii_lowercase() } else { "url".into() };
                 Val::Str(match (lower.as_str(), kind.as_str()) {
                     ("encode", "html" | "xml") => s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
-                    ("decode", "html" | "xml") => s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"),
+                    ("decode", "xml") => decode_entities(&s, false),
+                    ("decode", "html") => decode_entities(&s, true),
                     ("encode", _) => s
                         .bytes()
                         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
@@ -348,7 +349,17 @@ impl Interp<'_> {
                     .into(),
                 )
             }
-            "timefmt" | "localtimefmt" => Val::Str("HH:MM:SS".into()),
+            "timefmt" | "localtimefmt" => {
+                let style = if args.is_empty() { 0.0 } else { self.arg_num(args, 0)? };
+                Val::Str(
+                    match style as i32 {
+                        1 => "h:MM A",
+                        3 | 4 => "h:MM:SS A Z",
+                        _ => "h:MM:SS A",
+                    }
+                    .into(),
+                )
+            }
             "num2time" | "num2gmtime" => {
                 let ms = self.arg_num(args, 0)?;
                 if !ms.is_finite() || ms < 0.0 {
@@ -502,3 +513,6 @@ impl Interp<'_> {
         Ok(Some(value))
     }
 }
+
+#[cfg(test)]
+mod fork_tests;

@@ -4,7 +4,9 @@ use crate::context::Context;
 use crate::context::InterpreterCache;
 use crate::device::Device;
 use crate::font::cid::Type0Font;
-use crate::font::generated::{glyph_names, mac_expert, mac_os_roman, mac_roman, standard, win_ansi};
+use crate::font::generated::{
+    glyph_names, mac_expert, mac_os_roman, mac_roman, standard, win_ansi,
+};
 use crate::font::true_type::TrueTypeFont;
 use crate::font::type1::Type1Font;
 use crate::font::type3::Type3;
@@ -85,6 +87,8 @@ impl Glyph<'_> {
     /// 1. `ToUnicode` cmap
     /// 2. Glyph name → Unicode (via Adobe Glyph List)
     /// 3. Unicode naming conventions (e.g., "uni0041", "u0041")
+    /// 4. PdfCraft patch (100), Type1 and CFF fonts only: a name that only numbers its glyph, as
+    ///    for Type3 fonts below
     ///
     /// **For CID Fonts (Type0):**
     /// 1. `ToUnicode` cmap
@@ -92,6 +96,12 @@ impl Glyph<'_> {
     ///
     /// **For Type3 Fonts:**
     /// 1. `ToUnicode` cmap
+    /// 2. PdfCraft patch: the `/Encoding` glyph name → Unicode (an Annex D.2 alias code reads as
+    ///    the ordinary character)
+    /// 3. PdfCraft patch: a printable ASCII code (32–126) as itself
+    /// 4. PdfCraft patch (100): above 126, a name that only numbers its glyph (`C174`) as the
+    ///    code's Latin-1 character, when the number is that code and every numbered name in the
+    ///    font names its own code
     ///
     /// Returns `None` if the Unicode value could not be determined.
     ///
@@ -138,7 +148,10 @@ impl OutlineGlyph {
     /// Note that the `glyph_transform` attribute is not considered in the cache key of
     /// the identifier, only the glyph ID and the font.
     pub fn identifier(&self) -> GlyphIdentifier {
-        GlyphIdentifier { id: self.id, font: self.font.clone() }
+        GlyphIdentifier {
+            id: self.id,
+            font: self.font.clone(),
+        }
     }
 
     /// Returns the Unicode code point for this glyph, if available.
@@ -148,7 +161,7 @@ impl OutlineGlyph {
         self.font.char_code_to_unicode(self.char_code)
     }
 
-    /// PlutarchPages patch: compare a standard Type 1 outline's encoding with its extracted text.
+    /// PdfCraft patch (fork #74): compare a standard Type 1 outline's encoding with its extracted text.
     pub fn standard_encoding_char(&self) -> Option<char> {
         let OutlineFont::Type1(font) = &self.font else { return None };
         font.standard_encoding_char(self.char_code)
@@ -156,7 +169,8 @@ impl OutlineGlyph {
 
     /// Get raw font bytes and metadata for downstream use.
     ///
-    /// Returns `None` for Type1 fonts.
+    /// Returns `None` for Type1 fonts. Craft patch (flatten): Type1C (`FontFile3`) fonts return
+    /// their CFF bytes.
     pub fn font_data(&self) -> Option<OutlineFontData> {
         self.font.font_data()
     }
@@ -178,6 +192,19 @@ impl OutlineGlyph {
     /// this glyph before drawing the next one.
     pub fn advance_width(&self) -> Option<f32> {
         self.font.glyph_advance_width(self.char_code)
+    }
+
+    /// PdfCraft patch: for a glyph of a vertical-writing Type0 font, its width w0 (the
+    /// horizontal displacement from `/W` or `/DW`), which is how wide the glyph sits across the
+    /// column (ISO 32000-2 §9.7.4.3). `None` for horizontal writing, where
+    /// [`advance_width`](Self::advance_width) gives it.
+    pub fn vertical_glyph_width(&self) -> Option<f32> {
+        match &self.font {
+            OutlineFont::Type0(font) if !font.is_horizontal() => {
+                Some(font.code_horizontal_width(self.char_code))
+            }
+            _ => None,
+        }
     }
 
     /// Get the cache key for this glyph's font.
@@ -206,13 +233,22 @@ pub struct Type3Glyph<'a> {
 /// A glyph defined by PDF drawing instructions.
 impl<'a> Type3Glyph<'a> {
     /// Draw the type3 glyph to the given device.
-    pub fn interpret(&self, device: &mut impl Device<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>) {
-        self.font.render_glyph(self, transform, glyph_transform, paint, device);
+    pub fn interpret(
+        &self,
+        device: &mut impl Device<'a>,
+        transform: Affine,
+        glyph_transform: Affine,
+        paint: &Paint<'a>,
+    ) {
+        self.font
+            .render_glyph(self, transform, glyph_transform, paint, device);
     }
 
-    /// Returns the Unicode code point for this glyph, if available.
+    /// Returns the Unicode code point for this glyph, if available: the `ToUnicode` cmap, then
+    /// the `/Encoding` glyph name, a printable ASCII code, and a numbered glyph name at its own
+    /// code (PdfCraft patches).
     ///
-    /// Note: Type3 fonts can only provide Unicode via `ToUnicode` cmap.
+    /// See [`Glyph::as_unicode`] for details on the fallback chain used.
     pub fn as_unicode(&self) -> Option<BfString> {
         self.font.char_code_to_unicode(self.char_code)
     }
@@ -233,15 +269,34 @@ impl CacheKey for Type3Glyph<'_> {
 pub(crate) struct Font<'a>(u128, FontType<'a>);
 
 impl<'a> Font<'a> {
-    pub(crate) fn new(dict: &Dict<'a>, font_resolver: &FontResolverFn, cmap_resolver: &CMapResolverFn) -> Option<Self> {
-        let f_type = match dict.get::<Name<'_>>(SUBTYPE)?.deref() {
-            TYPE1 | MM_TYPE1 => FontType::Type1(Rc::new(Type1Font::new(dict, font_resolver, cmap_resolver)?)),
+    pub(crate) fn new(
+        dict: &Dict<'a>,
+        font_resolver: &FontResolverFn,
+        cmap_resolver: &CMapResolverFn,
+    ) -> Option<Self> {
+        // PdfCraft patch (94): a font dictionary whose `/Subtype` is missing or the empty name
+        // (`/Subtype /`) is read as a Type 1 font, so its `/BaseFont` still picks the font: a
+        // `/Courier-Bold` was drawn in the Helvetica fallback (PDFBOX-1988). `/Subtype` is
+        // required (ISO 32000-2 §9.6.2.1, Table 109); other readers fall back to Type 1 this way.
+        let subtype = dict.get::<Name<'_>>(SUBTYPE);
+        let subtype: &[u8] = subtype.as_deref().unwrap_or(b"");
+        let f_type = match subtype {
+            b"" | TYPE1 | MM_TYPE1 => {
+                FontType::Type1(Rc::new(Type1Font::new(dict, font_resolver, cmap_resolver)?))
+            }
             // PDFBOX-5463: PDF viewers seem to accept OpenType as well.
-            TRUE_TYPE | OPEN_TYPE => FontType::TrueType(Rc::new(TrueTypeFont::new(dict, font_resolver, cmap_resolver)?)),
+            TRUE_TYPE | OPEN_TYPE => FontType::TrueType(Rc::new(TrueTypeFont::new(
+                dict,
+                font_resolver,
+                cmap_resolver,
+            )?)),
             TYPE0 => FontType::Type0(Rc::new(Type0Font::new(dict, font_resolver, cmap_resolver)?)),
             TYPE3 => FontType::Type3(Rc::new(Type3::new(dict, cmap_resolver)?)),
             f => {
-                warn!("unimplemented font type {:?}", std::str::from_utf8(f).unwrap_or("unknown type"));
+                warn!(
+                    "unimplemented font type {:?}",
+                    std::str::from_utf8(f).unwrap_or("unknown type")
+                );
 
                 return None;
             }
@@ -252,7 +307,16 @@ impl<'a> Font<'a> {
         Some(Self(cache_key, f_type))
     }
 
-    pub(crate) fn new_standard(standard_font: StandardFont, font_resolver: &FontResolverFn) -> Option<Self> {
+    /// PdfCraft patch (90): whether this is a Type 3 font without `/Widths` (or
+    /// `/FirstChar`/`/LastChar`), whose glyphs advance by their `d0`/`d1` widths.
+    pub(crate) fn type3_widths_missing(&self) -> bool {
+        matches!(&self.1, FontType::Type3(t) if t.widths_missing())
+    }
+
+    pub(crate) fn new_standard(
+        standard_font: StandardFont,
+        font_resolver: &FontResolverFn,
+    ) -> Option<Self> {
         let font = Type1Font::new_standard(standard_font, font_resolver)?;
 
         Some(Self(0, FontType::Type1(Rc::new(font))))
@@ -287,21 +351,34 @@ impl<'a> Font<'a> {
         resources: &Resources<'a>,
         origin_displacement: Vec2,
     ) -> (Glyph<'a>, Affine) {
-        let glyph_transform =
-            ctx.get().text_state.full_transform() * Affine::scale(1.0 / UNITS_PER_EM as f64) * Affine::translate(origin_displacement);
+        let glyph_transform = ctx.get().text_state.full_transform()
+            * Affine::scale(1.0 / UNITS_PER_EM as f64)
+            * Affine::translate(origin_displacement);
 
         let glyph = match &self.1 {
             FontType::Type1(t) => {
                 let font = OutlineFont::Type1(t.clone());
-                Glyph::Outline(OutlineGlyph { id: glyph, font, char_code })
+                Glyph::Outline(OutlineGlyph {
+                    id: glyph,
+                    font,
+                    char_code,
+                })
             }
             FontType::TrueType(t) => {
                 let font = OutlineFont::TrueType(t.clone());
-                Glyph::Outline(OutlineGlyph { id: glyph, font, char_code })
+                Glyph::Outline(OutlineGlyph {
+                    id: glyph,
+                    font,
+                    char_code,
+                })
             }
             FontType::Type0(t) => {
                 let font = OutlineFont::Type0(t.clone());
-                Glyph::Outline(OutlineGlyph { id: glyph, font, char_code })
+                Glyph::Outline(OutlineGlyph {
+                    id: glyph,
+                    font,
+                    char_code,
+                })
             }
             FontType::Type3(t) => {
                 let nesting_depth = ctx.nesting_depth() + 1;
@@ -536,26 +613,47 @@ impl FallbackFontQuery {
     /// `descriptor`. A Type 0 font has no font descriptor of its own; its descendant CIDFont
     /// has it (ISO 32000-2 §9.7.4.1, §9.7.6.1).
     pub(crate) fn with_descriptor(dict: &Dict<'_>, descriptor: Option<Dict<'_>>) -> Self {
-        let post_script_name = dict.get::<Name<'_>>(BASE_FONT).map(|n| strip_subset_prefix(n.as_str()).to_string());
+        let post_script_name = dict
+            .get::<Name<'_>>(BASE_FONT)
+            .map(|n| strip_subset_prefix(n.as_str()).to_string());
 
-        let mut data = Self { post_script_name, ..Default::default() };
+        let mut data = Self {
+            post_script_name,
+            ..Default::default()
+        };
 
         if let Some(descriptor) = descriptor {
-            data.font_name = dict.get::<Name<'_>>(FONT_NAME).map(|n| strip_subset_prefix(n.as_str()).to_string());
-            data.font_family = descriptor.get::<Name<'_>>(FONT_FAMILY).map(|n| n.as_str().to_string());
-            data.font_stretch = descriptor.get::<Name<'_>>(FONT_STRETCH).map(|n| FontStretch::from_string(n.as_str())).unwrap_or(FontStretch::Normal);
+            data.font_name = dict
+                .get::<Name<'_>>(FONT_NAME)
+                .map(|n| strip_subset_prefix(n.as_str()).to_string());
+            data.font_family = descriptor
+                .get::<Name<'_>>(FONT_FAMILY)
+                .map(|n| n.as_str().to_string());
+            data.font_stretch = descriptor
+                .get::<Name<'_>>(FONT_STRETCH)
+                .map(|n| FontStretch::from_string(n.as_str()))
+                .unwrap_or(FontStretch::Normal);
             data.font_weight = descriptor.get::<u32>(FONT_WEIGHT).unwrap_or(400);
 
-            if let Some(flags) = descriptor.get::<u32>(FLAGS).map(FontFlags::from_bits_truncate) {
+            if let Some(flags) = descriptor
+                .get::<u32>(FLAGS)
+                .map(FontFlags::from_bits_truncate)
+            {
                 data.is_serif = flags.contains(FontFlags::SERIF);
                 data.is_italic = flags.contains(FontFlags::ITALIC);
                 data.is_small_cap = flags.contains(FontFlags::SMALL_CAP);
             }
         }
 
-        data.is_italic |= data.post_script_name.as_ref().is_some_and(|s| s.contains("Italic"));
+        data.is_italic |= data
+            .post_script_name
+            .as_ref()
+            .is_some_and(|s| s.contains("Italic"));
 
-        data.is_bold |= data.post_script_name.as_ref().is_some_and(|s| s.contains("Bold"));
+        data.is_bold |= data
+            .post_script_name
+            .as_ref()
+            .is_some_and(|s| s.contains("Bold"));
 
         data
     }
@@ -613,7 +711,7 @@ pub(crate) fn glyph_name_to_unicode(name: &str) -> Option<char> {
         return unicode_str.chars().next();
     }
 
-    unicode_from_name(name).or_else(|| {
+    agl_unicode_from_name(name).or_else(|| {
         warn!("failed to map glyph name {} to unicode", name);
 
         None
@@ -636,12 +734,22 @@ pub(crate) fn glyph_name_to_text(name: &str) -> Option<BfString> {
     for part in base.split('_') {
         if let Some(s) = glyph_names::get(part) {
             text.push_str(s);
-        } else if let Some(digits) = part.strip_prefix("uni").filter(|d| !d.is_empty() && d.len() % 4 == 0 && upper_hex(d)) {
+        } else if let Some(digits) = part
+            .strip_prefix("uni")
+            .filter(|d| !d.is_empty() && d.len() % 4 == 0 && upper_hex(d))
+        {
             // All ASCII, so every fourth byte is a char boundary. A group that isn't a
             // character (a surrogate) makes the whole component map to nothing.
-            let chars: Option<String> = (0..digits.len()).step_by(4).map(|at| digits.get(at..at + 4).and_then(hex)).collect();
+            let chars: Option<String> = (0..digits.len())
+                .step_by(4)
+                .map(|at| digits.get(at..at + 4).and_then(hex))
+                .collect();
             text.extend(chars);
-        } else if let Some(c) = part.strip_prefix('u').filter(|d| (4..=6).contains(&d.len()) && upper_hex(d)).and_then(hex) {
+        } else if let Some(c) = part
+            .strip_prefix('u')
+            .filter(|d| (4..=6).contains(&d.len()) && upper_hex(d))
+            .and_then(hex)
+        {
             text.push(c);
         }
     }
@@ -653,12 +761,108 @@ pub(crate) fn glyph_name_to_text(name: &str) -> Option<BfString> {
     }
 }
 
+/// PdfCraft patch: the numbers a glyph name that only numbers its glyph gives (`C39`, `G27`,
+/// `MT174`: one to three ASCII letters, then one to six decimal or hexadecimal digits), for
+/// every split into letters and digits, read in decimal and in hexadecimal (`GA9` is `G` with
+/// hex `A9`); nothing for any other name. Everything from the first `.` is dropped first, as
+/// `glyph_name_to_text` drops it.
+fn glyph_name_numbers(name: &str) -> impl Iterator<Item = u32> + '_ {
+    let base = name.split('.').next().unwrap_or_default();
+    (1..=3).flat_map(move |prefix| {
+        // `from_str_radix` would also take a leading `+`: the number is digits only, and at
+        // most six of them (a code is under 256, leading zeros as in `C0032`).
+        let digits = base
+            .get(..prefix)
+            .zip(base.get(prefix..))
+            .and_then(|(letters, digits)| {
+                (letters.bytes().all(|b| b.is_ascii_alphabetic())
+                    && (1..=6).contains(&digits.len())
+                    && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then_some(digits)
+            });
+        digits.into_iter().flat_map(|d| {
+            [10, 16]
+                .into_iter()
+                .filter_map(move |radix| u32::from_str_radix(d, radix).ok())
+        })
+    })
+}
+
+/// PdfCraft patch: whether every glyph name in a simple font's encoding that only numbers its
+/// glyph (see `glyph_name_numbers`) names the very code it sits at, in decimal or hexadecimal.
+/// Names the glyph list or its `uni`/`u` forms read are not numbered names. A font whose names
+/// number something else (`/Differences [1 /C70 /C105 …]`, a glyph's order in the subset)
+/// fails, and so does one where a single name numbers another code: there a name that happens
+/// to match its code (`/MT40` at 0x40, `/C1` at 233 beside `/C70` at 70, review on #3239) is a
+/// coincidence, not evidence. A subset that counts its glyphs in order of first use from code 1
+/// (`/Differences [1 /C1 /C2 … /C80]`) names its own codes too, but the counter says nothing
+/// about the characters (`/C65` is the 65th glyph used, not `A`): a numbered name at a C0
+/// control code (below 32), which no text shows, gives such a counter away and fails the font.
+pub(crate) fn numbered_names_name_their_codes<'a>(
+    names: impl IntoIterator<Item = (u8, &'a str)>,
+) -> bool {
+    names
+        .into_iter()
+        .filter(|(_, name)| {
+            glyph_names::get(name).is_none()
+                && unicode_from_name(name).is_none()
+                && glyph_name_to_text(name).is_none()
+        })
+        .all(|(code, name)| {
+            let mut numbers = glyph_name_numbers(name).peekable();
+            numbers.peek().is_none() || (code >= 0x20 && numbers.any(|n| n == u32::from(code)))
+        })
+}
+
+/// PdfCraft patch: the text of a glyph name outside the glyph list that only numbers its glyph
+/// (see `glyph_name_numbers`) when that number is the very code the glyph is shown with: the
+/// code's Latin-1 character, for codes above 127 too (`C174` reads `®`), as pdftotext, PDFium
+/// and MuPDF read it. The name and the code then agree, so nothing is guessed from an
+/// encoding table. A number naming another code (`/C1` at 233, review on #3239) and a control
+/// character read as nothing. Callers apply it only in a font where
+/// `numbered_names_name_their_codes` holds.
+pub(crate) fn numbered_glyph_name_at_its_code(name: &str, code: u8) -> Option<BfString> {
+    let c = char::from(code);
+    if c.is_control() {
+        return None;
+    }
+    glyph_name_numbers(name)
+        .any(|n| n == u32::from(code))
+        .then_some(BfString::Char(c))
+}
+
+/// PdfCraft patch (92): the character a `uniXXXX` or `uXXXX` to `uXXXXXX` glyph name stands
+/// for, by the Adobe Glyph List Specification: `uni` and exactly four uppercase hex digits, or
+/// `u` and four to six; a value in the surrogate range or past U+10FFFF is no character. The
+/// text of a glyph goes by this rule, so `uni65`, `uni20ac` and `u41` read as nothing, as they
+/// do in [`glyph_name_to_text`].
+pub(crate) fn agl_unicode_from_name(name: &str) -> Option<char> {
+    let upper_hex = |d: &str| d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F'));
+    let digits = name
+        .strip_prefix("uni")
+        .filter(|d| d.len() == 4)
+        .or_else(|| {
+            name.strip_prefix('u')
+                .filter(|d| (4..=6).contains(&d.len()))
+        })
+        .filter(|d| upper_hex(d))?;
+    u32::from_str_radix(digits, 16)
+        .ok()
+        .and_then(char::from_u32)
+}
+
+/// Upstream's lenient reading of a `uni…` or `u…` name (any number of hex digits, either case),
+/// kept for finding a glyph in a font: PdfCraft patch (92) reads text by
+/// [`agl_unicode_from_name`] instead.
 pub(crate) fn unicode_from_name(name: &str) -> Option<char> {
     let convert = |input: &str| u32::from_str_radix(input, 16).ok().and_then(char::from_u32);
 
     name.starts_with("uni")
         .then(|| name.get(3..).and_then(convert))
-        .or_else(|| name.starts_with("u").then(|| name.get(1..).and_then(convert)))
+        .or_else(|| {
+            name.starts_with("u")
+                .then(|| name.get(1..).and_then(convert))
+        })
         .flatten()
 }
 
@@ -668,7 +872,9 @@ pub(crate) fn read_to_unicode(dict: &Dict<'_>, cmap_resolver: &CMapResolverFn) -
         // See PDFJS-11915, where `Identity-H` is used for `ToUnicode`. I don't
         // believe it's valid, but at least mupdf seems to be able to deal with it.
         .or_else(|| {
-            dict.get::<Name<'_>>(TO_UNICODE).and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref()))).map(|d| Cow::Owned(d.to_vec()))
+            dict.get::<Name<'_>>(TO_UNICODE)
+                .and_then(|name| (cmap_resolver)(CMapName::from_bytes(name.as_ref())))
+                .map(|d| Cow::Owned(d.to_vec()))
         })
         .and_then(|data| {
             let cmap_resolver = cmap_resolver.clone();

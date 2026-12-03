@@ -9,8 +9,8 @@
 
 <div align="center">
 
-[![tests](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml) [![Codecov](https://codecov.io/gh/yungSNAT/PlutarchPages/graph/badge.svg)](https://codecov.io/gh/yungSNAT/PlutarchPages) [![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml) [![OSV-Scanner](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_PlutarchPages&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_PlutarchPages) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard)<br>
-[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/EquityBot/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)<br>
+[![tests](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml) [![Codecov](https://codecov.io/gh/yungSNAT/PlutarchPages/graph/badge.svg)](https://codecov.io/gh/yungSNAT/PlutarchPages) [![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml) [![OSV-Scanner](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_PlutarchPages&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_PlutarchPages) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard)<br> [![VirusTotal release reports](https://github.com/yungSNAT/PlutarchPages/actions/workflows/virustotal.yml/badge.svg)](https://github.com/yungSNAT/PlutarchPages/releases/tag/v0.18.2#virustotal)
+[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)<br>
 [![release](https://badgen.net/github/release/yungSNAT/PlutarchPages/stable?label=release&color=66023C&labelColor=000000)](https://github.com/yungSNAT/PlutarchPages/releases/latest) [![rust: 1.95+](.github/assets/badges/rust.svg)](https://www.rust-lang.org/) [![licence: MIT OR Apache-2.0](.github/assets/badges/licence.svg)](#licence) [![fork of: PdfCraft](.github/assets/badges/fork-of.svg)](https://github.com/storytold/pdfcraft)
 
 [Install and use](#install-and-use) · [Downloads](#downloads) · [Fork changes](#fork-changes) · [Alternatives](#when-to-choose-something-else) · [Community](#community) · [Development](#development) · [Credits](#credits) · [Licence](#licence)<br>
@@ -91,12 +91,21 @@ Builds are on the [latest release](https://github.com/yungSNAT/PlutarchPages/rel
 
 **The packages are unsigned**, so Windows and macOS may warn about or block them. `SHA256SUMS.txt` on the release lists a checksum for every file. A file with a build attestation can also be checked with `gh attestation verify <file> --repo yungSNAT/PlutarchPages --signer-workflow yungSNAT/PlutarchPages/.github/workflows/release.yml --source-ref refs/heads/release`, which confirms that this repository's release workflow built it from the `release` branch. Releases drafted before the workflow began attesting have none. On Windows, don't install it alongside upstream PdfCraft: the 2 share some registry entries, so that isn't supported. To build from source instead, see [Development](docs/development.md).
 
+**Flatpak users of v0.16.1 or v0.18.1:** those bundles used the app ID `io.github.EquityBot.PlutarchPages`, and later ones use `io.github.yungSNAT.PlutarchPages`, so installing a later bundle adds a second app with empty settings instead of updating the old one. To keep your settings, install the new bundle, then, before you start it for the first time, quit the old app, then remove it and move its data folder to the new ID:
+
+```sh
+flatpak uninstall io.github.EquityBot.PlutarchPages
+mv ~/.var/app/io.github.EquityBot.PlutarchPages ~/.var/app/io.github.yungSNAT.PlutarchPages
+```
+
+`flatpak uninstall` keeps the app's folder in `~/.var/app` unless you add `--delete-data`. If you have already started the new app, it has made its own folder, and `mv` would put the old one inside it: rename `~/.var/app/io.github.yungSNAT.PlutarchPages` out of the way first.
+
 ---
 
 ## Fork changes
 
-Changes in PlutarchPages, on top of upstream PdfCraft. The feature list follows PDF-XChange Pro's
-published components (names and descriptions only; nothing from its program code), implemented
+Changes in PlutarchPages, on top of upstream PdfCraft. The feature list follows a comparable commercial
+editor's published components (names and descriptions only; nothing from its program code), implemented
 from public specifications like the rest of PdfCraft.
 
 - **Name and brand.** The app is called PlutarchPages wherever it shows its name. Settings folders,
@@ -114,11 +123,17 @@ from public specifications like the rest of PdfCraft.
   unredacted originals of images, forms and content streams, and refuses (changing nothing) when
   content under the marks is also used where the marks don't reach, naming the pages to mark as
   well.
+- **Redaction audit** checks text and covers in nested Form XObjects and annotation appearance
+  streams in paint order. It fails on text in a tiling pattern or a Type3 glyph procedure, which it
+  does not read, rather than report the page clean.
+  In the [26-fixture PDF redaction audit benchmark](docs/redaction-audit-benchmark.md),
+  source revision `324f4c3a` flagged 19/19 unsafe PDFs and passed 7/7 safe PDFs, against
+  10/19 unsafe and 6/7 safe for PdfCraft v0.22.0.
 - **Crypt filters.** A crypt filter named by a reference that can't be read never counts as
   `/Identity`, so a stream isn't saved in the clear in a file meant to be encrypted: the stream takes
   the document's filter, and a file whose `/Encrypt` dictionary can't say what protects it doesn't
   open.
-- **Create from CSV, Markdown and email** (PDF-XChange's CSV, Markdown and EML converters): open or
+- **Create from CSV, Markdown and email** (CSV, Markdown and EML converters): open or
   combine `.csv`/`.tsv` (a table with a repeated header row), `.md` and `.eml` files, or use
   `doc_create`. Email attachments are listed, and embedded only when asked. Text is set in the
   standard PDF fonts; characters they can't show are reported.
@@ -131,12 +146,12 @@ from public specifications like the rest of PdfCraft.
   and pages you trust.
 - **Read Out Loud** (View menu, `speech_start`): the current page or the rest of the document through
   Windows speech, macOS `say` or eSpeak NG, with the text sent only on standard input.
-- **Bookmarks** (PDF-XChange's Bookmarks plug-in): colour, bold and italic from the bookmark menu or
+- **Bookmarks** (a bookmarks plug-in): colour, bold and italic from the bookmark menu or
   `bookmark_set_style`, and the bookmark for the current page is shaded in the panel.
 - **PDF Optimizer**: discard form submit, import and reset actions, discard external
   cross-references, and remove PDF/A and PDF/X identification.
-- **Convert colours to grayscale** (PDF-XChange's Color Converter; Edit menu, `doc_convert_gray`).
-- **Export to Excel** (PDF-XChange's Convert to MS Office; File menu, `doc_export_office` with an
+- **Convert colours to grayscale** (a colour converter; Edit menu, `doc_convert_gray`).
+- **Export to Excel** (convert to Office; File menu, `doc_export_office` with an
   `.xlsx` path): one worksheet per page, detected tables as rows and columns, plain numbers as numbers.
 - **Windows printing with Type 3 fonts** (upstream
   [#2684](https://github.com/storytold/pdfcraft/issues/2684), from
@@ -147,6 +162,13 @@ from public specifications like the rest of PdfCraft.
   `見`), Arabic presentation forms their letters, Persian yeh and kaf their Arabic letters, and
   Arabic-Indic digits ASCII digits; Arabic vowel marks and kashida are ignored. Always on; redaction
   word search finds these as well as every literal match.
+- **Editing existing Chinese, Japanese, Korean, Arabic and Hebrew text.** New characters in a CJK
+  subset are drawn with outlines of just those characters from the matching craft-fonts face
+  (Simplified Chinese and Korean included), not by embedding the whole face. Arabic paragraphs are
+  shaped with the bundled Arabic face when the page's subset can't shape them, and right-to-left
+  paragraphs and lines keep their right edge. A line edit refuses Arabic letters and names the
+  paragraph edit. Checked on one-line test pages built the way PDF producers write them, not on
+  producers' own files.
 
 Not implemented, and why: cloud storage connectors (Box, Dropbox, Google Drive, OneDrive,
 SharePoint need registered OAuth apps), FileOpen and Azure RMS DRM (proprietary vendor SDKs), the
@@ -161,10 +183,10 @@ pictures), enhanced OCR clean-up, an AI assistant and an Explorer 'Combine' menu
 
 PlutarchPages is alpha, like PdfCraft (see [What's next](#whats-next)). Another tool fits better when:
 
-- **You need to edit existing text today, or a wider toolset:** [Stirling-PDF](https://github.com/Stirling-Tools/Stirling-PDF) has a text editor and lists 60 or more tools (v3.3.0, [stirling.com/pricing](https://www.stirling.com/pricing), read 13 November 2026), as a desktop app, in the browser or on your own server. Its core is MIT; some of its directories are under a proprietary licence. PlutarchPages reads Latin-script scans ([Scan &amp; OCR](#scan-pages-then-read-the-words-back-before-trusting-them)) and converts Office files through an installed LibreOffice ([Fork changes](#fork-changes)), so those alone are no reason to switch.
-- **You only merge, split, rotate or extract pages:** [PDFsam Basic](https://github.com/torakiki/pdfsam) is a mature desktop app for exactly that (AGPL-3.0).
-- **You want one viewer for PDF, EPUB, DjVu and comic books:** [Okular](https://okular.kde.org/), KDE's document viewer, reads them all and annotates PDFs (GPL).
-- **You transform PDFs in scripts:** [qpdf](https://github.com/qpdf/qpdf) is a mature command line tool that encrypts, linearises, selects pages and repairs files without changing their content (Apache-2.0). `pdfcraft-cli` covers PlutarchPages's own engine.
+- **You need to edit existing text today, or a wider toolset:** an open source PDF toolkit with a text editor and 60 or more tools, as a desktop app, in the browser or on your own server, fits better. PlutarchPages reads Latin-script scans ([Scan &amp; OCR](#scan-pages-then-read-the-words-back-before-trusting-them)) and converts Office files through an installed LibreOffice ([Fork changes](#fork-changes)), so those alone are no reason to switch.
+- **You only merge, split, rotate or extract pages:** a mature desktop app made for exactly that fits better.
+- **You want one viewer for PDF, EPUB, DjVu and comic books:** a multi-format document viewer reads them all and annotates PDFs.
+- **You transform PDFs in scripts:** a mature command line tool encrypts, linearises, selects pages and repairs files without changing their content. `pdfcraft-cli` covers PlutarchPages's own engine.
 - **You want the upstream app:** [PdfCraft](https://github.com/storytold/pdfcraft), without this fork's [changes](#fork-changes). Both are MIT or Apache-2.0.
 
 ---
@@ -356,7 +378,7 @@ Documents restricted by their author show a clear notice, and PdfCraft honours t
 
 ### Scan pages, then read the words back before trusting them
 
-**Scan & OCR ▸ Recognize text** turns a scan into searchable text — the current page, a range, or a folder of files written as searchable copies — with optional cleanup before reading (auto-rotate, deskew, denoise, binarize; word boxes map back to the original scan) and a second engine: an installed Tesseract joins the built-in one, merged per your strategy. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied.
+**Scan & OCR ▸ Recognize text** turns a scan into searchable text — the current page, a range, or a folder of files written as searchable copies — with optional cleanup before reading (auto-rotate, deskew, denoise, binarize; word boxes map back to the original scan) and a second engine: an installed Tesseract joins the built-in one, merged per your strategy. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied. A build with `pdfcraft-ocr`'s off-by-default `arabic` feature reads Arabic lines too, still in pure Rust: 96.97% of the characters on its test scan, against 11.52% before (measured 19 November 2026; [crates/ocr](crates/ocr/README.md)).
 
 <p align="center">
   <img src="docs/images/pdfcraft-ocr-verify.png" alt="The OCR Verify screen: a scanned note with each recognized word boxed in its confidence colour, the info strip reporting a 95% average confidence and one low-confidence word, and the confidence legend with its thresholds below" width="100%">
@@ -417,7 +439,7 @@ Every engine feature is reachable without the GUI, through one table of JSON-Sch
   { "mcpServers": { "pdfcraft": { "command": "pdfcraft-cli", "args": ["mcp", "--root", "/path/to/your/pdfs"] } } }
   ```
 
-  The Windows MSI installs `pdfcraft-cli.exe` beside the app without adding it to `PATH`, so give its full path as the `command`: `C:\\Program Files\\PlutarchPages\\pdfcraft-cli.exe` for the x64 MSI (JSON doubles each backslash).
+  The Windows MSI installs `pdfcraft-cli.exe` beside the app without adding it to `PATH`, so give its full path as the `command`. The MSI installs for the current user unless you choose 'Everyone on this computer', so the path is `C:\\Users\\<you>\\AppData\\Local\\Programs\\PlutarchPages\\pdfcraft-cli.exe`, or `C:\\Program Files\\PlutarchPages\\pdfcraft-cli.exe` when the x64 MSI was installed for everyone (JSON doubles each backslash).
 
   `--compact` shrinks the tool list the agent has to read: `tools/list` returns 15 core tools plus `tool_search` and `tool_call`, which find and run every other tool, so the list costs far fewer tokens. Every tool still works.
 
@@ -431,7 +453,7 @@ Edits stay in memory, undoable, until `doc_save`. Saving to the same file append
 
 Start the desktop app with `pdfcraft --control ~/.pdfcraft-control.json` and an agent can see and operate the real interface: the widget tree with labels and positions (from the accessibility tree), clicks, typing, keys, commands, view options and screenshots. This is also off by default. It listens only on loopback, and every connection must present the random token written to that file, which only you can read.
 
-Keep the control file in a folder only you can write, not a shared one such as `/tmp`: another user could create the file there first and receive your commands. `pdfcraft-cli ui` refuses a control file that is a symbolic link, and on macOS, Linux and FreeBSD one that another user owns or can read or write. The app doesn't start if it can't write the file.
+Keep the control file in a folder only you can write, not a shared one such as `/tmp`: another user could create the file there first and receive your commands. `pdfcraft-cli ui` refuses a control file that is a symbolic link, or one that another user owns, or that another user or a group such as Administrators can read or write: on macOS, Linux and FreeBSD by its owner and mode (the app writes it with mode 600), on Windows by its owner and access list (the app gives it one with only you and SYSTEM on it). The app doesn't start if it can't write the file. On Windows, cmd.exe doesn't expand `~`: use `%USERPROFILE%\.pdfcraft-control.json` there.
 
 ```sh
 pdfcraft-cli ui --control ~/.pdfcraft-control.json inspect query=rotate      # find widgets
@@ -500,7 +522,7 @@ PdfCraft is young and moving fast. The aim is a workbench where you can view, or
 
 - **Good today:** viewing and search; organizing, combining and splitting; most kinds of comment; filling and authoring forms (with sandboxed JavaScript); passwords, redaction and sanitizing; basic digital signatures; printing; the Accessibility Checker; agent control through the CLI and MCP.
 - **Still borrowed:** pages are drawn by the `hayro` crate while our own renderer is built.
-- **Thin or missing:** reliable editing of existing text (especially CJK and right-to-left), OCR beyond Latin script, office document import/export, signature tokens and online long-term validation, Preflight and PDF/X/UA, printing from the web build, physical printer fidelity, and full XFA forms.
+- **Thin or missing:** reliable editing of existing text beyond the tested one-line Chinese, Japanese, Korean, Arabic and Hebrew pages (Arabic by paragraph only; vertical and mixed-direction text untested), OCR beyond Latin script (Arabic only in a build with the `arabic` feature, tested on one scan), office document import/export, signature tokens and online long-term validation, Preflight and PDF/X/UA, printing from the web build, physical printer fidelity, and full XFA forms.
 - **Hardening:** fuzzing still turns up crashes and hangs on hostile files; each one is fixed with a regression test. Quality has not yet been benchmarked side by side.
 
 **Next, in order:** office-document-to-PDF and a .docx export that keeps layout, the reported bugs and the Chinese interface font, a fidelity harness against a reference renderer, editing existing content, then professional workflows (OCR, office formats, Preflight, signatures, accessibility tagging) and 1.0 polish.
@@ -530,8 +552,6 @@ The banner's lettering and emblem are drawn from Cascadia Mono and Besley glyphs
 
 PdfCraft is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 Copyright (c) 2026 ArtCraft Team and the PdfCraft contributors. Required notices are in [NOTICE](NOTICE).
-
-<sub>Adobe, Photoshop, Illustrator, Premiere Pro, Lightroom, Acrobat, After Effects and InDesign are trademarks or registered trademarks of Adobe Inc. in the United States and/or other countries. PdfCraft is an independent, open-source project and is not affiliated with, sponsored by or endorsed by Adobe Inc.; these names are used only to describe the workflows it is compatible with.</sub>
 
 ---
 

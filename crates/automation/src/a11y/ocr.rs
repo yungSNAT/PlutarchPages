@@ -1,4 +1,4 @@
-use super::{Args, Automation, Result, ToolError, Value, child, failed, json, write_atomic};
+use super::{Args, Automation, Result, ToolError, Value, child, failed, json, with_warnings, write_atomic};
 
 impl Automation {
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four
@@ -164,6 +164,8 @@ impl Automation {
         }
         // The engines are built (and named if they cannot be) before the first file is read.
         let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
+        // Each file opens in its own session; it keeps this one's JavaScript preference.
+        let javascript = self.session.javascript();
         let mut out = Vec::new();
         let (mut ok, mut skipped_files, mut words) = (0usize, 0usize, 0usize);
         for p in paths {
@@ -171,7 +173,15 @@ impl Automation {
             let result =
                 self.resolve(p, false).map_err(|e| e.to_string()).and_then(|src| crate::read_input_bytes(&src).map_err(|e| e.to_string())).and_then(
                     |bytes| {
-                        pdfcraft_engine::ocr::recognize_file(&name, std::sync::Arc::new(bytes), None, settings.clone(), &recognizers, |_, _| true)
+                        pdfcraft_engine::ocr::recognize_file(
+                            &name,
+                            std::sync::Arc::new(bytes),
+                            None,
+                            settings.clone(),
+                            &recognizers,
+                            javascript,
+                            |_, _| true,
+                        )
                     },
                 );
             match result {
@@ -258,9 +268,10 @@ impl Automation {
         let recognizers = pdfcraft_engine::ocr::recognizers(&settings).map_err(failed)?;
         match out {
             None => {
-                let found = self.session.recognize_text(id, &pages, settings).map_err(failed)?;
+                let (found, out) = self.session.with_own_js_output(id, |s| s.recognize_text(id, &pages, settings)).map_err(failed)?;
+                let warnings = out.errors;
                 let words = found.iter().map(|p| p.words.len()).sum::<usize>();
-                Ok(json!({ "words": words, "pages": Self::ocr_pages_json(&found, copy) }))
+                Ok(with_warnings(json!({ "words": words, "pages": Self::ocr_pages_json(&found, copy) }), warnings))
             }
             Some(out) => {
                 let job = self.session.ocr_job(id, &pages, settings).ok_or_else(|| failed("the document could not be read"))?;
@@ -561,6 +572,87 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
         }
     }
     groups.into_values().filter(|(count, _)| *count > 1).flat_map(|(_, spellings)| spellings).collect()
+}
+
+#[cfg(test)]
+mod ocr_option_tests {
+    use super::*;
+    use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrPage, OcrSettings, OutputMode, PlacedWord};
+
+    #[test]
+    fn ocr_settings_normalise_engines_and_keep_explicit_strategies() {
+        let automation = Automation::new();
+        for (engine, strategy, expected_engine, expected_strategy) in [
+            (" ocrs ", None, EngineChoice::Ocrs, MergeStrategy::PrimaryOnly),
+            ("Tesseract", Some("confidence-weighted"), EngineChoice::Tesseract, MergeStrategy::ConfidenceWeighted),
+            ("ensemble", None, EngineChoice::Auto, MergeStrategy::ConfidenceWeighted),
+            ("AUTO", Some("rover-vote"), EngineChoice::Auto, MergeStrategy::RoverVote),
+            ("automatic", Some("primary-only"), EngineChoice::Auto, MergeStrategy::PrimaryOnly),
+        ] {
+            let options = json!({"engine": engine, "strategy": strategy, "output_mode": "searchable-image"});
+            let settings = automation.ocr_settings(&Args(&options)).unwrap();
+            assert_eq!((settings.engine, settings.strategy, settings.output_mode), (expected_engine, expected_strategy, OutputMode::Searchable));
+        }
+    }
+
+    #[test]
+    fn ocr_settings_identify_unsupported_options() {
+        let automation = Automation::new();
+        for name in ["language", "engine", "strategy", "output_mode"] {
+            let mut options = json!({});
+            options[name] = json!("unsupported-choice");
+            let error = automation.ocr_settings(&Args(&options)).unwrap_err();
+            let label = if name == "output_mode" { "output mode" } else { name };
+            assert!(matches!(error, ToolError::InvalidArgs(message) if message.starts_with(&format!("unsupported {label} "))));
+        }
+    }
+
+    #[test]
+    fn ocr_region_validates_coordinates_and_uses_the_page_render_scale() {
+        let mut automation = Automation::new();
+        let bytes = automation.session.create_blank(144.0, 144.0, 1).unwrap();
+        let doc = automation.session.open("region.pdf", None, bytes, None).unwrap();
+        let settings = OcrSettings { dpi: 144.0, ..OcrSettings::default() };
+        assert_eq!(automation.ocr_region(&Args(&json!({})), doc, 0, &settings).unwrap(), None);
+        for region in [json!("whole page"), json!([5, 11, 15]), json!([5, "top", 15, 19])] {
+            let result = automation.ocr_region(&Args(&json!({"region": region})), doc, 0, &settings);
+            assert!(matches!(result, Err(ToolError::InvalidArgs(_))));
+        }
+        let options = json!({"region": [5, 11, 15, 19]});
+        assert_eq!(automation.ocr_region(&Args(&options), doc, 0, &settings).unwrap(), Some([10.0, 22.0, 30.0, 38.0]));
+    }
+
+    #[test]
+    fn ocr_page_summary_preserves_notes_and_respects_copy_permission() {
+        let pages = [
+            OcrPage { page: 0, words: vec![], already_on_page: 0, skipped: Some("already searchable".into()), notes: vec![] },
+            OcrPage {
+                page: 2,
+                words: vec![PlacedWord {
+                    text: "receipt".into(),
+                    origin: [0.0, 0.0],
+                    across: [4.0, 0.0],
+                    up: [0.0, 1.0],
+                    confidence: None,
+                    source: "fixture".into(),
+                }],
+                already_on_page: 2,
+                skipped: None,
+                notes: vec!["secondary engine unavailable".into()],
+            },
+        ];
+        let restricted = Automation::ocr_pages_json(&pages, false);
+        assert_eq!(
+            restricted,
+            vec![
+                json!({"page": 1, "skipped": "already searchable"}),
+                json!({"page": 3, "words": 1, "already_on_page": 2, "notes": ["secondary engine unavailable"]}),
+            ]
+        );
+        let permitted = Automation::ocr_pages_json(&pages, true);
+        assert_eq!(permitted[0], restricted[0]);
+        assert_eq!(permitted[1]["text"], "receipt");
+    }
 }
 
 #[cfg(test)]

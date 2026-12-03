@@ -12,6 +12,8 @@
 //!  --cover on|off  --default-layout single|continuous|two-up|two-page  --default-continuous on|off  --default-zoom fit-width|fit-page|<percent>  --always-default-view on|off
 //!  --page-gaps on|off  --default-page-gaps on|off  --recent-files 0..50
 //!  --combine-view grid|list  --combine-zoom 60..200`
+//! `--combine files…` adds the files to the Combine files tab (File Explorer's "Combine files in
+//! PdfCraft", #585), of the PdfCraft already running when there is one.
 //!
 //! `--new-window` opens a window of its own. Without it, on Windows, a launch that only names files
 //! hands them to the PdfCraft already running, where they open as tabs (`single_instance`).
@@ -77,6 +79,7 @@ Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
+  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
   --control <file>            enable the UI control channel (pdfcraft-cli ui --control <file> …)
   --page N, --zoom 150, --layout continuous, --theme dark, …
                               view settings applied once the files are open
@@ -206,6 +209,15 @@ fn rejoin_split_paths(args: Vec<String>, exists: impl Fn(&str) -> bool) -> Vec<S
 }
 
 fn main() -> eframe::Result {
+    // For `ui.first_page_paint`: launch time as close to the start of the process as `main` gets.
+    let launched = std::time::Instant::now();
+    // Before anything uses aws-lc: an `OPENSSL_ia32cap` naming a CPU feature this processor lacks
+    // would stop it, so PdfCraft runs again without it (#2916, `crypto_env`).
+    if let Some(code) = pdfcraft_platform::crypto_env::run_without_cpu_override() {
+        std::process::exit(code);
+    }
+    // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
+    pdfcraft_engine::sign::init_crypto();
     // Windows: the update helper is a copy of this program started with `--finish-update`.
     #[cfg(windows)]
     if let Some(result) = craft_update::self_update::finish(&pdfcraft_ui_egui::UPDATE_APP, &std::env::args_os().skip(1).collect::<Vec<_>>()) {
@@ -213,7 +225,11 @@ fn main() -> eframe::Result {
     }
     // First, so the panic hook and every start-up warning are recorded (`logging`).
     let logger = logging::install();
-    // Last-resort guard (AGENTS.md §4): commands, edits, opens and saves catch panics and report
+    if let Some(value) = pdfcraft_platform::crypto_env::dropped() {
+        let name = pdfcraft_platform::crypto_env::IA32CAP;
+        log::warn!("{name} was set to {value}; PdfCraft started again without it (aws-lc stops on a CPU feature the processor lacks)");
+    }
+    // Last-resort guard (app-agents.md rule 13): commands, edits, opens and saves catch panics and report
     // them; this hook logs every panic, caught or not, with a backtrace when RUST_BACKTRACE is set.
     std::panic::set_hook(Box::new(|info| {
         let trace = std::backtrace::Backtrace::capture();
@@ -239,7 +255,7 @@ fn main() -> eframe::Result {
     }
     startup.files = rejoin_split_paths(startup.files, |p| std::path::Path::new(p).is_file());
     let may_hand_off = startup.may_hand_off();
-    let startup::Arguments { files, options, control_file, create_images, two_paged, .. } = startup;
+    let startup::Arguments { files, options, control_file, create_images, combine, two_paged, .. } = startup;
     let integrated = cfg!(target_os = "macos");
     // GNOME on Wayland leaves the window frame to the app (src/decorations.rs).
     let window_controls = if cfg!(any(target_os = "macos", target_os = "windows")) { None } else { decorations::app_drawn() };
@@ -263,13 +279,13 @@ fn main() -> eframe::Result {
     // Absolute for this instance too: links relative to a document resolve against its folder,
     // never the working directory.
     let files = single_instance::absolute(&files);
-    let instance = match single_instance::claim(&files, may_hand_off) {
+    let instance = match single_instance::claim(&files, may_hand_off, combine) {
         single_instance::Claim::HandedOff => return Ok(()),
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch = Launch { files, options, control_file, create_images, integrated, window_controls, two_paged };
+    let launch = Launch { launched, files, options, control_file, create_images, combine, integrated, window_controls, two_paged };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
@@ -277,9 +293,19 @@ fn main() -> eframe::Result {
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
     let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
-    let result = eframe::run_native(
+    let mut options = native_options(launch.integrated, launch.window_controls.is_some(), first);
+    let wgpu_chosen = std::env::var_os("WGPU_BACKEND").is_some() || std::env::var_os("WGPU_POWER_PREF").is_some();
+    let try_dx12 = dx12_first(choice, cfg!(target_os = "windows"), wgpu_chosen);
+    let displays = if try_dx12 { display_gpus() } else { Vec::new() };
+    // A failed Direct3D 12 run costs a few hundred milliseconds; once is enough with these GPUs.
+    // Where a failure can't be remembered, the combined run goes first.
+    let dx12_failed = if try_dx12 { settings_dir().map(|d| d.join(DX12_ALONE_FAILED)) } else { None };
+    let dx12_alone =
+        dx12_failed.as_deref().is_some_and(|f| !dx12_alone_failed_here(std::fs::read_to_string(f).ok().as_deref(), &displays) && can_remember(f))
+            && hardware_dx12_only(&mut options, displays.clone());
+    let mut result = eframe::run_native(
         "PdfCraft",
-        native_options(launch.integrated, launch.window_controls.is_some(), first),
+        options,
         app_creator(
             launch.clone(),
             Rc::clone(&started),
@@ -288,6 +314,28 @@ fn main() -> eframe::Result {
             &apple_events,
         ),
     );
+    if let Err(e @ eframe::Error::Wgpu(_)) = &result
+        && dx12_alone
+        && !started.get()
+    {
+        log::info!("Direct3D 12 alone didn't start: {e}. Trying wgpu's Direct3D 12 and OpenGL together.");
+        if let Some(file) = &dx12_failed
+            && let Err(e) = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, displays_key(&displays)))
+        {
+            log::debug!("couldn't remember that Direct3D 12 alone failed: {e}");
+        }
+        result = eframe::run_native(
+            "PdfCraft",
+            native_options(launch.integrated, launch.window_controls.is_some(), eframe::Renderer::Wgpu),
+            app_creator(
+                launch.clone(),
+                Rc::clone(&started),
+                instance.as_ref(),
+                #[cfg(target_os = "macos")]
+                &apple_events,
+            ),
+        );
+    }
     match result {
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
         // help either, and winit's own error says more.
@@ -336,16 +384,97 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
     choice == RendererChoice::Auto && !app_started
 }
 
+/// Whether the first run tries Direct3D 12 alone: on Windows (`windows`), when nobody chose the
+/// renderer or wgpu's backend or adapter (`wgpu_chosen`: `WGPU_BACKEND` or `WGPU_POWER_PREF`).
+/// Listing OpenGL adapters as well starts an OpenGL context on every launch, tens of milliseconds
+/// on an RTX 5080, though Direct3D 12 is what draws. If Direct3D 12 alone fails, the next run asks
+/// for Direct3D 12 and OpenGL as before, then OpenGL through eframe, so each machine still ends on
+/// the renderer and GPU it drew with before, after one failed run, which later launches skip
+/// ([`DX12_ALONE_FAILED`]).
+fn dx12_first(choice: RendererChoice, windows: bool, wgpu_chosen: bool) -> bool {
+    choice == RendererChoice::Auto && windows && !wgpu_chosen
+}
+
+/// The file, in the settings folder, that says the Direct3D 12 run failed with these displays.
+const DX12_ALONE_FAILED: &str = "dx12-alone-failed";
+
+/// The displays' GPUs as one line (`10de:2c02,8086:4680`), sorted, for [`DX12_ALONE_FAILED`].
+fn displays_key(displays: &[DisplayGpu]) -> String {
+    let mut ids: Vec<String> = displays.iter().map(|g| format!("{:04x}:{:04x}", g.pci.0, g.pci.1)).collect();
+    ids.sort();
+    ids.join(",")
+}
+
+/// Whether the Direct3D 12 run failed before with the same display GPUs (`saved`, the
+/// [`DX12_ALONE_FAILED`] file), so this launch goes straight to the combined run. Different display
+/// GPU ids start over; a driver update alone does not, which keeps the combined run.
+fn dx12_alone_failed_here(saved: Option<&str>, displays: &[DisplayGpu]) -> bool {
+    saved.is_some_and(|s| s.trim() == displays_key(displays))
+}
+
+/// Whether a failure can be written to `file`: it opens for reading and writing, as replacing it
+/// needs, which creates it empty (and its folder) the first time and changes nothing after.
+fn can_remember(file: &std::path::Path) -> bool {
+    file.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file))
+        .is_ok()
+}
+
+/// Narrows a wgpu run (`native`) to Direct3D 12 adapters that [`dx12_alone_may_use`] accepts, so
+/// the run either draws where the next run would have or fails and leaves the choice to it. Only
+/// where [`configure_gpu`] picks the adapter from the displays; elsewhere nothing changes and the
+/// result is false.
+fn hardware_dx12_only(native: &mut eframe::NativeOptions, displays: Vec<DisplayGpu>) -> bool {
+    use eframe::wgpu;
+    let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else { return false };
+    let Some(pick) = setup.native_adapter_selector.clone() else { return false };
+    setup.instance_descriptor.backends = wgpu::Backends::DX12;
+    setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| {
+        let usable: Vec<wgpu::Adapter> = adapters
+            .iter()
+            .filter(|a| {
+                let info = a.get_info();
+                dx12_alone_may_use((info.vendor, info.device), info.device_type, &displays)
+            })
+            .cloned()
+            .collect();
+        if usable.is_empty() {
+            return Err("no Direct3D 12 graphics processor drives a display".to_string());
+        }
+        pick(&usable, surface)
+    }));
+    true
+}
+
+/// Whether the Direct3D 12 run may draw on an adapter with PCI ids `pci` of kind `kind`: a
+/// graphics processor, not software (WARP), that drives one of `displays`. With Direct3D 12 and
+/// OpenGL listed together, [`pick_adapter`] takes such an adapter whenever there is one (wgpu's
+/// OpenGL adapters carry no PCI device id, so they never drive a display), so both runs agree. On
+/// a hybrid laptop whose panel GPU has only an OpenGL driver, no adapter qualifies and the next
+/// run keeps drawing on that GPU (#8).
+fn dx12_alone_may_use(pci: (u32, u32), kind: eframe::wgpu::DeviceType, displays: &[DisplayGpu]) -> bool {
+    kind != eframe::wgpu::DeviceType::Cpu && displays.iter().any(|g| g.pci == pci)
+}
+
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, app_frame: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PlutarchPages")
         .with_inner_size([1440.0, 920.0])
-        .with_min_inner_size([820.0, 520.0])
+        .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
         // Wayland app id: matches the desktop entry, which the Flatpak exports under its own id.
         .with_app_id(window_app_id(std::env::var("FLATPAK_ID").ok().as_deref()));
+    // eframe replaces ICON_BIG with a system-sized icon on its first active frame.
+    // An explicitly empty icon disables that setter (None selects eframe's default).
+    // Windows installs both sizes directly through winit in app_creator instead.
+    #[cfg(target_os = "windows")]
+    {
+        viewport = viewport.with_icon(egui::IconData::default());
+    }
     // Dock, taskbar, Alt-Tab and launcher icon when running unbundled.
+    #[cfg(not(target_os = "windows"))]
     match eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => log::warn!("app icon: {e}"),
@@ -372,10 +501,13 @@ fn native_options(integrated: bool, app_frame: bool, renderer: eframe::Renderer)
 /// What the command line asked for, kept so a second run (with OpenGL) can start the same way.
 #[derive(Clone)]
 struct Launch {
+    launched: std::time::Instant,
     files: Vec<String>,
     options: Vec<(String, String)>,
     control_file: Option<String>,
     create_images: bool,
+    /// `--combine`: the files go to the Combine files tab.
+    combine: bool,
     integrated: bool,
     /// The window buttons the app draws, when the desktop leaves the frame to it.
     window_controls: Option<pdfcraft_ui_egui::window_controls::Layout>,
@@ -394,16 +526,59 @@ fn native_wayland(_: &eframe::CreationContext<'_>) -> bool {
     false
 }
 
+/// Decode `png` as a [`winit::window::Icon`] for the Windows taskbar and Alt+Tab (`ICON_BIG`).
+#[cfg(target_os = "windows")]
+fn taskbar_icon(png: &[u8]) -> Option<winit::window::Icon> {
+    let icon = match eframe::icon_data::from_png_bytes(png) {
+        Ok(icon) => icon,
+        Err(e) => {
+            log::warn!("taskbar icon: {e}");
+            return None;
+        }
+    };
+    match winit::window::Icon::from_rgba(icon.rgba, icon.width, icon.height) {
+        Ok(icon) => Some(icon),
+        Err(e) => {
+            log::warn!("taskbar icon: {e}");
+            None
+        }
+    }
+}
+
+/// Install the decoded [`winit::window::Icon`] from `png` via `set` when decoding succeeds.
+#[cfg(target_os = "windows")]
+fn install_taskbar_icon(png: &[u8], set: impl FnOnce(winit::window::Icon)) {
+    if let Some(icon) = taskbar_icon(png) {
+        set(icon);
+    }
+}
+
+/// Install both window icons before the first frame. eframe's icon setter is disabled in
+/// `native_options`, so it cannot replace the full-resolution taskbar/Alt+Tab icon (#3818).
+#[cfg(target_os = "windows")]
+fn set_taskbar_icon(window: &winit::window::Window) {
+    use winit::platform::windows::{IconExtWindows as _, WindowExtWindows as _};
+    install_taskbar_icon(APP_ICON_PNG, |icon| window.set_taskbar_icon(Some(icon)));
+    // The title bar's icon: the small image drawn for this scale in the exe's own icon (build.rs).
+    let side = (16.0 * window.scale_factor()).round().clamp(16.0, 256.0) as u32;
+    match winit::window::Icon::from_resource(1, Some(winit::dpi::PhysicalSize::new(side, side))) {
+        Ok(icon) => window.set_window_icon(Some(icon)),
+        Err(e) => log::warn!("window icon: {e}"),
+    }
+}
+
+/// Build the [`eframe::AppCreator`] closure that initializes [`PdfCraftApp`] once the window and renderer are ready.
 fn app_creator<'a>(
     launch: Launch,
     started: Rc<Cell<bool>>,
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { files, options, control_file, create_images, integrated, window_controls, two_paged } = launch;
+    let Launch { launched, files, options, control_file, create_images, combine, integrated, window_controls, two_paged } = launch;
     Box::new(move |cc| {
         started.set(true);
         let mut app = PdfCraftApp::new();
+        app.launched_at = Some(launched);
         // First start (or settings from before Units existed): the region's unit.
         app.units = pdfcraft_ui_egui::units::Unit::system();
         #[cfg(target_os = "linux")]
@@ -421,10 +596,14 @@ fn app_creator<'a>(
         // it is set to On or Off.
         #[cfg(target_os = "windows")]
         {
+            if let Some(window) = cc.winit_window() {
+                set_taskbar_icon(window);
+            }
             app.motion.source = Some(motion::source());
         }
         app.set_startup_update_check(true);
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
+        app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
         #[cfg(target_os = "macos")]
         {
@@ -469,11 +648,17 @@ fn app_creator<'a>(
                 &[("folder", &w.folder.display().to_string()), ("error", &w.error)],
             );
         }
+        // Attach the context before startup opens so reading and parsing run on the background
+        // worker instead of blocking the UI thread before the first frame.
+        app.attach_context(&cc.egui_ctx);
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
             if let Err(e) = app.begin_image_import_paths(&files) {
                 app.notify(e);
             }
+        } else if combine {
+            app.reopen_last_files(&[]);
+            app.combine_paths(&files);
         } else {
             // With the preference on, last session's files come back first; files named on
             // the command line open after them, in front (#442).
@@ -481,7 +666,7 @@ fn app_creator<'a>(
             startup::open_files(&mut app, &files, two_paged);
         }
         for (k, v) in options {
-            let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&k, &v) };
+            let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_launch_option(&k, &v) };
             if let Err(e) = result {
                 log::warn!("--{k} {v}: {e}");
             }
@@ -508,13 +693,15 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
 /// opens, so nothing is lost.
 fn open_control_channel(file: &str, endpoint: std::io::Result<pdfcraft_ui_egui::control::Endpoint>) -> Result<(), String> {
     match endpoint.and_then(|ep| write_control_file(file, ep.port, &ep.token).map(|()| ep.port)) {
-        // Never the token (AGENTS.md §3): it stays in the owner-only file.
+        // Never the token (app-agents.md rule 14): it stays in the owner-only file.
         Ok(port) => {
             log::info!("UI control channel on 127.0.0.1:{port} (connection details in {file})");
             Ok(())
         }
         Err(e) => {
-            let message = format!("--control {file}: {e}. Use a control file in a folder only you can write, such as ~/.pdfcraft-control.json");
+            // cmd.exe doesn't expand `~` (#3922).
+            let example = if cfg!(windows) { r"%USERPROFILE%\.pdfcraft-control.json" } else { "~/.pdfcraft-control.json" };
+            let message = format!("--control {file}: {e}. Use a control file in a folder only you can write, such as {example}");
             log::error!("{message}");
             Err(message)
         }
@@ -523,15 +710,25 @@ fn open_control_channel(file: &str, endpoint: std::io::Result<pdfcraft_ui_egui::
 
 /// Write the control endpoint so that only the current user can read the token.
 ///
-/// The JSON goes to a new file next to `path`, created fresh (owner-only on Unix), which then
-/// replaces `path`. Opening `path` itself would follow a link planted there and truncate whatever
-/// it points at; a rename replaces the link and leaves its target alone. A reader polling for the
-/// file also never sees it half-written.
+/// The JSON goes to a new file, created fresh and owner-only, which then replaces `path`. On Unix
+/// the file sits next to `path` with mode 0600. On Windows it sits in a new folder next to `path`
+/// whose access list, of this user and SYSTEM only, it inherits when it is created, so no other
+/// account can open it at any time (#3922; review on #3956). Opening `path` itself would follow a
+/// link planted there and truncate whatever it points at; a rename replaces the link and leaves
+/// its target alone. A reader polling for the file also never sees it half-written.
 fn write_control_file(path: &str, port: u16, token: &str) -> std::io::Result<()> {
-    use std::io::{ErrorKind, Write};
+    use std::io::ErrorKind;
     let json = serde_json::json!({ "port": port, "token": token, "pid": std::process::id() }).to_string();
     let path = std::path::Path::new(path);
     let name = path.file_name().ok_or_else(|| std::io::Error::new(ErrorKind::InvalidInput, "not a file name"))?;
+    // Windows: the user's SID, read once for the private folder and for the file in it, since each
+    // lookup starts `whoami` (review on #3956).
+    #[cfg(windows)]
+    let me = pdfcraft_platform::owner_only::current_user_sid()?;
+    #[cfg(windows)]
+    let restrict = |file: &std::path::Path| pdfcraft_platform::owner_only::restrict_to_owner(file, &me);
+    #[cfg(not(windows))]
+    let restrict = |_: &std::path::Path| Ok::<(), std::io::Error>(());
     // Unpredictable suffixes, so the name can't be planted in advance. `RandomState` is keyed from
     // the operating system's random source.
     let random = std::hash::RandomState::new();
@@ -540,33 +737,77 @@ fn write_control_file(path: &str, port: u16, token: &str) -> std::io::Result<()>
         staged.push(name);
         staged.push(format!(".{:016x}.tmp", std::hash::BuildHasher::hash_one(&random, i)));
         let staged = path.with_file_name(staged);
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let file = match opts.open(&staged) {
-            Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            // Windows refuses `create_new` on a folder with "access denied"; the name is taken all
-            // the same. A folder we can't write to, with nothing at the name, still fails here.
-            Err(e) if e.kind() == ErrorKind::PermissionDenied && staged.symlink_metadata().is_ok() => continue,
-            Err(e) => return Err(e),
+        // Windows: a file created next to `path` would inherit that folder's access list, which may
+        // let other users read it, and restricting it afterwards leaves a window in which one of
+        // them opens a handle; Windows checks access only when a handle is opened, so a later
+        // change of the list doesn't revoke it. The file is created in a private folder instead,
+        // and that folder is removed once the file has left it.
+        #[cfg(windows)]
+        let (staging, staged) = {
+            match pdfcraft_platform::owner_only::create_private_dir(&staged, &me) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                // As for a file below: something at the name we may not open still takes it.
+                Err(e) if e.kind() == ErrorKind::PermissionDenied && staged.symlink_metadata().is_ok() => continue,
+                Err(e) => return Err(e),
+            }
+            let file = staged.join(name);
+            (staged, file)
         };
-        // The block closes the file before it is renamed.
-        let written = {
-            let mut file = file;
-            file.write_all(json.as_bytes())
-        };
-        let done = written.and_then(|()| std::fs::rename(&staged, path));
-        if done.is_err() {
-            let _ = std::fs::remove_file(&staged);
+        let done = stage_control_file(&staged, path, &json, &restrict);
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&staging);
+        match done {
+            Some(done) => return done,
+            None => continue,
         }
-        return done;
     }
     Err(std::io::Error::new(ErrorKind::AlreadyExists, "no free name for the control file's temporary copy"))
+}
+
+/// Create `staged` fresh and owner-only, `restrict` it, write `json` to it and rename it to `path`.
+/// `None` when something already has the name, so the caller tries another. On any other failure
+/// the new file is removed and nothing is left at `path`'s side.
+fn stage_control_file(
+    staged: &std::path::Path,
+    path: &std::path::Path,
+    json: &str,
+    restrict: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+) -> Option<std::io::Result<()>> {
+    use std::io::{ErrorKind, Write};
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = match opts.open(staged) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return None,
+        // Windows refuses `create_new` on a folder with "access denied"; the name is taken all
+        // the same. A folder we can't write to, with nothing at the name, still fails here.
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && staged.symlink_metadata().is_ok() => return None,
+        Err(e) => return Some(Err(e)),
+    };
+    // Windows: the file inherited the private folder's list. It also gets a list of its own, so it
+    // stays private wherever the rename puts it, and that is checked before the token is written;
+    // nothing is written if that fails (#3922). Unix has mode 0600 above, and `restrict` does nothing.
+    if let Err(e) = restrict(staged) {
+        drop(file);
+        let _ = std::fs::remove_file(staged);
+        return Some(Err(e));
+    }
+    // The block closes the file before it is renamed.
+    let written = {
+        let mut file = file;
+        file.write_all(json.as_bytes())
+    };
+    let done = written.and_then(|()| std::fs::rename(staged, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(staged);
+    }
+    Some(done)
 }
 
 /// How wgpu finds a GPU. Each choice yields to its wgpu environment variable.

@@ -149,6 +149,8 @@ pub struct FileRequest {
     purpose: FilePurpose,
     target: Option<PickTarget>,
     files: Vec<(String, Vec<u8>)>,
+    /// Dropped on the Combine files tab rather than picked: what Combine can't take is left out.
+    dropped: bool,
 }
 
 /// Files picked asynchronously (web), waiting to be used.
@@ -310,6 +312,11 @@ fn read_named(path: &std::path::Path) -> Result<(String, Vec<u8>), (String, Stri
     }
 }
 
+/// The name of a file dropped on the window ("dropped.pdf" when it has none).
+pub(crate) fn dropped_name(f: &egui::DroppedFileHandle) -> String {
+    f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "dropped.pdf".into())
+}
+
 impl PdfCraftApp {
     /// Ask for files to add to the Combine files list (its Add files… button).
     pub fn combine_dialog(&mut self) {
@@ -451,37 +458,53 @@ impl PdfCraftApp {
         }
     }
 
-    /// A file dropped on the Combine files tab: added to its list.
+    /// Files dropped on the Combine files tab join its list in the order dropped (see
+    /// [`Self::add_dropped_to_combine`]); a folder adds the files in it and its subfolders.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn drop_into_combine(&mut self, f: egui::DroppedFileHandle, _ctx: &egui::Context) {
-        // A folder: the PDFs in it and in the folders inside it.
-        if f.path().is_absolute() && f.path().is_dir() {
-            self.add_folder_to_combine(f.path(), true);
-            return;
+    pub(crate) fn drop_into_combine(&mut self, dropped: Vec<egui::DroppedFileHandle>, _ctx: &egui::Context) {
+        let mut files = Vec::new();
+        for f in dropped {
+            let path = f.path();
+            if path.is_absolute() && path.is_dir() {
+                // After the files dropped before it.
+                self.add_dropped_to_combine(std::mem::take(&mut files));
+                self.add_folder_to_combine(path, true);
+                continue;
+            }
+            let name = dropped_name(&f);
+            // A file on disk is read from there, with when it was last modified; a drop that
+            // carries only bytes (no path) as it is.
+            let (read, modified) = if path.is_absolute() {
+                (std::fs::read(path).map_err(|e| e.to_string()), std::fs::metadata(path).and_then(|m| m.modified()).ok())
+            } else {
+                (f.bytes(), None)
+            };
+            match read {
+                Ok(bytes) => files.push(crate::combine_ui::Incoming { modified, ..crate::combine_ui::Incoming::new(name, bytes) }),
+                Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
         }
-        if f.path().is_absolute() {
-            self.use_paths(FilePurpose::Combine, &[f.path().to_path_buf()]);
-            return;
-        }
-        let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "dropped.pdf".into());
-        match f.bytes() {
-            Ok(bytes) => self.use_files(FilePurpose::Combine, vec![(name, bytes)]),
-            Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
-        }
+        self.add_dropped_to_combine(files);
     }
 
     /// Browsers read dropped files asynchronously; they join the Combine files list next frame.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn drop_into_combine(&mut self, f: egui::DroppedFileHandle, ctx: &egui::Context) {
+    pub(crate) fn drop_into_combine(&mut self, dropped: Vec<egui::DroppedFileHandle>, ctx: &egui::Context) {
         let requests = self.requests.clone();
-        let request = self.file_request(FilePurpose::Combine, Vec::new());
+        let request = FileRequest { dropped: true, ..self.file_request(FilePurpose::Combine, Vec::new()) };
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let name = f.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "dropped.pdf".into());
-            if let Ok(bytes) = f.bytes_async().await
+            // One after another, so they join the list in the order dropped.
+            let mut files = Vec::new();
+            for f in dropped {
+                if let Ok(bytes) = f.bytes_async().await {
+                    files.push((dropped_name(&f), bytes));
+                }
+            }
+            if !files.is_empty()
                 && let Ok(mut q) = requests.lock()
             {
-                q.push(FileRequest { files: vec![(name, bytes)], ..request });
+                q.push(FileRequest { files, ..request });
                 ctx.request_repaint();
             }
         });
@@ -492,7 +515,7 @@ impl PdfCraftApp {
     /// `requests` once the files are read; it is used on a later frame.
     pub fn file_request(&self, purpose: FilePurpose, files: Vec<(String, Vec<u8>)>) -> FileRequest {
         let target = if purpose.edits_active_document() { self.pick_target(self.active_ids().map(|(_, id)| id)) } else { None };
-        FileRequest { purpose, target, files }
+        FileRequest { purpose, target, files, dropped: false }
     }
 
     /// `doc` as it is now, for a pick that will edit it.
@@ -516,12 +539,19 @@ impl PdfCraftApp {
     /// Handle files picked asynchronously.
     pub(crate) fn process_file_requests(&mut self) {
         let pending: Vec<_> = self.requests.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        for FileRequest { purpose, target, files } in pending {
+        for FileRequest { purpose, target, files, dropped } in pending {
             if !self.still_pick_target(target) {
                 continue;
             }
-            // Last-resort guard (AGENTS.md §4), as for desktop picks and commands.
-            if let Err(m) = pdfcraft_engine::guard(|| self.use_files(purpose, files)) {
+            // Last-resort guard (app-agents.md rule 13), as for desktop picks and commands.
+            let used = pdfcraft_engine::guard(|| {
+                if dropped {
+                    self.add_dropped_to_combine(files.into_iter().map(|(name, bytes)| crate::combine_ui::Incoming::new(name, bytes)).collect());
+                } else {
+                    self.use_files(purpose, files);
+                }
+            });
+            if let Err(m) = used {
                 self.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", m.as_str())]);
             }
         }
@@ -589,9 +619,9 @@ impl PdfCraftApp {
 
     /// Open the Replace Pages dialog for `bytes`, replacing the selection (or the current page).
     pub fn start_replace(&mut self, name: String, bytes: Vec<u8>) {
-        let Some(i) = self.active else { return };
+        let Some((i, id)) = self.active_ids() else { return };
         let bytes = Arc::new(bytes);
-        let src_pages = match self.session.page_count_of(&name, &bytes) {
+        let src_pages = match self.session.replace_source(id, &name, &bytes) {
             Ok(n) => n,
             Err(e) => {
                 self.notify_fmt("Couldn't use {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
@@ -636,9 +666,7 @@ impl PdfCraftApp {
                     continue;
                 }
             };
-            let converted =
-                self.session.convert_to_pdf(&name, &Arc::new(bytes)).and_then(|(_, pdf)| Ok((self.session.page_count_of(&name, &pdf)?, pdf)));
-            match converted {
+            match self.session.insert_source_inline(id, &name, &Arc::new(bytes)) {
                 Ok((pages, bytes)) => {
                     if self.apply_edit(Edit::InsertPagesFrom {
                         name,
@@ -888,7 +916,7 @@ impl PdfCraftApp {
                     view.enter_presentation();
                 }
                 self.views.push(view);
-                self.active = Some(self.views.len() - 1);
+                self.select_tab(self.views.len() - 1);
                 self.notify_tr(message);
             }
             Err(e) => self.notify_fmt("Couldn't open the result: {e}", &[("e", &e.to_string())]),
@@ -960,11 +988,26 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let folder = doc.path.clone();
-        let bytes = doc.export_office(format);
+        // Export stops reading at its bounds on hostile files: say which pages lost text or images.
+        let export = doc.export_office_checked(format);
+        let warning = (!export.truncated_pages.is_empty()).then(|| {
+            let pages = export.truncated_pages.iter().map(|p| p.saturating_add(1).to_string()).collect::<Vec<_>>().join(", ");
+            crate::i18n::fmt(
+                tl!("Text or images were left out on pages {pages} because the document exceeds the export limits."),
+                &[("pages", &pages)],
+            )
+        });
+        let bytes = export.bytes;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let write = move |app: &mut Self, path: std::path::PathBuf| match crate::editing::write_atomically(&path.to_string_lossy(), &bytes) {
-                Ok(()) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
+                Ok(()) => {
+                    let done = crate::i18n::fmt(tl!("Exported to {path}"), &[("path", &path.display().to_string())]);
+                    app.notify(match &warning {
+                        Some(warning) => format!("{done}. {warning}"),
+                        None => done,
+                    });
+                }
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
             };
             match self.save_override.clone() {
@@ -980,8 +1023,13 @@ impl PdfCraftApp {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        if let Err(e) = crate::editing::download(&format!("{stem}.{ext}"), &bytes) {
-            self.notify_error(e);
+        match crate::editing::download(&format!("{stem}.{ext}"), &bytes) {
+            Err(e) => self.notify_error(e),
+            Ok(()) => {
+                if let Some(warning) = warning {
+                    self.notify(warning);
+                }
+            }
         }
     }
 
@@ -1176,6 +1224,36 @@ mod stem_tests {
         for bad in ["report.", "report.pdf.", "report.pdf ", "report. . ", " ", "...", ". "] {
             assert!(!is_plain_file_name(bad), "{bad:?}");
         }
+    }
+
+    // `tempfile` is a Linux-only dev-dependency here, and Linux is where coverage is measured.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn filesystem_redaction_word_lists_keep_the_current_search_when_rejected() {
+        use std::io::Write;
+
+        let mut fixture = tempfile::Builder::new().prefix("pdfcraft-redact-word-list-").suffix(".txt").tempfile().unwrap();
+        let path = fixture.path().to_path_buf();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        fixture.write_all(b"Invoice label\n\nReview date\n").unwrap();
+        let mut app = crate::PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let paths = std::slice::from_ref(&path);
+
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert_eq!(app.redact_search.mode, crate::redact_ui::SearchMode::Words);
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
+
+        let oversized = crate::redact_ui::MAX_WORD_LIST_BYTES + 1;
+        fixture.as_file().set_len(oversized as u64).unwrap();
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains(&name) && t.0.contains("at most 1 MB")));
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
+
+        fixture.close().unwrap();
+        app.use_paths(super::FilePurpose::RedactWords, paths);
+        assert!(app.toast.as_ref().is_some_and(|t| t.0.contains("Couldn't read") && t.0.contains(&name)));
+        assert_eq!(app.redact_search.words, "Invoice label\nReview date");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use super::ast::{Expr, Stmt};
-use super::value::{Val, is_numeric_text, num_text};
+use super::value::{Val, is_numeric_text};
 use super::{
     CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
     TOO_DEEP, XfaEffect, child_named, clip, descendants_named, instances, reset_names, resolve_som,
@@ -129,9 +129,7 @@ impl Interp<'_> {
                 let ord = match (&a, &b) {
                     (Val::Null, Val::Null) => Some(std::cmp::Ordering::Equal),
                     (Val::Null, _) | (_, Val::Null) => None,
-                    (Val::Str(s), Val::Str(t)) if !(is_numeric_text(s) && is_numeric_text(t)) => Some(s.cmp(t)),
-                    (Val::Str(s), Val::Num(_)) if !is_numeric_text(s) => Some(s.as_str().cmp(num_text(self.to_num(&b)).as_str())),
-                    (Val::Num(_), Val::Str(t)) if !is_numeric_text(t) => Some(num_text(self.to_num(&a)).as_str().cmp(t.as_str())),
+                    (Val::Str(s), Val::Str(t)) => Some(s.cmp(t)),
                     _ => self.to_num(&a).partial_cmp(&self.to_num(&b)),
                 };
                 let r = match (op, ord) {
@@ -208,6 +206,21 @@ impl Interp<'_> {
         Ok(self.to_num(&v))
     }
 
+    /// `moveInstance`'s 2 places, as JavaScript reads them: `None` unless there are exactly 2 and
+    /// each is a number or numeric text at least 0, where `to_num` would read null or other text
+    /// as 0.
+    fn move_places(&mut self, args: &[Expr]) -> R<Option<(usize, usize)>> {
+        let [from, to] = match args {
+            [_, _] => [self.arg(args, 0)?, self.arg(args, 1)?],
+            _ => return Ok(None),
+        }
+        .map(|v| {
+            let numeric = matches!(&v, Val::Num(n) if n.is_finite()) || matches!(&v, Val::Str(s) if is_numeric_text(s));
+            Some(self.to_num(&v)).filter(|n| numeric && *n >= 0.0)
+        });
+        Ok(from.zip(to).map(|(from, to)| (from as usize, to as usize)))
+    }
+
     pub(super) fn arg_str(&mut self, args: &[Expr], i: usize) -> R<String> {
         let v = self.arg(args, i)?;
         Ok(self.to_str(&v))
@@ -277,11 +290,11 @@ impl Interp<'_> {
                         Some(e) => {
                             let raw = self.eval(e)?;
                             match self.nodes_of(&raw).first() {
-                                Some(i) => self.node(*i).map(|n| n.som.clone()).unwrap_or_default(),
+                                Some(i) => self.node(*i).map(|n| n.som.to_string()).unwrap_or_default(),
                                 None => {
                                     let s = self.to_str(&raw);
                                     let found = resolve_som(self.h, self.h.current, &s);
-                                    found.first().and_then(|i| self.node(*i)).map(|n| n.som.clone()).unwrap_or(s)
+                                    found.first().and_then(|i| self.node(*i)).map(|n| n.som.to_string()).unwrap_or(s)
                                 }
                             }
                         }
@@ -292,15 +305,23 @@ impl Interp<'_> {
                 }
                 _ => Ok(Val::Null),
             },
-            Val::Layout => match m.as_str() {
-                "page" | "abspage" => Ok(Val::Num(self.h.doc.page as f64 + if m == "page" { 1.0 } else { 0.0 })),
-                "pagecount" | "abspagecount" => Ok(Val::Num(self.h.doc.page_count as f64)),
-                "relayout" | "relayoutpagearea" => {
-                    self.h.push(XfaEffect::Relayout);
-                    Ok(Val::Null)
+            Val::Layout => {
+                // No layout method reads its arguments, but each is evaluated once, for what it
+                // does (a message box in an argument still shows), as the other objects' are.
+                for i in 0..args.len() {
+                    self.arg(args, i)?;
                 }
-                _ => Ok(Val::Num(0.0)),
-            },
+                match m.as_str() {
+                    // On screen every page is a sheet of its own (see the JavaScript `sheet`).
+                    "page" | "abspage" | "sheet" => Ok(Val::Num(self.h.doc.page as f64 + if m == "page" { 1.0 } else { 0.0 })),
+                    "pagecount" | "abspagecount" | "sheetcount" => Ok(Val::Num(self.h.doc.page_count as f64)),
+                    "relayout" | "relayoutpagearea" => {
+                        self.h.push(XfaEffect::Relayout);
+                        Ok(Val::Null)
+                    }
+                    _ => Ok(Val::Num(0.0)),
+                }
+            }
             Val::Xfa => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
@@ -339,6 +360,12 @@ impl Interp<'_> {
                     let i = self.arg_num(args, 0)?;
                     if i.is_finite() && i >= 0.0 {
                         self.h.remove_instance(parent, &name, i as usize);
+                    }
+                    Ok(Val::Null)
+                }
+                "moveinstance" => {
+                    if let Some((from, to)) = self.move_places(args)? {
+                        self.h.move_instance(parent, &name, from, to);
                     }
                     Ok(Val::Null)
                 }
@@ -396,7 +423,7 @@ impl Interp<'_> {
         match target {
             Val::Node(i) => {
                 let Some(n) = self.node(i) else { return Ok(()) };
-                let som = n.som.clone();
+                let som = n.som.to_string();
                 match prop {
                     "rawValue" | "value" | "formattedValue" => {
                         let text = self.to_str(&v);
@@ -627,3 +654,6 @@ impl Interp<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod fork_tests;

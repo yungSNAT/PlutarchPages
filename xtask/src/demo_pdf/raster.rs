@@ -37,13 +37,8 @@ pub fn mandelbrot_png(size: u32) -> Result<Vec<u8>> {
         }
     }
 
-    let mut png_bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png_bytes, size, size);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgb)?;
-    writer.finish()?;
+    let img = craft_image_codecs::Image::from_u8(size, size, craft_image_codecs::ChannelLayout::Rgb, rgb)?;
+    let png_bytes = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())?;
     Ok(png_bytes)
 }
 
@@ -106,5 +101,20 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(super::base64(input.as_bytes()), expected);
         }
+    }
+
+    #[test]
+    fn mandelbrot_png_and_colour_helpers_render_valid_png() {
+        assert!(super::escape(0.0, 0.0).is_none());
+        assert!(super::escape(2.0, 2.0).is_some());
+        assert_eq!(super::colour(None), [11.0, 18.0, 38.0]);
+        let low = super::colour(Some(1.0));
+        let mid = super::colour(Some(10.0));
+        let fallback = super::colour(Some(f64::INFINITY));
+        assert!(low[0] >= 0.0 && mid[0] >= 0.0);
+        assert_eq!(fallback, super::STOPS[super::STOPS.len() - 1].1);
+
+        let png = super::mandelbrot_png(8).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
     }
 }

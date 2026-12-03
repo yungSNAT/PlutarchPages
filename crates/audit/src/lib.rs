@@ -3,28 +3,57 @@
 //! [`audit_redactions`] finds *faux redactions* — opaque filled rectangles drawn over text
 //! that is still extractable underneath — and redaction annotations that were marked but
 //! never applied. [`audit_document`] also reports covered numeric text gaps, earlier
-//! revisions and retained metadata. Those signals do not establish that text survived.
+//! revisions and retained metadata, signals that do not establish that text survived, and streams
+//! nothing refers to that still show text, which do.
 //!
 //! A rectangle counts as a cover only when it was painted strictly *after* the text it
-//! overlaps, and only when it is dark enough against the text's color to make the text
-//! unreadable (WCAG contrast below 3.0). Page backgrounds, table shading and highlight
-//! marks are therefore not flagged.
+//! overlaps. One painted fully opaque in the Normal blend mode, without a soft mask, hides the text
+//! whatever its colour: it replaces what lies under it (ISO 32000-2 §11.3.5). Any other cover
+//! (translucent, `/ca` above 0 and below 1, blended, such as a highlight multiplied onto the page,
+//! or painted through a soft mask) counts only when it leaves the text unreadable (WCAG contrast
+//! below 3.0). For a translucent one in the Normal blend mode the audit reads the backdrop: the
+//! text's colour and what lies around it, each mixed with the covers painted over them. What lies
+//! around is the page's white, or the rectangles painted before the text, each over the line's
+//! whole box, in colours it reads. Where it can't say (a box over part of the line, a colour it
+//! doesn't read, a page or appearance that fills a shape other than a box or paints a stroke or an
+//! image with a mask of its own, or text not filled opaque), and for a blended or masked cover or
+//! one in a transparency group drawn translucent, blended or masked, the cover is compared with the text's colour alone.
+//! Page backgrounds, painted before the text, and highlight marks are therefore not flagged. Text
+//! hidden under a white (or nearly white) cover, the way forms are "whited out", is reported as
+//! its own kind, [`FindingKind::HiddenUnderWhite`], so callers can tell it from a dark cover.
 //!
 //! Detection limits (documented, not hidden): `re` rectangles and single closed `m`/`l`
 //! subpaths whose four corners form an axis-aligned rectangle in user space (#1510) are
-//! considered when closed by a fill operator — other filled paths, shadings and patterns are
-//! not; a rectangle drawn with a translucent ExtGState (`/ca < 1`) is not flagged; opaque
-//! filled `/Square` annotations count as covers, but annotation rectangles are compared in
-//! unrotated user space, so pages with `/Rotate` may misalign;
-//! covers inside form XObjects are found, but only text drawn directly in the page content
-//! is checked under them, so text inside a form XObject is not audited.
+//! considered when closed by a fill operator, and so is a shading painted with `sh`, over the box
+//! that holds its clip and within its `/BBox`, an image without a mask of its own, over the box the
+//! CTM places it in, a word of block characters (`█`, `■` and the like) drawn filled, and a
+//! straight solid stroke along one horizontal or vertical line, over the band its width paints
+//! between its ends and past them under a round or square cap, under a CTM that keeps the axes;
+//! other filled paths, strokes and glyphs are
+//! not. An image doesn't hide invisible text (rendering mode 3 or 7):
+//! an OCR tool draws a scan over the text it read from it. A cover in a color the audit doesn't
+//! read (a pattern's, a spot color's, an image's) counts as dark as the text, and a block is judged
+//! by its colour against the text's. Filled `/Square` annotations count as covers too, by their
+//! interior colour where the audit has no appearance for them or it fills a shape other than a box,
+//! and so do `/Highlight` annotations, by their colour (`/C`) multiplied onto what lies under each
+//! of their `/QuadPoints` (or their `/Rect` without them), at their `/CA`; but annotation rectangles are compared in unrotated user space, so pages with `/Rotate` may
+//! misalign. Covers and text inside form
+//! XObjects, nested ones included, are checked like the page's own, in the order they are painted,
+//! and so are those of the appearances a viewer paints for the page's annotations, after the page
+//! in `/Annots` order.
 //!
 //! The audit fails closed: any content that cannot be read (an undecodable content stream,
-//! malformed annotations, form XObjects nested deeper than 32 or in a cycle) is an error, never
-//! an empty finding list.
+//! malformed annotations, form XObjects nested deeper than 32 or in a cycle, a form whose text
+//! can't be read, an appearance without a box, text in a tiling pattern or a Type 3 glyph, which
+//! it does not read, more than 4,096 graphics states saved at once) is an error, never an empty
+//! finding list.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::cell::Cell;
+use std::collections::HashMap;
+
+use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, Object};
 use pdfcraft_edit::{TextLine, text::GlyphAdvanceGap};
 
@@ -42,6 +71,10 @@ pub enum FindingKind {
     UnappliedMark,
     /// An opaque cover aligns with a numeric text displacement whose width remains readable.
     RetainedAdvance,
+    /// A white (or nearly white) cover painted after text, or a white filled square annotation
+    /// over it, hides it: the text is invisible on the page and still extractable (a "whited out"
+    /// form).
+    HiddenUnderWhite,
 }
 
 impl FindingKind {
@@ -55,6 +88,7 @@ impl FindingKind {
             FindingKind::CoveredText => "covered-text",
             FindingKind::UnappliedMark => "unapplied-mark",
             FindingKind::RetainedAdvance => "retained-advance",
+            FindingKind::HiddenUnderWhite => "hidden-under-white",
         }
     }
 }
@@ -86,12 +120,26 @@ pub struct AuditReport {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
-    #[error("page {0}: {1}")]
+    // The messages number pages from 1, as a reader does; the fields hold the 0-based index.
+    #[error("page {}: {}", .0 + 1, .1)]
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
+    #[error("content saves more graphics states at once than the audit follows")]
+    TooManyStates,
     #[error("form XObjects nest deeper than the audit follows")]
     TooDeep,
+    /// Some text a form draws was not read: the form draws itself, doesn't decode, or comes past
+    /// the text reader's form limits. It could be text a cover hides.
+    #[error("page {}: the text of a form XObject could not be read", .0 + 1)]
+    UnreadForms(usize),
+    /// A tiling pattern's cell or a Type 3 font's glyph procedure shows text. The audit doesn't
+    /// place what they draw, so it can't say whether a cover hides it.
+    #[error("page {}: {} shows text, which the audit does not read", .0 + 1, .1)]
+    UncheckedText(usize, &'static str),
+    /// An annotation's appearance has no usable `/BBox`, so where it draws can't be worked out.
+    #[error("page {}: an annotation's appearance has no usable /BBox", .0 + 1)]
+    BadAppearance(usize),
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,
     #[error("page has a malformed /Annots entry")]
@@ -116,6 +164,9 @@ const COVER_FRACTION: f64 = 0.4;
 const WORD_FRACTION: f64 = 0.5;
 /// WCAG contrast ratio below which the text is unreadable against the cover.
 const COVER_CONTRAST: f64 = 3.0;
+/// Relative luminance from which a cover counts as white (white is 1.0; `0.9 g`, the kind of
+/// shading a table has, is 0.79): text hidden under it is reported as [`FindingKind::HiddenUnderWhite`].
+const WHITE_LUMINANCE: f64 = 0.9;
 /// Bytes of a hidden line's text read (copied or trimmed) that cost one comparison: a byte scan
 /// is far cheaper than a box comparison, but a long padded line under many covers adds up.
 const TEXT_BYTES_PER_COMPARISON: usize = 16;
@@ -140,22 +191,112 @@ pub fn audit_document(doc: &Document) -> Result<AuditReport, AuditError> {
     if earlier > 0 {
         document_findings.push(DocumentFinding { kind: "earlier-revisions", count: earlier });
     }
-    if let Some(value) = metadata_entry(doc, doc.trailer(), b"Info")? {
-        let Object::Dict(info) = &*value else { return Err(AuditError::BadMetadata("Info")) };
-        if !info.is_empty() {
-            document_findings.push(DocumentFinding { kind: "document-info", count: info.len() });
-        }
+    let unreferenced = unreferenced_text(doc)?;
+    if unreferenced > 0 {
+        document_findings.push(DocumentFinding { kind: "unreferenced-text", count: unreferenced });
+    }
+    // A metadata entry of the wrong type is reported, not an error, so the pages are still audited.
+    match metadata_entry(doc, doc.trailer(), b"Info")?.as_deref() {
+        Some(Object::Dict(info)) if !info.is_empty() => document_findings.push(DocumentFinding { kind: "document-info", count: info.len() }),
+        Some(Object::Dict(_)) | None => {}
+        Some(_) => document_findings.push(DocumentFinding { kind: "malformed-document-info", count: 1 }),
     }
     let root = doc.root().ok_or(AuditError::BadMetadata("catalogue"))?;
     let root = doc.get(root);
     let Object::Dict(catalog) = &*root else { return Err(AuditError::BadMetadata("catalogue")) };
-    if let Some(value) = metadata_entry(doc, catalog, b"Metadata")? {
-        if !matches!(&*value, Object::Stream(_)) {
-            return Err(AuditError::BadMetadata("Metadata"));
-        }
-        document_findings.push(DocumentFinding { kind: "xmp-metadata", count: 1 });
+    match metadata_entry(doc, catalog, b"Metadata")?.as_deref() {
+        Some(Object::Stream(_)) => document_findings.push(DocumentFinding { kind: "xmp-metadata", count: 1 }),
+        None => {}
+        Some(_) => document_findings.push(DocumentFinding { kind: "malformed-xmp-metadata", count: 1 }),
     }
     Ok(AuditReport { page_findings: audit_pages(doc, Limits::DEFAULT, true)?, document_findings })
+}
+
+/// The `/Type` and `/Subtype` values of the streams that are never content: images, the font
+/// programs `/FontFile3` names, XMP metadata, cross-reference streams, embedded files, sounds, 3D
+/// artwork and halftones. Their bytes, read as content, can show text operators that are no text,
+/// as a font program's and most XMP packets' do. CMaps and object streams are read: their syntax
+/// shows no such operator, so claiming either type hides nothing.
+const NOT_CONTENT: &[&[u8]] = &[
+    b"Image",
+    b"Type1C",
+    b"CIDFontType0C",
+    b"OpenType",
+    b"Metadata",
+    b"XML",
+    b"XRef",
+    b"EmbeddedFile",
+    b"Sound",
+    b"3D",
+    b"U3D",
+    b"PRC",
+    b"Halftone",
+];
+
+/// How many streams nothing in the file refers to show text (`Tj`, `TJ`, `'` or `"`): text no viewer
+/// draws that any reader of the file's objects recovers, as a redaction applied and saved without
+/// garbage collection leaves the page's old content. Only a stream that can be content is read: one
+/// whose `/Type` and `/Subtype` are not among [`NOT_CONTENT`], and, if it has neither, that no font
+/// descriptor names as its `/FontFile` or `/FontFile2`. When an edit has marked the
+/// document for a full rewrite ([`Document::full_save_required`], as applying a redaction does),
+/// its next save keeps only what is referred to, and none are counted. One that can't be read or decoded within
+/// one page's [`DecodeBudget`](pdfcraft_cos::DecodeBudget) in all fails the audit.
+fn unreferenced_text(doc: &Document) -> Result<usize, AuditError> {
+    if doc.full_save_required() {
+        return Ok(0);
+    }
+    let reachable = pdfcraft_cos::reachable_objects(doc)?;
+    let unreferenced = doc.object_numbers().into_iter().filter(|n| !reachable.contains(n)).collect();
+    // The streams that can be content, and the font programs: what a descriptor names as one. A
+    // descriptor something refers to names only streams something refers to, so these are all
+    // among the unreferenced objects, or written out in place within one.
+    let mut candidates = Vec::new();
+    let mut programs = std::collections::HashSet::new();
+    for (reference, object) in doc.scan_objects_subset(unreferenced) {
+        let object = object?;
+        font_files(&object, &mut programs);
+        let Object::Stream(stream) = &*object else { continue };
+        let name = |key: &[u8]| stream.dict.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
+        let content = |kind: Option<Vec<u8>>| kind.is_none_or(|kind| !NOT_CONTENT.contains(&kind.as_slice()));
+        if content(name(b"Type")) && content(subtype(doc, &stream.dict)?) {
+            candidates.push((reference, stream.dict.get(b"Type").is_none() && stream.dict.get(b"Subtype").is_none()));
+        }
+    }
+    // A font program has neither `/Type` nor `/Subtype`, so a stream with either that a descriptor
+    // names, such as a form, is still read. A reference names one object by number and generation:
+    // a stale one names none.
+    candidates.retain(|(r, untyped)| !(*untyped && programs.contains(r)));
+    let mut budget = pdfcraft_cos::DecodeBudget::page();
+    let mut count = 0;
+    for (_, object) in doc.scan_objects_subset(candidates.into_iter().map(|(r, _)| r.num).collect()) {
+        let Object::Stream(stream) = &*object? else { continue };
+        if pdfcraft_content::ops(&budget.decode_strict(doc, stream)?).any(|op| matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"")) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// Add to `programs` what the font descriptors written in `object` name as font programs
+/// (`/FontFile`, `/FontFile2`): `object` itself, or any written out in place within it, such as a
+/// font's own `/FontDescriptor`. A font descriptor is a dictionary of `/Type /FontDescriptor`, as
+/// the standard requires; the same keys elsewhere, such as a form's resource names, name none.
+fn font_files(object: &Object, programs: &mut std::collections::HashSet<pdfcraft_cos::ObjRef>) {
+    let mut stack = vec![object];
+    while let Some(object) = stack.pop() {
+        match object {
+            Object::Dict(dict) | Object::Stream(pdfcraft_cos::Stream { dict, .. }) => {
+                // A `/Type` written as a reference is not resolved: such a descriptor names nothing,
+                // so its program is read as a candidate, which can over-report, never hide text.
+                if dict.get(b"Type").and_then(Object::as_name) == Some(&b"FontDescriptor"[..]) {
+                    programs.extend([&b"FontFile"[..], b"FontFile2"].into_iter().filter_map(|key| dict.get(key)?.as_ref()));
+                }
+                stack.extend(dict.iter().map(|(_, value)| value));
+            }
+            Object::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
 }
 
 fn metadata_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Result<Option<std::sync::Arc<Object>>, AuditError> {
@@ -194,29 +335,32 @@ impl Budget {
     /// Resets the comparison count for a page with these `lines`. A line costs its word boxes
     /// or its runs, whichever are more (at least one): a cover check walks the boxes, and the
     /// covered text walks the runs, which can draw no words at all (`( ) Tj`).
-    fn start_page(&mut self, lines: &[TextLine]) {
+    fn start_page(&mut self, lines: &[Painted]) {
         self.comparisons = 0;
-        self.page_cost = lines.iter().fold(0, |n, line| n.saturating_add(line.ink.len().max(line.runs().count()).max(1)));
+        self.page_cost = lines.iter().fold(0, |n, Painted { line, .. }| n.saturating_add(line.ink.len().max(line.runs().count()).max(1)));
     }
 
-    /// The text `cover` hides in the `lines` that `hides` ([`covered_words`]), joined with single
-    /// spaces, or `None` when they show no text. Without `copying` the text is empty and never
-    /// assembled: one long line under many covers would otherwise be copied once per cover,
-    /// outside both bounds.
+    /// The text `areas` hide in the `lines` that `hides` ([`covered_words`]), joined with single
+    /// spaces, or `None` when they show no text but blocks ([`shows_text`]). Without `copying` the
+    /// text is empty and never assembled: one long line under many covers would otherwise be
+    /// copied once per cover, outside both bounds. Every area is compared with every line, so each
+    /// one costs the page.
     fn hidden_text(
         &mut self,
-        lines: &[TextLine],
+        lines: &[Painted],
         copying: bool,
-        cover: &[f64; 4],
-        hides: impl Fn(&TextLine) -> bool,
+        areas: &[[f64; 4]],
+        hides: impl Fn(&Painted) -> bool,
     ) -> Result<Option<String>, AuditError> {
-        self.spend(self.page_cost)?;
+        self.spend(self.page_cost.saturating_mul(areas.len()))?;
         if !copying {
             let mut hidden = false;
-            for line in lines.iter().filter(|l| hides(l)) {
-                // Trimming walks the line's text (padding and all): it costs its bytes.
+            for Painted { line, .. } in lines.iter().filter(|p| hides(p)) {
+                // Reading the words walks the line's text (padding and all): it costs its bytes.
                 self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
-                if !line.text.trim().is_empty() {
+                let mut words = String::new();
+                covered_words(areas, line, &mut words);
+                if shows_text(&words) {
                     hidden = true;
                     break;
                 }
@@ -224,16 +368,16 @@ impl Budget {
             return Ok(hidden.then(String::new));
         }
         let mut covered = String::new();
-        for line in lines.iter().filter(|l| hides(l)) {
+        for Painted { line, .. } in lines.iter().filter(|p| hides(p)) {
             // Copying and trimming the line walks its text once per cover: a long padded
             // line under many covers would otherwise be read far more than its runs suggest.
             self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
             if !covered.is_empty() {
                 covered.push(' ');
             }
-            covered_words(cover, line, &mut covered);
+            covered_words(areas, line, &mut covered);
         }
-        Ok((!covered.trim().is_empty()).then_some(covered))
+        Ok(shows_text(&covered).then_some(covered))
     }
 
     /// `n` units of work done against the comparison bound.
@@ -267,20 +411,50 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
     let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
     let mut out = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
-        // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
-        // or substitute one must not hide text a cover sits on.
-        let (lines, gaps) = if report_advances {
-            pdfcraft_edit::text::glyph_text_with_gaps(doc, page)
-        } else {
-            pdfcraft_edit::glyph_text_lines(doc, page).map(|lines| (lines, Vec::new()))
+        let annotations = annots(doc, &page.dict, n)?;
+        let appearances: Vec<&cover::Appearance> = annotations.iter().filter_map(|a| a.appearance.as_ref()).collect();
+        // The cover walk first: it reads one operator at a time within the page's operator bound
+        // and decode budget, shared by the content, its forms and its annotations' appearances.
+        // The text walk holds a stream's operators all at once, and reads each appearance with a
+        // budget of its own: run first, a stream of tiny operators or an appearance listed many
+        // times would cost it far more than the bounds allow.
+        let (rects, shaped, unread) = cover::filled_rects(doc, &page.dict, page.crop(doc), n, &appearances)?;
+        let (mut lines, mut gaps) = painted_text(doc, page, n, 0, None, report_advances)?;
+        // Each read has a text budget of its own; the page's lines in all are held to one.
+        let mut text_bytes = text_len(&lines);
+        for a in &appearances {
+            let Object::Stream(form) = &*a.form else { return Err(AuditError::BadAppearance(n)) };
+            // Read as a page whose content is the appearance's form, then mapped onto the page. One
+            // without resources of its own reads the page's, as the cover walk does.
+            let mut dict = Dict::new();
+            dict.set(b"Contents".to_vec(), a.contents.clone());
+            if let Some(resources) = form.dict.get(b"Resources").or_else(|| page.dict.get(b"Resources")) {
+                dict.set(b"Resources".to_vec(), resources.clone());
+            }
+            let shown = pdfcraft_model::Page { obj: page.obj, dict };
+            let (more, more_gaps) = painted_text(doc, &shown, n, a.layer, Some(&a.ctm), report_advances)?;
+            text_bytes = text_bytes.saturating_add(text_len(&more));
+            if text_bytes > MAX_PAGE_TEXT {
+                return Err(AuditError::Text(n, "the page's text is too large to read".into()));
+            }
+            lines.extend(more);
+            gaps.extend(more_gaps);
         }
-        .map_err(|e| AuditError::Text(n, e.to_string()))?;
+        let mut rects = rects;
+        add_glyph_covers(&lines, &mut rects);
+        // In paint order, so each line's backdrop has what was painted before each cover.
+        rects.sort_by(|a, b| a.pos.cmp(&b.pos));
+        // shortcut: page-wide. Reading where a shape, stroke or masked image lies would keep the
+        // backdrop for the lines it misses.
+        if !shaped.is_empty() || unread {
+            lines.iter().for_each(|p| p.seen.set(None));
+        }
         budget.start_page(&lines);
-        // 1. Opaque filled rectangles over extractable text.
-        for r in cover::filled_rects(doc, &page.dict)? {
-            if let Some(covered) = budget.hidden_text(&lines, copying, &r.rect, |line| is_cover(&r, line))? {
+        // 1. Filled rectangles and block glyphs over extractable text.
+        for r in &rects {
+            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |p| is_cover(r, p))? {
                 let covered_text = budget.report_text(covered, copying)?;
-                out.push(AuditFinding { page: n, kind: FindingKind::CoveredText, rect: r.rect, covered_text });
+                out.push(AuditFinding { page: n, kind: cover_kind(r.rgb), rect: r.rect, covered_text });
             }
             if !gaps.is_empty() {
                 budget.spend(gaps.len())?;
@@ -289,26 +463,175 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
                     out.push(AuditFinding { page: n, kind: FindingKind::RetainedAdvance, rect: r.rect, covered_text });
                 }
             }
+            // One step per line, within what `hidden_text` charged for this cover.
+            lines.iter().for_each(|p| p.paint_over(r));
         }
-        // 2. Annotation covers over extractable text.
-        for annot in annots(doc, &page.dict)? {
-            let cover = match &annot {
-                AnnotationCover::Redact(rect) | AnnotationCover::Square { rect, .. } => *rect,
+        // 2. Annotation covers over extractable text. A Square is checked by its interior colour,
+        // after the page and the annotations before it, where a viewer paints it: when it has no
+        // appearance, or one that fills a shape the audit reads no box from (pdf.js, PDFium,
+        // Poppler and MuPDF paint an appearance where there is one, and make one from `/IC` only
+        // where there is none). Then it covers the lines no rectangle its appearance paints hides:
+        // that rectangle reports those (above), so a box is one finding. A Highlight is checked the
+        // same way by its colour (`/C`), over its `/QuadPoints`, multiplied onto what lies under it
+        // as a viewer paints one. A Redact mark lies over everything but the text of its own
+        // appearance, which is not text it marks.
+        let mut painted_by: HashMap<usize, Vec<&cover::FilledRect>> = HashMap::new();
+        for r in &rects {
+            if let Some(&layer) = r.pos.first().filter(|&&layer| layer > 0) {
+                painted_by.entry(layer).or_default().push(r);
+            }
+        }
+        for a in &annotations {
+            let Some(annot) = &a.cover else { continue };
+            let drawn = !matches!(annot, AnnotationCover::Redact(_));
+            if drawn && a.appearance.is_some() && !shaped.contains(&a.layer) {
+                continue;
+            }
+            let own = if drawn { painted_by.get(&a.layer).map_or(&[][..], Vec::as_slice) } else { &[] };
+            // Each line is also compared with each of those rectangles.
+            budget.spend(budget.page_cost.saturating_mul(own.len()))?;
+            let (kind, rect, areas) = match annot {
+                AnnotationCover::Redact(rect) => (FindingKind::UnappliedMark, *rect, std::slice::from_ref(rect)),
+                AnnotationCover::Square { rect, rgb, .. } => (cover_kind(Some(*rgb)), *rect, std::slice::from_ref(rect)),
+                AnnotationCover::Highlight { rect, areas, .. } => (FindingKind::CoveredText, *rect, areas.as_slice()),
             };
-            if let Some(covered) = budget.hidden_text(&lines, copying, &cover, |line| match &annot {
-                AnnotationCover::Redact(rect) => covers(rect, line),
-                AnnotationCover::Square { rect, rgb } => covers(rect, line) && contrast(line.color, *rgb) < COVER_CONTRAST,
+            if let Some(covered) = budget.hidden_text(&lines, copying, areas, |p| match annot {
+                AnnotationCover::Redact(rect) => p.layer != a.layer && covers(rect, &p.line),
+                AnnotationCover::Square { rect, rgb, opaque } => {
+                    p.layer <= a.layer
+                        && covers(rect, &p.line)
+                        && (*opaque || contrast(p.line.color, *rgb) < COVER_CONTRAST)
+                        && !own.iter().any(|r| is_cover(r, p))
+                }
+                AnnotationCover::Highlight { areas, rgb, alpha, .. } => {
+                    p.layer <= a.layer
+                        && areas.iter().any(|area| covers(area, &p.line))
+                        && multiplied_unreadable(*rgb, *alpha, p)
+                        && !own.iter().any(|r| is_cover(r, p))
+                }
             })? {
-                let (kind, rect) = match annot {
-                    AnnotationCover::Redact(rect) => (FindingKind::UnappliedMark, rect),
-                    AnnotationCover::Square { rect, .. } => (FindingKind::CoveredText, rect),
-                };
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind, rect, covered_text });
             }
         }
     }
     Ok(out)
+}
+
+/// Text bytes a page's lines may hold in all, its appearances' included: the text reader's bound
+/// for one read.
+const MAX_PAGE_TEXT: usize = 16 << 20;
+
+/// A line of text and where it comes in paint order: its layer (0 for the page's content, then one
+/// for each annotation), then [`TextLine::paint_order`].
+struct Painted {
+    layer: usize,
+    line: TextLine,
+    /// The line's colour and that of what lies around it, as the rectangles painted so far over its
+    /// box leave them: the page's white at first. `None` once one of them is something the audit
+    /// can't mix (see the module documentation).
+    seen: Cell<Option<([f64; 3], [f64; 3])>>,
+}
+
+impl Painted {
+    fn new(layer: usize, line: TextLine) -> Self {
+        let filled = line.opacity().0 >= 1.0 && line.run_modes().all(|(mode, _)| mode == 0);
+        let seen = filled.then_some((line.color, [1.0; 3]));
+        Self { layer, line, seen: Cell::new(seen) }
+    }
+
+    /// Whether `rect` is painted after the line starts.
+    fn under(&self, rect: &cover::FilledRect) -> bool {
+        rect.pos.iter().copied().cmp(std::iter::once(self.layer).chain(self.line.paint_order())).is_gt()
+    }
+
+    /// Record `rect` in [`Self::seen`]: one painted before the line changes what lies around it, one
+    /// after the line both.
+    fn paint_over(&self, rect: &cover::FilledRect) {
+        let r = &self.line.rect;
+        let overlap = area(&[rect.rect[0].max(r[0]), rect.rect[1].max(r[1]), rect.rect[2].min(r[2]), rect.rect[3].min(r[3])]);
+        if overlap <= 0.0 {
+            return;
+        }
+        let whole = rect.rect[0] <= r[0] && rect.rect[1] <= r[1] && rect.rect[2] >= r[2] && rect.rect[3] >= r[3];
+        let seen = match (self.seen.get(), rect.alpha, rect.rgb) {
+            (Some((text, around)), Some(alpha), Some(rgb)) if whole => {
+                let text = if self.under(rect) { mix(rgb, alpha, text) } else { text };
+                Some((text, mix(rgb, alpha, around)))
+            }
+            _ => None,
+        };
+        self.seen.set(seen);
+    }
+}
+
+/// `rgb` painted at `alpha` over `under`, in the Normal blend mode.
+fn mix(rgb: [f64; 3], alpha: f64, under: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| alpha * rgb[i] + (1.0 - alpha) * under[i])
+}
+
+/// `rgb` multiplied onto `under` at `alpha` (the Multiply blend mode).
+fn multiply(rgb: [f64; 3], alpha: f64, under: [f64; 3]) -> [f64; 3] {
+    mix(std::array::from_fn(|i| rgb[i] * under[i]), alpha, under)
+}
+
+/// Whether a highlight in `rgb` at `alpha`, multiplied onto the page, leaves `p` unreadable: the
+/// line against what lies around it, both seen through the highlight, where the audit reads them;
+/// otherwise the line's colour against the highlight's.
+fn multiplied_unreadable(rgb: [f64; 3], alpha: f64, p: &Painted) -> bool {
+    let shown = match p.seen.get() {
+        Some((text, around)) => contrast(multiply(rgb, alpha, text), multiply(rgb, alpha, around)),
+        None => contrast(p.line.color, rgb),
+    };
+    shown < COVER_CONTRAST
+}
+
+/// What hiding text under a cover in `rgb` is: white or nearly so, the text is whited out;
+/// otherwise, or in a colour the audit doesn't read, covered.
+fn cover_kind(rgb: Option<[f64; 3]>) -> FindingKind {
+    if rgb.is_some_and(|rgb| luminance(rgb) >= WHITE_LUMINANCE) { FindingKind::HiddenUnderWhite } else { FindingKind::CoveredText }
+}
+
+fn text_len(lines: &[Painted]) -> usize {
+    lines.iter().fold(0, |n, p| n.saturating_add(p.line.text.len()))
+}
+
+/// The lines and advance gaps `page` shows, in `layer`, their boxes and points mapped by `ctm` when
+/// it is read in a space of its own. The glyphs themselves: `/ActualText` is the file's own claim
+/// about them, and an empty or substitute one must not hide text a cover sits on.
+fn painted_text(
+    doc: &Document,
+    page: &pdfcraft_model::Page,
+    n: usize,
+    layer: usize,
+    ctm: Option<&Matrix>,
+    report_advances: bool,
+) -> Result<(Vec<Painted>, Vec<GlyphAdvanceGap>), AuditError> {
+    let pdfcraft_edit::text::GlyphText { lines, mut gaps, unread_forms } =
+        pdfcraft_edit::glyph_text(doc, page, report_advances).map_err(|e| AuditError::Text(n, e.to_string()))?;
+    if unread_forms {
+        return Err(AuditError::UnreadForms(n));
+    }
+    // shortcut: boxes are mapped as boxes, so under a turn other than a quarter one a line's box
+    // grows to the bounding box of the turned one, as a cover's does. Read the appearance with
+    // `ctm` as its CTM if that loses a finding.
+    let painted = lines
+        .into_iter()
+        .map(|mut line| {
+            if let Some(m) = ctm {
+                line.rect = m.bbox(line.rect);
+                line.ink.iter_mut().for_each(|w| *w = m.bbox(*w));
+            }
+            Painted::new(layer, line)
+        })
+        .collect();
+    for gap in &mut gaps {
+        gap.paint_pos.insert(0, layer);
+        if let Some(m) = ctm {
+            (gap.from, gap.to) = (m.apply(gap.from.0, gap.from.1), m.apply(gap.to.0, gap.to.1));
+        }
+    }
+    Ok((painted, gaps))
 }
 
 fn covers_gap(rect: &[f64; 4], gap: &GlyphAdvanceGap) -> bool {
@@ -320,13 +643,74 @@ fn covers_gap(rect: &[f64; 4], gap: &GlyphAdvanceGap) -> bool {
 }
 
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
-/// after the start of the line, overlaps it substantially, and is dark enough against the line's
-/// color to make the text unreadable. Light covers (table shading, highlights) over dark text fail
-/// the contrast check and are not flagged. A line can join runs painted before and after the
-/// cover; the later ones are drawn on it in the same low-contrast color, so they are unreadable
-/// too.
-fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    rect.pos > line.first_paint_pos() && covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+/// after the start of the line, overlaps it substantially, and hides it: it is opaque, or leaves
+/// the text unreadable ([`leaves_unreadable`]). Highlights over dark text, light and blended or
+/// translucent enough to let the text show, fail the contrast check and are not flagged; one in a
+/// color the audit doesn't read could be as dark as the text, and is. An image doesn't hide invisible text:
+/// that is what an OCR layer under its scan is. A line can join runs painted before and after the
+/// cover, and the finding reports the runs under it, those painted on top too: in the line's color
+/// on a dark cover they are unreadable, but on a light one they can show.
+fn is_cover(rect: &cover::FilledRect, p: &Painted) -> bool {
+    p.under(rect)
+        && covers(&rect.rect, &p.line)
+        && (rect.opaque || rect.rgb.is_none_or(|rgb| leaves_unreadable(rect.alpha, rgb, p)))
+        && !(rect.image && p.line.run_modes().all(|(mode, _)| matches!(mode, 3 | 7)))
+}
+
+/// Whether a cover in `rgb` leaves `p` unreadable (WCAG contrast below [`COVER_CONTRAST`]): the line
+/// against what lies around it, both seen through the cover, where the audit reads them and the
+/// cover's `alpha`; otherwise the line's colour against the cover's.
+fn leaves_unreadable(alpha: Option<f64>, rgb: [f64; 3], p: &Painted) -> bool {
+    let shown = match (alpha, p.seen.get()) {
+        (Some(alpha), Some((text, around))) => contrast(mix(rgb, alpha, text), mix(rgb, alpha, around)),
+        _ => contrast(p.line.color, rgb),
+    };
+    shown < COVER_CONTRAST
+}
+
+/// Characters drawn as a solid box: typed or pasted over text, they hide it as a filled rectangle
+/// does.
+fn is_block(c: char) -> bool {
+    matches!(c, '\u{2587}' | '\u{2588}' | '\u{2589}' | '\u{25A0}' | '\u{25AC}' | '\u{25AE}' | '\u{25FC}' | '\u{2B1B}')
+}
+
+/// Whether `text` shows anything a cover could hide: a block character is itself a cover.
+fn shows_text(text: &str) -> bool {
+    text.chars().any(|c| !c.is_whitespace() && !is_block(c))
+}
+
+/// Add the covers block characters draw to `out`: the box of each word a run fills with them
+/// (render modes 0, 2, 4 and 6 fill glyphs), painted when its run is, in the line's colour, unless
+/// the line is fully transparent. A run whose text doesn't split into as many words as it has word
+/// boxes counts only when it shows nothing but blocks. A line whose text was reordered for reading
+/// lists no runs, and gives none.
+fn add_glyph_covers(lines: &[Painted], out: &mut Vec<cover::FilledRect>) {
+    for Painted { layer, line, .. } in lines {
+        if !line.text.chars().any(is_block) || line.opacity().0 <= 0.0 {
+            continue;
+        }
+        for (((text, ink, _), (mode, _)), order) in line.runs().zip(line.run_modes()).zip(line.run_paint_orders()) {
+            if !matches!(mode, 0 | 2 | 4 | 6) {
+                continue;
+            }
+            let pos: Vec<usize> = std::iter::once(*layer).chain(order).collect();
+            // Judged by its colour, as a translucent cover is: the text reader doesn't say what blend
+            // mode or soft mask a run is drawn with.
+            let cover = |rect: &[f64; 4]| cover::FilledRect {
+                rect: *rect,
+                rgb: Some(line.color),
+                pos: pos.clone(),
+                opaque: false,
+                alpha: None,
+                image: false,
+            };
+            if text.split_whitespace().count() == ink.len() {
+                out.extend(text.split_whitespace().zip(ink).filter(|(w, _)| w.chars().all(is_block)).map(|(_, b)| cover(b)));
+            } else if !text.trim().is_empty() && text.chars().all(|c| c.is_whitespace() || is_block(c)) {
+                out.extend(ink.iter().map(cover));
+            }
+        }
+    }
 }
 
 /// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
@@ -358,14 +742,14 @@ fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
     inked || (boxed && (line.ink.is_empty() || word_intersects()))
 }
 
-/// Appends the text of `line` that `cover` lies on to `out`: the runs whose words it overlaps
-/// (#4164), so the words of the line painted beside the cover, which stay visible, are not
+/// Appends the text of `line` that `areas` lie on to `out`: the runs whose words one of them
+/// overlaps (#4164; a highlight's quads are several areas, #2385), so the words of the line painted beside the cover, which stay visible, are not
 /// reported as hidden. Neighbouring runs are joined as the line joins them, so a word split
 /// across runs stays one word; runs with others left out between them are spaced. The whole
 /// line when its runs can't say: a single run, a line whose text was reordered for reading, or
 /// a cover that overlaps the line's box but none of its words.
-fn covered_words(cover: &[f64; 4], line: &TextLine, out: &mut String) {
-    let overlaps = |w: &[f64; 4]| area(&[cover[0].max(w[0]), cover[1].max(w[1]), cover[2].min(w[2]), cover[3].min(w[3])]) > 0.0;
+fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
+    let overlaps = |w: &[f64; 4]| areas.iter().any(|c| area(&[c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])]) > 0.0);
     let mut words = String::new();
     let mut last = None;
     for (i, (text, ink, spaced)) in line.runs().enumerate() {
@@ -409,18 +793,40 @@ fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
 
 enum AnnotationCover {
     Redact([f64; 4]),
-    Square { rect: [f64; 4], rgb: [f64; 3] },
+    /// Its interior colour, and whether it is painted opaque (as [`cover::FilledRect::opaque`]).
+    Square {
+        rect: [f64; 4],
+        rgb: [f64; 3],
+        opaque: bool,
+    },
+    /// Its colour (`/C`), the alpha a viewer multiplies it onto the page with (`/CA`), and the
+    /// areas it paints: the box of each of its `/QuadPoints`, or its `/Rect` without them.
+    Highlight {
+        rect: [f64; 4],
+        areas: Vec<[f64; 4]>,
+        rgb: [f64; 3],
+        alpha: f64,
+    },
 }
 
-/// Opaque annotation covers on a page (unrotated user space). A missing `/Annots` means no
-/// covers; a malformed one fails the audit rather than silently passing.
-fn annots(doc: &Document, page: &Dict) -> Result<Vec<AnnotationCover>, AuditError> {
+/// An annotation the audit reads: its layer in paint order, the cover its dictionary describes and
+/// the appearance a viewer paints for it.
+struct Annotation {
+    layer: usize,
+    cover: Option<AnnotationCover>,
+    appearance: Option<cover::Appearance>,
+}
+
+/// The annotations on page `n` (unrotated user space) that cover text or paint an appearance. A
+/// missing `/Annots` means none; a malformed one fails the audit rather than silently passing.
+fn annots(doc: &Document, page: &Dict, n: usize) -> Result<Vec<Annotation>, AuditError> {
     let Some(a) = page.get(b"Annots") else { return Ok(Vec::new()) };
     let resolved = doc.resolve(a);
     // A missing /Annots means no marks; a malformed one fails the audit.
     let Some(items) = resolved.as_array() else { return Err(AuditError::BadAnnots) };
     let mut out = Vec::new();
-    for a in items {
+    let mut appearances = 0_usize;
+    for (i, a) in items.iter().enumerate() {
         // Borrowed from the resolved object: one large dictionary listed many times is not
         // copied once per listing.
         let resolved = doc.resolve(a);
@@ -433,24 +839,80 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<AnnotationCover>, AuditErro
             continue;
         }
         let rect = [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])];
-        match subtype(doc, dict)?.as_deref() {
-            Some(b"Redact") => out.push(AnnotationCover::Redact(rect)),
-            Some(b"Square") => {
-                let flags = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
-                if flags & 2 != 0 || flags & 32 != 0 {
-                    continue;
-                }
-                let alpha = dict.get(b"CA").map(|o| doc.resolve(o)).and_then(|o| o.as_f64()).unwrap_or(1.0);
-                if alpha >= 1.0
-                    && let Some(rgb) = annotation_color(doc, dict, b"IC")
-                {
-                    out.push(AnnotationCover::Square { rect, rgb });
-                }
+        // Hidden and NoView annotations are never drawn on screen.
+        let flags = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+        let shown = flags & 2 == 0 && flags & 32 == 0;
+        // The opacity a viewer gives the appearance it makes from a Square's interior colour. One the
+        // annotation has is painted as it is: PDFium and pdf.js apply neither `/CA` nor `/BM` to it.
+        let ca = dict.get(b"CA").map(|o| doc.resolve(o)).and_then(|o| o.as_f64()).filter(|a| a.is_finite());
+        let cover = match subtype(doc, dict)?.as_deref() {
+            Some(b"Redact") => Some(AnnotationCover::Redact(rect)),
+            Some(b"Square") if shown => {
+                // A translucent one counts as a translucent rectangle does; a fully transparent one
+                // (`/CA 0`) paints nothing.
+                let opaque = ca.is_none_or(|a| a >= 1.0);
+                annotation_color(doc, dict, b"IC").filter(|_| ca.is_none_or(|a| a > 0.0)).map(|rgb| AnnotationCover::Square { rect, rgb, opaque })
             }
-            _ => {}
+            Some(b"Highlight") if shown => {
+                // Without a colour a viewer draws none; at `/CA 0` it paints nothing.
+                let alpha = ca.map_or(1.0, |a| a.clamp(0.0, 1.0));
+                annotation_color(doc, dict, b"C").filter(|_| alpha > 0.0).map(|rgb| AnnotationCover::Highlight {
+                    rect,
+                    areas: quad_boxes(doc, dict).unwrap_or_else(|| vec![rect]),
+                    rgb,
+                    alpha,
+                })
+            }
+            _ => None,
+        };
+        let layer = i.saturating_add(1);
+        // Each appearance is one form entry of the page's budget: count them before reading them.
+        let appearance = if shown && dict.contains(b"AP") {
+            appearances = appearances.saturating_add(1);
+            if appearances > pdfcraft_cos::MAX_PAGE_FORMS {
+                return Err(AuditError::TooManyForms);
+            }
+            appearance(doc, dict, rect, n, layer)?
+        } else {
+            None
+        };
+        if cover.is_some() || appearance.is_some() {
+            out.push(Annotation { layer, cover, appearance });
         }
     }
     Ok(out)
+}
+
+/// The appearance a viewer paints for an annotation at `rect` (ISO 32000-2 §12.5.5): its normal
+/// appearance, or of those it has for each state the one `/AS` names, its box mapped onto `rect`.
+/// `None` when there is none, or it can show nothing (its box or `rect` has no area). One without a
+/// usable `/BBox` fails the audit: where it draws can't be worked out.
+fn appearance(doc: &Document, dict: &Dict, rect: [f64; 4], n: usize, layer: usize) -> Result<Option<cover::Appearance>, AuditError> {
+    let ap = dict.get(b"AP").map(|o| doc.resolve(o));
+    let Some(normal) = ap.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"N")) else { return Ok(None) };
+    // A dictionary (not a stream, whose dictionary `as_dict` would also give) holds one per state.
+    let contents = match &*doc.resolve(normal) {
+        Object::Dict(states) => {
+            let state = dict.get(b"AS").map(|o| doc.resolve(o));
+            match state.as_deref().and_then(Object::as_name).and_then(|s| states.get(s)) {
+                Some(chosen) => chosen.clone(),
+                None => return Ok(None),
+            }
+        }
+        _ => normal.clone(),
+    };
+    let resolved = doc.resolve(&contents);
+    let Object::Stream(form) = &*resolved else { return Ok(None) };
+    let Some(bbox) = cover::form_bbox(doc, &form.dict) else { return Err(AuditError::BadAppearance(n)) };
+    let matrix = cover::form_matrix(doc, &form.dict);
+    let [bx0, by0, bx1, by1] = matrix.bbox(bbox);
+    let (w, h) = (bx1 - bx0, by1 - by0);
+    let shows = w > 0.0 && h > 0.0 && rect[2] > rect[0] && rect[3] > rect[1];
+    Ok(shows.then(|| {
+        let (sx, sy) = ((rect[2] - rect[0]) / w, (rect[3] - rect[1]) / h);
+        let fit = Matrix([sx, 0.0, 0.0, sy, rect[0] - bx0 * sx, rect[1] - by0 * sy]);
+        cover::Appearance { layer, contents, form: std::sync::Arc::clone(&resolved), ctm: matrix.then(&fit) }
+    }))
 }
 
 /// The `/Subtype` name of `dict`, following an indirect reference. A reference that cannot be
@@ -461,6 +923,25 @@ fn subtype(doc: &Document, dict: &Dict) -> Result<Option<Vec<u8>>, AuditError> {
         other => other.and_then(pdfcraft_cos::Object::as_name).map(<[u8]>::to_vec),
     };
     Ok(name)
+}
+
+/// The box of each quadrilateral in an annotation's `/QuadPoints` (8 numbers each), or `None` when
+/// it has none, or they aren't a whole number of quadrilaterals of finite numbers. That the
+/// length is a multiple of 8 is checked before any number is read; the comparison budget bounds
+/// how many boxes are compared.
+fn quad_boxes(doc: &Document, dict: &Dict) -> Option<Vec<[f64; 4]>> {
+    let quads = dict.get(b"QuadPoints").map(|q| doc.resolve(q))?;
+    let numbers = quads.as_array().filter(|q| !q.is_empty() && q.len() % 8 == 0)?;
+    let numbers: Vec<f64> = numbers.iter().map(|o| doc.resolve(o).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+    let (quads, _) = numbers.as_chunks::<8>();
+    Some(
+        quads
+            .iter()
+            .map(|&[x0, y0, x1, y1, x2, y2, x3, y3]| {
+                [x0.min(x1).min(x2).min(x3), y0.min(y1).min(y2).min(y3), x0.max(x1).max(x2).max(x3), y0.max(y1).max(y2).max(y3)]
+            })
+            .collect(),
+    )
 }
 
 fn annotation_color(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; 3]> {

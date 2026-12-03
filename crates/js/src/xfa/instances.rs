@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::host::{HNode, XHost, host};
 use super::model::{MAX_ADDED, MAX_DEPTH, MAX_NODES, XfaEffect};
 use super::nodes::{instances, node_object};
@@ -71,8 +73,21 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
         host(ctx)?.borrow_mut().set_instances(p, &n, want as usize);
         Ok(JsValue::undefined())
     }
-    fn move_instance(_: &JsValue, _: &[JsValue], _: &JsObject, _: &mut Context) -> JsResult<JsValue> {
+    fn move_instance(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
+        // Adobe's reference gives one syntax for both languages, 2 integers, so a call FormCalc
+        // refuses (another count, null, '', a boolean or other text) does nothing here too.
+        let (p, n) = target_of(key, ctx)?;
+        if let [from, to] = args
+            && let (Some(from), Some(to)) = (place(from), place(to))
+        {
+            host(ctx)?.borrow_mut().move_instance(p, &n, from, to);
+        }
         Ok(JsValue::undefined())
+    }
+    /// A place as FormCalc's `moveInstance` reads one: a number or numeric text, at least 0.
+    fn place(v: &JsValue) -> Option<usize> {
+        let n = v.as_number().or_else(|| v.as_string()?.to_std_string_escaped().trim().parse().ok())?;
+        (n.is_finite() && n >= 0.0).then_some(n as usize)
     }
     fn count_get(_: &JsValue, _: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let (p, n) = target_of(key, ctx)?;
@@ -112,16 +127,22 @@ fn renumber(h: &mut XHost, idx: usize, depth: usize) {
     }
     let (parent_som, name, index, kids) = {
         let Some(n) = h.nodes.get(idx) else { return };
-        let parent_som = n.parent.and_then(|p| h.nodes.get(p)).map(|p| p.som.clone()).unwrap_or_default();
+        let parent_som = n.parent.and_then(|p| h.nodes.get(p)).map(|p| p.som.to_string()).unwrap_or_default();
         (parent_som, n.name.clone(), n.index, n.children.clone())
     };
     let som = child_som(parent_som, &name, index);
     if let Some(n) = h.nodes.get_mut(idx) {
-        n.som = som;
+        n.som = som.into();
     }
-    for k in kids {
+    for k in kids.iter().copied() {
         renumber(h, k, depth + 1);
     }
+}
+
+/// Bytes of the SOMs [`renumber`] rewrites from `idx` down.
+fn som_bytes(h: &XHost, idx: usize, depth: usize) -> usize {
+    let Some(n) = h.nodes.get(idx).filter(|_| depth <= MAX_DEPTH) else { return 0 };
+    n.children.iter().fold(n.som.len(), |sum, &k| sum.saturating_add(som_bytes(h, k, depth + 1)))
 }
 
 /// The SOM of instance `index` of the node `name` under a parent at `parent_som`.
@@ -135,6 +156,17 @@ fn child_som(parent_som: String, name: &str, index: usize) -> String {
     }
 }
 
+/// Bytes a copy of `src`'s subtree keeps: a node, its name and its SOM (the copy's SOMs differ
+/// in their indices only) for every node [`clone_subtree`] copies.
+fn subtree_bytes(h: &XHost, src: usize, depth: usize) -> usize {
+    let Some(n) = h.nodes.get(src).filter(|_| depth <= MAX_DEPTH) else { return 0 };
+    let own = std::mem::size_of::<HNode>().saturating_add(n.name.len()).saturating_add(n.som.len());
+    n.children
+        .iter()
+        .filter(|&&k| !h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0))
+        .fold(own, |sum, &k| sum.saturating_add(subtree_bytes(h, k, depth + 1)))
+}
+
 /// A copy of `src`'s subtree (values cleared) under `parent`, returning the copy's index.
 fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH || h.nodes.len() >= MAX_NODES {
@@ -145,7 +177,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
         (
             HNode {
                 name: n.name.clone(),
-                som: String::new(),
+                som: "".into(),
                 kind: n.kind,
                 value: String::new(),
                 numeric: n.numeric,
@@ -156,10 +188,13 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 occur_max: n.occur_max,
                 index: n.index,
                 parent,
-                children: Vec::new(),
+                children: Arc::from([]),
                 gone: false,
                 // The copy holds no value, so nothing is shown in its picture either.
                 formatted: None,
+                props: std::sync::Arc::clone(&n.props),
+                // A new instance lists what the template lists.
+                items: None,
             },
             n.children.clone(),
         )
@@ -167,7 +202,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
     let idx = h.nodes.len();
     h.nodes.push(template);
     let mut copied = Vec::new();
-    for k in kids {
+    for k in kids.iter().copied() {
         // Nested repeating subforms copy their first instance only.
         let skip = h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0);
         if skip {
@@ -178,7 +213,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
         }
     }
     if let Some(n) = h.nodes.get_mut(idx) {
-        n.children = copied;
+        n.children = copied.into();
     }
     Some(idx)
 }
@@ -206,10 +241,13 @@ impl XHost {
             return None;
         }
         // The copy's SOM, as `renumber` will give it, so its effect is reserved before the copy.
-        let name = h.nodes.get(first).map(|n| n.name.clone()).unwrap_or_default();
-        let parent_som = h.nodes.get(parent).map(|p| p.som.clone()).unwrap_or_default();
+        let name = h.nodes.get(first).map(|n| n.name.to_string()).unwrap_or_default();
+        let parent_som = h.nodes.get(parent).map(|p| p.som.to_string()).unwrap_or_default();
         let som = child_som(parent_som, &name, live.len());
-        if !h.reserve(&XfaEffect::AddInstance { som: String::new() }, som.len()) {
+        // The copy's nodes, their names and SOMs, are charged to the run's byte budget before
+        // they are made: a subtree with long names must not be copied past it.
+        let copied = subtree_bytes(h, first, 0);
+        if !h.reserve(&XfaEffect::AddInstance { som: String::new() }, som.len().saturating_add(copied)) {
             return None;
         }
         let new = clone_subtree(h, first, Some(parent), 0)?;
@@ -219,8 +257,10 @@ impl XHost {
         }
         // Keep instances together: right after the last one.
         if let Some(p) = h.nodes.get_mut(parent) {
-            let pos = p.children.iter().position(|&c| c == last).map_or(p.children.len(), |i| i + 1);
-            p.children.insert(pos, new);
+            let mut kids = p.children.to_vec();
+            let pos = kids.iter().position(|&c| c == last).map_or(kids.len(), |i| i + 1);
+            kids.insert(pos, new);
+            p.children = kids.into();
         }
         renumber(h, new, 0);
         h.added += 1;
@@ -260,7 +300,7 @@ impl XHost {
         if live.len() <= min {
             return;
         }
-        let som = h.nodes.get(gone).map(|n| n.som.clone()).unwrap_or_default();
+        let som = h.nodes.get(gone).map(|n| n.som.to_string()).unwrap_or_default();
         if !h.reserve(&XfaEffect::RemoveInstance { som: String::new() }, som.len()) {
             return;
         }
@@ -276,4 +316,43 @@ impl XHost {
         }
         h.record(XfaEffect::RemoveInstance { som });
     }
+
+    /// Move instance `from` of the subform `name` under `parent` to `to`; the instances between
+    /// shift one place, and the data moves with the row (`moveInstance` in Adobe's XML Form
+    /// Object Model reference, 'XFA 2.1'; XFA 3.3 does not define the method). Nothing when
+    /// either is out of range or the subform doesn't repeat.
+    pub(crate) fn move_instance(&mut self, parent: usize, name: &str, from: usize, to: usize) {
+        let h = self;
+        let live = instances(h, parent, name);
+        let (Some(&moved), Some(&target)) = (live.get(from), live.get(to)) else { return };
+        if from == to || !h.nodes.get(moved).is_some_and(|n| n.repeatable) {
+            return;
+        }
+        // Only the instances from `from` to `to` change place; the SOMs `renumber` rewrites under
+        // them are charged to the run's byte budget. A move copies no node.
+        let (lo, hi) = (from.min(to), from.max(to));
+        let renamed = live.iter().take(hi + 1).skip(lo).fold(0, |sum: usize, &i| sum.saturating_add(som_bytes(h, i, 0)));
+        // `instances` read both from the parent's children, so the parent and both places exist.
+        let Some(mut kids) = h.nodes.get(parent).map(|p| p.children.to_vec()) else { return };
+        let (Some(f), Some(t)) = (kids.iter().position(|&c| c == moved), kids.iter().position(|&c| c == target)) else { return };
+        let som = h.nodes.get(moved).map(|n| n.som.to_string()).unwrap_or_default();
+        if !h.reserve(&XfaEffect::MoveInstance { som: String::new(), to }, som.len().saturating_add(renamed)) {
+            return;
+        }
+        // Taking `moved` out shifts a later target down one, so inserting at the target's old
+        // place lands after it, and at an earlier target's place lands before it.
+        kids.remove(f);
+        kids.insert(t, moved);
+        let Some(p) = h.nodes.get_mut(parent) else { return };
+        p.children = kids.into();
+        for (k, inst) in instances(h, parent, name).into_iter().enumerate().take(hi + 1).skip(lo) {
+            let Some(n) = h.nodes.get_mut(inst) else { continue };
+            n.index = k;
+            renumber(h, inst, 0);
+        }
+        h.record(XfaEffect::MoveInstance { som, to });
+    }
 }
+
+#[cfg(test)]
+mod fork_tests;

@@ -20,6 +20,7 @@
 #[cfg(feature = "mcp")]
 mod automation_args;
 mod batch;
+mod form_fill;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,6 +56,7 @@ macro_rules! mcp_usage {
 
 mod check;
 mod commands;
+mod completions;
 mod options;
 mod run;
 mod ui;
@@ -81,10 +83,14 @@ pdfcraft-cli combine <a.pdf> <b.pdf> … --out combined.pdf
 pdfcraft-cli extract <in.pdf> --pages 1,3,5-8 --out out.pdf    (pages and ranges, in the order given)
 pdfcraft-cli split   <in.pdf> (--every N | --before 3,7) [--out-dir DIR]
 pdfcraft-cli check  <files or dirs…> [--timeout 20] [--dpi 36] [--json out.json]
-pdfcraft-cli audit  <file.pdf> [--password PW]            report redaction risks (fails on covered text or unapplied marks)
+pdfcraft-cli audit  <file.pdf> [--password PW]            report redaction risks (fails on covered text, unapplied marks or unreferenced text)
+                   [--before ORIGINAL.pdf [--before-password PW]]  also count the original's, and print 'leaks: N before -> M after'
 pdfcraft-cli batch <files or dirs...> --steps convert,ocr,optimize --out-dir DIR
                       [--recursive] [--root DIR] [--stop-on-error]
                       [--ppi 150] [--quality 60] [--dpi 300] [--language en] [--ocr-all-pages]
+pdfcraft-cli form-fill-batch <form.pdf> --data rows.csv|rows.json --out-dir DIR
+                      [--name-column COL] [--flatten] [--verbose] [--password PW] [--root DIR]
+                      one filled PDF per data row; fails if any row failed (JSON report on stdout)
 pdfcraft-cli tools                                       automation tools and their JSON Schemas
 pdfcraft-cli run    <tool> [key=value …] [--root DIR] [--out image.png]
 pdfcraft-cli run    --script steps.json [--root DIR] [--report]
@@ -94,10 +100,18 @@ pdfcraft-cli run    --script steps.json [--root DIR] [--report]
     "\
 pdfcraft-cli ui     --control FILE <method> [key=value …] [--out shot.png]
                                                            drive a running app started with --control FILE
+pdfcraft-cli completions <bash|zsh|fish|powershell>       shell completion script
 report problems: https://github.com/yungSNAT/PlutarchPages/issues"
 );
 
 fn main() -> ExitCode {
+    // Before anything uses aws-lc: an `OPENSSL_ia32cap` naming a CPU feature this processor lacks
+    // would stop it, so the CLI runs again without it (#2916, `pdfcraft_platform::crypto_env`).
+    if let Some(code) = pdfcraft_platform::crypto_env::run_without_cpu_override() {
+        std::process::exit(code);
+    }
+    // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
+    pdfcraft_engine::sign::init_crypto();
     // `std::env::args` panics on an argument that is not UTF-8 ("called `Result::unwrap()` on an
     // `Err` value"), which a Latin-1 file name is, and it panics while collecting them: even
     // `--help` ended that way. Such a name cannot be passed on either, since the paths here are
@@ -137,7 +151,9 @@ fn main() -> ExitCode {
         Some("tools") => tools(),
         Some("run") => run(&args[1..]),
         Some("batch") => batch::run(&args[1..]),
+        Some("form-fill-batch") => form_fill::run(&args[1..]),
         Some("ui") => ui(&args[1..]),
+        Some("completions") => completions::completions(&args[1..]),
         #[cfg(feature = "mcp")]
         Some("mcp") => mcp(&args[1..]),
         #[cfg(not(feature = "mcp"))]
