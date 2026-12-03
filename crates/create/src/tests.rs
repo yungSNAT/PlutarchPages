@@ -1274,6 +1274,43 @@ fn decode_array(values: &[f64]) -> Object {
     Object::Array(values.iter().copied().map(Object::Real).collect())
 }
 
+fn calibrated_space(name: &str) -> Object {
+    let mut parameters = Dict::new();
+    parameters.set(b"WhitePoint".to_vec(), decode_array(&[0.95047, 1., 1.08883]));
+    if name == "CalRGB" {
+        // The sRGB primaries at D65 keep pure red and blue stable through colour conversion.
+        parameters.set(b"Matrix".to_vec(), decode_array(&[0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505]));
+    }
+    Object::Array(vec![Object::name(name), Object::Dict(parameters)])
+}
+
+#[test]
+fn calibrated_rgb_exports_inverted_soft_mask_samples() {
+    for (bits, samples) in [(2, &[0x1b][..]), (4, &[0x05, 0xaf]), (16, &[0, 0, 0x55, 0x55, 0xaa, 0xaa, 0xff, 0xff])] {
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, |doc| {
+            let mut mask = image_dict(4, 1, "DeviceGray", bits);
+            mask.set(b"Decode".to_vec(), decode_array(&[1., 0.]));
+            let mask = doc.add(Object::Stream(Stream::from_raw(mask, samples.to_vec())));
+            let mut image = image_dict(4, 1, "CalRGB", 8);
+            image.set(b"ColorSpace".to_vec(), calibrated_space("CalRGB"));
+            image.set(b"SMask".to_vec(), Object::Ref(mask));
+            Stream::from_raw(image, vec![255, 255, 255, 255, 0, 0, 0, 0, 255, 0, 0, 0])
+        });
+        let (ext, pixels) = exported_rgba(&reopen(&doc));
+        assert_eq!(ext, "png");
+        assert_eq!(pixels, [255, 255, 255, 255, 255, 0, 0, 170, 0, 0, 255, 85, 0, 0, 0, 0], "{bits}-bit mask");
+    }
+}
+
+#[test]
+fn calibrated_gray_palette_entries_export_in_index_order() {
+    let mut image = image_dict(2, 1, "Indexed", 1);
+    let palette = Object::String(PdfString::literal(vec![255, 0]));
+    image.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), calibrated_space("CalGray"), Object::Int(1), palette]));
+    assert_decode_pixels(image, vec![0x40], &[255, 255, 255, 0, 0, 0]);
+}
+
 #[test]
 fn lossless_decode_maps_each_component_before_colour_conversion() {
     for (space, samples, decode, expected) in [

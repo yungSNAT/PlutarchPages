@@ -34,14 +34,12 @@ pub(crate) fn outline_rows(items: &[pdfcraft_render::OutlineItem]) -> Vec<Bookma
     let mut rows = Vec::new();
     // One entry per open level: its items, and how many of them have been listed.
     let mut levels: Vec<(&[pdfcraft_render::OutlineItem], usize)> = vec![(items, 0)];
-    while let Some(&(list, next)) = levels.last() {
-        let Some(item) = list.get(next) else {
+    while let Some((list, next)) = levels.last_mut() {
+        let Some(item) = list.get(*next) else {
             levels.pop();
             continue;
         };
-        if let Some(top) = levels.last_mut() {
-            top.1 += 1;
-        }
+        *next += 1;
         let path: Vec<usize> = levels.iter().map(|(_, listed)| listed.saturating_sub(1)).collect();
         rows.push(BookmarkRow {
             path,
@@ -58,4 +56,42 @@ pub(crate) fn outline_rows(items: &[pdfcraft_render::OutlineItem]) -> Vec<Bookma
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outline_rows;
+    use pdfcraft_render::{DestView, OutlineItem};
+
+    #[test]
+    fn viewer_bookmarks_keep_outline_order_paths_and_styles() {
+        let item = |title: &str, page, children| OutlineItem {
+            title: title.into(),
+            page,
+            view: DestView::Top,
+            action: None,
+            children,
+            open: false,
+            color: None,
+            italic: false,
+            bold: false,
+        };
+        let mut nested = item("Nested", Some(1), vec![item("Leaf", Some(2), vec![])]);
+        nested.view = DestView::Fit;
+        nested.open = true;
+        nested.color = Some([0.1, 0.2, 0.3]);
+        nested.italic = true;
+        nested.bold = true;
+
+        let rows = outline_rows(&[item("First", Some(0), vec![nested, item("Sibling", Some(3), vec![])]), item("Last", None, vec![])]);
+        assert_eq!(
+            rows.iter().map(|row| (row.title.as_str(), row.path.as_slice())).collect::<Vec<_>>(),
+            [("First", &[0][..]), ("Nested", &[0, 0][..]), ("Leaf", &[0, 0, 0][..]), ("Sibling", &[0, 1][..]), ("Last", &[1][..]),]
+        );
+        assert_eq!((rows[1].page, rows[1].view), (Some(1), DestView::Fit));
+        assert_eq!(rows[1].color, Some([0.1, 0.2, 0.3]));
+        assert!(rows[1].open && rows[1].italic && rows[1].bold);
+        assert_eq!(rows[4].page, None);
+        assert!(outline_rows(&[]).is_empty());
+    }
 }

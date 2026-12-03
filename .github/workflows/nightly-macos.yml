@@ -21,7 +21,7 @@ concurrency:
 jobs:
   gate:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9 # main, 25 November 2026
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@a767bf90659fff712ee5a4f3edfef707ff073e32 # main, 25 November 2026
     with:
       os: '["macos-latest"]'
       # Required by the gate, which installs these on Linux legs only.
