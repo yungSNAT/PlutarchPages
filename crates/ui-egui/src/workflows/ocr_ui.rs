@@ -19,6 +19,20 @@ pub enum OcrPages {
     Range,
 }
 
+impl OcrPages {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, from: &mut usize, to: &mut usize, pages: usize) {
+        widgets::radio_value(ui, self, Self::All, tl!("All pages"));
+        widgets::radio_value(ui, self, Self::Current, tl!("Current page"));
+        ui.horizontal(|ui| {
+            let start = widgets::radio_value(ui, self, Self::Range, tl!("From"));
+            let enabled = *self == Self::Range;
+            ui.add_enabled(enabled, egui::DragValue::new(from).range(1..=pages)).labelled_by(start.id);
+            let end = ui.label(tl!("to"));
+            ui.add_enabled(enabled, egui::DragValue::new(to).range(1..=pages)).labelled_by(end.id);
+        });
+    }
+}
+
 /// The dialog's choices (kept between runs, as in Acrobat). The Recognize Text dialog, the OCR
 /// Verify screen and the batch options all read and write this one draft, and it is what the
 /// preferences persist: language, output mode, the four preprocessing flags, engine, strategy
@@ -269,48 +283,40 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         .min_scrolled_height(max)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            group(ui, "Pages", &mut |ui| {
-                widgets::radio_value(ui, &mut d.pages, OcrPages::All, tl!("All pages"));
-                widgets::radio_value(ui, &mut d.pages, OcrPages::Current, tl!("Current page"));
-                ui.horizontal(|ui| {
-                    widgets::radio_value(ui, &mut d.pages, OcrPages::Range, tl!("From"));
-                    let on = d.pages == OcrPages::Range;
-                    ui.add_enabled(on, egui::DragValue::new(&mut d.from).range(1..=pages));
-                    ui.label(tl!("to"));
-                    ui.add_enabled(on, egui::DragValue::new(&mut d.to).range(1..=pages));
-                });
-            });
+            group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
             group(ui, "Settings", &mut |ui| {
                 egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label(tl!("Document language"));
+                    let label = ui.label(tl!("Document language"));
                     let name = LANGUAGES.iter().find(|l| l.0 == d.language).map_or("English", |l| l.1);
-                    craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {
+                    let combo = craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {
                         for (code, name) in LANGUAGES {
                             ui.selectable_value(&mut d.language, (*code).to_string(), tl!(*name));
                         }
                     });
+                    combo.response.labelled_by(label.id);
                     ui.end_row();
-                    ui.label(tl!("Engine"));
+                    let label = ui.label(tl!("Engine"));
                     let engine_name = match d.engine {
                         EngineChoice::Auto => tl!("Automatic"),
                         EngineChoice::Ocrs => tl!("Built-in"),
                         EngineChoice::Tesseract => tl!("Tesseract"),
                     };
-                    craft_ui::ComboBox::from_id_salt("ocr-engine").selected_text(engine_name).width(220.0).show_ui(ui, |ui| {
+                    let combo = craft_ui::ComboBox::from_id_salt("ocr-engine").selected_text(engine_name).width(220.0).show_ui(ui, |ui| {
                         let choices: [(EngineChoice, &str); 3] =
                             [(EngineChoice::Auto, "Automatic"), (EngineChoice::Ocrs, "Built-in"), (EngineChoice::Tesseract, "Tesseract")];
                         for (choice, name) in choices {
                             ui.selectable_value(&mut d.engine, choice, tl!(name));
                         }
                     });
+                    combo.response.labelled_by(label.id);
                     ui.end_row();
-                    ui.label(tl!("Combine engines"));
+                    let label = ui.label(tl!("Combine engines"));
                     let strategy_name = match d.strategy {
                         MergeStrategy::PrimaryOnly => tl!("Primary only"),
                         MergeStrategy::ConfidenceWeighted => tl!("Confidence weighted"),
                         MergeStrategy::RoverVote => tl!("ROVER vote"),
                     };
-                    craft_ui::ComboBox::from_id_salt("ocr-strategy").selected_text(strategy_name).width(220.0).show_ui(ui, |ui| {
+                    let combo = craft_ui::ComboBox::from_id_salt("ocr-strategy").selected_text(strategy_name).width(220.0).show_ui(ui, |ui| {
                         let choices: [(MergeStrategy, &str); 3] = [
                             (MergeStrategy::PrimaryOnly, "Primary only"),
                             (MergeStrategy::ConfidenceWeighted, "Confidence weighted"),
@@ -320,13 +326,14 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                             ui.selectable_value(&mut d.strategy, choice, tl!(name));
                         }
                     });
+                    combo.response.labelled_by(label.id);
                     ui.end_row();
-                    ui.label(tl!("Output"));
+                    let label = ui.label(tl!("Output"));
                     let mode_name = match d.output_mode {
                         OutputMode::Searchable => tl!("Searchable Image (Exact)"),
                         OutputMode::EditableText => tl!("Editable text"),
                     };
-                    craft_ui::ComboBox::from_id_salt("ocr-output").selected_text(mode_name).width(220.0).show_ui(ui, |ui| {
+                    let combo = craft_ui::ComboBox::from_id_salt("ocr-output").selected_text(mode_name).width(220.0).show_ui(ui, |ui| {
                         let s = ui
                             .selectable_label(d.output_mode == OutputMode::Searchable, tl!("Searchable Image (Exact)"))
                             .on_hover_text(tl!("Adds invisible text over each word; the page image is not changed"));
@@ -340,13 +347,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                             d.output_mode = OutputMode::EditableText;
                         }
                     });
+                    combo.response.labelled_by(label.id);
                     ui.end_row();
-                    ui.label(tl!("Downsample to"));
-                    craft_ui::ComboBox::from_id_salt("ocr-dpi").selected_text(format!("{} dpi", d.dpi)).width(220.0).show_ui(ui, |ui| {
+                    let label = ui.label(tl!("Downsample to"));
+                    let combo = craft_ui::ComboBox::from_id_salt("ocr-dpi").selected_text(format!("{} dpi", d.dpi)).width(220.0).show_ui(ui, |ui| {
                         for v in [600, 300, 150, 72] {
                             ui.selectable_value(&mut d.dpi, v, format!("{v} dpi"));
                         }
                     });
+                    combo.response.labelled_by(label.id);
                     ui.end_row();
                 });
                 ui.add_space(4.0);
@@ -1095,6 +1104,7 @@ fn recognize_guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod fork_tests;
     use crate::{Dialog, LeftPanel, Mode, QuickTool};
     use pdfcraft_engine::ocr::{Recognizer, Recognizers};
     use pdfcraft_engine::{Edit, Session};
