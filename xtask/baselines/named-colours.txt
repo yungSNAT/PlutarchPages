@@ -28,12 +28,16 @@ crates/ui-egui/src/dialogs/marks_ui.rs	p.text(centre, egui::Align2::CENTER_CENTE
 crates/ui-egui/src/dialogs/pageboxes.rs	ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/dialogs/preferences.rs	color: Color32::BLACK,
 crates/ui-egui/src/dialogs/preferences.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
+crates/ui-egui/src/image_engine.rs	crate::theme::PLATINUM.lerp_to_gamma(Color32::BLACK, 0.1)
 crates/ui-egui/src/panels/comments_panel.rs	let fill = if selected { t.hover.gamma_multiply(0.7) } else { Color32::TRANSPARENT };
+crates/ui-egui/src/panels/edit.rs	if theme::contrast(theme::PLATINUM, col) >= theme::contrast(Color32::BLACK, col) { theme::PLATINUM } else { Color32::BLACK };
 crates/ui-egui/src/panels/format_text_ui.rs	w.inactive.weak_bg_fill = Color32::TRANSPARENT;
 crates/ui-egui/src/panels/pages.rs	ui.painter().image(tex.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 crates/ui-egui/src/panels/pages.rs	ui.painter().rect_filled(pr, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/panels/tools.rs	(Some(b), _) => ui.fonts_mut(|f| f.layout_no_wrap(tl!(b).to_owned(), theme::semibold(9.5), Color32::WHITE).size().x) + 18.0,
 crates/ui-egui/src/panels/tools.rs	let w = ui.fonts_mut(|f| f.layout_no_wrap(badge.to_string(), font.clone(), Color32::WHITE).size().x);
+crates/ui-egui/src/tools/calc_order_ui.rs	Tone::Late => (LINK_LATE, Color32::BLACK),
+crates/ui-egui/src/tools/calc_order_ui.rs	Tone::Loop | Tone::Missing => (LINK_LOOP, Color32::BLACK),
 crates/ui-egui/src/tools/calc_order_ui.rs	const STEP: Color32 = Color32::BLACK;
 crates/ui-egui/src/tools/calc_order_ui.rs	let curve = egui::epaint::CubicBezierShape::from_points_stroke([start, c1, c2, base], false, Color32::TRANSPARENT, stroke);
 crates/ui-egui/src/tools/comments/menu.rs	let mut value = ui.data(|d| d.get_temp::<Color32>(value_id)).unwrap_or_else(|| current.map_or(Color32::BLACK, color32));
@@ -59,6 +63,7 @@ crates/ui-egui/src/tools/edit_text_ui/layout.rs	if contrast(text, Color32::WHITE
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	if luma > 127_500 { Color32::BLACK } else { Color32::WHITE }
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	let native_width = ui.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	vertex.color = Color32::TRANSPARENT;
+crates/ui-egui/src/tools/field_table_ui.rs	let ink = if fill == ERROR_RED { Color32::BLACK } else { crate::theme::PLATINUM };
 crates/ui-egui/src/tools/fill_sign.rs	Color32::WHITE,
 crates/ui-egui/src/tools/fill_sign.rs	Color32::WHITE,
 crates/ui-egui/src/tools/fill_sign.rs	img[(px, y)] = Color32::BLACK;
@@ -96,20 +101,20 @@ crates/ui-egui/src/tools/forms_ui.rs	painter.circle_filled(r.center(), radius, C
 crates/ui-egui/src/tools/forms_ui.rs	painter.text(r.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(sz), Color32::BLACK);
 crates/ui-egui/src/tools/prepare.rs	clipped.galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
 crates/ui-egui/src/tools/prepare.rs	let galley = painter.layout_no_wrap(label, font, Color32::WHITE);
-crates/ui-egui/src/tools/prepare.rs	p2.rect_filled(tag, CornerRadius::same(1), if selected { SELECT } else { Color32::BLACK });
+crates/ui-egui/src/tools/prepare.rs	p2.rect_filled(tag, CornerRadius::same(1), Color32::BLACK);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	Color32::TRANSPARENT
 crates/ui-egui/src/tools/sign_ui/dialog.rs	let bg = if t.dark() { Color32::from_gray(0xF4) } else { Color32::WHITE };
 crates/ui-egui/src/tools/sign_ui/dialog.rs	let galley = ui.painter().layout(name.to_string(), theme::regular(22.0), Color32::BLACK, half.width());
 crates/ui-egui/src/tools/sign_ui/dialog.rs	ui.painter().galley(egui::pos2(x, inner.center().y - galley.size().y / 2.0), galley, Color32::BLACK);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	ui.painter().galley(half.left_center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::BLACK);
-crates/ui-egui/src/widgets.rs	(press.fill(t.accent, t.accent.lerp_to_gamma(theme::IVORY, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE)
-crates/ui-egui/src/widgets.rs	(press.fill(t.accent, t.accent.lerp_to_gamma(theme::IVORY, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE, theme::IVORY)
+crates/ui-egui/src/widgets.rs	(press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE)
 crates/ui-egui/src/widgets.rs	.fill(if t.dark() { theme::PLATINUM } else { Color32::BLACK })
 crates/ui-egui/src/widgets.rs	clip.rect_filled(r, CornerRadius::ZERO, Color32::WHITE.gamma_multiply(a));
-crates/ui-egui/src/widgets.rs	let (fill, text) = if t.dark() { (theme::PLATINUM, Color32::BLACK) } else { (Color32::BLACK, theme::IVORY) };
+crates/ui-egui/src/widgets.rs	let (fill, text) = if t.dark() { (theme::PLATINUM, Color32::BLACK) } else { (Color32::BLACK, theme::PLATINUM) };
 crates/ui-egui/src/widgets.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-crates/ui-egui/src/widgets.rs	let ink = if t.dark() { Color32::BLACK } else { theme::IVORY };
+crates/ui-egui/src/widgets.rs	let ink = if t.dark() { Color32::BLACK } else { theme::PLATINUM };
 crates/ui-egui/src/widgets.rs	let measure = |f: &mut egui::epaint::text::FontsView<'_>, s: &str| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE).size().x;
+crates/ui-egui/src/widgets.rs	press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)),
 crates/ui-egui/src/widgets.rs	ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
 crates/ui-egui/src/widgets/icons.rs	let clear = |icon| ButtonVisuals { fill: Color32::TRANSPARENT, stroke: Stroke::NONE, icon };
 crates/ui-egui/src/workflows/a11y_ui.rs	ui.painter().image(tex.id(), fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
