@@ -2589,7 +2589,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Master artwork for the Windows PDF file type icon; rendered by cargo xtask icons, without fonts or external images"
-sha256 = "dc99b273428705256129319d526f474e107bcdd2325c923d43d9e7c6717a137f"
+sha256 = "1374008f32e3ab4d797780c75cbd49aa73d53e57ed1757bb43ab56826c2f14d0"
 
 [[asset]]
 path = "assets/app-icon/pdfcraft-document.ico"
@@ -3073,7 +3073,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "Finder window of the macOS DMG; rendered to background.tiff by packaging/macos/dmg/generate.py"
-sha256 = "769e2a49eb96283ae48d1109bdb0ee159b1b17b9f407f440e092c6818eaad904"
+sha256 = "7d7c023cfd15141a05de7b3bf664b96289dfc9b4f3eb486bba7f96eb48eb1df6"
 
 
 [[asset]]

@@ -587,7 +587,7 @@ pub(crate) fn paint_page(
         if selected {
             painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.5, SELECT), egui::StrokeKind::Outside);
             for (c, ..) in handles(r.expand(1.0)) {
-                painter.circle(c, 3.5, crate::theme::IVORY, Stroke::new(1.5, SELECT));
+                painter.circle(c, 3.5, crate::theme::PLATINUM, Stroke::new(1.5, SELECT));
             }
         } else if pointer.is_some_and(|p| r.expand(2.0).contains(p)) {
             painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT.gamma_multiply(0.7)), egui::StrokeKind::Outside);

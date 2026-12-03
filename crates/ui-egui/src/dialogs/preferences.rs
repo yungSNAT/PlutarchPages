@@ -54,7 +54,7 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                 for &(value, label, a11y_label) in options {
                     let is_active = *current == value;
                     let font = theme::medium(12.0);
-                    let text_color = if is_active { theme::IVORY } else { t.text };
+                    let text_color = if is_active { theme::PLATINUM } else { t.text };
                     let label_galley = layout_pill_label(ui, label, query, font, text_color);
                     let w = label_galley.size().x;
                     let (rect, resp) = ui.allocate_exact_size(vec2(w + 18.0, 24.0), Sense::click());
@@ -100,7 +100,7 @@ pub fn toggle_pill_query(ui: &mut egui::Ui, t: &Tokens, active: &mut bool, label
     let mut changed = false;
     let is_active = *active;
     let font = theme::medium(12.0);
-    let text_color = if is_active { theme::IVORY } else { t.text };
+    let text_color = if is_active { theme::PLATINUM } else { t.text };
     let label_galley = layout_pill_label(ui, label, query, font, text_color);
     let w = label_galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(vec2(w + 20.0, 26.0), Sense::click());

@@ -91,7 +91,7 @@ pub(crate) fn composer(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, 
                     if ui
                         .add_enabled(
                             can_post,
-                            egui::Button::new(egui::RichText::new(tl!("Post")).color(crate::theme::IVORY)).fill(t.accent).corner_radius(14),
+                            egui::Button::new(egui::RichText::new(tl!("Post")).color(crate::theme::PLATINUM)).fill(t.accent).corner_radius(14),
                         )
                         .clicked()
                         || (enter && can_post)

@@ -14,13 +14,27 @@ fn dark_is_true_black_and_the_scheme_colours_stay_readable() {
     for c in [dark.titlebar, dark.chrome, dark.panel, dark.pasteboard] {
         assert_eq!(c, Color32::BLACK);
     }
-    assert_eq!((dark.text, dark.selected), (IVORY, TYRIAN_PURPLE));
+    assert_eq!((dark.text, dark.selected), (PLATINUM, TYRIAN_PURPLE));
     for t in [Tokens::for_kind(ThemeKind::Light), dark] {
         assert_eq!(t.accent, CRIMSON);
-        for (name, fg, bg) in [("text on selected", t.text, t.selected), ("links", t.accent_text, t.panel), ("ivory on accent", IVORY, t.accent)] {
+        for (name, fg, bg) in
+            [("text on selected", t.text, t.selected), ("links", t.accent_text, t.panel), ("platinum on accent", PLATINUM, t.accent)]
+        {
             let r = contrast(fg, bg);
             assert!(r >= 4.5, "{:?} {name}: {r:.2}:1", t.kind);
         }
+    }
+}
+
+/// The light theme is platinum, with a darker title strip and pressed state so both still show.
+#[test]
+fn light_is_platinum_with_a_darker_strip() {
+    let light = Tokens::for_kind(ThemeKind::Light);
+    for c in [light.chrome, light.panel, light.card, light.field] {
+        assert_eq!(c, PLATINUM);
+    }
+    for c in [light.titlebar, light.pressed] {
+        assert!(contrast(c, PLATINUM) >= 1.2, "{c:?}");
     }
 }
 
@@ -48,6 +62,24 @@ fn on_page_colours_read_on_white_and_black_pages() {
             let r = contrast(c, page);
             assert!(r >= 3.0, "{name} on {page:?}: {r:.2}:1");
         }
+    }
+}
+
+/// Text on chips over a page: name tags, the comment count, the Done button and its hover, the rotation label (blue
+/// on platinum), a hovered crop pill (blue, light theme), the error tag and calculation-order
+/// steps (black on red and dark gold).
+#[test]
+fn on_page_chip_text_reads() {
+    for (name, fg, bg) in [
+        ("platinum on label", PLATINUM, ON_PAGE_LABEL),
+        ("platinum on hovered label", PLATINUM, ON_PAGE_LABEL.lerp_to_gamma(TYRIAN_PURPLE, 0.25)),
+        ("black on alert", Color32::BLACK, ON_PAGE_ALERT),
+        ("black on dark gold", Color32::BLACK, DARK_GOLD),
+        ("label on light hover", ON_PAGE_LABEL, Tokens::for_kind(ThemeKind::Light).hover),
+        ("label on light pressed", ON_PAGE_LABEL, Tokens::for_kind(ThemeKind::Light).pressed),
+    ] {
+        let r = contrast(fg, bg);
+        assert!(r >= 4.5, "{name}: {r:.2}:1");
     }
 }
 
