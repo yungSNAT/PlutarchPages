@@ -19,6 +19,20 @@ pub enum OcrPages {
     Range,
 }
 
+impl OcrPages {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, from: &mut usize, to: &mut usize, pages: usize) {
+        widgets::radio_value(ui, self, Self::All, tl!("All pages"));
+        widgets::radio_value(ui, self, Self::Current, tl!("Current page"));
+        ui.horizontal(|ui| {
+            let start = widgets::radio_value(ui, self, Self::Range, tl!("From"));
+            let enabled = *self == Self::Range;
+            ui.add_enabled(enabled, egui::DragValue::new(from).range(1..=pages)).labelled_by(start.id);
+            let end = ui.label(tl!("to"));
+            ui.add_enabled(enabled, egui::DragValue::new(to).range(1..=pages)).labelled_by(end.id);
+        });
+    }
+}
+
 /// The dialog's choices (kept between runs, as in Acrobat). The Recognize Text dialog, the OCR
 /// Verify screen and the batch options all read and write this one draft, and it is what the
 /// preferences persist: language, output mode, the four preprocessing flags, engine, strategy
@@ -269,17 +283,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         .min_scrolled_height(max)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            group(ui, "Pages", &mut |ui| {
-                widgets::radio_value(ui, &mut d.pages, OcrPages::All, tl!("All pages"));
-                widgets::radio_value(ui, &mut d.pages, OcrPages::Current, tl!("Current page"));
-                ui.horizontal(|ui| {
-                    let from = widgets::radio_value(ui, &mut d.pages, OcrPages::Range, tl!("From"));
-                    let on = d.pages == OcrPages::Range;
-                    ui.add_enabled(on, egui::DragValue::new(&mut d.from).range(1..=pages)).labelled_by(from.id);
-                    let to = ui.label(tl!("to"));
-                    ui.add_enabled(on, egui::DragValue::new(&mut d.to).range(1..=pages)).labelled_by(to.id);
-                });
-            });
+            group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
             group(ui, "Settings", &mut |ui| {
                 egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                     let label = ui.label(tl!("Document language"));

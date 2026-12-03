@@ -33,6 +33,13 @@ fn recognition_choices_update_the_draft_and_saved_preferences() {
 
     assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "From").is_some());
     assert!(h.query_by_role_and_label(egui::accesskit::Role::SpinButton, "to").is_some());
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "From").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_draft.pages, OcrPages::Range);
+    h.get_by_label("Current page").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_draft.pages, OcrPages::Current);
+
     choose(&mut h, "Document language", "English");
     choose(&mut h, "Engine", "Tesseract");
     assert_eq!(h.state().ocr_draft.settings().engine, EngineChoice::Tesseract);
