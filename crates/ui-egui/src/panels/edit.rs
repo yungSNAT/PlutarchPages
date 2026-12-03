@@ -216,9 +216,7 @@ pub(super) fn stamp_palette(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens
                     let label = kind.label();
                     let font = theme::semibold(11.0);
                     let shown = crate::widgets::fit_line(label, (chip.width() - 10.0).max(0.0), |s| crate::widgets::text_width(ui, s, &font));
-                    // Whichever reads better on the stamp's own colour.
-                    let ink =
-                        if theme::contrast(theme::PLATINUM, col) >= theme::contrast(Color32::BLACK, col) { theme::PLATINUM } else { Color32::BLACK };
+                    let ink = theme::ink_on(col);
                     ui.painter().with_clip_rect(chip.shrink(3.0)).text(chip.center() + vec2(tip / 2.0, 0.0), Align2::CENTER_CENTER, shown, font, ink);
                 } else {
                     ui.painter().rect(chip, CornerRadius::same(5), col.gamma_multiply(0.1), Stroke::new(1.5, col), egui::StrokeKind::Inside);

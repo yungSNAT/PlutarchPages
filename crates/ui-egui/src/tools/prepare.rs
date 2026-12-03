@@ -726,12 +726,12 @@ pub(crate) fn paint_page(cx: PageToolContext<'_>, form: &[FormField], tab_order:
             }
             let label = number.saturating_add(1).to_string();
             let font = theme::semibold((10.0 * zoom).clamp(8.0, 14.0));
-            let galley = painter.layout_no_wrap(label, font, Color32::WHITE);
+            let galley = painter.layout_no_wrap(label, font, theme::PLATINUM);
             let Some(badge) = place_tab_badge(r, xf.rect, galley.size() + vec2(8.0, 5.0), &placed) else { continue };
             placed.push(badge);
             let clipped = painter.with_clip_rect(painter.clip_rect().intersect(xf.rect));
-            clipped.rect_filled(badge, CornerRadius::same(3), SELECT);
-            clipped.galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+            clipped.rect(badge, CornerRadius::same(3), theme::ON_PAGE_LABEL, Stroke::new(1.0, theme::PLATINUM), egui::StrokeKind::Outside);
+            clipped.galley(badge.min + vec2(4.0, 2.0), galley, theme::PLATINUM);
         }
     }
     if let (Some((_, Grab::Draw(from) | Grab::Select(from), _)), Some(p)) = (grab, pointer) {

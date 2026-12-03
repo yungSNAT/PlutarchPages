@@ -130,11 +130,12 @@ impl Tokens {
                 field: PLATINUM,
                 badge_new: CRIMSON,
                 success: RHODESIAN_GREEN,
-                // Dark gold is 3.25:1 on platinum, too faint for small text; this is it with 20%
-                // black (4.69:1).
-                warning: Color32::from_rgb(0x7C, 0x5F, 0x2A),
-                // Red is 3.63:1 on platinum; this is it with 15% black (4.76:1).
-                danger: Color32::from_rgb(0xC4, 0x13, 0x28),
+                // Status text also sits on hovered, pressed and selected rows, so these are
+                // measured against the darkest (selected). Dark gold is 3.25:1 on platinum; this is
+                // it with 35% black (4.75:1 at worst).
+                warning: Color32::from_rgb(0x65, 0x4D, 0x22),
+                // Red is 3.63:1 on platinum; this is it with 30% black (4.77:1 at worst).
+                danger: Color32::from_rgb(0xA2, 0x0F, 0x21),
                 // Lavender is 4.15:1 on platinum; St Patrick's blue is 9.90:1.
                 info: ST_PATRICKS_BLUE,
                 page_shadow: Color32::from_black_alpha(34),
@@ -598,6 +599,12 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// be lost.
 pub fn readable(color: Color32, background: Color32, text: Color32) -> Color32 {
     (0..=4).map(|step| color.lerp_to_gamma(text, step as f32 / 4.0)).find(|c| contrast(*c, background) >= 3.0).unwrap_or(text)
+}
+
+/// Platinum or black, whichever reads better on `fill`, a colour a document or the user chose. At
+/// worst, a mid-tone fill, it is 4.06:1.
+pub fn ink_on(fill: Color32) -> Color32 {
+    if contrast(PLATINUM, fill) >= contrast(Color32::BLACK, fill) { PLATINUM } else { Color32::BLACK }
 }
 
 #[cfg(test)]

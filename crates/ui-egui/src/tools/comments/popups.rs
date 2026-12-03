@@ -179,11 +179,10 @@ fn palette(color: Color32) -> Palette {
         Color32::from_rgb(c(color.r()), c(color.g()), c(color.b()))
     };
     let title = mix(0.8);
-    let light = |c: Color32| 0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b()) > 150.0;
     Palette {
         edge: color,
         title,
-        title_ink: if light(title) { Color32::from_gray(20) } else { theme::PLATINUM },
+        title_ink: theme::ink_on(title),
         body: mix(0.35),
         panel_edge: mix(0.7),
         ink: Color32::from_gray(20),

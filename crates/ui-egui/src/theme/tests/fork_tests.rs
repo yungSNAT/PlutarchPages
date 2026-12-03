@@ -44,10 +44,16 @@ fn light_is_platinum_with_a_darker_strip() {
 fn status_colours_stay_readable_on_every_surface() {
     for kind in [ThemeKind::Light, ThemeKind::Dark] {
         let t = Tokens::for_kind(kind);
+        // In the light theme chrome, panel and card are one platinum; status text also sits on the
+        // darker light surfaces (rows hovered, pressed or selected, the title strip).
+        let mut surfaces = vec![t.chrome, t.panel, t.card];
+        if kind == ThemeKind::Light {
+            surfaces.extend([t.pasteboard, t.hover, t.pressed, t.selected, t.accent_soft, t.titlebar]);
+        }
         for (name, fg) in [("success", t.success), ("warning", t.warning), ("danger", t.danger), ("info", t.info)] {
-            for bg in [t.chrome, t.panel, t.card] {
+            for &bg in &surfaces {
                 let r = contrast(fg, bg);
-                assert!(r >= 4.5, "{kind:?} {name}: {r:.2}:1");
+                assert!(r >= 4.5, "{kind:?} {name} on {bg:?}: {r:.2}:1");
             }
         }
     }
@@ -65,9 +71,9 @@ fn on_page_colours_read_on_white_and_black_pages() {
     }
 }
 
-/// Text on chips over a page: name tags, the comment count, the Done button and its hover, the rotation label (blue
-/// on platinum), a hovered crop pill (blue, light theme), the error tag and calculation-order
-/// steps (black on red and dark gold).
+/// Text on chips over a page: name tags, the comment count, the Done button and its hover, the
+/// rotation label (blue on platinum), a hovered crop pill (blue, light theme), the error tag and
+/// calculation-order steps (black on red and dark gold).
 #[test]
 fn on_page_chip_text_reads() {
     for (name, fg, bg) in [
@@ -83,20 +89,50 @@ fn on_page_chip_text_reads() {
     }
 }
 
+/// A comment's title bar is its colour 80% of the way from white; every swatch's title reads.
+#[test]
+fn comment_titles_read_in_every_swatch() {
+    for (name, rgb) in crate::comments::SWATCHES {
+        let c = crate::comments::color32(rgb);
+        let title = Color32::WHITE.lerp_to_gamma(c, 0.8);
+        let r = contrast(ink_on(title), title);
+        assert!(r >= 4.5, "{name}: {r:.2}:1");
+    }
+}
+
 /// Interface colours live in this file, so an upstream merge can't bring its blue back
 /// unnoticed. Colours a document or the user chose arrive as variables, not hex literals.
 #[test]
 fn chrome_literals_stay_in_the_theme() {
-    fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+    let found =
+        interface_lines(&|_, line| ["from_rgb(0x", "from_rgba_unmultiplied(0x", "from_rgba_premultiplied(0x"].iter().any(|p| line.contains(p)));
+    assert!(found.is_empty(), "colour literals outside theme.rs: {found:#?}");
+}
+
+/// Raw red is 3.63:1 on platinum and less on the darker light surfaces, so interface text takes
+/// `Tokens::danger`. Red text on white paper reads (4.62:1): the scan preview box.
+#[test]
+fn red_text_goes_through_danger() {
+    let found = interface_lines(&|path, line| {
+        line.contains("RichText")
+            && ["ERROR", "UNDRAWABLE", "ON_PAGE_ALERT", "theme::RED"].iter().any(|w| line.contains(w))
+            && !path.ends_with("fill_sign/scan.rs")
+    });
+    assert!(found.is_empty(), "red text outside `danger`: {found:#?}");
+}
+
+/// `file:line` for each line of interface code, outside theme.rs and tests, that `keep` accepts.
+fn interface_lines(keep: &dyn Fn(&std::path::Path, &str) -> bool) -> Vec<String> {
+    fn walk(dir: &std::path::Path, keep: &dyn Fn(&std::path::Path, &str) -> bool, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
-                walk(&path, found);
+                walk(&path, keep, found);
             } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("theme.rs") && !path.to_string_lossy().contains("tests") {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let code = source.split("#[cfg(test)]").next().unwrap_or_default();
                 for (n, line) in code.lines().enumerate() {
-                    if ["from_rgb(0x", "from_rgba_unmultiplied(0x", "from_rgba_premultiplied(0x"].iter().any(|p| line.contains(p)) {
+                    if keep(&path, line) {
                         found.push(format!("{}:{}", path.display(), n + 1));
                     }
                 }
@@ -104,6 +140,6 @@ fn chrome_literals_stay_in_the_theme() {
         }
     }
     let mut found = Vec::new();
-    walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut found);
-    assert!(found.is_empty(), "colour literals outside theme.rs: {found:#?}");
+    walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), keep, &mut found);
+    found
 }
