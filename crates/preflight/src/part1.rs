@@ -34,6 +34,13 @@ use super::{Level, gstate, header, limits, trailer};
 
 mod colour;
 
+/// The device colour of `objs` that no Default colour space covers, as part 1 reads it (ISO 19005-1
+/// 6.2.3.3; ISO 19005-2 6.2.4.3 has the same wording): each content stream under the resources it
+/// draws with, shadings and shading patterns written directly in them included.
+pub(super) fn uncovered_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> super::DeviceColour {
+    colour::uncovered_device_colour(doc, objs, pages).0
+}
+
 /// The action types ISO 19005-1 6.6.1 leaves allowed (PDF 1.4's, less the forbidden ones).
 const ALLOWED_ACTIONS: &[&[u8]] = &[b"GoTo", b"GoToR", b"Thread", b"URI", b"Named", b"SubmitForm"];
 
