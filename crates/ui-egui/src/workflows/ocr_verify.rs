@@ -268,6 +268,7 @@ pub struct OcrVerify {
     pub(crate) awaiting_models: Option<AwaitingModels>,
     /// The correction text field's current contents.
     pub correction: String,
+    correction_edited: bool,
     /// Where the per-language dictionary files live (`None`: off, e.g. the web build).
     pub dictionary_dir: Option<PathBuf>,
     /// Language of the captured recognition, independent of the interface locale.
@@ -320,6 +321,7 @@ impl Default for OcrVerify {
             reread: None,
             awaiting_models: None,
             correction: String::new(),
+            correction_edited: false,
             dictionary_dir: None,
             dictionary_language: "en".into(),
             preview: None,
@@ -613,7 +615,11 @@ impl OcrVerify {
         }
         let Some(op) = self.review.history.pop() else { return false };
         match op {
-            Op::Corrected { key, before, .. } => {
+            Op::Corrected { key, before, after } => {
+                // A draft can match an older correction as the user walks back through history.
+                if self.selected == Some(key) && !self.correction_edited && self.correction == after {
+                    self.correction.clone_from(&before);
+                }
                 if let Some(w) = self.page_mut(key.0).and_then(|p| p.words.get_mut(key.1)) {
                     w.text = before;
                 }
@@ -639,10 +645,11 @@ impl OcrVerify {
                     return false;
                 }
             },
-            Op::Region { page, before, keys } => {
+            Op::Region { page, before, keys } | Op::PageCleared { page, before, keys } => {
                 if let Some(p) = self.page_mut(page) {
                     p.words = before;
                 }
+                self.clear_page_selection(page);
                 self.restore_page_keys(page, keys);
             }
             Op::PageVerified { page, on } => {
@@ -651,12 +658,6 @@ impl OcrVerify {
                 } else {
                     self.review.verified_pages.insert(page);
                 }
-            }
-            Op::PageCleared { page, before, keys } => {
-                if let Some(p) = self.page_mut(page) {
-                    p.words = before;
-                }
-                self.restore_page_keys(page, keys);
             }
         }
         true
@@ -692,6 +693,13 @@ impl OcrVerify {
             on_page
         };
         PageKeys { removed: take(&mut self.review.removed), verified: take(&mut self.review.verified) }
+    }
+
+    // A word index can name a different word after the page changes.
+    fn clear_page_selection(&mut self, page: usize) {
+        if self.selected.is_some_and(|k| k.0 == page) {
+            self.selected = None;
+        }
     }
 
     /// Put back `page`'s marks exactly as `keys` holds them (the undo of a replacement).
@@ -753,9 +761,7 @@ impl OcrVerify {
         let before = std::mem::take(&mut pg.words);
         let keys = self.take_page_keys(page);
         self.review.history.push(Op::PageCleared { page, before, keys });
-        if self.selected.is_some_and(|k| k.0 == page) {
-            self.selected = None;
-        }
+        self.clear_page_selection(page);
         true
     }
 
@@ -770,9 +776,7 @@ impl OcrVerify {
         let before = std::mem::replace(&mut pg.words, words);
         let keys = self.take_page_keys(page);
         self.review.history.push(Op::Region { page, before, keys });
-        if self.selected.is_some_and(|k| k.0 == page) {
-            self.selected = None;
-        }
+        self.clear_page_selection(page);
         true
     }
 
@@ -810,6 +814,7 @@ impl OcrVerify {
         self.selected = Some(key);
         self.current = key.0;
         self.correction = self.text_of(key).unwrap_or_default().to_string();
+        self.correction_edited = false;
     }
 
     /// The results Accept would write: the read pages with removed words stripped.
@@ -1454,11 +1459,13 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
 
     // Row 1: the settings (each written back into the persisted draft).
     ui.horizontal_wrapped(|ui| {
-        craft_ui::ComboBox::from_id_salt("ocr-verify-language").width(150.0).selected_text(language_name(&d.language)).show_ui(ui, |ui| {
-            for (code, name) in pdfcraft_engine::ocr::LANGUAGES {
-                ui.selectable_value(&mut d.language, (*code).to_string(), *name);
-            }
-        });
+        let language =
+            craft_ui::ComboBox::from_id_salt("ocr-verify-language").width(150.0).selected_text(language_name(&d.language)).show_ui(ui, |ui| {
+                for (code, name) in pdfcraft_engine::ocr::LANGUAGES {
+                    ui.selectable_value(&mut d.language, (*code).to_string(), *name);
+                }
+            });
+        ui.ctx().accesskit_node_builder(language.response.id, |node| node.set_label(tl!("Document language")));
         engine_combo(ui, &mut d.engine, &mut d.strategy);
         strategy_combo(ui, &mut d.strategy);
         output_combo(ui, &mut d.output_mode);
@@ -1475,13 +1482,7 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
     // Row 2: scope and actions.
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
-        crate::widgets::radio_value(ui, &mut d.pages, super::ocr_ui::OcrPages::All, tl!("All pages"));
-        crate::widgets::radio_value(ui, &mut d.pages, super::ocr_ui::OcrPages::Current, tl!("Current page"));
-        crate::widgets::radio_value(ui, &mut d.pages, super::ocr_ui::OcrPages::Range, tl!("From"));
-        let on = d.pages == super::ocr_ui::OcrPages::Range;
-        ui.add_enabled(on, egui::DragValue::new(&mut d.from).range(1..=9999));
-        ui.label(tl!("to"));
-        ui.add_enabled(on, egui::DragValue::new(&mut d.to).range(1..=9999));
+        d.pages.controls(ui, &mut d.from, &mut d.to, 9999);
 
         ui.separator();
         if ui.add_enabled_ui(run_enabled, |ui| widgets::pill_button(ui, tl!("Run OCR"), true)).inner.clicked() {
@@ -1560,7 +1561,7 @@ fn strategy_label(strategy: MergeStrategy) -> &'static str {
 /// engine) moves the strategy to Automatic's own default, Confidence weighted.
 fn engine_combo(ui: &mut egui::Ui, engine: &mut EngineChoice, strategy: &mut MergeStrategy) {
     ocr_ui::keep_asking_while_probing(ui.ctx());
-    craft_ui::ComboBox::from_id_salt("ocr-verify-engine").width(120.0).selected_text(engine_label(*engine)).show_ui(ui, |ui| {
+    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-engine").width(120.0).selected_text(engine_label(*engine)).show_ui(ui, |ui| {
         for (choice, label) in [(EngineChoice::Auto, tl!("Automatic")), (EngineChoice::Ocrs, "ocrs"), (EngineChoice::Tesseract, "Tesseract")] {
             let why = pdfcraft_engine::ocr::engine_unavailable_reason(choice);
             let resp = ui.add_enabled(why.is_none(), egui::Button::selectable(*engine == choice, label));
@@ -1585,13 +1586,14 @@ fn engine_combo(ui: &mut egui::Ui, engine: &mut EngineChoice, strategy: &mut Mer
             }
         }
     });
+    ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(tl!("Engine")));
 }
 
 /// The Strategy dropdown: how two engines' readings combine. With a single named engine the
 /// ensemble strategies still run — they just degrade to the primary reading (the tooltip says
 /// so), because only one engine was asked to read.
 fn strategy_combo(ui: &mut egui::Ui, strategy: &mut MergeStrategy) {
-    craft_ui::ComboBox::from_id_salt("ocr-verify-strategy").width(150.0).selected_text(strategy_label(*strategy)).show_ui(ui, |ui| {
+    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-strategy").width(150.0).selected_text(strategy_label(*strategy)).show_ui(ui, |ui| {
         for (s, label, hint) in [
             (MergeStrategy::PrimaryOnly, tl!("Primary only"), tl!("Use the chosen engine's reading alone")),
             (MergeStrategy::ConfidenceWeighted, tl!("Confidence weighted"), tl!("Add a second engine's reading when the first is unsure")),
@@ -1603,6 +1605,7 @@ fn strategy_combo(ui: &mut egui::Ui, strategy: &mut MergeStrategy) {
             }
         }
     });
+    ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(tl!("Combine engines")));
 }
 
 /// The Output mode dropdown: what Accept produces, with tooltips that say what each mode
@@ -1612,7 +1615,7 @@ fn output_combo(ui: &mut egui::Ui, mode: &mut OutputMode) {
         OutputMode::Searchable => tl!("Searchable Image (Exact)"),
         OutputMode::EditableText => tl!("Editable text"),
     };
-    craft_ui::ComboBox::from_id_salt("ocr-verify-output").width(180.0).selected_text(name).show_ui(ui, |ui| {
+    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-output").width(180.0).selected_text(name).show_ui(ui, |ui| {
         let s = ui
             .selectable_label(*mode == OutputMode::Searchable, tl!("Searchable Image (Exact)"))
             .on_hover_text(tl!("Adds invisible text over each word; the page image is not changed"));
@@ -1626,6 +1629,7 @@ fn output_combo(ui: &mut egui::Ui, mode: &mut OutputMode) {
             *mode = OutputMode::EditableText;
         }
     });
+    ui.ctx().accesskit_node_builder(combo.response.id, |node| node.set_label(tl!("Output")));
 }
 
 /// The info strip: where the review stands, in facts — page, average confidence, how many
@@ -1984,8 +1988,9 @@ fn inspector(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Inten
     ui.label(egui::RichText::new(format!("{id} · {conf} · {source} · {state}")).small().color(t.text_muted));
     ui.add_space(4.0);
     // The correction field: Enter commits, an empty commit removes, the box never moves.
-    let (mut correction, verified) = (app.ocr_verify.correction.clone(), app.ocr_verify.is_verified(key));
-    let field = ui.add(egui::TextEdit::singleline(&mut correction).hint_text(tl!("Corrected text (Enter commits)")));
+    let verified = app.ocr_verify.is_verified(key);
+    let field = ui.add(egui::TextEdit::singleline(&mut app.ocr_verify.correction).hint_text(tl!("Corrected text (Enter commits)")));
+    app.ocr_verify.correction_edited |= field.changed();
     let commit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.horizontal(|ui| {
         if ui.add(egui::Button::new(tl!("Remove")).small()).clicked() {
@@ -2005,7 +2010,6 @@ fn inspector(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Inten
             n.undo = true;
         }
     });
-    app.ocr_verify.correction = correction;
     if commit {
         n.correct = Some(app.ocr_verify.correction.clone());
     }
@@ -2104,7 +2108,7 @@ fn apply(app: &mut PdfCraftApp, n: Intents) {
             && let Some(k) = v.selected
         {
             v.correct(k, &text);
-            v.correction = v.text_of(k).unwrap_or_default().to_owned();
+            v.select(k);
         }
         if let Some(removed) = n.set_removed
             && let Some(k) = v.selected

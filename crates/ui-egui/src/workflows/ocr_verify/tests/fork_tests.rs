@@ -1,4 +1,165 @@
 use super::*;
+use egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::Queryable};
+
+fn review_screen(mut app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
+    app.set_option("language", "en").unwrap();
+    app.ocr_verify.open = true;
+    let mut ready = false;
+    let mut h = Harness::builder().with_size(egui::vec2(1500.0, 950.0)).build_ui_state(
+        move |ui, app| {
+            if !ready {
+                crate::theme::install_fonts(ui.ctx());
+                ready = true;
+                return;
+            }
+            show(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn undoing_a_suggestion_restores_the_word_and_its_correction_field() {
+    let (mut app, id) = app_review(vec![vec![word("helo", Some(15.0))]]);
+    app.ocr_verify.review.dictionary.insert("hello".into());
+    let mut h = review_screen(app);
+    h.get_by_label("helo").click();
+    h.run_steps(2);
+    h.get_by_label("hello").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.correction, "hello");
+    h.get_by_label("Undo").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.text_of((0, 0)), Some("helo"));
+    assert_eq!(h.state().ocr_verify.correction, "helo");
+    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("helo"));
+    h.get_by_label("Accept").click();
+    h.run_steps(3);
+    assert_eq!(page_text(&h.state().session, id, 0).trim(), "helo");
+}
+
+#[test]
+fn repeated_undo_preserves_typed_text_even_when_it_matches_an_earlier_correction() {
+    let (mut app, _) = app_review(vec![vec![word("original", None)]]);
+    app.ocr_verify.select((0, 0));
+    for text in ["draft", "final"] {
+        apply(&mut app, Intents { correct: Some(text.into()), ..Default::default() });
+    }
+    let mut h = review_screen(app);
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_by_role(Role::TextInput).type_text("draft");
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.text_of((0, 0)), Some("final"));
+    for restored in ["draft", "original"] {
+        h.get_by_label("Undo").click_accesskit();
+        h.run_steps(2);
+        assert_eq!(h.state().ocr_verify.text_of((0, 0)), Some(restored));
+        assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("draft"));
+    }
+    h.get_by_role(Role::TextInput).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.text_of((0, 0)), Some("draft"));
+    h.get_by_label("Undo").click_accesskit();
+    h.run_steps(2);
+    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("original"));
+}
+
+#[test]
+fn undo_keeps_a_newer_draft_and_never_edits_another_selected_word() {
+    let (mut app, _) = app_review(vec![vec![word("one", None), word("two", None)]]);
+    let v = &mut app.ocr_verify;
+    v.select((0, 0));
+    assert!(v.correct((0, 0), "first"));
+    v.correction = "unfinished".into();
+    assert!(v.undo());
+    assert_eq!(v.text_of((0, 0)), Some("one"));
+    assert_eq!(v.correction, "unfinished");
+
+    assert!(v.correct((0, 0), "two"));
+    v.select((0, 1));
+    assert!(v.undo());
+    assert_eq!(v.correction, "two");
+}
+
+#[test]
+fn undoing_a_reread_drops_the_selection_that_belonged_to_the_new_words() {
+    let (mut app, _) = app_review(vec![vec![word("original", None)]]);
+    let v = &mut app.ocr_verify;
+    assert!(v.replace_page_words(0, vec![word("replacement", None)]));
+    v.select((0, 0));
+    assert!(v.undo());
+    assert_eq!(v.text_of((0, 0)), Some("original"));
+    assert_eq!(v.selected, None);
+}
+
+#[test]
+fn undo_walks_back_word_and_page_marks_in_order() {
+    let (app, _) = app_review(vec![vec![word("one", Some(12.0))], vec![word("two", Some(18.0))]]);
+    let mut h = review_screen(app);
+    h.get_by_label("Next uncertain").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ocr_verify.selected, Some((0, 0)));
+    for label in ["Verified", "Verified", "Page verified", "Page verified"] {
+        h.get_by_label(label).click_accesskit();
+        h.run_steps(2);
+    }
+    for (word, page) in [(false, true), (false, false), (true, false), (false, false)] {
+        h.get_by_label("Undo").click_accesskit();
+        h.run_steps(2);
+        let review = &h.state().ocr_verify.review;
+        assert_eq!(review.verified.contains(&(0, 0)), word);
+        assert_eq!(review.verified_pages.contains(&0), page);
+    }
+    h.get_by_label("Previous uncertain").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.selected, Some((1, 0)));
+    h.get_by_label("Page 1 · 1").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.current, 0);
+    assert_eq!(h.state().ocr_verify.selected, None);
+    h.get_by_label("Reject").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_verify.phase, Phase::Idle);
+}
+
+#[test]
+fn review_settings_expose_their_names_and_apply_the_chosen_options() {
+    let (mut app, _) = app_review(vec![vec![word("one", None)]]);
+    app.ocr_draft.language = "unknown".into();
+    app.ocr_draft.strategy = MergeStrategy::PrimaryOnly;
+    app.ocr_draft.output_mode = OutputMode::Searchable;
+    let mut h = review_screen(app);
+    h.get_by_role_and_label(Role::SpinButton, "From");
+    h.get_by_role_and_label(Role::SpinButton, "to");
+    h.get_by_role_and_label(Role::ComboBox, "Engine").click();
+    h.run_steps(2);
+    h.get_by_label("Automatic");
+    h.get_by_label("Tesseract");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    for (setting, option) in [("Document language", "English"), ("Combine engines", "ROVER vote"), ("Output", "Editable text")] {
+        h.get_by_role_and_label(Role::ComboBox, setting).click();
+        h.run_steps(2);
+        h.get_by_label(option).click();
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().ocr_draft.language, "en");
+    assert_eq!(h.state().ocr_draft.strategy, MergeStrategy::RoverVote);
+    assert_eq!(h.state().ocr_draft.output_mode, OutputMode::EditableText);
+    h.get_by_role_and_label(Role::ComboBox, "Output").click();
+    h.run_steps(2);
+    h.get_by_label("Searchable Image (Exact)").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ocr_draft.output_mode, OutputMode::Searchable);
+}
 
 fn source_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) -> (Intents, egui::FullOutput) {
     // The 612 by 792 page fits at half scale with a 50 point margin on each side.
