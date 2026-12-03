@@ -410,16 +410,16 @@ fn crop_input(cx: &ImageCx<'_>, view: &mut DocView, i: usize, image: &pdfcraft_e
 
     let t = crate::theme::Tokens::get(ui.ctx());
 
-    // Done button (accent colored)
+    // Done button: platinum on blue, with a platinum edge for a black page.
     let done_bg = if done_resp.is_pointer_button_down_on() {
-        ACCENT.gamma_multiply(0.8)
+        crate::theme::ON_PAGE_LABEL.gamma_multiply(0.8)
     } else if done_resp.hovered() {
-        ACCENT.lerp_to_gamma(crate::theme::TYRIAN_PURPLE, 0.25)
+        crate::theme::ON_PAGE_LABEL.lerp_to_gamma(crate::theme::TYRIAN_PURPLE, 0.25)
     } else {
-        ACCENT
+        crate::theme::ON_PAGE_LABEL
     };
-    painter.rect_filled(done, CornerRadius::same(11), done_bg);
-    painter.text(done.center(), egui::Align2::CENTER_CENTER, tl!("Done"), font.clone(), crate::theme::IVORY);
+    painter.rect(done, CornerRadius::same(11), done_bg, Stroke::new(1.0, crate::theme::PLATINUM), egui::StrokeKind::Outside);
+    painter.text(done.center(), egui::Align2::CENTER_CENTER, tl!("Done"), font.clone(), crate::theme::PLATINUM);
 
     let neutral_pill = |r: Rect, response: &egui::Response, label: &str| {
         let background = if response.is_pointer_button_down_on() {
@@ -430,7 +430,8 @@ fn crop_input(cx: &ImageCx<'_>, view: &mut DocView, i: usize, image: &pdfcraft_e
             t.card
         };
         let border = Stroke::new(1.0, if response.hovered() { ACCENT } else { t.border });
-        let text = if response.hovered() { ACCENT } else { t.text };
+        // Lavender text fails 4.5:1 on either theme's hover; blue fails on black.
+        let text = if response.hovered() && !t.dark() { crate::theme::ON_PAGE_LABEL } else { t.text };
         painter.rect(r, CornerRadius::same(11), background, border, egui::StrokeKind::Inside);
         painter.text(r.center(), egui::Align2::CENTER_CENTER, label, font.clone(), text);
     };
@@ -810,10 +811,10 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
             picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT));
             if obb.is_rotated {
                 painter.line_segment([obb.s_tc, obb.s_rot], Stroke::new(1.2, ACCENT));
-                painter.circle(obb.s_rot, 4.5, crate::theme::IVORY, Stroke::new(1.0, ACCENT));
+                painter.circle(obb.s_rot, 4.5, crate::theme::PLATINUM, Stroke::new(1.0, ACCENT));
             } else {
                 painter.line_segment([stem, knob], Stroke::new(1.0, ACCENT));
-                painter.circle(knob, 5.0, crate::theme::IVORY, Stroke::new(1.0, ACCENT));
+                painter.circle(knob, 5.0, crate::theme::PLATINUM, Stroke::new(1.0, ACCENT));
             }
             for (_, h) in obb.handles() {
                 let is_hovered = hover_pos.is_some_and(|p| p.distance(h) < 10.0);
@@ -869,10 +870,10 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
             };
             let outline = obb.corners().map(turn).to_vec();
             painter.add(egui::Shape::closed_line(outline, Stroke::new(1.5, ACCENT)));
-            let galley = painter.layout_no_wrap(format!("{degrees:.0}\u{b0}"), egui::FontId::proportional(12.0), ACCENT);
+            let galley = painter.layout_no_wrap(format!("{degrees:.0}\u{b0}"), egui::FontId::proportional(12.0), crate::theme::ON_PAGE_LABEL);
             let label = Rect::from_center_size(turn(rot_knob) - egui::vec2(0.0, 14.0), galley.size() + egui::vec2(8.0, 4.0));
-            painter.rect(label, CornerRadius::same(3), crate::theme::IVORY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
-            painter.galley(label.center() - galley.size() / 2.0, galley, ACCENT);
+            painter.rect(label, CornerRadius::same(3), crate::theme::PLATINUM, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
+            painter.galley(label.center() - galley.size() / 2.0, galley, crate::theme::ON_PAGE_LABEL);
             view.cursor.claim(Layer::Drag, egui::CursorIcon::Grabbing);
             if resp.drag_stopped() || !ptr.primary_down {
                 if let Some(s) = view.image_selection.as_mut() {

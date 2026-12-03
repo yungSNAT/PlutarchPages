@@ -922,16 +922,17 @@ pub(crate) fn paint_page(
     }
     let related = focused.as_ref().map(|(_, related)| related as Related<'_>);
     for (k, r, tone) in steps(&listed, &by_obj, related) {
-        let fill = match tone {
-            Tone::Ok => STEP,
-            Tone::Late => LINK_LATE,
-            Tone::Loop | Tone::Missing => LINK_LOOP,
+        // Platinum is under 4.5:1 on the gold and red fills; black reads on both.
+        let (fill, ink) = match tone {
+            Tone::Ok => (STEP, theme::PLATINUM),
+            Tone::Late => (LINK_LATE, Color32::BLACK),
+            Tone::Loop | Tone::Missing => (LINK_LOOP, Color32::BLACK),
         };
         // No bigger than the field, so a small one keeps its contents in view.
         let radius = (8.0 * zoom).clamp(6.5, 10.0).min((r.height() * 0.6).max(5.0));
         let c = r.left_top();
-        painter.circle(c, radius, fill, Stroke::new(1.5, theme::IVORY));
-        painter.text(c, Align2::CENTER_CENTER, (k + 1).to_string(), theme::semibold(radius * 1.1), theme::IVORY);
+        painter.circle(c, radius, fill, Stroke::new(1.5, theme::PLATINUM));
+        painter.text(c, Align2::CENTER_CENTER, (k + 1).to_string(), theme::semibold(radius * 1.1), ink);
     }
     hovered
 }

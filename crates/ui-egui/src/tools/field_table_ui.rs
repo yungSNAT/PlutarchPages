@@ -295,7 +295,7 @@ fn body(ui: &mut egui::Ui, d: &mut FieldTableDraft, info: &PageInfo, form: &[For
         });
     }
     if let Err(e) = &laid.edit {
-        ui.add(egui::Label::new(RichText::new(e.said(&i18n::words)).color(ERROR_RED).size(11.0)).wrap());
+        ui.add(egui::Label::new(RichText::new(e.said(&i18n::words)).color(t.danger).size(11.0)).wrap());
     }
 
     ui.add_space(14.0);
@@ -420,13 +420,15 @@ pub(crate) fn paint_preview(painter: &egui::Painter, xf: &PageXform, page: usize
     let on_screen = |r: [f64; 4]| xf.view_rect([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
     let outline = on_screen(preview.laid.table.rect);
     let visible = painter.clip_rect();
-    // A tag of ivory `text` in the middle of `area`, kept inside it.
+    // A tag of `text` in the middle of `area`, kept inside it: platinum, or black on red, with a
+    // platinum edge for a black page.
     let tag = |area: Rect, text: String, fill: Color32| {
-        let galley = painter.layout_no_wrap(text, font.clone(), crate::theme::IVORY);
+        let ink = if fill == ERROR_RED { Color32::BLACK } else { crate::theme::PLATINUM };
+        let galley = painter.layout_no_wrap(text, font.clone(), ink);
         let tag = Rect::from_center_size(area.center(), galley.size() + vec2(6.0, 2.0));
         let inside = painter.with_clip_rect(painter.clip_rect().intersect(area));
-        inside.rect_filled(tag, CornerRadius::same(1), fill);
-        inside.galley(tag.min + vec2(3.0, 1.0), galley, crate::theme::IVORY);
+        inside.rect(tag, CornerRadius::same(1), fill, Stroke::new(1.0, crate::theme::PLATINUM), egui::StrokeKind::Outside);
+        inside.galley(tag.min + vec2(3.0, 1.0), galley, ink);
     };
     match &preview.laid.cells {
         Ok(cells) => {
@@ -439,7 +441,7 @@ pub(crate) fn paint_preview(painter: &egui::Painter, xf: &PageXform, page: usize
                 painter.rect_filled(r, CornerRadius::ZERO, crate::prepare::FIELD_FILL);
                 painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.5, SELECT), egui::StrokeKind::Inside);
                 if r.height() >= font.size + 2.0 && r.width() >= 24.0 {
-                    tag(r, cell.name.clone(), SELECT);
+                    tag(r, cell.name.clone(), crate::theme::ON_PAGE_LABEL);
                 }
             }
         }

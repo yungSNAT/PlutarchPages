@@ -16,9 +16,6 @@ use crate::page_router::{Hit, Owner, PagePress};
 use crate::theme::Tokens;
 use crate::widgets;
 
-/// The colour of the warning under text the standard fonts can't draw.
-pub(crate) const UNDRAWABLE: Color32 = crate::theme::ON_PAGE_ALERT;
-
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
 /// such text, #125): outside the standard fonts and not shaped with the Arabic face.
 pub(crate) fn undrawable(d: &TextDraft, memo: &UndrawableMemo) -> Option<char> {
@@ -587,7 +584,7 @@ pub(crate) fn paint_page(
         if selected {
             painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.5, SELECT), egui::StrokeKind::Outside);
             for (c, ..) in handles(r.expand(1.0)) {
-                painter.circle(c, 3.5, crate::theme::IVORY, Stroke::new(1.5, SELECT));
+                painter.circle(c, 3.5, crate::theme::PLATINUM, Stroke::new(1.5, SELECT));
             }
         } else if pointer.is_some_and(|p| r.expand(2.0).contains(p)) {
             painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT.gamma_multiply(0.7)), egui::StrokeKind::Outside);
@@ -821,7 +818,10 @@ pub(crate) fn editor(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, in
             // Page text is drawn with the standard fonts; anything else would be saved as `?` (#125).
             undrawable = self::undrawable(t, memo);
             if let Some(c) = undrawable {
-                ui.label(egui::RichText::new(undrawable_message(c)).small().color(UNDRAWABLE));
+                // Over the page, so on a card of its own.
+                egui::Frame::NONE.fill(tokens.card).corner_radius(CornerRadius::same(4)).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(undrawable_message(c)).small().color(tokens.danger));
+                });
             }
         });
     if cancel {

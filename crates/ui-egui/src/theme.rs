@@ -1,7 +1,7 @@
-//! Design tokens and egui style. PlutarchPages uses the owner's Mermaid colour scheme: ivory
+//! Design tokens and egui style. PlutarchPages uses the owner's Mermaid colour scheme: platinum
 //! chrome in the light theme, true black (for OLED screens) in the dark one, crimson as the one
-//! accent, gold frames and links, and red, gold, lavender and Rhodesian green for status. Pages
-//! stay white. Every custom widget reads `Tokens::get`; tints are mixes of the colours below, and
+//! accent, gold frames and links, and red, gold, St Patrick's blue (lavender on black) and
+//! Rhodesian green for status. Pages stay white. Every custom widget reads `Tokens::get`; tints are mixes of the colours below, and
 //! `chrome_literals_stay_in_the_theme` keeps other colours out of the interface code.
 
 use std::sync::Arc;
@@ -9,11 +9,11 @@ use std::sync::Arc;
 use egui::epaint::text::{FallbackAlign, FontTweak, HintingTarget, SmoothHinting};
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Rect, Response, Stroke, Vec2, Visuals};
 
-pub const IVORY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xF0);
 pub const PLATINUM: Color32 = Color32::from_rgb(0xE5, 0xE4, 0xE2);
 pub const BRIGHT_GOLD: Color32 = Color32::from_rgb(0xFF, 0xD3, 0x2A);
 pub const DARK_GOLD: Color32 = Color32::from_rgb(0x9B, 0x77, 0x35);
 pub const LAVENDER: Color32 = Color32::from_rgb(0x74, 0x5E, 0xB1);
+pub const ST_PATRICKS_BLUE: Color32 = Color32::from_rgb(0x23, 0x29, 0x7A);
 pub const RED: Color32 = Color32::from_rgb(0xE7, 0x16, 0x2F);
 pub const TYRIAN_PURPLE: Color32 = Color32::from_rgb(0x66, 0x02, 0x3C);
 pub const CRIMSON: Color32 = Color32::from_rgb(0x99, 0x00, 0x24);
@@ -23,6 +23,10 @@ pub const RHODESIAN_GREEN: Color32 = Color32::from_rgb(0x0F, 0x4B, 0x32);
 /// Selection, handles and guides drawn over a page. Pages can hold anything from white paper to
 /// a black photograph, whatever the theme, so these are the colours that read on both.
 pub const ON_PAGE_SELECT: Color32 = LAVENDER;
+/// Text over a page, and the fill behind platinum text there (a selected field's name tag, the
+/// Done button): lavender is 4.15:1 against platinum. A platinum edge keeps a chip of it apart
+/// from a black page, where it is only 1.67:1, so selection lines and handles stay lavender.
+pub const ON_PAGE_LABEL: Color32 = ST_PATRICKS_BLUE;
 /// A second on-page mark that has to read apart from the selection (hover, text under the pointer).
 pub const ON_PAGE_HINT: Color32 = DARK_GOLD;
 /// Errors and redaction marks over a page.
@@ -100,42 +104,49 @@ pub struct Tokens {
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
         match kind {
-            // Ivory surfaces, a platinum strip and black text; frames are dark gold on ivory, and
-            // the warm greys and purple tints are ivory mixed with black or Tyrian purple.
+            // Platinum surfaces, a strip of platinum with 10% black and black text; frames are
+            // dark gold on platinum. The greys and tints are platinum mixed with black (strip and
+            // pressed 10%, pasteboard and hover 5%, icon 85%, muted text 70%, faint text 60%),
+            // dark gold (border 45%, divider 25%) or Tyrian purple (selected 14%, accent soft 8%).
             ThemeKind::Light => Self {
                 kind,
-                titlebar: PLATINUM,
-                chrome: IVORY,
-                panel: IVORY,
-                pasteboard: Color32::from_rgb(0xF2, 0xF2, 0xE9),
-                card: IVORY,
-                border: Color32::from_rgb(0xD2, 0xC2, 0x9C),
-                divider: Color32::from_rgb(0xE6, 0xDD, 0xC1),
+                titlebar: Color32::from_rgb(0xCE, 0xCD, 0xCB),
+                chrome: PLATINUM,
+                panel: PLATINUM,
+                pasteboard: Color32::from_rgb(0xDA, 0xD9, 0xD7),
+                card: PLATINUM,
+                border: Color32::from_rgb(0xC4, 0xB3, 0x94),
+                divider: Color32::from_rgb(0xD2, 0xC9, 0xB7),
                 text: Color32::BLACK,
-                text_muted: Color32::from_rgb(0x4C, 0x4C, 0x48),
-                text_faint: Color32::from_rgb(0x66, 0x66, 0x60),
-                icon: Color32::from_rgb(0x26, 0x26, 0x24),
-                hover: Color32::from_rgb(0xF2, 0xF2, 0xE9),
-                pressed: PLATINUM,
-                selected: Color32::from_rgb(0xEA, 0xDC, 0xD7),
+                text_muted: Color32::from_rgb(0x45, 0x44, 0x44),
+                text_faint: Color32::from_rgb(0x5C, 0x5B, 0x5A),
+                icon: Color32::from_rgb(0x22, 0x22, 0x22),
+                hover: Color32::from_rgb(0xDA, 0xD9, 0xD7),
+                pressed: Color32::from_rgb(0xCE, 0xCD, 0xCB),
+                selected: Color32::from_rgb(0xD3, 0xC4, 0xCB),
                 accent: CRIMSON,
                 accent_text: CRIMSON,
-                accent_soft: Color32::from_rgb(0xF3, 0xEB, 0xE2),
-                field: IVORY,
+                accent_soft: Color32::from_rgb(0xDB, 0xD2, 0xD5),
+                field: PLATINUM,
                 badge_new: CRIMSON,
                 success: RHODESIAN_GREEN,
-                // Dark gold is 4.09:1 on ivory, too faint for small text; this is it with 20% black.
-                warning: Color32::from_rgb(0x7C, 0x5F, 0x2A),
-                danger: RED,
-                info: LAVENDER,
+                // Status text also sits on hovered, pressed and selected rows, so these are
+                // measured against the darkest (selected). Dark gold is 3.25:1 on platinum; this is
+                // it with 35% black (4.75:1 at worst).
+                warning: Color32::from_rgb(0x65, 0x4D, 0x22),
+                // Red is 3.63:1 on platinum; this is it with 30% black (4.77:1 at worst).
+                danger: Color32::from_rgb(0xA2, 0x0F, 0x21),
+                // Lavender is 4.15:1 on platinum; St Patrick's blue is 9.90:1.
+                info: ST_PATRICKS_BLUE,
                 page_shadow: Color32::from_black_alpha(34),
                 radius: 6,
             },
             // True black for OLED screens: every surface is #000000 except raised cards and
-            // fields; text is ivory and platinum, frames are dark gold at low strength. Crimson
-            // is the accent, Tyrian purple marks selection and hover, and links and warnings are
-            // bright gold (crimson itself is too dark to read on black). Green and lavender text
-            // are mixed with ivory for the same reason.
+            // fields; text is platinum (muted text has 16% black), frames are dark gold at low
+            // strength. Crimson is the accent, Tyrian purple marks selection and hover, and links
+            // and warnings are bright gold (crimson itself is too dark to read on black). Green
+            // and lavender text are mixed with platinum (50% and 30%) for the same reason; St
+            // Patrick's blue is too dark to read on black.
             ThemeKind::Dark => Self {
                 kind,
                 titlebar: Color32::BLACK,
@@ -145,8 +156,8 @@ impl Tokens {
                 card: Color32::from_rgb(0x0A, 0x0A, 0x0A),
                 border: Color32::from_rgb(0x55, 0x41, 0x1D),
                 divider: Color32::from_rgb(0x2E, 0x24, 0x10),
-                text: IVORY,
-                text_muted: PLATINUM,
+                text: PLATINUM,
+                text_muted: Color32::from_rgb(0xC0, 0xC0, 0xBE),
                 text_faint: Color32::from_rgb(0x9C, 0x9B, 0x9A),
                 icon: PLATINUM,
                 hover: Color32::from_rgb(0x29, 0x01, 0x18),
@@ -157,11 +168,12 @@ impl Tokens {
                 accent_soft: TYRIAN_PURPLE,
                 field: Color32::from_rgb(0x0F, 0x0C, 0x05),
                 badge_new: CRIMSON,
-                success: Color32::from_rgb(0x87, 0xA5, 0x91),
+                success: Color32::from_rgb(0x7A, 0x98, 0x8A),
                 warning: BRIGHT_GOLD,
-                // Red is 4.29:1 on a raised card; this is it with 8% ivory.
-                danger: Color32::from_rgb(0xEB, 0x2E, 0x42),
-                info: Color32::from_rgb(0x97, 0x86, 0xC5),
+                // Red is 4.29:1 on a raised card; this is it with 15% platinum (4.72:1).
+                danger: Color32::from_rgb(0xE7, 0x35, 0x4A),
+                // Not St Patrick's blue, which is 1.67:1 on black.
+                info: Color32::from_rgb(0x96, 0x86, 0xC0),
                 page_shadow: Color32::from_black_alpha(120),
                 radius: 6,
             },
@@ -587,6 +599,12 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// be lost.
 pub fn readable(color: Color32, background: Color32, text: Color32) -> Color32 {
     (0..=4).map(|step| color.lerp_to_gamma(text, step as f32 / 4.0)).find(|c| contrast(*c, background) >= 3.0).unwrap_or(text)
+}
+
+/// Platinum or black, whichever reads better on `fill`, a colour a document or the user chose. At
+/// worst, a mid-tone fill, it is 4.06:1.
+pub fn ink_on(fill: Color32) -> Color32 {
+    if contrast(PLATINUM, fill) >= contrast(Color32::BLACK, fill) { PLATINUM } else { Color32::BLACK }
 }
 
 #[cfg(test)]

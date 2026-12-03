@@ -869,7 +869,7 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pdfcraft_engine::Text
     let upright = has_edges(info, page);
     let draw_handles = |b: Rect| {
         for h in width_handles(b) {
-            painter.rect(h, CornerRadius::same(2), crate::theme::IVORY, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
+            painter.rect(h, CornerRadius::same(2), crate::theme::PLATINUM, Stroke::new(1.0, ACCENT), egui::StrokeKind::Middle);
         }
     };
     // A drag in progress: the box follows the pointer (or the grabbed edge does); releasing applies it.

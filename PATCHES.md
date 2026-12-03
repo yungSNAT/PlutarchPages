@@ -158,7 +158,9 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   only sees hexadecimal literals: decimal ones such as `from_rgb(230, 126, 34)` on chrome need
   searching by hand when upstream moves or adds a control. `cargo xtask fork-check` flags a line with
   a named colour, such as `Color32::WHITE`, that `xtask/baselines/named-colours.txt` doesn't list; a
-  line it lists can still move onto chrome, so look at the controls upstream moves.
+  line it lists can still move onto chrome, so look at the controls upstream moves. Text over a page
+  sits on `ON_PAGE_LABEL` (St Patrick's blue) chips, not the lavender selection colour, so
+  `crates/ui-egui/tests/it/prepare.rs` expects that fill on a selected name tag; keep it at a merge.
 - Brand: no ArtCraft name or logos (`AGENTS.md` section 1.2). Upstream merges add them back, in new
   files too. `cargo xtask fork-check` finds the name in paths, app code, packaging, `.github/` and
   the xtask; trademark-licensed assets still need a search.

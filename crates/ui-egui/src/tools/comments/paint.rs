@@ -93,7 +93,7 @@ pub(crate) fn paint_page(ui: &egui::Ui, painter: &egui::Painter, cx: &PageCx<'_>
         if cx.allowed && resizable(a) {
             for h in HANDLES {
                 let c = handle_pos(r, h);
-                painter.circle(c, 4.5, crate::theme::IVORY, Stroke::new(1.0, SELECT));
+                painter.circle(c, 4.5, crate::theme::PLATINUM, Stroke::new(1.0, SELECT));
             }
         }
         // A callout's arrow point and knee, over its text box's frame.
@@ -195,7 +195,7 @@ fn paint_points(painter: &egui::Painter, cx: &PageCx<'_>, view: &DocView, a: &An
         painter.add(if a.subtype == "Polygon" { egui::Shape::closed_line(line, stroke) } else { egui::Shape::line(line, stroke) });
     }
     for c in screen {
-        painter.circle(c, 4.5, crate::theme::IVORY, Stroke::new(1.0, SELECT));
+        painter.circle(c, 4.5, crate::theme::PLATINUM, Stroke::new(1.0, SELECT));
     }
     paint_gesture(painter, cx, view);
 }
@@ -225,7 +225,12 @@ fn paint_gesture(painter: &egui::Painter, cx: &PageCx<'_>, view: &DocView) {
             paint_outline(painter, outline, &at);
         }
         let label = crate::i18n::fmt(tl!("Comments: {n}"), &[("n", &count.to_string())]);
-        painter.text(r.left_top() + vec2(0.0, -4.0), egui::Align2::LEFT_BOTTOM, label, crate::theme::regular(11.0), SELECT);
+        // A chip, as the name tags have: lavender text would be under 4.5:1 on a black page.
+        let galley = painter.layout_no_wrap(label, crate::theme::regular(11.0), crate::theme::PLATINUM);
+        let size = galley.size() + vec2(6.0, 2.0);
+        let chip = Rect::from_min_size(r.left_top() + vec2(0.0, -4.0 - size.y), size);
+        painter.rect(chip, CornerRadius::same(1), crate::theme::ON_PAGE_LABEL, Stroke::new(1.0, crate::theme::PLATINUM), egui::StrokeKind::Outside);
+        painter.galley(chip.min + vec2(3.0, 1.0), galley, crate::theme::PLATINUM);
     }
 }
 

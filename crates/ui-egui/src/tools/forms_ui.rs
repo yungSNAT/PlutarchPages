@@ -22,7 +22,7 @@ use crate::page_router::{Hit, Owner, PagePress};
 
 const FOCUS: Color32 = crate::theme::ON_PAGE_SELECT;
 /// Background of the in-place text field editor, the same in every theme.
-const FIELD_FILL: Color32 = crate::theme::IVORY;
+const FIELD_FILL: Color32 = crate::theme::PLATINUM;
 
 /// The field being edited.
 #[derive(Clone, Debug, PartialEq)]
@@ -1580,7 +1580,7 @@ fn choice_list(ctx: &egui::Context, list: DropDownList<'_>, st: &mut ChoiceList)
                 }
                 let on = st.current == Some(i);
                 if on {
-                    p.rect_filled(r, CornerRadius::ZERO, crate::theme::ON_PAGE_SELECT);
+                    p.rect_filled(r, CornerRadius::ZERO, crate::theme::ON_PAGE_LABEL);
                 }
                 let galley = p.layout_no_wrap(display.clone(), font.clone(), if on { Color32::WHITE } else { Color32::BLACK });
                 let inner = r.shrink2(vec2(3.0, 0.0));

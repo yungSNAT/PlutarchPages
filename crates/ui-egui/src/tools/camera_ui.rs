@@ -155,7 +155,7 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, page: usize, view: 
     painter.add(Shape::mesh(mesh));
     painter.add(Shape::closed_line(pts.clone(), Stroke::new(1.5, SELECT)));
     for p in pts {
-        painter.circle(p, 6.0, crate::theme::IVORY, Stroke::new(2.0, SELECT));
+        painter.circle(p, 6.0, crate::theme::PLATINUM, Stroke::new(2.0, SELECT));
     }
 }
 

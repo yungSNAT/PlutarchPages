@@ -2589,7 +2589,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Master artwork for the Windows PDF file type icon; rendered by cargo xtask icons, without fonts or external images"
-sha256 = "dc99b273428705256129319d526f474e107bcdd2325c923d43d9e7c6717a137f"
+sha256 = "1374008f32e3ab4d797780c75cbd49aa73d53e57ed1757bb43ab56826c2f14d0"
 
 [[asset]]
 path = "assets/app-icon/pdfcraft-document.ico"
@@ -2600,7 +2600,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Embedded in pdfcraft.exe as resource 2; the Windows installer uses it for PlutarchPages.Document and Applications/pdfcraft.exe PDF file associations"
-sha256 = "614a86c0cedbc663c15150c2e14ce1d4d5ee0b37952ebbbe5c8b8dbb1b6781a5"
+sha256 = "7330cfae85e957d46a4306ba3780210e54b66617ea2e9c95800033b0c17bc903"
 
 [[asset]]
 path = "assets/app-icon/hicolor/16x16/apps/ai.storyteller.pdfcraft.png"
@@ -2710,7 +2710,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "7833adb80933bb8de860862c2f59955a2ba1622c30582e3660685aab08945529"
+sha256 = "059c53aa5194f9494f925480ab1361746e146d99f5b20e52bb9cd24bca753015"
 
 [[asset]]
 path = ".github/assets/banner-phone-light.svg"
@@ -2721,7 +2721,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "03c662112aee28d5079e22d7b79b799552cfddec6a51a85d4735aff082eaf669"
+sha256 = "dc30d765dd303e6135ec0b58187e2178a6c9443d13356d24c83d77d6ff099fbb"
 
 [[asset]]
 path = ".github/assets/banner-phone.svg"
@@ -2732,7 +2732,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "eb61325092ac19dc43a0b84f3d51f10a013e56e4f4eaccf7d35d1b3ee295ef1c"
+sha256 = "8a76f630c46458267afb92bcd4a6164ad4d59a5e2f51f713832634a091c5ebbc"
 
 [[asset]]
 path = ".github/assets/banner.svg"
@@ -2743,7 +2743,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "ba7704dab40b5e98d752074d4de8e19656817b3ec3d2c79c10f0d3c182cdcbd7"
+sha256 = "66fc72414979e8175427f08a160102458eca4f967fd899a2cc24376571046194"
 
 [[asset]]
 path = ".github/assets/badges/fork-of.svg"
@@ -3073,7 +3073,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "Finder window of the macOS DMG; rendered to background.tiff by packaging/macos/dmg/generate.py"
-sha256 = "769e2a49eb96283ae48d1109bdb0ee159b1b17b9f407f440e092c6818eaad904"
+sha256 = "7d7c023cfd15141a05de7b3bf664b96289dfc9b4f3eb486bba7f96eb48eb1df6"
 
 
 [[asset]]
@@ -3085,7 +3085,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "1x + 2x HiDPI 16-colour palette TIFF copied into the macOS DMG by packaging/macos/package.sh; includes the app icon and the free LittleCMS built-in sRGB profile"
-sha256 = "5b8c3b1395805311d3c43fde2682e0a73dbb900d52faee60845f8655fab38b48"
+sha256 = "85e773ee3843c70e1ceb9ad44543ae21fa99c91f10ec949539fb094092514ddd"
 
 [[fetched]]
 file = "text-detection.onnx"
@@ -3633,7 +3633,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: navigation. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "4bae80dfa57ab0edbef73de503a84f54b8ec2cd9ef5e0b358b93f99263045b14"
+sha256 = "6dcfeef4daa82645e73bcd57a5eb2230b1d6859596b45748284ea47423f2b0f1"
 
 [[asset]]
 path = "docs/images/pdfcraft-dark.png"
@@ -3644,7 +3644,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: themes. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "014303098d27cd866010bd75976ddae147301eb5bd5c535a264f0f0a715e96e0"
+sha256 = "c75e7812fa1fe2c72a648176b1d28e841029558df28a96b4bf831e23fea2cbb8"
 
 [[asset]]
 path = "docs/images/pdfcraft-find.png"
@@ -3655,7 +3655,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: search. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "8e5683fef9c6443f72cb7c11443786dd7979dbe294614d00322d8bede4c401e1"
+sha256 = "c86f22da16a9dcb98afa25f6c8ee0e1e491598f10e545ba40646b67b62d3df5d"
 
 [[asset]]
 path = "docs/images/pdfcraft-forms.png"
@@ -3666,7 +3666,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: forms. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "aec8c79bb95ac97bbd63bdd65c1b4b26046fb43897cae76af40540dead0afa0d"
+sha256 = "eda2c1e1eaf028daf86be7c5bc2911cb82c7b8ae4e942ccc07464b5acb113916"
 
 [[asset]]
 path = "docs/images/pdfcraft-layers.png"
@@ -3677,7 +3677,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: layers. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "06c8558117f4fc437cb5a6ec0041f640331174e222e320697e4597219dd6405b"
+sha256 = "f735ba061c7f3b4dd96e1e169f1f75afff10834816fd01bbe6c773952d295c08"
 
 [[asset]]
 path = "docs/images/pdfcraft-organize.png"
@@ -3688,7 +3688,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: organize. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "78e6efd83b8b4916cfcbf6e99a48b0288026c383b7c005a00feaf56e6c63880e"
+sha256 = "e6b953ce89ecdfd54833b963eb69d4996105a554af5d0d50a5af5912f8e3a320"
 
 [[asset]]
 path = "docs/images/pdfcraft-palette.png"
@@ -3699,7 +3699,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: tools. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "4a56444416b7140f1ac696732d19760ecf7cefa74291a1513443dd0b2af9f189"
+sha256 = "b8b0f9d991e02faeada51c1a9b7d38c80d91401582f31d93fa1b1a8a384fd117"
 
 [[asset]]
 path = "docs/images/pdfcraft-properties.png"
@@ -3710,7 +3710,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: metadata. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "ef7466e501b0da941dbf21e4829bc4aa1f78551af2ffafea9fb3dab04039b33b"
+sha256 = "a56d101944e9b0e294560fb0a1410e7478084eb50798318a97ea7051ef265f89"
 
 [[asset]]
 path = "docs/images/pdfcraft-scripts.png"
@@ -3721,7 +3721,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: rendering. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "24375f19e0cde9396ff4bda222d9252e8cfb1643be93de7e53b9ae5d5e15ac84"
+sha256 = "9c3da042348d1ee455c54dea0d64b3e6f65b494ab1558f378819239d8b369332"
 
 [[asset]]
 path = "docs/images/pdfcraft-split.png"
@@ -3732,7 +3732,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: split. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "831ae570c16ab6700573a6a6af0db03d66be0e7fd4fca2df6f4109772da6a934"
+sha256 = "24c2c63b7c7eb24f147bf042a2d085f07f3623bf83997fab84149f34dae8d8be"
 
 [[asset]]
 path = "docs/images/pdfcraft-tools.png"
@@ -3743,7 +3743,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: tool catalogue. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "0d8604f1d80df90f0fc9613ec292af5b7bc9f96038beb9eb70cc220926f20903"
+sha256 = "96882ba90423ac1d5e3371ada14773dbbce62623702a0ee17fef57d38a613481"
 
 [[asset]]
 path = "docs/images/pdfcraft-twoup.png"
@@ -3754,7 +3754,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README: layouts. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "6264fe79427a83b481325c621b820e1e023335e9f236f18c964f5a3969118721"
+sha256 = "f9d59f4b160a387849fff81acabfe74b8dd2c8cae2aebdb61d6f9c1b476c3b3f"
 
 [[asset]]
 path = "docs/images/pdfcraft-viewer.png"
@@ -3765,7 +3765,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README hero. Shows only PdfCraft UI, Lucide icons and the showcase PDF built from the [[fetched]] OFL fonts"
-sha256 = "c7db562f8a6a78e6ba452e5c7ff45c505c52fa7fab769819904c5f712a652025"
+sha256 = "bf7b1d9f1c170b08241495d688e9af8a04fc6d7166c3c04fbc6b72998cbe58eb"
 
 [[asset]]
 path = "crates/ocr/tests/data/arabic-scan.png"

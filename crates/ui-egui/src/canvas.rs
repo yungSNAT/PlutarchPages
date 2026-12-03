@@ -1621,7 +1621,7 @@ fn paint_page_surface(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFra
     }
     painter.rect_filled(r, CornerRadius::ZERO, paper);
     if let Some(err) = view.errors.get(&i) {
-        painter.rect_filled(r, CornerRadius::ZERO, theme::IVORY);
+        painter.rect_filled(r, CornerRadius::ZERO, theme::PLATINUM);
         icons::paint(ui, Rect::from_center_size(r.center() - vec2(0.0, 26.0), vec2(28.0, 28.0)), "triangle-alert", 26.0, theme::RED);
         let message = crate::i18n::fmt(tl!("This page couldn't be displayed.\n{e}"), &[("e", err)]);
         let msg = ui.fonts_mut(|f| f.layout(message, theme::regular(12.5), Color32::BLACK, (r.width() - 40.0).max(80.0)));

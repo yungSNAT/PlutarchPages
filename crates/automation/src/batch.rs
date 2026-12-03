@@ -944,7 +944,9 @@ mod tests {
     /// the token's default owner. Given the Administrators group, which the hosted runner's
     /// elevated token may assign as owner but whose default owner is the user, the file is owned
     /// by the group. A token that can't assign the group (an unelevated one holds it deny-only)
-    /// refuses the create with ERROR_INVALID_OWNER, and the test is skipped.
+    /// refuses the create with ERROR_INVALID_OWNER, and the test is skipped, except on GitHub
+    /// Actions, whose runner must run it: a passing test prints nothing, so a skip there would look
+    /// like a pass.
     #[cfg(windows)]
     #[test]
     fn a_file_is_owned_by_the_owner_its_descriptor_names() {
@@ -955,7 +957,7 @@ mod tests {
         let mut options = fs_at::OpenOptions::default();
         options.create_new(true).desired_access(Folder::READ_ATTRIBUTES).security_descriptor(Folder::owner_only(&ADMINISTRATORS));
         match options.open_at(&folder, "a.pdf") {
-            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_OWNER) => {
+            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_OWNER) && std::env::var_os("GITHUB_ACTIONS").is_none() => {
                 eprintln!("skipped: this token can't assign the Administrators group as owner");
             }
             made => {
