@@ -37,6 +37,6 @@ permissions:
 jobs:
   freebsd:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/freebsd.yml@573da13549209f315204e959a17167ace519b7a7 # main, 3 December 2026
+    uses: storytold/craft-common-actions/.github/workflows/freebsd.yml@94c8262155ee5424556db4e4983fe80ef9e779ba # main, 3 December 2026
     with:
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
