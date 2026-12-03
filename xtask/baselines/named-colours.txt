@@ -30,7 +30,6 @@ crates/ui-egui/src/dialogs/preferences.rs	color: Color32::BLACK,
 crates/ui-egui/src/dialogs/preferences.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
 crates/ui-egui/src/image_engine.rs	crate::theme::PLATINUM.lerp_to_gamma(Color32::BLACK, 0.1)
 crates/ui-egui/src/panels/comments_panel.rs	let fill = if selected { t.hover.gamma_multiply(0.7) } else { Color32::TRANSPARENT };
-crates/ui-egui/src/panels/edit.rs	if theme::contrast(theme::PLATINUM, col) >= theme::contrast(Color32::BLACK, col) { theme::PLATINUM } else { Color32::BLACK };
 crates/ui-egui/src/panels/format_text_ui.rs	w.inactive.weak_bg_fill = Color32::TRANSPARENT;
 crates/ui-egui/src/panels/pages.rs	ui.painter().image(tex.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 crates/ui-egui/src/panels/pages.rs	ui.painter().rect_filled(pr, CornerRadius::ZERO, Color32::WHITE);
@@ -99,8 +98,6 @@ crates/ui-egui/src/tools/forms_ui.rs	p.with_clip_rect(r).galley(egui::pos2(x, r.
 crates/ui-egui/src/tools/forms_ui.rs	painter.add(egui::Shape::convex_polygon(points, Color32::BLACK, Stroke::NONE));
 crates/ui-egui/src/tools/forms_ui.rs	painter.circle_filled(r.center(), radius, Color32::BLACK);
 crates/ui-egui/src/tools/forms_ui.rs	painter.text(r.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(sz), Color32::BLACK);
-crates/ui-egui/src/tools/prepare.rs	clipped.galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
-crates/ui-egui/src/tools/prepare.rs	let galley = painter.layout_no_wrap(label, font, Color32::WHITE);
 crates/ui-egui/src/tools/prepare.rs	p2.rect_filled(tag, CornerRadius::same(1), Color32::BLACK);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	Color32::TRANSPARENT
 crates/ui-egui/src/tools/sign_ui/dialog.rs	let bg = if t.dark() { Color32::from_gray(0xF4) } else { Color32::WHITE };
