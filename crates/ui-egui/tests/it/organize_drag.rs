@@ -7,6 +7,8 @@ use pdfcraft_engine::{AddedText, Edit, Session};
 use pdfcraft_render::{PageRenderer, RenderRequest, RequestKind};
 use pdfcraft_ui_egui::PdfCraftApp;
 
+mod fork_tests;
+
 fn document(prefix: &str) -> std::sync::Arc<Vec<u8>> {
     // Use the engine's synthetic document builder rather than another PDF serializer.
     let mut session = Session::new();

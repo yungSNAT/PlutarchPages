@@ -558,7 +558,7 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool, label: &str, t: &Tokens) -> e
         ui.painter().rect(rect, CornerRadius::same(radius as u8), bg_color, Stroke::NONE, egui::StrokeKind::Inside);
         let circle_radius = radius - 2.5;
         let circle_x = if *on { rect.max.x - radius } else { rect.min.x + radius };
-        ui.painter().circle_filled(egui::pos2(circle_x, rect.center().y), circle_radius, theme::IVORY);
+        ui.painter().circle_filled(egui::pos2(circle_x, rect.center().y), circle_radius, theme::PLATINUM);
     }
     response
 }

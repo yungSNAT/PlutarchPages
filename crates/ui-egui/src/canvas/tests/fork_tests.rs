@@ -42,3 +42,30 @@ fn an_earlier_zoom_tile_counts_as_painted_only_inside_the_viewport() {
     // Touching the edge only.
     assert!(!super::super::uv_overlap([0.0, 0.0, 0.5, 0.5], [0.5, 0.5, 1.0, 1.0]));
 }
+
+/// A page the renderer couldn't draw shows why, on a platinum sheet in the page's place.
+#[test]
+fn a_page_that_failed_to_render_says_why_on_a_platinum_sheet() {
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
+        app.open_bytes("blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        app
+    });
+    h.run_steps(3);
+    h.state_mut().views[0].errors.insert(0, "the renderer failed".into());
+    h.run_steps(2);
+    let shapes: Vec<&egui::Shape> = h.output().shapes.iter().map(|c| &c.shape).collect();
+    let message = shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == "This page couldn't be displayed.\nthe renderer failed" => Some(t.pos),
+            _ => None,
+        })
+        .expect("the reason is drawn");
+    assert!(
+        shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.fill == theme::PLATINUM && r.rect.contains(message))),
+        "the reason sits on a platinum sheet"
+    );
+}

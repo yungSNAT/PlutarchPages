@@ -179,11 +179,10 @@ fn palette(color: Color32) -> Palette {
         Color32::from_rgb(c(color.r()), c(color.g()), c(color.b()))
     };
     let title = mix(0.8);
-    let light = |c: Color32| 0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b()) > 150.0;
     Palette {
         edge: color,
         title,
-        title_ink: if light(title) { Color32::from_gray(20) } else { theme::IVORY },
+        title_ink: theme::ink_on(title),
         body: mix(0.35),
         panel_edge: mix(0.7),
         ink: Color32::from_gray(20),
@@ -214,7 +213,7 @@ fn text_box(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation, name: &str
                     .desired_width(f32::INFINITY)
                     .font(theme::regular(12.5))
                     .text_color(parts.pal.ink)
-                    .background_color(theme::IVORY)
+                    .background_color(theme::PLATINUM)
                     .margin(egui::Margin::symmetric(4, 2))
                     .id_salt(("popup-text", a.page, a.index)),
             )
@@ -229,7 +228,7 @@ fn text_box(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation, name: &str
             parts.edits.push(Edit::SetAnnotationContents { page: a.page, index: a.index, text: s.trim_end().to_string() });
         }
     } else {
-        egui::Frame::NONE.fill(theme::IVORY).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+        egui::Frame::NONE.fill(theme::PLATINUM).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(egui::RichText::new(a.contents.as_deref().unwrap_or_default()).font(theme::regular(12.5)).color(parts.pal.ink));
         });
@@ -249,7 +248,7 @@ fn footer(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = egui::RichText::new(tl!("Reply")).font(theme::regular(11.0)).color(parts.pal.ink);
                 let button = egui::Button::new(label)
-                    .fill(theme::IVORY.gamma_multiply(0.6))
+                    .fill(theme::PLATINUM.gamma_multiply(0.6))
                     .stroke(egui::Stroke::new(1.0, parts.pal.panel_edge))
                     .min_size(egui::vec2(0.0, 16.0));
                 if ui.add(button).clicked() {
@@ -267,7 +266,7 @@ fn footer(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation) {
             .hint_text(tl!("Add a reply"))
             .font(theme::regular(12.5))
             .text_color(parts.pal.ink)
-            .background_color(theme::IVORY)
+            .background_color(theme::PLATINUM)
             .margin(egui::Margin::symmetric(4, 2))
             .id_salt(("popup-reply", a.page, a.index)),
     );

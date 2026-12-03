@@ -685,23 +685,28 @@ pub(crate) fn paint_page(cx: PageToolContext<'_>, form: &[FormField], tab_order:
                 Stroke::new(1.0, if selected { SELECT } else { theme::ON_PAGE_HINT }),
                 egui::StrokeKind::Inside,
             );
-            // The name tag: ivory text on black, clipped to the field.
+            // The name tag: platinum text on black, or on blue with a platinum edge when selected,
+            // clipped to the field.
             // The full name, as Acrobat shows it: MASTER.first, not first (#2696).
             let label = f.name.as_str();
             let font = theme::regular((9.0 * zoom).clamp(7.0, 13.0));
-            let galley = painter.layout_no_wrap(label.to_string(), font, theme::IVORY);
+            let galley = painter.layout_no_wrap(label.to_string(), font, theme::PLATINUM);
             let size = galley.size() + vec2(6.0, 2.0);
             let tag = Rect::from_center_size(r.center(), size);
             let clip = painter.clip_rect().intersect(r);
             let p2 = painter.with_clip_rect(clip);
-            p2.rect_filled(tag, CornerRadius::same(1), if selected { SELECT } else { Color32::BLACK });
-            p2.galley(tag.min + vec2(3.0, 1.0), galley, theme::IVORY);
+            if selected {
+                p2.rect(tag, CornerRadius::same(1), theme::ON_PAGE_LABEL, Stroke::new(1.0, theme::PLATINUM), egui::StrokeKind::Outside);
+            } else {
+                p2.rect_filled(tag, CornerRadius::same(1), Color32::BLACK);
+            }
+            p2.galley(tag.min + vec2(3.0, 1.0), galley, theme::PLATINUM);
             if selected {
                 painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(2.0, SELECT), egui::StrokeKind::Outside);
             }
             if primary {
                 for (c, ..) in handles(r) {
-                    painter.circle(c, 3.5, theme::IVORY, Stroke::new(1.5, SELECT));
+                    painter.circle(c, 3.5, theme::PLATINUM, Stroke::new(1.5, SELECT));
                 }
             }
         }
@@ -721,12 +726,12 @@ pub(crate) fn paint_page(cx: PageToolContext<'_>, form: &[FormField], tab_order:
             }
             let label = number.saturating_add(1).to_string();
             let font = theme::semibold((10.0 * zoom).clamp(8.0, 14.0));
-            let galley = painter.layout_no_wrap(label, font, Color32::WHITE);
+            let galley = painter.layout_no_wrap(label, font, theme::PLATINUM);
             let Some(badge) = place_tab_badge(r, xf.rect, galley.size() + vec2(8.0, 5.0), &placed) else { continue };
             placed.push(badge);
             let clipped = painter.with_clip_rect(painter.clip_rect().intersect(xf.rect));
-            clipped.rect_filled(badge, CornerRadius::same(3), SELECT);
-            clipped.galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+            clipped.rect(badge, CornerRadius::same(3), theme::ON_PAGE_LABEL, Stroke::new(1.0, theme::PLATINUM), egui::StrokeKind::Outside);
+            clipped.galley(badge.min + vec2(4.0, 2.0), galley, theme::PLATINUM);
         }
     }
     if let (Some((_, Grab::Draw(from) | Grab::Select(from), _)), Some(p)) = (grab, pointer) {

@@ -532,13 +532,13 @@ fn item_on_screen(h: &Harness<'static, PdfCraftApp>, r: [f64; 4]) -> egui::Rect 
     egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
 }
 
-/// Dark pixels in `r`: glyph ink (the selection outline is crimson, the page white, the editor's
-/// muted chevrons a lighter grey).
+/// Dark pixels in `r`: glyph ink, which is black (the selection outline is crimson, the page
+/// white; the editor's icons are 0x22 grey at full strength and its muted chevrons lighter).
 fn ink(pixels: &image::RgbaImage, r: egui::Rect) -> usize {
     let (x0, y0, x1, y1) = (r.left().max(0.0) as u32, r.top().max(0.0) as u32, r.right() as u32, r.bottom() as u32);
     (y0..y1.min(pixels.height()))
         .flat_map(|y| (x0..x1.min(pixels.width())).map(move |x| (x, y)))
-        .filter(|(x, y)| pixels.get_pixel(*x, *y).0[..3].iter().all(|v| *v < 60))
+        .filter(|(x, y)| pixels.get_pixel(*x, *y).0[..3].iter().all(|v| *v < 30))
         .count()
 }
 

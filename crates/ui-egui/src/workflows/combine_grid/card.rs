@@ -136,7 +136,7 @@ impl Card {
         let note = if self.page.is_none() && !f.range.trim().is_empty() {
             match &self.check {
                 Ok(k) => Some((crate::i18n::fmt(tl!("Pages: {k} of {n}"), &[("k", &k.to_string()), ("n", &f.pages.to_string())]), t.text_muted)),
-                Err(_) => Some((tl!("Check the pages").to_owned(), ERROR)),
+                Err(_) => Some((tl!("Check the pages").to_owned(), t.danger)),
             }
         } else {
             None
