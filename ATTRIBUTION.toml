@@ -2710,7 +2710,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "7833adb80933bb8de860862c2f59955a2ba1622c30582e3660685aab08945529"
+sha256 = "059c53aa5194f9494f925480ab1361746e146d99f5b20e52bb9cd24bca753015"
 
 [[asset]]
 path = ".github/assets/banner-phone-light.svg"
@@ -2721,7 +2721,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "03c662112aee28d5079e22d7b79b799552cfddec6a51a85d4735aff082eaf669"
+sha256 = "dc30d765dd303e6135ec0b58187e2178a6c9443d13356d24c83d77d6ff099fbb"
 
 [[asset]]
 path = ".github/assets/banner-phone.svg"
@@ -2732,7 +2732,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "eb61325092ac19dc43a0b84f3d51f10a013e56e4f4eaccf7d35d1b3ee295ef1c"
+sha256 = "8a76f630c46458267afb92bcd4a6164ad4d59a5e2f51f713832634a091c5ebbc"
 
 [[asset]]
 path = ".github/assets/banner.svg"
@@ -2743,7 +2743,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "image"
 usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or third-party art"
-sha256 = "ba7704dab40b5e98d752074d4de8e19656817b3ec3d2c79c10f0d3c182cdcbd7"
+sha256 = "66fc72414979e8175427f08a160102458eca4f967fd899a2cc24376571046194"
 
 [[asset]]
 path = ".github/assets/badges/fork-of.svg"
