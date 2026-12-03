@@ -198,3 +198,6 @@ mod tests {
         assert!(!label_hit("Organize pages", translated, "الصفحات تنظيم", false), "left-to-right labels stay exact");
     }
 }
+
+#[cfg(test)]
+mod fork_tests;

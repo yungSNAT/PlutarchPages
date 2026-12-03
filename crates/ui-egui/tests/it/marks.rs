@@ -6,6 +6,8 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::MarkKind;
 use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
 
+mod fork_tests;
+
 const FIXTURE: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >> endobj
