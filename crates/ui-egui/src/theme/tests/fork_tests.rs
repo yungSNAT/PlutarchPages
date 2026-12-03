@@ -38,24 +38,23 @@ fn light_is_platinum_with_a_darker_strip() {
     }
 }
 
-/// Status colours read as text on every surface, and a passed result is Rhodesian green or its
-/// tint, never another green.
+/// Status colours read as text on every surface, including hovered, pressed and selected rows
+/// (the lightest fills in the dark theme), danger reads apart from the accent, and a passed
+/// result is Rhodesian green or its tint, never another green.
 #[test]
 fn status_colours_stay_readable_on_every_surface() {
     for kind in [ThemeKind::Light, ThemeKind::Dark] {
         let t = Tokens::for_kind(kind);
-        // In the light theme chrome, panel and card are one platinum; status text also sits on the
-        // darker light surfaces (rows hovered, pressed or selected, the title strip).
-        let mut surfaces = vec![t.chrome, t.panel, t.card];
-        if kind == ThemeKind::Light {
-            surfaces.extend([t.pasteboard, t.hover, t.pressed, t.selected, t.accent_soft, t.titlebar]);
-        }
+        let surfaces = [t.titlebar, t.chrome, t.panel, t.pasteboard, t.card, t.field, t.hover, t.pressed, t.selected, t.accent_soft];
         for (name, fg) in [("success", t.success), ("warning", t.warning), ("danger", t.danger), ("info", t.info)] {
-            for &bg in &surfaces {
+            for bg in surfaces {
                 let r = contrast(fg, bg);
                 assert!(r >= 4.5, "{kind:?} {name} on {bg:?}: {r:.2}:1");
             }
         }
+        // Both are reds, so lightness keeps them apart: with 30% black, danger was 1.10:1.
+        let r = contrast(t.danger, t.accent);
+        assert!(r >= 1.5, "{kind:?} danger against the accent: {r:.2}:1");
     }
     assert_eq!(Tokens::for_kind(ThemeKind::Light).success, RHODESIAN_GREEN);
 }

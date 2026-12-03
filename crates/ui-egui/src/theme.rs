@@ -134,8 +134,9 @@ impl Tokens {
                 // measured against the darkest (selected). Dark gold is 3.25:1 on platinum; this is
                 // it with 35% black (4.75:1 at worst).
                 warning: Color32::from_rgb(0x65, 0x4D, 0x22),
-                // Red is 3.63:1 on platinum; this is it with 30% black (4.77:1 at worst).
-                danger: Color32::from_rgb(0xA2, 0x0F, 0x21),
+                // Red is 3.63:1 on platinum; this is it with 60% black (8.33:1 at worst), dark
+                // enough to read apart from the crimson accent (1.58:1; with 30% black it was 1.10:1).
+                danger: Color32::from_rgb(0x5C, 0x09, 0x13),
                 // Lavender is 4.15:1 on platinum; St Patrick's blue is 9.90:1.
                 info: ST_PATRICKS_BLUE,
                 page_shadow: Color32::from_black_alpha(34),
@@ -144,9 +145,11 @@ impl Tokens {
             // True black for OLED screens: every surface is #000000 except raised cards and
             // fields; text is platinum (muted text has 16% black), frames are dark gold at low
             // strength. Crimson is the accent, Tyrian purple marks selection and hover, and links
-            // and warnings are bright gold (crimson itself is too dark to read on black). Green
-            // and lavender text are mixed with platinum (50% and 30%) for the same reason; St
-            // Patrick's blue is too dark to read on black.
+            // and warnings are bright gold (crimson itself is too dark to read on black). Status
+            // text also sits on hovered, pressed and selected rows, so it is measured against the
+            // lightest (selected, Tyrian purple): green, red and lavender are mixed with platinum
+            // (55%, 50% and 40%) to reach 4.5:1 there; St Patrick's blue is too dark to read on
+            // black.
             ThemeKind::Dark => Self {
                 kind,
                 titlebar: Color32::BLACK,
@@ -168,12 +171,13 @@ impl Tokens {
                 accent_soft: TYRIAN_PURPLE,
                 field: Color32::from_rgb(0x0F, 0x0C, 0x05),
                 badge_new: CRIMSON,
-                success: Color32::from_rgb(0x7A, 0x98, 0x8A),
+                // 4.50:1 on selected.
+                success: Color32::from_rgb(0x85, 0x9F, 0x93),
                 warning: BRIGHT_GOLD,
-                // Red is 4.29:1 on a raised card; this is it with 15% platinum (4.72:1).
-                danger: Color32::from_rgb(0xE7, 0x35, 0x4A),
-                // Not St Patrick's blue, which is 1.67:1 on black.
-                info: Color32::from_rgb(0x96, 0x86, 0xC0),
+                // Red is 2.78:1 on selected; this is 4.67:1.
+                danger: Color32::from_rgb(0xE6, 0x7D, 0x88),
+                // Not St Patrick's blue, which is 1.67:1 on black; 4.61:1 on selected.
+                info: Color32::from_rgb(0xA1, 0x94, 0xC5),
                 page_shadow: Color32::from_black_alpha(120),
                 radius: 6,
             },
