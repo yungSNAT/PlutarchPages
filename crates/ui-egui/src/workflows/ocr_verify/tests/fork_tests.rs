@@ -1,5 +1,69 @@
 use super::*;
 
+fn source_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) -> (Intents, egui::FullOutput) {
+    // The 612 by 792 page fits at half scale with a 50 point margin on each side.
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(406.0, 436.0)));
+    let mut intent = Intents::default();
+    let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+        source_pane(app, ui, &Tokens::get(ctx), &mut intent);
+    });
+    output.textures_delta.clear();
+    (intent, output)
+}
+
+fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+#[test]
+fn source_drag_keeps_the_press_point_and_clips_to_the_page() {
+    use egui::{Event::PointerMoved, PointerButton::Primary, pos2};
+    let (mut app, _) = app_review(vec![vec![word("one", None)]]);
+    let ctx = egui::Context::default();
+    app.ctx = Some(ctx.clone());
+    let start = pos2(95.0, 43.0);
+    let end = pos2(24.0, 100.0);
+    source_frame(&mut app, &ctx, vec![PointerMoved(start)]);
+    source_frame(&mut app, &ctx, vec![button(start, Primary, true)]);
+    // A single move crosses the drag threshold and reaches the left margin.
+    source_frame(&mut app, &ctx, vec![PointerMoved(end)]);
+    source_frame(&mut app, &ctx, vec![button(end, Primary, false)]);
+    assert_eq!(app.ocr_verify.region, Some([0.0, 86.0, 90.0, 200.0]));
+    assert!(app.ocr_verify.drag.is_none());
+}
+
+#[test]
+fn source_click_skips_removed_words_and_the_menu_can_accept_the_page() {
+    use egui::{
+        Event::PointerMoved,
+        PointerButton::{Primary, Secondary},
+        pos2,
+    };
+    let (mut app, _) = app_review(vec![vec![word("old", None), word("kept", None)]]);
+    assert!(app.ocr_verify.set_removed((0, 0), true));
+    let ctx = egui::Context::default();
+    app.ctx = Some(ctx.clone());
+    let pos = pos2(95.0, 43.0);
+    source_frame(&mut app, &ctx, vec![PointerMoved(pos)]);
+    let (click, _) = source_frame(&mut app, &ctx, vec![button(pos, Primary, true), button(pos, Primary, false)]);
+    assert_eq!(click.select_word, Some((0, 1)));
+
+    source_frame(&mut app, &ctx, vec![button(pos, Secondary, true), button(pos, Secondary, false)]);
+    let (_, menu) = source_frame(&mut app, &ctx, vec![]);
+    let accept = menu
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == tl!("Accept entire page") => Some(text.pos + text.galley.size() * 0.5),
+            _ => None,
+        })
+        .expect("page action in the source menu");
+    source_frame(&mut app, &ctx, vec![PointerMoved(accept)]);
+    let (action, _) = source_frame(&mut app, &ctx, vec![button(accept, Primary, true), button(accept, Primary, false)]);
+    assert!(action.accept_page);
+    assert!(!action.reject_page);
+}
+
 #[test]
 fn review_intents_correct_verify_and_restore_the_selected_word() {
     let (mut app, _) = app_review(vec![vec![word("teh", Some(18.0)), word("other", Some(34.0))]]);
