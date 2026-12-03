@@ -213,6 +213,23 @@ jobs:
           cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-report \
             --run-ignored only --no-tests fail \
             -E 'package(pdfcraft-platform) & test(=desktop_theme::portal::tests::private_bus_delayed_read_keeps_queued_changes_and_wakes_idle_tracker)'
+      # The normal suite exercises missing-model errors before recognition can discover these files.
+      - name: Restore the OCR models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/models
+          key: ocr-models-${{ hashFiles('ATTRIBUTION.toml') }}
+          restore-keys: ocr-models-
+      - name: Verify the OCR models and fetch any missing files
+        run: cargo xtask models
+      - name: Measure recognition with the models installed
+        run: |
+          cargo llvm-cov nextest --locked --workspace --lib --bins --tests --no-fail-fast --no-report --no-tests fail \
+            -E 'package(pdfcraft-ocr) or test(/ocr|recogniz|scan_fields/)
+            or test(=automation::copy_restricted_text_stays_in_the_document)
+            or (package(pdfcraft-engine) & test(=tests::detecting_fields_on_a_scanned_form))
+            or test(=tests::reading_a_page_at_a_time_finds_the_same_words)
+            or test(=tests::native_text_only_ignores_comments_but_not_page_text)'
           cargo llvm-cov report --workspace --lcov --output-path coverage-rust.lcov \
             --ignore-filename-regex '(^|/)vendor/'
       - name: Keep the coverage report for the Codecov upload
