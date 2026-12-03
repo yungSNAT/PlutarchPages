@@ -1757,7 +1757,8 @@ fn source_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Int
     }
     // A click selects the word under the pointer; dragging away from a click draws the region.
     if resp.drag_started() {
-        app.ocr_verify.drag = resp.interact_pointer_pos();
+        // The pointer has already crossed the click threshold. Recover the press in pane coordinates.
+        app.ocr_verify.drag = resp.interact_pointer_pos().map(|at| at - resp.total_drag_delta().unwrap_or_default());
     }
     if resp.drag_stopped() {
         let (start, end) = (app.ocr_verify.drag.take(), resp.interact_pointer_pos());
