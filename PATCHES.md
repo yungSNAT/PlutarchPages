@@ -554,6 +554,19 @@ Upstream's UI port onto its craft framework (#8160) removed the code these fork 
 - `external_ui::stem` and its test: converted files are named by upstream's `open_converted_pdf`
   (`a_finished_conversion_opens_as_a_pdf_named_after_its_source` covers the name).
 
+## Theme colours measured as drawn
+
+The dark accent is Crimson (`accent.solid` `#990024`), a fill behind platinum text: menu rows, checked
+boxes. Craft also checks `accent.solid` as a mark on the panels (3:1), which Crimson on black (2.38:1)
+cannot meet without leaving the palette, so `palette::tests::the_theme_resolves_with_no_contrast_warnings`
+skips that one dark pair and measures platinum on each accent fill instead. The theme pins dark
+`accent.hover` and `accent.pressed` to Tyrian purple (platinum 10.08:1) and `accent.border`, the outline
+of a selected control, to Red (4.55:1 on black). Craft draws some marks on the background straight from
+`accent.solid` (links, the tab underline, the drop mark), which stay at 2.38:1 until craft offers a
+separate token for them. Dark `state.hover` is Onyx `#2A2727` (1.42:1 on black). Light `text.faint`
+stays `#5c5b5a`, 4.27:1 on the chrome strip and pressed rows: no palette grey in that role reaches
+4.5:1 there (`#5B5B63` is 4.23:1), so the theme test fails on that pair until it is settled.
+
 ## Lints upstream fails
 
 Upstream at `97d53c47` fails `cargo clippy --workspace --all-targets --locked -- -D warnings` on

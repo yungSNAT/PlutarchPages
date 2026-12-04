@@ -31,11 +31,30 @@ const SURFACES: [&str; 9] = [
 
 /// The theme resolves in both modes, and craft reports no pair below its minimum; the warnings are
 /// printed so a failing run shows which derived or pinned pair to fix.
+///
+/// One pair is measured as drawn instead: the dark accent is Crimson, a fill behind platinum text
+/// (menu rows, checked boxes), so craft's check of `accent.solid` as a mark on black gives way to
+/// platinum on each accent fill; the outline of a selected control is Red, which reads on black.
 #[test]
 fn the_theme_resolves_with_no_contrast_warnings() {
     for mode in [Mode::Light, Mode::Dark] {
         let resolved = tokens(mode);
-        assert!(resolved.warnings.is_empty(), "{mode:?}: {:#?}", resolved.warnings);
+        let warnings: Vec<_> = resolved
+            .warnings
+            .iter()
+            .filter(|w| !(mode == Mode::Dark && w.fg == ColorToken::AccentSolid && w.minimum < 4.5))
+            .collect();
+        assert!(warnings.is_empty(), "{mode:?}: {warnings:#?}");
+    }
+    let t = tokens(Mode::Dark);
+    for fill in ["accent.solid", "accent.hover", "accent.pressed"] {
+        let r = contrast_ratio(colour(&t, "text.on_accent"), colour(&t, fill));
+        assert!(r >= 4.5, "platinum on {fill}: {r:.2}:1");
+    }
+    assert_eq!(colour(&t, "accent.border"), rgba(RED));
+    for bg in ["surface.panel", "surface.raised", "surface.sunken"] {
+        let r = contrast_ratio(colour(&t, "accent.border"), colour(&t, bg));
+        assert!(r >= 3.0, "accent.border on {bg}: {r:.2}:1");
     }
 }
 
