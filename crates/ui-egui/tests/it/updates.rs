@@ -133,8 +133,14 @@ fn a_launcher_pin_on_the_shared_id_does_not_stop_update_offers() {
         return;
     }
     let mut h = harness(Ok(Some("v99.0.0")));
-    h.execute("help.check_updates");
+    assert!(h.execute("help.check_updates"));
     settle(&mut h);
+    // The prompt can open a few frames after the check reports, once the installed files are read.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !h.state().dialogs.is_open::<UpdatePromptDialog>() && std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     h.get_by_label_contains("PlutarchPages 99.0.0 is available");
 }
 

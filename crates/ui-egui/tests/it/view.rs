@@ -2139,11 +2139,10 @@ fn long_view_menu_fits_a_short_window() {
     h.run_steps(8);
     crate::support::open_menu(&mut h, "View");
     h.run_steps(2);
-    // A row is in view between the scroll arrows; one under an arrow is hovered through it.
+    // A row is in view inside the 400 pt window (the framework's menu scrolls within it).
     let in_view = |h: &Harness<'static, PdfCraftApp>, label: &str| {
-        let arrow = |name: &str| h.get_by(|n| n.role() == egui::accesskit::Role::Button && n.label().as_deref() == Some(name)).rect();
         let row = crate::support::menu_row(h, label).rect();
-        (row.top() >= arrow("Scroll menu up").bottom() && row.bottom() <= arrow("Scroll menu down").top(), row)
+        (row.top() >= 0.0 && row.bottom() <= 400.0, row)
     };
     assert!(!in_view(&h, "Find tools and commands…").0, "the View menu is longer than the window");
     crate::support::menu_row(&h, "Rotate view").hover();
@@ -2151,7 +2150,7 @@ fn long_view_menu_fits_a_short_window() {
     h.run_steps(6);
     let (end, row) = in_view(&h, "Find tools and commands…");
     assert!(end, "the menu scrolls its last row into view: {row:?}");
-    // Scrolled to the end, the fork's longer View menu leaves Side panels under the upper arrow.
+    // From the end of the fork's longer View menu, a short scroll back brings Side panels into view.
     h.event(wheel(MouseWheelUnit::Point, 100.0, TouchPhase::Move));
     h.run_steps(6);
     let (shown, row) = in_view(&h, "Side panels");

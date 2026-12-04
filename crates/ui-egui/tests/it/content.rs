@@ -897,12 +897,16 @@ fn mode_tabs_keep_clicks_over_added_text_scrolled_under_them() {
     assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Convert, "the tab takes the click, not the box");
 }
 
-/// Red pixels in `r`: the test picture.
+/// Red pixels in `r`: the test picture (200, 30, 30), not the selection's crimson outline and
+/// handles ([`crate::support::overlay_line`]), which are red too.
 fn red(pixels: &image::RgbaImage, r: egui::Rect) -> usize {
+    let outline = crate::support::overlay_line();
     let (x0, y0, x1, y1) = (r.left().max(0.0) as u32, r.top().max(0.0) as u32, r.right() as u32, r.bottom() as u32);
     (y0..y1.min(pixels.height()))
         .flat_map(|y| (x0..x1.min(pixels.width())).map(move |x| (x, y)))
-        .filter(|(x, y)| matches!(pixels.get_pixel(*x, *y).0, [r, g, b, _] if r > 150 && g < 90 && b < 90))
+        .map(|(x, y)| pixels.get_pixel(x, y).0)
+        .filter(|v| !(0..3).all(|i| v[i].abs_diff(outline[i]) < 30))
+        .filter(|v| matches!(v, [r, g, b, _] if *r > 150 && *g < 90 && *b < 90))
         .count()
 }
 

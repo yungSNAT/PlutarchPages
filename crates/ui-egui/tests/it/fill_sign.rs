@@ -1250,8 +1250,9 @@ fn has_handle_near(pixels: &image::RgbaImage, p: Pos2) -> bool {
     (-5..=5).any(|dy| {
         (-5..=5).any(|dx| {
             let v = pixels.get_pixel((p.x as i32 + dx) as u32, (p.y as i32 + dy) as u32).0;
-            let handle = pdfcraft_ui_egui::palette::ON_PAGE_SELECT;
-            (0..3).all(|i| v[i].abs_diff(handle.to_array()[i]) < 40)
+            // The selection frame and its handles are drawn in the theme's overlay line colour.
+            let handle = crate::support::overlay_line();
+            (0..3).all(|i| v[i].abs_diff(handle[i]) < 40)
         })
     })
 }

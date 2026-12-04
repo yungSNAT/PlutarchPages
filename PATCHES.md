@@ -540,6 +540,13 @@ upstream change inside the hunk, as the pick's lines are already in it. Delete t
   `crates/a11y/src/autotag_running.rs`: keep it when the merge brings upstream's version); the
   following merge brings #8160 too (R4915).
 
+- Snapshot tests on the tests' recording clipboard: the test file's harness line from upstream
+  `0cee4164` (23 November 2026, 'use deterministic native UI fixtures in CI'), taken alone. At
+  `97d53c47` `tests/it/snapshot_tabs.rs` builds its app on the system clipboard, which a runner
+  with no display cannot reach ('the system clipboard can't be reached'); upstream's own CI runs
+  no virtual display for its tests and fixed the test instead. The rest of that commit (editing,
+  pickers, print) comes with the next merge.
+
 ## Dropped at the `97d53c47` merge
 
 Upstream's UI port onto its craft framework (#8160) removed the code these fork changes sat on.
@@ -564,6 +571,13 @@ Upstream's UI port onto its craft framework (#8160) removed the code these fork 
   craft's tile grid, which marks the insert gap in the accent and draws no + by the pointer. The
   fork test `files_dragged_over_the_grid_show_a_plus_by_the_pointer` stays, ignored with that reason.
 
+- The old menu's labelled 'Scroll menu up' and 'Scroll menu down' arrows: the View menu is now craft's,
+  so the fork's `view::long_view_menu_fits_a_short_window` checks that its last row, then Side
+  panels, scroll inside the 400 pt window.
+- 6 tests upstream deleted in its title bar port (`f06e027f`: the 5 macOS mirrored title bar tests
+  and `narrow_tab_strips_accept_vertical_wheel_scrolling`) and the merge had kept: upstream's
+  bodies, unchanged in the fork, for the title bar and tab strip craft now draws. Deleted as upstream did.
+
 ## Theme colours measured as drawn
 
 The dark accent is Crimson (`accent.solid` `#990024`), a fill behind platinum text: menu rows, checked
@@ -578,6 +592,11 @@ stays `#5c5b5a`, 4.27:1 on the chrome strip and pressed rows: no palette grey in
 4.5:1 there (`#5B5B63`, the neutral border, is 4.23:1 on `#cecdcb` and 4.01:1 on `state.selected`).
 The theme test names that pair as a known gap, pinned at 4.27:1, awaiting the owner's decision; the
 4.5:1 threshold stays for every other pair.
+
+Canvas overlays (selection frames, their handles) are drawn in the theme's `overlay.line`, the
+accent itself: Crimson in light mode, not upstream's blue. Tests that find a selection frame by
+colour use that token (`support::overlay_line`): `fill_sign`'s handle check looks for it, and
+`content`'s count of the red test picture leaves it out, as Crimson is red too.
 
 ## Page shadows
 

@@ -125,6 +125,20 @@ pub fn test_app(host: Arc<Host>) -> PdfCraftApp {
     PdfCraftApp::with_host(host, services(RecordingClipboard::default()))
 }
 
+/// The colour PlutarchPages' light Mermaid theme draws canvas overlay lines in (selection frames and
+/// their handles' outlines): its accent, Crimson.
+pub fn overlay_line() -> [u8; 4] {
+    let theme = pdfcraft_ui_egui::palette::mermaid().expect("the bundled theme parses");
+    let appearance = craft::theme::Appearance {
+        mode: craft::theme::Mode::Light,
+        contrast: craft::theme::Contrast::Standard,
+        size: Default::default(),
+        text_size: Default::default(),
+        reduced_motion: false,
+    };
+    craft::theme::resolve(&theme, appearance, None).tokens.color.overlay.line.0
+}
+
 /// The app over a host whose jobs wait in `jobs` until the test runs them.
 pub fn held_app(jobs: Arc<ManualJobs>) -> PdfCraftApp {
     test_app(Arc::new(Host::builder(app_info()).jobs(jobs).build()))
