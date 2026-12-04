@@ -96,13 +96,7 @@ fn page_rotations(h: &Harness<'static, PdfCraftApp>) -> Vec<u16> {
 fn rotate_pages_applies_direction_range_and_filters() {
     let mut h = rotate_dialog();
     set_dialog_field(&mut h, "direction", serde_json::json!("270"));
-    let range = craft::pages::PageRange {
-        scope: craft::pages::PageScope::Range,
-        from: 2,
-        to: Some(5),
-        subset: craft::pages::Subset::Even,
-        ..Default::default()
-    };
+    let range = craft::pages::PageRange { scope: craft::pages::PageScope::Range, from: 2, to: Some(5), subset: craft::pages::Subset::Even };
     set_dialog_field(&mut h, "pages", serde_json::to_value(range).unwrap());
     set_dialog_field(&mut h, "orientation", serde_json::json!("portrait"));
     h.get_by_label("OK").click();
