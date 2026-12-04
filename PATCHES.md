@@ -575,7 +575,19 @@ of a selected control, to Red (4.55:1 on black). Craft draws some marks on the b
 `accent.solid` (links, the tab underline, the drop mark), which stay at 2.38:1 until craft offers a
 separate token for them. Dark `state.hover` is Onyx `#2A2727` (1.42:1 on black). Light `text.faint`
 stays `#5c5b5a`, 4.27:1 on the chrome strip and pressed rows: no palette grey in that role reaches
-4.5:1 there (`#5B5B63` is 4.23:1), so the theme test fails on that pair until it is settled.
+4.5:1 there (`#5B5B63`, the neutral border, is 4.23:1 on `#cecdcb` and 4.01:1 on `state.selected`).
+The theme test names that pair as a known gap, pinned at 4.27:1, awaiting the owner's decision; the
+4.5:1 threshold stays for every other pair.
+
+## Page shadows
+
+Craft draws the page drop shadow in `surface.shadow`, black with alpha, over `surface.canvas`. The
+dark canvas here is true black, so in dark mode the shadow is invisible and the 'Show Page Edge
+Shadows' preference changes no pixel. No colour is added for it: in `tests/page_shadows.rs` only the
+dark-mode checks that the shadow shows (`viewer_shadows_follow_the_preference_without_moving_pages`,
+`rendered_page_content_is_identical_with_and_without_decoration`) are skipped, through
+`DARK_SHADOW_GATED`; every light-mode check and the dark checks that pages and their content stay put
+still run. The dark shadow colour awaits the owner's decision.
 
 ## Tests upstream fails
 
