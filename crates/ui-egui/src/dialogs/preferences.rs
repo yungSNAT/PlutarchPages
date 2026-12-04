@@ -909,6 +909,8 @@ mod reset_tests {
     #[test]
     fn resetting_the_documents_page_restores_the_external_converters_default() {
         let ctx = egui::Context::default();
+        // The pages measure their texts, which needs the fonts a first pass installs.
+        ctx.run(egui::RawInput::default(), |_| {});
         let mut app = PdfCraftApp::new(&ctx);
         app.open_preferences();
         let mut session = app.preferences.take().expect("Preferences is open");
