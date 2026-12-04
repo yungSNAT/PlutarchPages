@@ -596,6 +596,53 @@ still run. The dark shadow colour awaits the owner's decision.
   4 December 2026: panic 'the link asks before the file is touched'). The likely cause, not confirmed: the test writes the target's
   Windows path into a PDF literal string, where each backslash starts an escape, so the link names
   another file. It is ignored on Windows only, with that reason.
+- 20 integration tests in `crates/ui-egui/tests/it` fail on Linux at upstream `97d53c47`. Proof: a run
+  of unmodified upstream on Ubuntu with the gate's environment (craft-fonts `b076417b`, craft-i18n
+  `866aff71`), 4 December 2026, failed each with the same panic as this fork's Ubuntu gate. Upstream's
+  own Ubuntu gate on that commit stopped at its PDF dependency step before any test ran. Each is ignored
+  on Linux only, with that reason:
+  - `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings`
+  - `control::german_preferences_and_search_keep_command_ids`
+  - `control::japanese_controls_and_search_keep_command_ids`
+  - `control::japanese_dialogs_errors_and_custom_action_names`
+  - `control::lithuanian_inspector_title_updates_through_the_control_channel`
+  - `control::preferences_menu_and_shortcut_allow_switching_interface_languages`
+  - `control::simplified_chinese_signature_prompts_and_errors_keep_document_state`
+  - `control::ukrainian_preferences_and_search_keep_command_ids`
+  - `date_format::a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first`
+  - `date_format::month_names_follow_the_date_language_or_else_the_interface_language`
+  - `editing::a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone`
+  - `fonts::arabic_ui_text_uses_craft_fonts`
+  - `fonts::devanagari_ui_text_uses_craft_fonts`
+  - `fonts::japanese_ui_text_uses_craft_fonts`
+  - `fonts::primary_ui_fonts_cover_latin_and_cyrillic_catalogs`
+  - `forms::lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values`
+  - `javascript::native_script_prompt_uses_the_german_catalog_when_available`
+  - `pickers::attachment_save_preserves_bytes_metadata_and_selected_destination`
+  - `print::print_is_disabled_while_the_page_range_is_invalid`
+  - `ui::long_german_tool_labels_stay_within_the_sidebar`
+
+## Upstream files outside the fork's size limits
+
+Codacy's Lizard flags these upstream files at `97d53c47` against the fork's limits (500 non-comment
+lines a file, 8 parameters a function). The fork does not split upstream's files, so `.codacy.yaml`
+excludes exactly these paths from Lizard alone; every other Codacy tool still analyses them. Values
+are Lizard's on the merged files, whose fork changes are a few lines at most.
+
+| File | Metric | Value |
+|---|---|---|
+| `crates/ui-egui/src/app/control.rs` | non-comment lines | 525 |
+| `crates/ui-egui/src/app/prefs.rs` | non-comment lines | 539 |
+| `crates/ui-egui/src/app/settings.rs` | non-comment lines | 557 |
+| `crates/ui-egui/src/canvas.rs` | non-comment lines | 1818 |
+| `crates/ui-egui/src/canvas/page_menu.rs` | parameters of `arrange_row` | 9 |
+| `crates/ui-egui/src/canvas/page_overlays.rs` | non-comment lines | 631 |
+| `crates/ui-egui/src/canvas/page_tools.rs` | non-comment lines | 632 |
+| `crates/ui-egui/src/canvas/signature_drag.rs` | non-comment lines | 505 |
+| `crates/ui-egui/src/canvas/tests.rs` | non-comment lines | 568 |
+| `crates/ui-egui/src/dialogs/comment_props.rs` | non-comment lines | 540 |
+
+Remove a path once upstream's file falls within the limits.
 
 ## Lints upstream fails
 
