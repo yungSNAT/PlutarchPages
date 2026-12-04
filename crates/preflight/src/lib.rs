@@ -1560,10 +1560,11 @@ fn strip_forbidden_actions(doc: &Document, d: &mut Dict) -> bool {
 /// [`MAX_DIRECT_DEPTH`], the same ones `verify` reads.
 fn strip_within(doc: &Document, d: &mut Dict, depth: u8) -> bool {
     let mut changed = strip_forbidden_actions(doc, d);
-    let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.to_vec()).collect();
-    for k in keys {
-        if let Some(v) = d.get_mut(&k) {
-            changed |= strip_value(doc, v, depth + 1);
+    let entries: Vec<_> = d.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, mut v) in entries {
+        if strip_value(doc, &mut v, depth + 1) {
+            d.set(k, v);
+            changed = true;
         }
     }
     changed
