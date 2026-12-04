@@ -742,6 +742,13 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         h.state_mut().open_bytes(&ctx_h, &name(count), None, FIXTURE.to_vec()).unwrap();
         count += 1;
         h.run_steps(6);
+        if enabled(&h, "Scroll tabs left").is_none() {
+            // Until the arrows show, every tab still fits: none runs under Open or the buttons.
+            let (tab, open) = (h.get_by_role_and_label(egui::accesskit::Role::Tab, &name(count - 1)).rect(), h.get_by_label("Open…").rect());
+            assert!(tab.right() <= open.left() + 0.5, "{count} tabs and no arrows: tab {tab:?} runs under Open {open:?}");
+            let buttons = h.get_by_label("Keyboard shortcuts").rect();
+            assert!(open.right() <= buttons.left(), "{count} tabs and no arrows: Open {open:?} runs under {buttons:?}");
+        }
     }
     assert_eq!((enabled(&h, "Scroll tabs left"), enabled(&h, "Scroll tabs right")), (Some(true), Some(false)), "{count} tabs");
     let first = h.get_by_label(&name(0)).rect();

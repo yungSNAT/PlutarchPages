@@ -546,6 +546,13 @@ upstream change inside the hunk, as the pick's lines are already in it. Delete t
   with no display cannot reach ('the system clipboard can't be reached'); upstream's own CI runs
   no virtual display for its tests and fixed the test instead. The rest of that commit (editing,
   pickers, print) comes with the next merge.
+- The update check's dialog closes when a check finds a release, so the release's prompt can open:
+  `crates/ui-egui/src/platform/updates.rs` from upstream `3d0e75c9` (26 November 2026), with the
+  fork's `RELEASES_PAGE`. At `97d53c47` the check dialog stays open over the queued prompt, saying
+  'Updates have not been checked yet.', and a dialog closed by Escape reopened whilst the status
+  was not idle (the commit's own reason). The fork test
+  `a_launcher_pin_on_the_shared_id_does_not_stop_update_offers` needs the prompt. The rest of that
+  commit (pickers, text selection, open worker tests) comes with the next merge.
 
 ## Dropped at the `97d53c47` merge
 
