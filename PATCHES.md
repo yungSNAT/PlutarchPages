@@ -576,7 +576,9 @@ an empty line after a doc comment in `notices.rs`.
 Upstream at `97d53c47` also fails to build on Windows: Print's Page Setup calls a
 `main_window_handle` that does not exist (`workflows/print_ui/dialog.rs`). Upstream's own fix in
 `940c2b6b8` (parent the driver's dialog to the active window) is applied here word for word, so the
-next merge takes upstream's side.
+next merge takes upstream's side. Its Windows clippy also fails on an unused `RecoveryStore` import
+in `persist/recovery.rs`'s tests (the one test that uses it is Unix-only); upstream's own fix in
+`ffcb87b57` (the import moved into that test) is applied word for word.
 
 ## Merging upstream
 
