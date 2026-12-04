@@ -586,6 +586,8 @@ mod review13_ui_tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(app.script_pending.is_none());
+            // The Save As the script asked for takes the queued answer on this pass.
+            app.save_flow_pass(&ctx);
             let kept = app.session.run_javascript(old, "typeof comparisonKept == 'undefined' ? 'fresh' : comparisonKept", None).unwrap();
             assert_eq!(kept.result.as_deref(), Some(if request.contains("SaveAs") { "fresh" } else { "42" }), "{request}");
             assert_eq!(app.session.save_bytes(new).unwrap(), new_before);
