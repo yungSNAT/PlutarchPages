@@ -1397,48 +1397,56 @@ mod tests {
         assert_eq!(recognize_guarded(|| Ok::<_, String>(7)), Ok(7));
     }
 
-    #[cfg(port_pending)] // PORT-LIST F19: OCR progress and notices on upstream state
+    /// Cancel asks the worker to stop; the run and its progress stay until the worker reports, and
+    /// the worker's answer is what lands.
     #[test]
     fn cancelling_page_recognition_keeps_progress_until_the_worker_reports() {
-        let mut app = app_with(scan());
-        app.set_option("language", "en").unwrap();
-        app.ctx = Some(egui::Context::default());
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let (mut app, jobs) = app_on_manual_jobs();
+        let ctx = egui::Context::default();
         let doc = app.active_ids().unwrap().1;
-        let guard = app.session.ocr_guard(doc).unwrap();
-        let progress = Arc::new(Mutex::new(OcrProgress { done: 1, total: 3, ..Default::default() }));
-        app.ocr_run = Some(OcrRun { doc, progress: progress.clone(), guard, automatic: None, editable: false });
+        let run = run_of(&app, false, false);
+        run.count.set(1, 3);
+        let count = run.count.clone();
+        app.ocr_run = Some(run);
 
-        app.poll_ocr();
-        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("Recognizing text… page 2 of 3"));
+        app.poll_ocr(&ctx);
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("Recognizing text… page 2 of 3"), "{said}");
         app.cancel_ocr();
-        assert!(progress.lock().unwrap().cancel);
-        assert!(app.ocr_run.is_some());
+        assert!(count.cancelled());
+        assert!(app.ocr_run.is_some(), "the run waits for the worker");
 
-        progress.lock().unwrap().result = Some(Err("Recognition worker could not finish".into()));
-        app.poll_ocr();
+        deliver(&app, &jobs, doc, Err("Recognition worker could not finish".into()));
+        app.poll_ocr(&ctx);
         assert!(app.ocr_run.is_none());
-        assert!(app.toast.as_ref().unwrap().0.contains("Recognition worker could not finish"));
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("Recognition worker could not finish"), "{said}");
     }
 
-    #[cfg(port_pending)] // PORT-LIST F19: OCR progress and notices on upstream state
+    /// The same for a batch: Cancel only asks, and the worker's summary is what the user is told.
     #[test]
     fn cancelling_batch_recognition_shows_the_workers_final_summary() {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.ctx = Some(egui::Context::default());
-        let progress = Arc::new(Mutex::new(BatchProgress { done: 1, total: 4, ..Default::default() }));
-        app.ocr_batch = Some(progress.clone());
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let (mut app, jobs) = app_on_manual_jobs();
+        let ctx = egui::Context::default();
+        let count = Arc::new(JobCount::default());
+        count.set(1, 4);
+        app.ocr_batch = Some(count.clone());
 
-        app.poll_ocr();
-        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("Recognizing text… file 2 of 4"));
+        app.poll_ocr(&ctx);
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("Recognizing text… file 2 of 4"), "{said}");
         app.cancel_ocr_batch();
-        assert!(progress.lock().unwrap().cancel);
-        assert!(app.ocr_batch.is_some());
+        assert!(count.cancelled());
+        assert!(app.ocr_batch.is_some(), "the batch waits for the worker");
 
-        progress.lock().unwrap().message = Some("One file saved, three files skipped".into());
-        app.poll_ocr();
+        app.ocr_batches.submit((), craft::host::queue::Priority::default(), |_| "One file saved, three files skipped".to_string());
+        jobs.run_all();
+        app.poll_ocr(&ctx);
         assert!(app.ocr_batch.is_none());
-        assert_eq!(app.toast.as_ref().map(|toast| toast.0.as_str()), Some("One file saved, three files skipped"));
+        let said = crate::notices::texts(&mut app, &ctx).join("; ");
+        assert!(said.contains("One file saved, three files skipped"), "{said}");
     }
 
     /// A fake engine: one confident word per call, no filesystem, no models needed.
