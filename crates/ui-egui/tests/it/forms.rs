@@ -961,6 +961,66 @@ fn exporting_form_data_while_typing_includes_the_text() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn merging_form_data_through_the_pickers_preserves_the_report_after_errors() {
+    let dir = scratch("merge-form-data");
+    let first = dir.join("first.xfdf");
+    let second = dir.join("second.xfdf");
+    let invalid = dir.join("invalid.xfdf");
+    let report = dir.join("report.csv");
+    for (path, name) in [(&first, "Library"), (&second, "Museum")] {
+        std::fs::write(path, format!(r#"<xfdf><fields><field name="name"><value>{name}</value></field></fields></xfdf>"#)).unwrap();
+    }
+    std::fs::write(&invalid, b"not form data").unwrap();
+
+    let mut h = harness();
+    for (paths, expected, notice) in
+        [(vec![first.clone()], "name\nLibrary\n", "Merged 1 file"), (vec![first.clone(), second], "name\nLibrary\nMuseum\n", "Merged 2 files")]
+    {
+        h.state_mut().pick_override = Some(paths.iter().map(|path| path.to_string_lossy().into_owned()).collect());
+        assert!(h.state_mut().execute("form.merge_data"));
+        h.state_mut().pick_override = Some(vec![report.to_string_lossy().into_owned()]);
+        h.run_steps(3);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), expected);
+        assert!(h.state().toast.as_ref().unwrap().0.contains(notice));
+    }
+
+    for (path, notice) in [(dir.join("missing.xfdf"), "Couldn't read missing.xfdf"), (invalid, "invalid.xfdf")] {
+        h.state_mut().pick_override = Some(vec![first.to_string_lossy().into_owned(), path.to_string_lossy().into_owned()]);
+        assert!(h.state_mut().execute("form.merge_data"));
+        h.state_mut().pick_override = Some(vec![report.to_string_lossy().into_owned()]);
+        h.run_steps(3);
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "name\nLibrary\nMuseum\n");
+        assert!(h.state().toast.as_ref().unwrap().0.contains(notice));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn exporting_form_data_uses_the_selected_format_and_reports_write_failures() {
+    let dir = scratch("export-form-data-picker");
+    let out = dir.join("data.CSV");
+    let mut h = harness();
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Library".into()));
+    h.run_steps(2);
+
+    h.state_mut().pick_override = Some(vec![out.to_string_lossy().into_owned()]);
+    assert!(h.state_mut().execute("form.export_data"));
+    h.run_steps(3);
+    let csv = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(csv.lines().next().unwrap().split(',').next(), Some("name"));
+    assert_eq!(csv.lines().nth(1).unwrap().split(',').next(), Some("Library"));
+
+    let impossible = out.join("data.xfdf");
+    h.state_mut().pick_override = Some(vec![impossible.to_string_lossy().into_owned()]);
+    assert!(h.state_mut().execute("form.export_data"));
+    h.run_steps(3);
+    assert!(h.state().toast.as_ref().unwrap().0.contains("Couldn't write"));
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), csv);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// One text field, `qty`, whose validation script refuses values over 100.
 fn validated_form() -> Vec<u8> {
     pdf_from_objects(&[
