@@ -641,6 +641,13 @@ still run. The dark shadow colour awaits the owner's decision.
   - `print::print_is_disabled_while_the_page_range_is_invalid`
   - `ui::long_german_tool_labels_stay_within_the_sidebar`
 
+- `xtask` `parity::tests::run_reports_default_partial_and_json_on_committed_manifest` (the fork's
+  test of upstream's manifest) is ignored on every platform. Upstream's own
+  `parity/acrobat-features.toml` at `97d53c47` cites 148 test functions and 6 files its tree no longer
+  has: `cargo xtask parity` on unmodified upstream `97d53c47` (4 December 2026) exits 1 with 157
+  parity errors, the same 156 distinct errors as this fork's gate. The fork's own manifest entries
+  give none. The entries stay as upstream wrote them, so later merges take upstream's fixes cleanly.
+
 ## Upstream files outside the fork's size limits
 
 Codacy's Lizard flags these upstream files at `97d53c47` against the fork's limits (500 non-comment
