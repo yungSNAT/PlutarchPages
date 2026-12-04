@@ -46,7 +46,7 @@ Fork translation gaps: 49 overlay keys
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
   kk        23 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -97,7 +97,7 @@ Fork translation gaps: 49 overlay keys
   ar         1 missing,   0 kept in English
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
   ckb       21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -119,7 +119,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   fa        20 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -141,7 +141,7 @@ Fork translation gaps: 49 overlay keys
     "Web page"
   pl         0 missing,   0 kept in English
   sl        23 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -165,7 +165,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   bs        48 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "About PlutarchPages"
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Checking for a newer version…"
@@ -214,7 +214,7 @@ Fork translation gaps: 49 overlay keys
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
   el        23 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -238,7 +238,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   tr        23 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -262,7 +262,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   lt        20 missing,   1 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -283,7 +283,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   id        21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -305,7 +305,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   vi        20 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -326,7 +326,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   fi        20 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -347,7 +347,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   sq        23 missing,   1 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -371,7 +371,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   th        21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -393,7 +393,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   ca        20 missing,   1 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -414,7 +414,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   ro        20 missing,   1 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -435,7 +435,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   lo        23 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -459,7 +459,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   hi        21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -481,7 +481,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   ko        21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
@@ -503,7 +503,7 @@ Fork translation gaps: 49 overlay keys
     "Web address (http or https)"
     "Web page"
   nb        21 missing,   0 kept in English
-    "A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product."
+    "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
     "Convert colours to grayscale"
