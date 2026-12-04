@@ -735,7 +735,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
     check_output_intent(doc, &objs, &pages, &mut issue);
-    check_catalog_actions(doc, &mut issue);
+    check_need_appearances(doc, &mut issue);
     // Each annotation's page: the first page that lists it.
     let mut annot_pages: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
     for (i, p) in pages.iter().enumerate() {
@@ -750,10 +750,9 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
         }
     }
     let page_of = |r: ObjRef| annot_pages.get(&r).copied();
-    for (i, p) in pages.iter().enumerate() {
-        if p.dict.get(b"AA").is_some() {
-            issue("6.5.2", "Page {} has additional actions", Some((i + 1).to_string()), Some(i), true);
-        }
+    // 6.5.1 and 6.5.2: what `convert` removes, found by the same walk.
+    for f in action_findings(doc, &page_of) {
+        issue(f.clause, f.pattern, f.value, f.page, true);
     }
     check_transparency(doc, &pages, &mut issue);
     let drawing = drawing_fonts(doc, &objs);
@@ -990,17 +989,9 @@ fn check_output_intent(
     }
 }
 
-fn check_catalog_actions(doc: &Document, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
-    // 6.1.3 / 6.6.1: catalog actions.
+fn check_need_appearances(doc: &Document, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+    // 6.4.1. The catalog's actions are found with every other object's, by `action_findings`.
     let cat = catalog(doc);
-    if cat.get(b"AA").is_some() {
-        issue("6.5.2", "The document has additional actions (/AA)", None, None, true);
-    }
-    if let Some(names) = cat.get(b"Names").map(|n| doc.resolve(n))
-        && names.as_dict().is_some_and(|n| n.get(b"JavaScript").is_some())
-    {
-        issue("6.5.1", "The document has document-level JavaScript", None, None, true);
-    }
     if let Some(af) = cat.get(b"AcroForm").map(|a| doc.resolve(a))
         && af.as_dict().is_some_and(|a| matches!(a.get(b"NeedAppearances"), Some(Object::Bool(true))))
     {
@@ -1163,16 +1154,12 @@ fn check_one_object(
 ) {
     let ty = dict.name(b"Type");
     let subtype = dict.name(b"Subtype");
-    check_actions(doc, dict, issue);
     let is_annot = matches!(object, Object::Dict(_)) && is_annotation(doc, dict, ty, subtype, page.is_some());
     if is_annot && check_annotation(doc, dict, subtype, page, issue) {
         // A forbidden annotation stops every later check for its object, as the scan did before
         // it was split into helpers: the rest of its own checks and the form field, font, stream
         // and embedded file below all came after that `continue`.
         return;
-    }
-    if dict.get(b"FT").is_some() && dict.get(b"AA").is_some() && !is_annot {
-        issue("6.5.2", "A form field has additional actions", None, None, true);
     }
     // A Type 0 font's descendant is checked through it.
     if draws && (ty == Some(b"Font") || dict.get(b"BaseFont").is_some() && subtype.is_some()) {
@@ -1186,18 +1173,174 @@ fn check_one_object(
     }
 }
 
-/// 6.5.1: the actions the object points at, written in or referenced, whatever else they hold
-/// (`/P` and `/K` included), and the actions their `/Next` entries chain on.
-fn check_actions(doc: &Document, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
-    let additional = dict.get(b"AA").map(|aa| doc.resolve(aa));
-    let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| a));
-    for action in [b"A".as_slice(), b"OpenAction"].into_iter().filter_map(|key| dict.get(key)).chain(additional) {
-        if let Some(action) = doc.resolve(action).as_dict()
-            && let Some(name) = chain_forbidden(doc, action)
-        {
-            issue("6.5.1", "A {} action isn't allowed", Some(name), None, true);
+/// A step from an object to a value written inside it.
+#[derive(Clone)]
+enum Step {
+    Key(Vec<u8>),
+    Index(usize),
+}
+
+/// An action [`verify`] reports and [`convert`] removes: its clause and wording, and what goes, as
+/// the indirect object and the steps from it to the entry or dictionary (none: the object itself).
+struct Found {
+    object: ObjRef,
+    path: Vec<Step>,
+    clause: &'static str,
+    pattern: &'static str,
+    value: Option<String>,
+    page: Option<usize>,
+}
+
+/// The forbidden actions an action entry's value holds, by reference and whether it is an `/AA`.
+type Held = std::collections::HashMap<(ObjRef, bool), Vec<String>>;
+
+/// Every action PDF/A forbids in `doc` (6.5.1 and 6.5.2), the one search [`verify`] reports from
+/// and [`convert`] removes by. Each indirect object is read once, with every dictionary written in
+/// it at any depth (a stream's included); references are not followed, since what they name is an
+/// object of its own, read in its turn, so cycles end and nesting is bounded by the file alone. In
+/// each dictionary: an action standing on its own (one no entry names included), an `/A`,
+/// `/OpenAction` or `/AA` entry holding a forbidden action, the `/AA` of the document, a page, an
+/// annotation or a form field, and document-level JavaScript. `page_of` gives an annotation's page.
+fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -> Vec<Found> {
+    let root = doc.root();
+    let pages: std::collections::HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).into_iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
+    let mut held = Held::new();
+    let mut found = Vec::new();
+    for (r, o) in objects(doc) {
+        let page = pages.get(&r).copied();
+        let mut stack = vec![(&*o, Vec::new())];
+        while let Some((v, path)) = stack.pop() {
+            let at = |step: Step| [path.clone(), vec![step]].concat();
+            let children: Vec<(Step, &Object)> = match v {
+                Object::Array(a) => a.iter().enumerate().map(|(i, v)| (Step::Index(i), v)).collect(),
+                _ => {
+                    let Some(d) = dict_of(v) else { continue };
+                    let mut issue = |clause, pattern, value, page, path| found.push(Found { object: r, path, clause, pattern, value, page });
+                    if is_action(d)
+                        && let Some(s) = action_forbidden(doc, d, part2_forbidden)
+                    {
+                        issue("6.5.1", "A {} action isn't allowed", Some(s), None, path.clone());
+                    }
+                    for (key, s) in forbidden_actions(doc, d, &mut held) {
+                        issue("6.5.1", "A {} action isn't allowed", Some(s), None, at(Step::Key(key.to_vec())));
+                    }
+                    let top = path.is_empty();
+                    let (catalog, page, annot_page) = (top && root == Some(r), page.filter(|_| top), page.or_else(|| page_of(r)));
+                    additional_actions(doc, d, catalog, page, annot_page, &mut |clause, pattern, value, page| {
+                        issue(clause, pattern, value, page, at(Step::Key(b"AA".to_vec())))
+                    });
+                    if d.get(b"JavaScript")
+                        .is_some_and(|v| named_or(doc, v).as_dict().is_some_and(|t| t.get(b"Names").is_some() || t.get(b"Kids").is_some()))
+                    {
+                        issue("6.5.1", "The document has document-level JavaScript", None, None, at(Step::Key(b"JavaScript".to_vec())));
+                    }
+                    d.iter().map(|(k, v)| (Step::Key(k.clone()), v)).collect()
+                }
+            };
+            stack.extend(children.into_iter().filter(|(_, v)| matches!(v, Object::Dict(_) | Object::Array(_))).map(|(step, v)| (v, at(step))));
         }
     }
+    found
+}
+
+/// 6.5.2: the `/AA` of `d` when it may have none: the document's (`catalog`), a page's (`page`, its
+/// index), an annotation's (on page `annot_page`) or a form field's.
+fn additional_actions(
+    doc: &Document,
+    d: &Dict,
+    catalog: bool,
+    page: Option<usize>,
+    annot_page: Option<usize>,
+    issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
+) {
+    if d.get(b"AA").is_none() {
+        return;
+    }
+    let (ty, subtype) = (d.name(b"Type"), d.name(b"Subtype"));
+    if catalog {
+        issue("6.5.2", "The document has additional actions (/AA)", None, None);
+    } else if let Some(i) = page {
+        issue("6.5.2", "Page {} has additional actions", Some((i + 1).to_string()), Some(i));
+    } else if is_annotation(doc, d, ty, subtype, true) || subtype == Some(b"Widget") {
+        let name = subtype.map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+        issue("6.5.2", "A {} annotation has additional actions", Some(name), annot_page);
+    } else if d.get(b"FT").is_some() {
+        issue("6.5.2", "A form field has additional actions", None, None);
+    }
+}
+
+/// The entries of `dict` that hold a forbidden action, with its kind: `/A` and `/OpenAction`, and
+/// each value of `/AA`, written in or referenced, whatever else the action holds (`/P` and `/K`
+/// included), and the actions its `/Next` entries chain on. The key is `AA` for any of its actions.
+fn forbidden_actions(doc: &Document, dict: &Dict, held: &mut Held) -> Vec<(&'static [u8], String)> {
+    [&b"A"[..], b"OpenAction", b"AA"]
+        .into_iter()
+        .filter_map(|key| Some((key, dict.get(key)?)))
+        .flat_map(|(key, value)| held_forbidden(doc, value, key == b"AA", held).into_iter().map(move |s| (key, s)))
+        .collect()
+}
+
+/// The forbidden actions an action entry's value holds; for an `/AA` (`triggers`), one for each
+/// trigger that holds one. A value given by reference is read once in a search (`held`), however
+/// many dictionaries share it.
+fn held_forbidden(doc: &Document, value: &Object, triggers: bool, held: &mut Held) -> Vec<String> {
+    let known = value.as_ref().map(|r| (r, triggers));
+    if let Some(names) = known.and_then(|k| held.get(&k)) {
+        return names.clone();
+    }
+    let names: Vec<String> = if triggers {
+        let aa = named_or(doc, value);
+        aa.as_dict().into_iter().flat_map(Dict::iter).filter_map(|(_, a)| held_forbidden(doc, a, false, held).pop()).collect()
+    } else {
+        value_forbidden(doc, value).into_iter().collect()
+    };
+    if let Some(k) = known {
+        held.insert(k, names.clone());
+    }
+    names
+}
+
+/// The first forbidden action type in the value of an action entry: an action, an array of them
+/// (not what ISO 32000 asks for, but read as a `/Next` value is), or a reference to either, all
+/// within one [`MAX_ACTION_CHAIN`].
+fn value_forbidden(doc: &Document, value: &Object) -> Option<String> {
+    let mut start = Dict::new();
+    start.set(b"Next".to_vec(), value.clone());
+    chain_forbidden(doc, &start)
+}
+
+/// `value`, or what it names when it is a reference, found by object number alone: some readers
+/// ignore a reference's generation, so an action behind `4 1 R` runs there when the file holds `4 0`.
+fn named_or(doc: &Document, value: &Object) -> std::sync::Arc<Object> {
+    match value {
+        Object::Ref(r) => doc.resolve(&Object::Ref(ObjRef::new(r.num, doc.generation(r.num)))),
+        _ => doc.resolve(value),
+    }
+}
+
+/// Take out of the object `o` what `path` leads to: an entry, an array element (left `null`) or,
+/// for no steps, the object itself. A path an earlier removal took away leads nowhere.
+fn remove_at(o: &mut Object, path: &[Step]) -> Option<()> {
+    let Some((last, path)) = path.split_last() else {
+        *o = Object::Null;
+        return Some(());
+    };
+    let mut o = o;
+    for step in path {
+        o = match step {
+            Step::Key(k) => o.as_dict_mut()?.get_mut(k)?,
+            Step::Index(i) => array_mut(o)?.get_mut(*i)?,
+        };
+    }
+    match last {
+        Step::Key(k) => o.as_dict_mut()?.remove(k).map(drop),
+        Step::Index(i) => array_mut(o)?.get_mut(*i).map(|v| *v = Object::Null),
+    }
+}
+
+fn array_mut(o: &mut Object) -> Option<&mut Vec<Object>> {
+    let Object::Array(a) = o else { return None };
+    Some(a)
 }
 
 /// Whether `dict` is an annotation dictionary (`/Type /Annot`, or a dictionary with the required
@@ -1224,9 +1367,6 @@ fn check_annotation(
         issue("6.3.2", "A {} annotation isn't set to print, or is hidden", Some(name.clone()), page, true);
     }
     check_annotation_appearance(doc, dict, subtype, &name, page, issue);
-    if dict.get(b"AA").is_some() {
-        issue("6.5.2", "A {} annotation has additional actions", Some(name), page, true);
-    }
     false
 }
 
@@ -1389,9 +1529,10 @@ fn is_action(d: &Dict) -> bool {
 /// whole chain counts as forbidden, since it can't be checked.
 const MAX_ACTION_CHAIN: usize = 1024;
 
-/// The first forbidden action type in the action `a` or in the actions written directly in its
-/// `/Next` (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an object of its
-/// own). An action `/Next` refers to is an object of its own, checked and removed as one.
+/// The first forbidden action type in the action `a` or in the actions its `/Next` chains on,
+/// written in or referenced (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an
+/// object of its own). [`convert`] removes the entry that names `a`, and each forbidden action as
+/// [`action_findings`] finds it.
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
     chain_forbidden_by(doc, a, part2_forbidden)
 }
@@ -1413,7 +1554,7 @@ fn chain_forbidden_by(doc: &Document, a: &Dict, forbidden: fn(&[u8]) -> bool) ->
     }
     while let Some(o) = held.pop() {
         let dicts: Vec<&Dict> = match &*o {
-            Object::Dict(d) => vec![d],
+            Object::Dict(d) | Object::Stream(Stream { dict: d, .. }) => vec![d],
             Object::Array(list) => {
                 // An array read is work too, with its entries: a chain of arrays alone must
                 // still reach the limit.
@@ -1441,7 +1582,7 @@ fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections:
     for r in list.iter().filter_map(Object::as_ref).take(MAX_ACTION_CHAIN) {
         if seen.insert(r) {
             // Resolved through any alias: a reference to a reference names its object's value.
-            held.push(doc.resolve(&Object::Ref(r)));
+            held.push(named_or(doc, &Object::Ref(r)));
         }
     }
 }
@@ -1476,7 +1617,7 @@ fn walk_chain(
                 hold_referenced(doc, list, seen, held);
                 stack.extend(list.iter().filter_map(Object::as_dict));
             }
-            Some(Object::Ref(r)) if seen.insert(*r) => held.push(doc.resolve(&Object::Ref(*r))),
+            Some(Object::Ref(r)) if seen.insert(*r) => held.push(named_or(doc, &Object::Ref(*r))),
             _ => {}
         }
     }
@@ -1499,24 +1640,6 @@ fn action_forbidden(doc: &Document, d: &Dict, forbidden: fn(&[u8]) -> bool) -> O
         Some(n) => Some(format!("Named {}", String::from_utf8_lossy(n))),
         None => Some("Named".into()),
     }
-}
-
-/// Whether `o` is (or refers to) a forbidden action or one chaining to it, or to nothing.
-fn forbidden(doc: &Document, o: &Object) -> bool {
-    match &*doc.resolve(o) {
-        Object::Dict(a) => chain_forbidden(doc, a).is_some(),
-        Object::Null => true,
-        _ => false,
-    }
-}
-
-fn strip_actions(doc: &Document, d: &mut Dict) -> bool {
-    let mut changed = d.remove(b"AA").is_some();
-    if d.get(b"A").is_some_and(|a| forbidden(doc, a)) {
-        d.remove(b"A");
-        changed = true;
-    }
-    changed
 }
 
 /// Take the annotations `gone` off every page that lists them, each page's list rewritten once, and
@@ -1552,25 +1675,21 @@ fn page_annot_refs(doc: &Document) -> std::collections::HashSet<ObjRef> {
     refs
 }
 
-fn fix_annot_or_field(doc: &Document, nd: &mut Dict, is_annot: bool, sub: Option<&[u8]>, actions: &mut usize, flags: &mut usize) -> bool {
-    let mut changed = strip_actions(doc, nd);
-    *actions += changed as usize;
-    if is_annot && sub != Some(b"Popup") {
-        let f = nd.int(b"F").unwrap_or(0);
-        let want = (f | 4) & !(1 | 2 | 32);
-        if want != f {
-            nd.set(b"F".to_vec(), Object::Int(want));
-            *flags += 1;
-            changed = true;
-        }
+/// Set the annotation `nd` to print and show.
+fn fix_annot_flags(nd: &mut Dict, sub: Option<&[u8]>, flags: &mut usize) -> bool {
+    let f = nd.int(b"F").unwrap_or(0);
+    let want = (f | 4) & !(1 | 2 | 32);
+    if sub == Some(b"Popup") || want == f {
+        return false;
     }
-    changed
+    nd.set(b"F".to_vec(), Object::Int(want));
+    *flags += 1;
+    true
 }
 
 fn convert_direct_page_annots(
     doc: &mut Document,
     page: &pdfcraft_model::Page,
-    actions: &mut usize,
     flags: &mut usize,
     removed: &mut usize,
 ) -> Result<(), pdfcraft_cos::CosError> {
@@ -1595,8 +1714,8 @@ fn convert_direct_page_annots(
             changed = true;
             continue;
         }
-        if is_annot || nd.get(b"FT").is_some() {
-            changed |= fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), actions, flags);
+        if is_annot {
+            changed |= fix_annot_flags(&mut nd, sub.as_deref(), flags);
         }
         kept.push(Object::Dict(nd));
     }
@@ -1624,24 +1743,8 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     fixed.extend(header::rewrite(doc));
     fixed.extend(trailer::fix(doc));
     let root = doc.root().ok_or(pdfcraft_cos::CosError::Syntax { offset: 0, detail: "no catalog".into() })?;
-    // Catalog: actions, JavaScript, NeedAppearances, output intent, metadata.
+    // Catalog: NeedAppearances, output intent, metadata. Its actions go with all the others below.
     let mut cat = catalog(doc);
-    if cat.remove(b"AA").is_some() {
-        fixed.push("Removed the document's additional actions".into());
-    }
-    if let Some(oa) = cat.get(b"OpenAction").cloned()
-        && matches!(&*doc.resolve(&oa), Object::Dict(_))
-        && forbidden(doc, &oa)
-    {
-        cat.remove(b"OpenAction");
-        fixed.push("Removed the open action".into());
-    }
-    if let Some(mut names) = cat.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_dict().cloned())
-        && names.remove(b"JavaScript").is_some()
-    {
-        cat.set(b"Names".to_vec(), Object::Dict(names));
-        fixed.push("Removed document-level JavaScript".into());
-    }
     if let Some(Object::Ref(af)) = cat.get(b"AcroForm").cloned() {
         let mut changed = false;
         doc.update_dict(af, |a| changed = a.remove(b"NeedAppearances").is_some())?;
@@ -1687,10 +1790,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     let (mut actions, mut flags, mut images, mut removed, mut files) = (0, 0, 0, 0, 0);
     let page_annots = page_annot_refs(doc);
     for p in pdfcraft_model::pages(doc) {
-        let mut changed = false;
-        doc.update_dict(p.obj, |d| changed = d.remove(b"AA").is_some())?;
-        actions += changed as usize;
-        convert_direct_page_annots(doc, &p, &mut actions, &mut flags, &mut removed)?;
+        convert_direct_page_annots(doc, &p, &mut flags, &mut removed)?;
     }
     let mut forbidden_annots = std::collections::HashSet::new();
     for (r, o) in objects(doc) {
@@ -1707,9 +1807,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
             removed += 1;
             continue;
         }
-        if matches!(&*o, Object::Dict(_)) && (is_annot || d.get(b"FT").is_some()) {
+        if is_annot {
             let mut nd = d.clone();
-            if fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), &mut actions, &mut flags) {
+            if fix_annot_flags(&mut nd, sub.as_deref(), &mut flags) {
                 doc.set_existing(r, Object::Dict(nd))?;
             }
             continue;
@@ -1739,21 +1839,14 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
-    // Forbidden actions left as objects of their own, or chained to by one, and those written
-    // directly in an /A elsewhere (an outline item's, say).
-    for (r, o) in objects(doc) {
-        let Object::Dict(d) = &*o else { continue };
-        if d.get(b"S").is_some() && is_action(d) && chain_forbidden(doc, d).is_some() {
-            doc.set_existing(r, Object::Null)?;
-            actions += 1;
-        } else if let Some(Object::Dict(a)) = d.get(b"A")
-            && chain_forbidden(doc, a).is_some()
-        {
-            let mut nd = d.clone();
-            nd.remove(b"A");
-            doc.set_existing(r, Object::Dict(nd))?;
-            actions += 1;
-        }
+    // Actions: each one `verify` would report, found by the same search, taken out of its object.
+    let mut changed: std::collections::HashMap<ObjRef, Object> = std::collections::HashMap::new();
+    for f in action_findings(doc, &|_| None) {
+        remove_at(changed.entry(f.object).or_insert_with(|| (*doc.get(f.object)).clone()), &f.path);
+    }
+    actions += changed.len();
+    for (r, o) in changed {
+        doc.set_existing(r, o)?;
     }
     for (n, what) in [
         (actions, "removed forbidden or additional actions"),
