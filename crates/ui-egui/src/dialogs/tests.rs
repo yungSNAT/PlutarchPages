@@ -30,7 +30,7 @@ fn page_rotations(app: &PdfCraftApp) -> Vec<u16> {
 }
 
 fn choose_rotation_option(h: &mut Harness<'_, PdfCraftApp>, shown: &str, chosen: &str) {
-    h.get_by_role_and_label(Role::ComboBox, shown).click();
+    h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some(shown)).expect(shown).click();
     h.run_steps(2);
     h.get_by_label(chosen).click();
     h.run_steps(3);
