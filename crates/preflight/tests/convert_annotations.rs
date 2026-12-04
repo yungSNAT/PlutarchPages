@@ -250,3 +250,27 @@ fn convert_counts_an_action_removed_from_a_direct_page_entry() {
     let report = convert(&mut d, Level::A2b).unwrap();
     assert!(report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")), "{:?}", report.fixed);
 }
+
+/// Both stop at the same depth: an action written more than `MAX_DIRECT_DEPTH` dictionaries down is
+/// neither reported nor removed, and a few levels up it is both.
+#[test]
+fn verify_and_convert_stop_at_the_same_depth() {
+    let nested = |levels: usize| {
+        let inner = (0..levels).fold("/A 5 0 R".to_string(), |inner, _| format!("/X << {inner} >>"));
+        let outlines = format!("<< /Type /Outlines /Count 0 {inner} >>");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            outlines.as_str(),
+            "<< /S /JavaScript /JS (x) >>",
+        ];
+        build(&objs, "")
+    };
+    let (mut shallow, mut deep) = (nested(7), nested(9));
+    assert!(!action_issues(&shallow).is_empty() && action_issues(&deep).is_empty());
+    convert(&mut shallow, Level::A2b).unwrap();
+    convert(&mut deep, Level::A2b).unwrap();
+    assert!(action_issues(&shallow).is_empty() && action_issues(&deep).is_empty());
+    assert!(!shown(&shallow, 4).contains("[65]") && shown(&deep, 4).contains("[65]"), "the shallow /A went, the deep one stayed");
+}
