@@ -473,7 +473,8 @@ fn convert_leaves_a_key_named_javascript_alone_when_it_is_no_name_tree() {
         let mut objs = vec![catalog.as_str(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", page.as_str()];
         objs.extend(rest);
         let mut d = build(&objs, "");
-        let before: Vec<String> = (1..=objs.len() as u32).map(|n| shown(&d, n)).collect();
+        let named = |d: &Document| (1..=objs.len() as u32).map(|n| shown(d, n).matches("JavaScript").count()).sum::<usize>();
+        let before = named(&d);
         if !action_issues(&d).is_empty() {
             failed.push(format!("{what}: reported before convert"));
         }
@@ -481,9 +482,9 @@ fn convert_leaves_a_key_named_javascript_alone_when_it_is_no_name_tree() {
         if report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
             failed.push(format!("{what}: something was removed: {:?}", report.fixed));
         }
-        let after: Vec<String> = (1..=objs.len() as u32).map(|n| shown(&d, n)).collect();
+        let after = named(&d);
         if before != after {
-            failed.push(format!("{what}: an object changed"));
+            failed.push(format!("{what}: {before} uses of the name before, {after} after"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

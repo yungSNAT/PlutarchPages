@@ -1229,7 +1229,9 @@ fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -
                     additional_actions(doc, d, catalog, page, annot_page, &mut |clause, pattern, value, page| {
                         issue(clause, pattern, value, page, at(Step::Key(b"AA".to_vec())))
                     });
-                    if d.get(b"JavaScript").is_some() {
+                    if d.get(b"JavaScript")
+                        .is_some_and(|v| named_or(doc, v).as_dict().is_some_and(|t| t.get(b"Names").is_some() || t.get(b"Kids").is_some()))
+                    {
                         issue("6.5.1", "The document has document-level JavaScript", None, None, at(Step::Key(b"JavaScript".to_vec())));
                     }
                     d.iter().map(|(k, v)| (Step::Key(k.clone()), v)).collect()
@@ -1287,7 +1289,7 @@ fn held_forbidden(doc: &Document, value: &Object, triggers: bool, held: &mut Hel
         return names.clone();
     }
     let names: Vec<String> = if triggers {
-        let aa = doc.resolve(value);
+        let aa = named_or(doc, value);
         aa.as_dict().into_iter().flat_map(Dict::iter).filter_map(|(_, a)| held_forbidden(doc, a, false, held).pop()).collect()
     } else {
         value_forbidden(doc, value).into_iter().collect()
@@ -1305,6 +1307,15 @@ fn value_forbidden(doc: &Document, value: &Object) -> Option<String> {
     let mut start = Dict::new();
     start.set(b"Next".to_vec(), value.clone());
     chain_forbidden(doc, &start)
+}
+
+/// `value`, or what it names when it is a reference, found by object number alone: some readers
+/// ignore a reference's generation, so an action behind `4 1 R` runs there when the file holds `4 0`.
+fn named_or(doc: &Document, value: &Object) -> std::sync::Arc<Object> {
+    match value {
+        Object::Ref(r) => doc.resolve(&Object::Ref(ObjRef::new(r.num, doc.generation(r.num)))),
+        _ => doc.resolve(value),
+    }
 }
 
 /// Take out of the object `o` what `path` leads to: an entry, an array element (left `null`) or,
@@ -1571,7 +1582,7 @@ fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections:
     for r in list.iter().filter_map(Object::as_ref).take(MAX_ACTION_CHAIN) {
         if seen.insert(r) {
             // Resolved through any alias: a reference to a reference names its object's value.
-            held.push(doc.resolve(&Object::Ref(r)));
+            held.push(named_or(doc, &Object::Ref(r)));
         }
     }
 }
@@ -1606,7 +1617,7 @@ fn walk_chain(
                 hold_referenced(doc, list, seen, held);
                 stack.extend(list.iter().filter_map(Object::as_dict));
             }
-            Some(Object::Ref(r)) if seen.insert(*r) => held.push(doc.resolve(&Object::Ref(*r))),
+            Some(Object::Ref(r)) if seen.insert(*r) => held.push(named_or(doc, &Object::Ref(*r))),
             _ => {}
         }
     }
