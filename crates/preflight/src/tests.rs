@@ -2382,3 +2382,79 @@ fn levels_name_their_standard() {
     let named: Vec<&str> = [Level::A1b, Level::A2b, Level::A3b].into_iter().map(Level::standard).collect();
     assert_eq!(named, ["ISO 19005-1:2005", "ISO 19005-2:2011", "ISO 19005-3:2012"]);
 }
+
+/// Two pages (objects 3 and 4, with `pages` as their extra entries and `contents` as the streams
+/// 5 and 6) under a CMYK PDF/A output intent.
+fn cmyk_intent_pages(pages: [&str; 2], contents: [&str; 2]) -> Document {
+    let page = |extra: &str, n: usize| format!("<< /Type /Page /Parent 2 0 R /Contents {n} 0 R {extra} >>");
+    let stream = |c: &str| format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len());
+    let intent = "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (X) /DestOutputProfile 7 0 R >>]";
+    build(
+        &[
+            &format!("<< /Type /Catalog /Pages 2 0 R {intent} >>"),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            &page(pages[0], 5),
+            &page(pages[1], 6),
+            &stream(contents[0]),
+            &stream(contents[1]),
+            "<< /N 4 /Length 0 >>\nstream\n\nendstream",
+        ],
+        "",
+    )
+}
+
+const RGB_NOT_INTENT: &str = "DeviceRGB is used, but the PDF/A output intent isn't an RGB profile";
+
+/// ISO 19005-2 6.2.4.3: a `DefaultRGB` covers the device colour of the page whose resources hold
+/// it, not of the other pages.
+#[test]
+fn iso_19005_2_6_2_4_3_a_default_space_covers_only_the_pages_that_define_it() {
+    let cal = "/Resources << /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> >>";
+    let red = "1 0 0 rg 0 0 10 10 re f";
+    let found = |doc: &Document| messages(&verify(doc, Level::A2b)).contains(&RGB_NOT_INTENT);
+    assert!(found(&cmyk_intent_pages([cal, ""], ["0 g", red])), "the default is on page 1 only");
+    assert!(!found(&cmyk_intent_pages([cal, cal], [red, red])), "each page that draws RGB defines it");
+    assert!(found(&cmyk_intent_pages([cal, ""], [red, red])), "page 2 draws RGB without it");
+}
+
+/// ISO 19005-2 6.2.4.3: device colour in a shading written directly in `/Shading`, or inside a
+/// shading pattern, is device colour; a calibrated or ICC-based shading space is not.
+#[test]
+fn iso_19005_2_6_2_4_3_direct_shadings_and_shading_patterns_use_device_colour() {
+    let shading = |cs: &str| {
+        format!("<< /ShadingType 2 /ColorSpace {cs} /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>")
+    };
+    let in_shading = |cs: &str| format!("/Resources << /Shading << /Sh0 {} >> >>", shading(cs));
+    let in_pattern = |cs: &str| format!("/Resources << /Pattern << /P0 << /PatternType 2 /Shading {} >> >> >>", shading(cs));
+    let found = |extra: &str| messages(&verify(&cmyk_intent_pages([extra, ""], ["/Sh0 sh", ""]), Level::A2b)).contains(&RGB_NOT_INTENT);
+    for (what, make) in [("a direct shading", &in_shading as &dyn Fn(&str) -> String), ("a shading pattern", &in_pattern)] {
+        assert!(found(&make("/DeviceRGB")), "{what} in DeviceRGB");
+        assert!(!found(&make("[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]")), "{what} in CalRGB");
+        assert!(!found(&make("[/ICCBased 7 0 R]")), "{what} in an ICC-based space");
+    }
+}
+
+/// ISO 19005-2 6.5.1: the action an `/A`, `/OpenAction` or `/AA` entry holds is checked by its
+/// `/S`, whatever else the dictionary holds (`/P` and `/K` too).
+#[test]
+fn iso_19005_2_6_5_1_the_action_a_key_holds_is_checked_whatever_its_other_keys() {
+    let js = "<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>";
+    let goto = "<< /S /GoTo /D [3 0 R /Fit] /P 3 0 R /K 0 >>";
+    let with = |open_action: &str, page_extra: &str, action: &str| {
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {open_action} >>");
+        let page = format!("<< /Type /Page /Parent 2 0 R {page_extra} >>");
+        let doc = build(&[&catalog, "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", &page, action], "");
+        messages_of(&verify(&doc, Level::A2b), "6.5.1")
+    };
+    let said = ["A JavaScript action isn't allowed".to_owned()];
+    assert_eq!(with("/OpenAction 4 0 R", "", js), said, "/OpenAction by reference");
+    assert_eq!(with("/OpenAction << /S /JavaScript /JS (x) >>", "", goto), said, "a direct /OpenAction");
+    assert_eq!(with("", "/AA << /O 4 0 R >>", js), said, "a page's /AA by reference");
+    assert_eq!(with("", &format!("/AA << /C {js} >>"), goto), said, "a page's /AA written in place");
+    assert!(with("/OpenAction 4 0 R", "", goto).is_empty(), "a permitted action");
+    assert!(with("", "/AA << /O 4 0 R >>", goto).is_empty(), "a permitted action in /AA");
+}
+
+fn messages_of(issues: &[Issue], clause: &str) -> Vec<String> {
+    issues.iter().filter(|i| i.clause == clause).map(|i| i.message.clone()).collect()
+}

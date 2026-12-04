@@ -433,10 +433,6 @@ struct DeviceColour {
     gray: bool,
     rgb: bool,
     cmyk: bool,
-    /// Resources that define `DefaultRGB` / `DefaultCMYK`: device colour there is drawn in that
-    /// space, which PDF/A accepts whatever the output intent (ISO 19005-2 6.2.4.3).
-    default_rgb: bool,
-    default_cmyk: bool,
     /// Content that could not be read (undecodable, or past [`MAX_COLOUR_DECODED`]) may use
     /// device colour that was not seen.
     incomplete: bool,
@@ -674,8 +670,6 @@ fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
             if let Some(spaces) = holder.get(b"ColorSpace").map(|c| doc.resolve(c))
                 && let Some(spaces) = spaces.as_dict()
             {
-                used.default_rgb |= spaces.get(b"DefaultRGB").is_some();
-                used.default_cmyk |= spaces.get(b"DefaultCMYK").is_some();
                 for (k, entry) in spaces.iter() {
                     if !matches!(k.as_slice(), b"DefaultGray" | b"DefaultRGB" | b"DefaultCMYK") {
                         mark_cs_object(doc, entry, &mut used, 0);
@@ -738,10 +732,10 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     check_identification(doc, level, &mut issue);
     let objs = objects(doc);
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
-    check_output_intent(doc, &objs, &mut issue);
-    check_catalog_actions(doc, &mut issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
+    check_output_intent(doc, &objs, &pages, &mut issue);
+    check_catalog_actions(doc, &mut issue);
     // Each annotation's page: the first page that lists it.
     let mut annot_pages: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
     for (i, p) in pages.iter().enumerate() {
@@ -968,9 +962,11 @@ fn report_xmp_extension(
 fn check_output_intent(
     doc: &Document,
     objs: &[(ObjRef, std::sync::Arc<Object>)],
+    pages: &[pdfcraft_model::Page],
     issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
 ) {
-    let used = uses_device_colour(doc, objs);
+    // Device colour no Default colour space covers, page by page (6.2.4.3).
+    let used = part1::uncovered_device_colour(doc, objs, pages);
     if used.incomplete {
         issue("6.2.3", "Some content could not be read for device colour", None, None, false);
     }
@@ -983,10 +979,10 @@ fn check_output_intent(
         }
         // 6.2.4.3: DeviceRGB needs an RGB output intent and DeviceCMYK a CMYK one (#667).
         Some(n) => {
-            if used.cmyk && !used.default_cmyk && n != Some(4) {
+            if used.cmyk && n != Some(4) {
                 issue("6.2.4.3", "DeviceCMYK is used, but the PDF/A output intent isn't a CMYK profile", None, None, false);
             }
-            if used.rgb && !used.default_rgb && n != Some(3) {
+            if used.rgb && n != Some(3) {
                 issue("6.2.4.3", "DeviceRGB is used, but the PDF/A output intent isn't an RGB profile", None, None, false);
             }
         }
@@ -1190,11 +1186,15 @@ fn check_one_object(
     }
 }
 
+/// 6.5.1: the actions the object points at, written in or referenced, whatever else they hold
+/// (`/P` and `/K` included), and the actions their `/Next` entries chain on.
 fn check_actions(doc: &Document, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
-    let own = (dict.get(b"S").is_some() && is_action(dict)).then_some(dict);
-    let direct = [b"A".as_slice(), b"OpenAction"].map(|key| dict.get(key).and_then(|action| action.as_dict()));
-    for action in [own].into_iter().chain(direct).flatten() {
-        if let Some(name) = chain_forbidden(doc, action) {
+    let additional = dict.get(b"AA").map(|aa| doc.resolve(aa));
+    let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| a));
+    for action in [b"A".as_slice(), b"OpenAction"].into_iter().filter_map(|key| dict.get(key)).chain(additional) {
+        if let Some(action) = doc.resolve(action).as_dict()
+            && let Some(name) = chain_forbidden(doc, action)
+        {
             issue("6.5.1", "A {} action isn't allowed", Some(name), None, true);
         }
     }

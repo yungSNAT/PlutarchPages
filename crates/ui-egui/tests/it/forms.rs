@@ -1115,6 +1115,90 @@ fn exporting_form_data_while_typing_includes_the_text() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The form open on a host whose file service is `files`: picks take its queued answers in order,
+/// and reads and writes go to its in-memory store.
+fn harness_on(files: Arc<ScriptedFiles>) -> Harness<'static, PdfCraftApp> {
+    let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::with_host(host, crate::control::services());
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+        app.set_option(&ctx, "left", "closed").unwrap();
+        app.set_option(&ctx, "zoom", "150").unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// Runs frames until the newest notice contains `text`.
+fn wait_for_notice(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !notice(h).is_some_and(|n| n.contains(text)) {
+        assert!(std::time::Instant::now() < deadline, "no notice with {text:?}; the newest is {:?}", notice(h));
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn merging_form_data_through_the_pickers_preserves_the_report_after_errors() {
+    let dir = std::path::Path::new("/merge-form-data");
+    let first = dir.join("first.xfdf");
+    let second = dir.join("second.xfdf");
+    let invalid = dir.join("invalid.xfdf");
+    let report = dir.join("report.csv");
+    let xfdf = |name: &str| format!(r#"<xfdf><fields><field name="name"><value>{name}</value></field></fields></xfdf>"#);
+    let files = Arc::new(
+        ScriptedFiles::new().with_file(&first, xfdf("Library")).with_file(&second, xfdf("Museum")).with_file(&invalid, &b"not form data"[..]),
+    );
+    let mut h = harness_on(files.clone());
+
+    for (paths, expected, merged) in
+        [(vec![first.clone()], "name\nLibrary\n", "Merged 1 file"), (vec![first.clone(), second], "name\nLibrary\nMuseum\n", "Merged 2 files")]
+    {
+        files.queue(Picked::Paths(paths));
+        files.queue(Picked::Paths(vec![report.clone()]));
+        assert!(h.execute("form.merge_data"));
+        wait_for_notice(&mut h, merged);
+        assert_eq!(files.file(&report).as_deref(), Some(expected.as_bytes()));
+    }
+
+    for (path, error) in [(dir.join("missing.xfdf"), "Couldn't read missing.xfdf"), (invalid, "invalid.xfdf")] {
+        let asked = files.requests().len();
+        files.queue(Picked::Paths(vec![first.clone(), path]));
+        assert!(h.execute("form.merge_data"));
+        wait_for_notice(&mut h, error);
+        assert_eq!(files.requests().len(), asked + 1, "no second picker asks where to save after an error");
+        assert_eq!(files.file(&report).as_deref(), Some(&b"name\nLibrary\nMuseum\n"[..]), "the last report is kept");
+    }
+}
+
+#[test]
+fn exporting_form_data_uses_the_selected_format_and_reports_write_failures() {
+    let out = std::path::Path::new("/export-form-data-picker").join("data.CSV");
+    let impossible = out.join("data.xfdf");
+    let files = Arc::new(ScriptedFiles::new().failing_writes(&impossible));
+    let mut h = harness_on(files.clone());
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Library".into()));
+    h.run_steps(2);
+
+    files.queue(Picked::Paths(vec![out.clone()]));
+    assert!(h.execute("form.export_data"));
+    wait_for_file(&mut h, &files, &out);
+    let csv = String::from_utf8(files.file(&out).unwrap()).unwrap();
+    assert_eq!(csv.lines().next().unwrap().split(',').next(), Some("name"));
+    assert_eq!(csv.lines().nth(1).unwrap().split(',').next(), Some("Library"));
+
+    files.queue(Picked::Paths(vec![impossible]));
+    assert!(h.execute("form.export_data"));
+    wait_for_notice(&mut h, "Couldn't write");
+    assert_eq!(files.file(&out), Some(csv.into_bytes()));
+}
+
 /// One text field, `qty`, whose validation script refuses values over 100.
 fn validated_form() -> Vec<u8> {
     pdf_from_objects(&[

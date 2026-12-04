@@ -13,7 +13,7 @@
 [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)<br>
 [![release](https://badgen.net/github/release/yungSNAT/PlutarchPages/stable?label=release&color=66023C&labelColor=000000)](https://github.com/yungSNAT/PlutarchPages/releases/latest) [![rust: 1.95+](.github/assets/badges/rust.svg)](https://www.rust-lang.org/) [![licence: MIT OR Apache-2.0](.github/assets/badges/licence.svg)](#licence) [![fork of: PdfCraft](.github/assets/badges/fork-of.svg)](https://github.com/storytold/pdfcraft)
 
-[Install and use](#install-and-use) · [Downloads](#downloads) · [Fork changes](#fork-changes) · [Alternatives](#when-to-choose-something-else) · [Community](#community) · [Development](#development) · [Credits](#credits) · [Licence](#licence)<br>
+[Downloads](#downloads) · [Install and use](#install-and-use) · [Fork changes](#fork-changes) · [Alternatives](#when-to-choose-something-else) · [Community](#community) · [Development](#development) · [Credits](#credits) · [Licence](#licence)<br>
 [Inherited from PdfCraft](#inherited-from-pdfcraft): [Highlights](#highlights) · [Read](#read-anything-beautifully) · [Find](#find-it-select-it-copy-it) · [Organize](#organize-pages-like-cards-on-a-table) · [Combine &amp; split](#combine-and-split-without-losing-a-thing) · [Protect](#open-protected-documents-and-respect-their-rules) · [Forms &amp; layers](#comments-forms-layers-and-attachments) · [Scan &amp; OCR](#scan-pages-then-read-the-words-back-before-trusting-them) · [Everywhere](#runs-everywhere-stays-yours) · [Agents](#built-for-agents-too) · [How it's built](#how-its-built) · [What's next](#whats-next)
 
 </div>
@@ -26,8 +26,8 @@
 
 > [!NOTE]
 > **PlutarchPages is a fork of [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team.** It adds
-> the fixes and converters listed under [Fork changes](#fork-changes). It is not an ArtCraft product, and the
-> ArtCraft name and logos have been removed as the upstream brand licence requires for modified versions.
+> the fixes and converters listed under [Fork changes](#fork-changes). The
+> ArtCraft name and logos have been removed, as the upstream brand licence requires for modified versions.
 > Report problems at [yungSNAT/PlutarchPages](https://github.com/yungSNAT/PlutarchPages/issues). [Inherited from
 > PdfCraft](#inherited-from-pdfcraft) describes the upstream app; the program, crates and binaries keep their `pdfcraft` names.
 
@@ -38,6 +38,33 @@
   <br>
   <sub>The PlutarchPages Showcase, a 13-page specimen PDF, open with the All tools panel and threaded comments.</sub>
 </p>
+
+---
+
+## Downloads
+
+PlutarchPages is alpha software: expect gaps (see [When to choose something else](#when-to-choose-something-else)). Builds are on the [latest release](https://github.com/yungSNAT/PlutarchPages/releases/latest). Download the file for your system; `<ver>` in the file names is the version number.
+
+| System | Download |
+| --- | --- |
+| Windows | `pdfcraft-<ver>-windows-x64.msi`, also x86 and arm64, or a `-portable.zip` |
+| macOS | `pdfcraft-<ver>-macos-universal.dmg` |
+| Linux | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `.flatpak` or Arch `.pkg.tar.zst`, for x86_64 and aarch64 |
+| Linux riscv64 | `.deb`, `.rpm` or `.tar.gz` (glibc 2.39 or newer) |
+| FreeBSD | `pdfcraft-<ver>-freebsd-x86_64.tar.gz` or `pdfcraft-<ver>-freebsd-aarch64.tar.gz` |
+| Web | `pdfcraft-web-<ver>.zip`, a static site to host yourself |
+| Command line only | `pdfcraft-cli-<ver>-*`, for Linux and macOS. On Windows, the MSI and the portable zip include `pdfcraft-cli.exe` |
+
+**The packages are unsigned**, so Windows and macOS may warn about or block them. `SHA256SUMS.txt` on the release lists a checksum for every file. A file with a build attestation can also be checked with `gh attestation verify <file> --repo yungSNAT/PlutarchPages --signer-workflow yungSNAT/PlutarchPages/.github/workflows/release.yml --source-ref refs/heads/release`, which confirms that this repository's release workflow built it from the `release` branch. Releases drafted before the workflow began attesting have none. On Windows, don't install it alongside upstream PdfCraft: the 2 share some registry entries, so that isn't supported. To build from source instead, see [Development](docs/development.md).
+
+**Flatpak users of v0.16.1 or v0.18.1:** those bundles used the app ID `io.github.EquityBot.PlutarchPages`, and later ones use `io.github.yungSNAT.PlutarchPages`, so installing a later bundle adds a second app with empty settings instead of updating the old one. To keep your settings, install the new bundle, then, before you start it for the first time, quit the old app, then remove it and move its data folder to the new ID:
+
+```sh
+flatpak uninstall io.github.EquityBot.PlutarchPages
+mv ~/.var/app/io.github.EquityBot.PlutarchPages ~/.var/app/io.github.yungSNAT.PlutarchPages
+```
+
+`flatpak uninstall` keeps the app's folder in `~/.var/app` unless you add `--delete-data`. If you have already started the new app, it has made its own folder, and `mv` would put the old one inside it: rename `~/.var/app/io.github.yungSNAT.PlutarchPages` out of the way first.
 
 ---
 
@@ -72,33 +99,6 @@ CRAFT_FONTS_DIR="$PWD/../craft-fonts" cargo run --release -p pdfcraft -- some.pd
 
 Give `CRAFT_FONTS_DIR` an absolute path: the build script reads it from `crates/fonts`, and a folder it
 can't read only gives a warning ('building without craft-fonts').
-
----
-
-## Downloads
-
-Builds are on the [latest release](https://github.com/yungSNAT/PlutarchPages/releases/latest). Download the file for your system; `<ver>` in the file names is the version number.
-
-| System | Download |
-| --- | --- |
-| Windows | `pdfcraft-<ver>-windows-x64.msi`, also x86 and arm64, or a `-portable.zip` |
-| macOS | `pdfcraft-<ver>-macos-universal.dmg` |
-| Linux | `.AppImage`, `.deb`, `.rpm`, `.tar.gz`, `.flatpak` or Arch `.pkg.tar.zst`, for x86_64 and aarch64 |
-| Linux riscv64 | `.deb`, `.rpm` or `.tar.gz` (glibc 2.39 or newer) |
-| FreeBSD | `pdfcraft-<ver>-freebsd-x86_64.tar.gz` or `pdfcraft-<ver>-freebsd-aarch64.tar.gz` |
-| Web | `pdfcraft-web-<ver>.zip`, a static site to host yourself |
-| Command line only | `pdfcraft-cli-<ver>-*`, for Linux and macOS. On Windows, the MSI and the portable zip include `pdfcraft-cli.exe` |
-
-**The packages are unsigned**, so Windows and macOS may warn about or block them. `SHA256SUMS.txt` on the release lists a checksum for every file. A file with a build attestation can also be checked with `gh attestation verify <file> --repo yungSNAT/PlutarchPages --signer-workflow yungSNAT/PlutarchPages/.github/workflows/release.yml --source-ref refs/heads/release`, which confirms that this repository's release workflow built it from the `release` branch. Releases drafted before the workflow began attesting have none. On Windows, don't install it alongside upstream PdfCraft: the 2 share some registry entries, so that isn't supported. To build from source instead, see [Development](docs/development.md).
-
-**Flatpak users of v0.16.1 or v0.18.1:** those bundles used the app ID `io.github.EquityBot.PlutarchPages`, and later ones use `io.github.yungSNAT.PlutarchPages`, so installing a later bundle adds a second app with empty settings instead of updating the old one. To keep your settings, install the new bundle, then, before you start it for the first time, quit the old app, then remove it and move its data folder to the new ID:
-
-```sh
-flatpak uninstall io.github.EquityBot.PlutarchPages
-mv ~/.var/app/io.github.EquityBot.PlutarchPages ~/.var/app/io.github.yungSNAT.PlutarchPages
-```
-
-`flatpak uninstall` keeps the app's folder in `~/.var/app` unless you add `--delete-data`. If you have already started the new app, it has made its own folder, and `mv` would put the old one inside it: rename `~/.var/app/io.github.yungSNAT.PlutarchPages` out of the way first.
 
 ---
 
@@ -378,12 +378,12 @@ Documents restricted by their author show a clear notice, and PdfCraft honours t
 
 ### Scan pages, then read the words back before trusting them
 
-**Scan & OCR ▸ Recognize text** turns a scan into searchable text — the current page, a range, or a folder of files written as searchable copies — with optional cleanup before reading (auto-rotate, deskew, denoise, binarize; word boxes map back to the original scan) and a second engine: an installed Tesseract joins the built-in one, merged per your strategy. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied. A build with `pdfcraft-ocr`'s off-by-default `arabic` feature reads Arabic lines too, still in pure Rust: 96.97% of the characters on its test scan, against 11.52% before (measured 19 November 2026; [crates/ocr](crates/ocr/README.md)).
+**Scan & OCR ▸ Recognize text** turns a scan into searchable text: the current page, a range, or a folder of files written as searchable copies, with optional cleanup before reading (auto-rotate, deskew, denoise, binarize; word boxes map back to the original scan) and a second engine: an installed Tesseract joins the built-in one, merged per your strategy. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied. A build with `pdfcraft-ocr`'s off-by-default `arabic` feature reads Arabic lines too, still in pure Rust: 96.97% of the characters on its test scan, against 11.52% before (measured 19 November 2026; [crates/ocr](crates/ocr/README.md)).
 
 <p align="center">
   <img src="docs/images/pdfcraft-ocr-verify.png" alt="The OCR Verify screen: a scanned note with each recognized word boxed in its confidence colour, the info strip reporting a 95% average confidence and one low-confidence word, and the confidence legend with its thresholds below" width="100%">
   <br>
-  <sub>The OCR Verify screen: words coloured by confidence — the legend spells the thresholds out — reviewed and corrected before anything is applied.</sub>
+  <sub>The OCR Verify screen: words coloured by confidence (the legend spells the thresholds out), reviewed and corrected before anything is applied.</sub>
 </p>
 
 ---
