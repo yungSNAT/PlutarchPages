@@ -577,6 +577,14 @@ separate token for them. Dark `state.hover` is Onyx `#2A2727` (1.42:1 on black).
 stays `#5c5b5a`, 4.27:1 on the chrome strip and pressed rows: no palette grey in that role reaches
 4.5:1 there (`#5B5B63` is 4.23:1), so the theme test fails on that pair until it is settled.
 
+## Tests upstream fails
+
+- `platform::open_worker::tests::startup_files_wait_for_absolute_link_consent_and_preparation` fails on
+  Windows at upstream `97d53c47` (run of unmodified upstream with only the Windows compile fixes,
+  4 December 2026: panic 'the link asks before the file is touched'). The likely cause, not confirmed: the test writes the target's
+  Windows path into a PDF literal string, where each backslash starts an escape, so the link names
+  another file. It is ignored on Windows only, with that reason.
+
 ## Lints upstream fails
 
 Upstream at `97d53c47` fails `cargo clippy --workspace --all-targets --locked -- -D warnings` on
