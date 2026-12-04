@@ -598,11 +598,11 @@ impl Folder {
         Ok(())
     }
 
-    /// The current user's SID ([`pdfcraft_platform::owner_only::current_user_sid`], which starts
+    /// The current user's SID ([`current_user_sid`], which starts
     /// `whoami`) as the words of a binary SID, read once per process.
     fn current_user() -> Result<&'static [u32]> {
         static SID: std::sync::Mutex<Option<&'static [u32]>> = std::sync::Mutex::new(None);
-        cached_user_sid(&SID, pdfcraft_platform::owner_only::current_user_sid)
+        cached_user_sid(&SID, current_user_sid)
     }
 
     /// Permissions for a file the batch makes: owned by `owner`, the account that ran the batch,
@@ -787,6 +787,33 @@ impl Folder {
     }
 }
 
+/// The current user's SID, from `whoami /user /fo csv /nh` (`"DOMAIN\user","S-1-5-21-…"`).
+/// `whoami.exe` is started from System32 by its full path: one found earlier on the search path
+/// would answer instead, and every owner check here trusts its answer. `CREATE_NO_WINDOW` keeps
+/// it from flashing a console window.
+#[cfg(windows)]
+fn current_user_sid() -> std::io::Result<String> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot").map_or_else(|| std::path::PathBuf::from(r"C:\Windows"), std::path::PathBuf::from);
+    let out = std::process::Command::new(root.join("System32").join("whoami.exe"))
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other("whoami /user failed"));
+    }
+    sid_from_whoami(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| std::io::Error::other("whoami /user printed no SID"))
+}
+
+/// The SID in `whoami /user /fo csv /nh` output: the last quoted field, when it is one.
+#[cfg(any(windows, test))]
+fn sid_from_whoami(text: &str) -> Option<String> {
+    let last = text.trim().rsplit(',').next()?.trim().trim_matches('"');
+    let digits = last.strip_prefix("S-1-")?;
+    digits.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| last.to_string())
+}
+
 /// Reads and caches the current user's SID words at most once per `slot`, holding `slot`'s lock
 /// across `lookup` so concurrent first callers wait instead of starting several `whoami`
 /// processes. Failures are not cached.
@@ -914,7 +941,7 @@ mod tests {
             // this checks the SID's encoding and that Windows accepts it as owner, not the
             // Administrators-owned case.
             let (owner, sddl, shown) = owner_and_sddl(&out);
-            let me = pdfcraft_platform::owner_only::current_user_sid().unwrap();
+            let me = current_user_sid().unwrap();
             assert_eq!(owner, me, "{shown}");
             assert_eq!(sddl.split_once("D:").map(|(_, dacl)| dacl), Some("P(A;;FA;;;OW)"), "{shown}");
         }
@@ -1075,6 +1102,14 @@ public static class LabelSddl {
         let bad = cached_user_sid(&slot, || Ok("bad".to_owned())).unwrap_err().to_string();
         assert!(bad.contains("can't be read"), "{bad}");
         assert_eq!(cached_user_sid(&slot, || Ok("S-1-5-32-544".to_owned())).unwrap(), &ADMINISTRATORS[..]);
+    }
+
+    #[test]
+    fn the_sid_is_the_last_quoted_field_of_whoami() {
+        assert_eq!(sid_from_whoami("\"host\\user\",\"S-1-5-21-1-2-3-1001\"\r\n").as_deref(), Some("S-1-5-21-1-2-3-1001"));
+        for text in ["", "ERROR: Access is denied.", "\"host\\user\",\"S-1-\"", "\"host\\user\",\"S-1-5-x\""] {
+            assert_eq!(sid_from_whoami(text), None, "{text:?}");
+        }
     }
 
     #[cfg(unix)]
