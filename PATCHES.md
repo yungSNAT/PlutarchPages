@@ -553,6 +553,10 @@ upstream change inside the hunk, as the pick's lines are already in it. Delete t
   was not idle (the commit's own reason). The fork test
   `a_launcher_pin_on_the_shared_id_does_not_stop_update_offers` needs the prompt. The rest of that
   commit (pickers, text selection, open worker tests) comes with the next merge.
+- The script prompt test settles the prompt before clicking OK: upstream #8247 (`8668de71`, 27
+  November 2026), unchanged. At `97d53c47` `native_button_popup_and_response_resume_without_replaying_the_script`
+  clicks OK on the first frame the prompt shows, whilst it is still recentring, so the click can
+  miss and the field stays empty (upstream #8222).
 
 ## Dropped at the `97d53c47` merge
 
