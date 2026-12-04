@@ -2076,18 +2076,17 @@ mod tests {
         assert_eq!(id, app.ocr_verify.doc.expect("the review keeps its document"));
     }
 
-    #[cfg(port_pending)] // PORT-LIST F19: OCR verify progress, reread and notices on upstream state
     #[test]
     fn reread_refuses_a_missing_page_or_closed_document() {
         let (mut app, id) = app_review(vec![vec![word("one", Some(95.0))]]);
         with_state(&mut app, |v, app| v.start_reread(app, 1, Some([4.0, 4.0, 64.0, 32.0])));
-        assert!(toast(&mut app).contains("the page is gone"));
+        assert!(said(&mut app).contains("the page is gone"));
         assert!(app.ocr_verify.reread.is_none());
         assert_eq!(app.ocr_verify.text_of((0, 0)), Some("one"));
 
         app.session.close(id);
         with_state(&mut app, |v, app| v.start_reread(app, 0, None));
-        assert!(toast(&mut app).contains("the document is no longer open"));
+        assert!(said(&mut app).contains("the document is no longer open"));
         assert!(app.ocr_verify.reread.is_none());
     }
 
