@@ -66,13 +66,62 @@ fn split_offers_a_plan_only_when_the_document_can_split() {
     h.run_steps(3);
 
     let ctx = h.ctx.clone();
-    h.state_mut().apply_edit(
-        &ctx,
-        pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Part two".into(), page: 2, left: None, top: None },
-    );
+    h.state_mut()
+        .apply_edit(&ctx, pdfcraft_engine::Edit::AddBookmark { parent: vec![], index: 0, title: "Part two".into(), page: 2, left: None, top: None });
     assert!(h.execute("page.split"));
     h.run_steps(3);
     set_dialog_field(&mut h, "mode", serde_json::json!("bookmarks"));
     h.get_by_label_contains("Creates 2 files from 4 pages");
     assert!(split_enabled(&h), "a bookmark after page 1 makes 2 parts");
+}
+
+/// Six portrait pages with page 4 turned a quarter, so it is landscape, and Rotate Pages open.
+fn rotate_dialog() -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(6, |app| {
+        assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![3], degrees: 90 }));
+    });
+    assert!(h.execute("page.rotate_dialog"));
+    h.run_steps(3);
+    h
+}
+
+fn page_rotations(h: &Harness<'static, PdfCraftApp>) -> Vec<u16> {
+    let s = h.state();
+    s.session.get(s.views[0].id).unwrap().info.pages.iter().map(|p| p.rotation).collect()
+}
+
+/// Rotate Pages applies its direction to the range, then keeps only the pages that match the
+/// even or odd and orientation filters (#315, ported to the hosted dialog).
+#[test]
+fn rotate_pages_applies_direction_range_and_filters() {
+    let mut h = rotate_dialog();
+    set_dialog_field(&mut h, "direction", serde_json::json!("270"));
+    let range = craft::pages::PageRange {
+        scope: craft::pages::PageScope::Range,
+        from: 2,
+        to: Some(5),
+        subset: craft::pages::Subset::Even,
+        ..Default::default()
+    };
+    set_dialog_field(&mut h, "pages", serde_json::to_value(range).unwrap());
+    set_dialog_field(&mut h, "orientation", serde_json::json!("portrait"));
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().dialogs.open_dialogs().is_empty());
+    // Page 4 is landscape, page 6 is outside the range and the odd pages are filtered out.
+    assert_eq!(page_rotations(&h), [0, 270, 0, 90, 0, 0]);
+}
+
+/// Cancel closes Rotate Pages and leaves the document as it was (#315, ported to the hosted dialog).
+#[test]
+fn cancelling_rotate_pages_leaves_the_document_untouched() {
+    let mut h = rotate_dialog();
+    set_dialog_field(&mut h, "direction", serde_json::json!("180"));
+    let odd = craft::pages::PageRange { scope: craft::pages::PageScope::All, subset: craft::pages::Subset::Odd, ..Default::default() };
+    set_dialog_field(&mut h, "pages", serde_json::to_value(odd).unwrap());
+    set_dialog_field(&mut h, "orientation", serde_json::json!("landscape"));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().dialogs.open_dialogs().is_empty());
+    assert_eq!(page_rotations(&h), [0, 0, 0, 90, 0, 0]);
 }

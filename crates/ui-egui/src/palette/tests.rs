@@ -39,11 +39,8 @@ const SURFACES: [&str; 9] = [
 fn the_theme_resolves_with_no_contrast_warnings() {
     for mode in [Mode::Light, Mode::Dark] {
         let resolved = tokens(mode);
-        let warnings: Vec<_> = resolved
-            .warnings
-            .iter()
-            .filter(|w| !(mode == Mode::Dark && w.fg == ColorToken::AccentSolid && w.minimum < 4.5))
-            .collect();
+        let warnings: Vec<_> =
+            resolved.warnings.iter().filter(|w| !(mode == Mode::Dark && w.fg == ColorToken::AccentSolid && w.minimum < 4.5)).collect();
         assert!(warnings.is_empty(), "{mode:?}: {warnings:#?}");
     }
     let t = tokens(Mode::Dark);
