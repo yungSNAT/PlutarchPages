@@ -20,4 +20,4 @@ concurrency:
 jobs:
   nix:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/nix.yml@94c8262155ee5424556db4e4983fe80ef9e779ba # main, 25 November 2026
+    uses: storytold/craft-common-actions/.github/workflows/nix.yml@00aadd0cb7ecfd9543dbb59dd4c4a3c1fff897d2 # main, 25 November 2026

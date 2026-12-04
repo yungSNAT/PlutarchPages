@@ -110,7 +110,7 @@ jobs:
       !cancelled()
       && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@94c8262155ee5424556db4e4983fe80ef9e779ba # main, 25 November 2026
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@00aadd0cb7ecfd9543dbb59dd4c4a3c1fff897d2 # main, 25 November 2026
     with:
       # Windows on main (unless the push is docs-only), manual runs and pull requests labelled
       # `full-ci`. No macOS on PRs or main: the org's 5 macOS slots are kept for release builds,
@@ -173,14 +173,14 @@ jobs:
       # The gate builds with the translations at craft-i18n.rev (and requires them); without them
       # the tests that read a translated label have only English.
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@94c8262155ee5424556db4e4983fe80ef9e779ba # main, 25 November 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@00aadd0cb7ecfd9543dbb59dd4c4a3c1fff897d2 # main, 25 November 2026
       # The instrumented workspace build overflows the free space on a stock runner.
       - name: Free disk space
         run: |
           nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL </dev/null >/dev/null 2>&1 &
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@94c8262155ee5424556db4e4983fe80ef9e779ba # main, 25 November 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@00aadd0cb7ecfd9543dbb59dd4c4a3c1fff897d2 # main, 25 November 2026
         with:
           packages: *linux-packages
       # The gate's toolchain: stable, as no rust-toolchain.toml names a channel.
@@ -189,7 +189,7 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update --component llvm-tools
           rustup default stable
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
           fallback: none
