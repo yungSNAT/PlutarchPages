@@ -899,3 +899,23 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         }
     }
 }
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    /// Reset on the Documents page puts the external converters switch back to what a fresh
+    /// install starts with, not to what the draft held.
+    #[test]
+    fn resetting_the_documents_page_restores_the_external_converters_default() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_preferences();
+        let mut session = app.preferences.take().expect("Preferences is open");
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let default = pdfcraft_engine::ExternalConverters::from_env().enabled;
+        draft.external_converters = !default;
+        Prefs::new(&mut app, draft, selection, host, answers, &ctx).reset_page("documents");
+        assert_eq!(draft.external_converters, default);
+    }
+}

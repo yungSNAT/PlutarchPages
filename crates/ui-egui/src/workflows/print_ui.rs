@@ -325,6 +325,13 @@ impl PdfCraftApp {
         if !spool::TYPE3_AS_IMAGE {
             return;
         }
+        self.spawn_type3_read();
+    }
+
+    /// The read itself, apart from the platform guard above so that the thread and its answer
+    /// are tested on every platform.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_type3_read(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         // Printing isn't allowed: there is nothing to say.
         let Ok(source) = self.session.print_source(id) else { return };
@@ -888,6 +895,40 @@ pub(crate) fn preview_rasters(
         }
     }
     out.into_iter().map(|(page, scale, _)| (page, scale)).collect()
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod type3_tests {
+    use super::*;
+
+    /// The background read starts on the open document and answers on its channel.
+    #[test]
+    fn the_type3_read_answers_for_the_open_document() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        app.spawn_type3_read();
+        let pages = app.print_tasks.type3_pages.take().expect("a read was started");
+        let found = pages.recv_timeout(std::time::Duration::from_secs(30)).expect("the read answers");
+        assert!(found.is_empty(), "the form has no Type 3 fonts: {found:?}");
+        app.print_tasks.type3_thread.take().expect("its thread").join().unwrap();
+    }
+
+    /// With no document there is nothing to read and nothing is started.
+    #[test]
+    fn the_type3_read_needs_a_document() {
+        let mut app = PdfCraftApp::new(&egui::Context::default());
+        app.spawn_type3_read();
+        assert!(app.print_tasks.type3_pages.is_none() && app.print_tasks.type3_thread.is_none());
+    }
+
+    /// Only a Windows printer shows the note, so the other platforms never build it in the dialog.
+    #[test]
+    fn the_type3_note_builds_on_every_platform() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let _note = body::type3_note();
+    }
 }
 
 #[cfg(test)]

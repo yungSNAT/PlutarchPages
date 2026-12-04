@@ -93,6 +93,16 @@ fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, 
     Param::new(key, label, ParamKind::number(Some(lo), Some(hi), value, step, decimals)).unit(unit)
 }
 
+/// What the dialog says where Type 3 pages print as images.
+pub(super) fn type3_note() -> Param {
+    note(
+        "note.type3",
+        tl!(
+            "Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual."
+        ),
+    )
+}
+
 fn note(key: &str, text: impl AsRef<str>) -> Param {
     Param::read_only_text(key, Label::default(), lbl(text))
 }
@@ -251,10 +261,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     // Pages with Type 3 fonts go to a Windows printer as pictures (#2684).
     let count = sizes.len();
     if d.settings(count, &[]).is_ok_and(|s| s.type3_raster.is_some() && s.pages.iter().any(|p| d.type3_pages.binary_search(p).is_ok())) {
-        params.push(note(
-            "note.type3",
-            tl!("Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual."),
-        ));
+        params.push(type3_note());
     }
     if let Some(e) = &d.driver_error {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));

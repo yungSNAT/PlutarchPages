@@ -1026,6 +1026,18 @@ impl PdfCraftApp {
         }
     }
 
+    /// Apply every command-line option in order; with `defer_layout`, `--layout` waits for the
+    /// display overrides of the files opened. An option that fails is logged and skipped.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn apply_launch_options(&mut self, ctx: &egui::Context, options: Vec<(String, String)>, defer_layout: bool) {
+        for (key, value) in options {
+            let result = if defer_layout && key == "layout" { self.set_launch_layout(&value) } else { self.set_launch_option(ctx, &key, &value) };
+            if let Err(error) = result {
+                log::warn!("--{key} {value}: {error}");
+            }
+        }
+    }
+
     /// Apply a command-line option (`--page`, `--zoom`, `--theme`, …). Window preferences apply at
     /// once so the first frame shows them; options that act on documents, panels or dialogs wait,
     /// in command-line order, until the startup opens settle, so `--page` and `--zoom` reach the

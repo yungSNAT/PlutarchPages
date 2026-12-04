@@ -103,17 +103,7 @@ impl PdfCraftApp {
             return None;
         }
         let issues = self.pdfa_verify().unwrap_or_default();
-        let left = issues.len();
-        self.notify(if left == 0 {
-            crate::i18n::fmt(
-                tl!("PlutarchPages's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
-                &[("level", level.label())],
-            )
-        } else if left == 1 {
-            crate::i18n::fmt(tl!("Fixed what could be fixed; 1 problem remains"), &[])
-        } else {
-            crate::i18n::fmt(tl!("Fixed what could be fixed; {n} problems remain"), &[("n", &left.to_string())])
-        });
+        self.notify(converted_notice(level, issues.len()));
         Some(issues)
     }
 
@@ -212,6 +202,20 @@ impl StackDialog for PdfaDialog {
     }
 }
 
+/// What a conversion says once `left` problems remain at `level`.
+fn converted_notice(level: Level, left: usize) -> String {
+    if left == 0 {
+        crate::i18n::fmt(
+            tl!("PlutarchPages's checks now find no problems for {level}. This is not a validator result. Save to keep the changes."),
+            &[("level", level.label())],
+        )
+    } else if left == 1 {
+        crate::i18n::fmt(tl!("Fixed what could be fixed; 1 problem remains"), &[])
+    } else {
+        crate::i18n::fmt(tl!("Fixed what could be fixed; {n} problems remain"), &[("n", &left.to_string())])
+    }
+}
+
 /// An issue as a finding. The verifier hands the wording over whole, with the document's own name apart from it, so
 /// the problem reads in this language and the name as it is.
 fn finding(id: u64, i: &Issue) -> Finding {
@@ -231,5 +235,37 @@ mod wording_tests {
         for phrase in [concat!("conform", "s to"), concat!("now ", "conforms")] {
             assert!(!source.contains(phrase), "a standards message makes a claim only a validator run can make: {phrase}");
         }
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+
+    #[test]
+    fn a_conversion_says_how_many_problems_remain() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let none = converted_notice(Level::A2b, 0);
+        assert!(none.contains("find no problems for") && none.contains("This is not a validator result. Save to keep the changes."), "{none}");
+        assert_eq!(converted_notice(Level::A3b, 1), "Fixed what could be fixed; 1 problem remains");
+        assert_eq!(converted_notice(Level::A2b, 4), "Fixed what could be fixed; 4 problems remain");
+    }
+
+    /// A verification that finds nothing says so, naming the level, and that it is not a validator's word.
+    #[test]
+    fn a_clean_verification_is_not_called_a_validator_result() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::new(&cc.egui_ctx);
+            app.open_pdfa();
+            app.dialogs.get_mut::<PdfaDialog>().expect("the dialog is open").shown.issues = Some(Vec::new());
+            app
+        });
+        h.run_steps(4);
+        h.get_by_label_contains("found no problems for");
+        h.get_by_label_contains("This is not a validator result.");
     }
 }

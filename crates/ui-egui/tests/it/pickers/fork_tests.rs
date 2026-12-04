@@ -65,3 +65,17 @@ fn office_export_reports_text_left_out_at_the_form_limit() {
     h.answer(Picked::Paths(vec![path.clone()]));
     assert_eq!(crate::support::shown_notice(&h), Some(format!("Exported to {}", path.display())));
 }
+
+/// Export to Excel writes a workbook where the picker says and reports the path.
+#[test]
+fn export_xlsx_writes_a_workbook_where_the_picker_says() {
+    let dir = AttachmentDir::new();
+    let mut h = harness(&[1]);
+    let path = dir.0.join("complete.xlsx");
+    assert!(h.execute("export.xlsx"));
+    h.steps(2);
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert!(h.files.file(&path).unwrap().starts_with(b"PK"), "an xlsx file is a zip archive");
+    let notice = crate::support::shown_notice(&h).expect("the export says where it wrote");
+    assert!(notice.starts_with("Exported to ") && notice.contains(&path.display().to_string()), "{notice}");
+}

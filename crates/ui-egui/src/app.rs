@@ -575,8 +575,6 @@ impl PdfCraftApp {
         // Fork: the owner's Mermaid scheme instead of craft's Graphite (PATCHES.md).
         if let Some(theme) = crate::palette::mermaid() {
             root = root.library_theme(theme);
-        } else if let Ok(theme) = craft::theme::ThemeId::parse("craft.graphite") {
-            root.set_theme(theme);
         }
         root.sizes = Arc::clone(sizes);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.

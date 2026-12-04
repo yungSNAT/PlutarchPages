@@ -695,12 +695,7 @@ fn app_creator<'a>(
             app.reopen_last_files(&files);
             startup::open_files(&mut app, &files, two_paged);
         }
-        for (k, v) in options {
-            let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_launch_option(&cc.egui_ctx, &k, &v) };
-            if let Err(e) = result {
-                log::warn!("--{k} {v}: {e}");
-            }
-        }
+        app.apply_launch_options(&cc.egui_ctx, options, defer_layout);
         Ok(Box::new(app))
     })
 }

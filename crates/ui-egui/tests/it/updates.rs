@@ -18,6 +18,8 @@ use pdfcraft_ui_egui::settings::import_json;
 use crate::control::{info, services_asking};
 use crate::support::AppHarness as _;
 
+mod fork_tests;
+
 fn release(tag: &str) -> craft::update::Release {
     craft::update::Release {
         tag: tag.to_string(),

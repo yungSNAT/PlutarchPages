@@ -17,6 +17,10 @@ const MAX_BYTES: u64 = 32 << 20;
 /// The provider [`crate::fonts::ui_fonts`] installs: a face only for a cluster that starts with
 /// U+FFFD, nothing otherwise.
 pub fn provider(request: &FallbackRequest<'_>) -> Option<FontInsert> {
+    insert(request, face)
+}
+
+fn insert(request: &FallbackRequest<'_>, face: impl FnOnce() -> Option<Arc<FontData>>) -> Option<FontInsert> {
     if !request.cluster.starts_with(REPLACEMENT) {
         return None;
     }
@@ -27,14 +31,15 @@ pub fn provider(request: &FallbackRequest<'_>) -> Option<FontInsert> {
 
 fn face() -> Option<Arc<FontData>> {
     static CACHE: OnceLock<Option<Arc<FontData>>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            if std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
-                return None;
-            }
-            candidates().iter().find_map(|path| read(path))
-        })
-        .clone()
+    CACHE.get_or_init(|| load(std::env::var_os("PDFCRAFT_SYSTEM_FONTS").as_deref(), &candidates())).clone()
+}
+
+/// The first candidate that has U+FFFD, unless `PDFCRAFT_SYSTEM_FONTS` is `0`.
+fn load(setting: Option<&std::ffi::OsStr>, paths: &[PathBuf]) -> Option<Arc<FontData>> {
+    if setting.is_some_and(|v| v == "0") {
+        return None;
+    }
+    paths.iter().find_map(|path| read(path))
 }
 
 fn read(path: &std::path::Path) -> Option<Arc<FontData>> {
@@ -50,27 +55,48 @@ fn read(path: &std::path::Path) -> Option<Arc<FontData>> {
 
 fn candidates() -> Vec<PathBuf> {
     if cfg!(windows) {
-        let dir = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        ["segoeui.ttf", "arial.ttf", "tahoma.ttf"].iter().map(|f| dir.join("Fonts").join(f)).collect()
+        windows_candidates()
     } else if cfg!(target_os = "macos") {
-        ["/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"].iter().map(PathBuf::from).collect()
+        macos_candidates()
     } else {
-        let files = [
-            "truetype/dejavu/DejaVuSans.ttf",
-            "TTF/DejaVuSans.ttf",
-            "dejavu/DejaVuSans.ttf",
-            "dejavu-sans-fonts/DejaVuSans.ttf",
-            "truetype/noto/NotoSans-Regular.ttf",
-            "noto/NotoSans-Regular.ttf",
-            "google-noto/NotoSans-Regular.ttf",
-        ];
-        ["/usr/share/fonts", "/usr/local/share/fonts"].iter().flat_map(|dir| files.iter().map(move |f| PathBuf::from(dir).join(f))).collect()
+        linux_candidates()
     }
+}
+
+fn windows_candidates() -> Vec<PathBuf> {
+    let dir = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    ["segoeui.ttf", "arial.ttf", "tahoma.ttf"].iter().map(|f| dir.join("Fonts").join(f)).collect()
+}
+
+fn macos_candidates() -> Vec<PathBuf> {
+    ["/Library/Fonts/Arial Unicode.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf"].iter().map(PathBuf::from).collect()
+}
+
+fn linux_candidates() -> Vec<PathBuf> {
+    let files = [
+        "truetype/dejavu/DejaVuSans.ttf",
+        "TTF/DejaVuSans.ttf",
+        "dejavu/DejaVuSans.ttf",
+        "dejavu-sans-fonts/DejaVuSans.ttf",
+        "truetype/noto/NotoSans-Regular.ttf",
+        "noto/NotoSans-Regular.ttf",
+        "google-noto/NotoSans-Regular.ttf",
+    ];
+    ["/usr/share/fonts", "/usr/local/share/fonts"].iter().flat_map(|dir| files.iter().map(move |f| PathBuf::from(dir).join(f))).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bundled face that has U+FFFD (the proportional ones do not).
+    fn with_replacement() -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/JetBrainsMono-Regular.ttf"))
+    }
+
+    fn without_replacement() -> PathBuf {
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"))
+    }
 
     #[test]
     fn candidates_are_absolute_font_files() {
@@ -81,8 +107,54 @@ mod tests {
     }
 
     #[test]
+    fn every_platform_names_font_files() {
+        for list in [windows_candidates(), macos_candidates(), linux_candidates()] {
+            assert!(!list.is_empty());
+            assert!(list.iter().all(|p| p.extension().is_some_and(|e| e == "ttf")), "{list:?}");
+        }
+        assert!(windows_candidates().iter().any(|p| p.file_name().is_some_and(|n| n == "segoeui.ttf")));
+        assert!(macos_candidates().iter().all(|p| p.is_absolute()));
+    }
+
+    #[test]
     fn only_the_replacement_character_is_answered() {
         let family = egui::FontFamily::Proportional;
         assert!(provider(&FallbackRequest { cluster: "a", family: &family }).is_none());
+    }
+
+    #[test]
+    fn the_replacement_character_gets_the_face_found() {
+        let family = egui::FontFamily::Proportional;
+        let request = FallbackRequest { cluster: "\u{FFFD}", family: &family };
+        let data = read(&with_replacement());
+        assert!(data.is_some(), "the bundled monospace face covers U+FFFD");
+        assert!(insert(&request, || data).is_some());
+        assert!(insert(&request, || None).is_none(), "no installed face, no insert");
+        // The real provider answers as the machine's own faces allow.
+        assert_eq!(provider(&request).is_some(), face().is_some());
+    }
+
+    #[test]
+    fn a_face_must_be_small_present_and_have_the_character() {
+        assert!(read(&without_replacement()).is_none(), "a face without U+FFFD is no use");
+        assert!(read(&PathBuf::from("/no/such/font.ttf")).is_none());
+        let dir = std::env::temp_dir().join(format!("replacement-face-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.ttf");
+        std::fs::File::create(&big).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        assert!(read(&big).is_none(), "larger than the limit is not read");
+        let junk = dir.join("junk.ttf");
+        std::fs::write(&junk, b"not a font").unwrap();
+        assert!(read(&junk).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_first_usable_candidate_wins_and_zero_turns_it_off() {
+        let paths = [PathBuf::from("/no/such/font.ttf"), without_replacement(), with_replacement()];
+        assert!(load(None, &paths).is_some());
+        assert!(load(Some("1".as_ref()), &paths).is_some());
+        assert!(load(Some("0".as_ref()), &paths).is_none());
+        assert!(load(None, &paths[..2]).is_none());
     }
 }
