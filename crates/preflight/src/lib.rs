@@ -1186,17 +1186,24 @@ fn check_one_object(
     }
 }
 
-/// 6.5.1: the actions the object points at, written in or referenced, whatever else they hold
-/// (`/P` and `/K` included), and the actions their `/Next` entries chain on.
-fn check_actions(doc: &Document, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+/// The entries of `dict` that hold a forbidden action, with its kind: `/A` and `/OpenAction`, and
+/// each action of `/AA`, written in or referenced, whatever else the action holds (`/P` and `/K`
+/// included), and the actions its `/Next` entries chain on. The key is `AA` for any of its actions.
+fn forbidden_actions(doc: &Document, dict: &Dict) -> Vec<(&'static [u8], String)> {
     let additional = dict.get(b"AA").map(|aa| doc.resolve(aa));
-    let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| a));
-    for action in [b"A".as_slice(), b"OpenAction"].into_iter().filter_map(|key| dict.get(key)).chain(additional) {
-        if let Some(action) = doc.resolve(action).as_dict()
-            && let Some(name) = chain_forbidden(doc, action)
-        {
-            issue("6.5.1", "A {} action isn't allowed", Some(name), None, true);
-        }
+    let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| (&b"AA"[..], a)));
+    [&b"A"[..], b"OpenAction"]
+        .into_iter()
+        .filter_map(|key| dict.get(key).map(|a| (key, a)))
+        .chain(additional)
+        .filter_map(|(key, action)| Some((key, chain_forbidden(doc, doc.resolve(action).as_dict()?)?)))
+        .collect()
+}
+
+/// 6.5.1: the forbidden actions the object points at.
+fn check_actions(doc: &Document, dict: &Dict, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+    for (_, name) in forbidden_actions(doc, dict) {
+        issue("6.5.1", "A {} action isn't allowed", Some(name), None, true);
     }
 }
 
@@ -1377,14 +1384,6 @@ impl From<pdfcraft_cos::CosError> for ConvertError {
     }
 }
 
-/// Whether a dictionary with an `/S` entry is an action (not a structure element or the like).
-fn is_action(d: &Dict) -> bool {
-    match d.name(b"Type") {
-        Some(t) => t == b"Action",
-        None => !(d.get(b"P").is_some() && d.get(b"K").is_some()),
-    }
-}
-
 /// How many actions one action and the `/Next` actions written inside it may hold before the
 /// whole chain counts as forbidden, since it can't be checked.
 const MAX_ACTION_CHAIN: usize = 1024;
@@ -1516,7 +1515,16 @@ fn strip_actions(doc: &Document, d: &mut Dict) -> bool {
         d.remove(b"A");
         changed = true;
     }
-    changed
+    changed | strip_forbidden_actions(doc, d)
+}
+
+/// Take out of `d` each entry [`forbidden_actions`] finds in it.
+fn strip_forbidden_actions(doc: &Document, d: &mut Dict) -> bool {
+    let found = forbidden_actions(doc, d);
+    for (key, _) in &found {
+        d.remove(key);
+    }
+    !found.is_empty()
 }
 
 /// Take the annotations `gone` off every page that lists them, each page's list rewritten once, and
@@ -1597,6 +1605,8 @@ fn convert_direct_page_annots(
         }
         if is_annot || nd.get(b"FT").is_some() {
             changed |= fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), actions, flags);
+        } else {
+            changed |= strip_forbidden_actions(doc, &mut nd);
         }
         kept.push(Object::Dict(nd));
     }
@@ -1739,19 +1749,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
         }
     }
     remove_from_pages(doc, &forbidden_annots)?;
-    // Forbidden actions left as objects of their own, or chained to by one, and those written
-    // directly in an /A elsewhere (an outline item's, say).
+    // The same entries on every other dictionary, an outline item's or a structure element's say.
     for (r, o) in objects(doc) {
-        let Object::Dict(d) = &*o else { continue };
-        if d.get(b"S").is_some() && is_action(d) && chain_forbidden(doc, d).is_some() {
-            doc.set_existing(r, Object::Null)?;
-            actions += 1;
-        } else if let Some(Object::Dict(a)) = d.get(b"A")
-            && chain_forbidden(doc, a).is_some()
-        {
-            let mut nd = d.clone();
-            nd.remove(b"A");
-            doc.set_existing(r, Object::Dict(nd))?;
+        let mut object = (*o).clone();
+        let (Object::Dict(d) | Object::Stream(Stream { dict: d, .. })) = &mut object else { continue };
+        if strip_forbidden_actions(doc, d) {
+            doc.set_existing(r, object)?;
             actions += 1;
         }
     }

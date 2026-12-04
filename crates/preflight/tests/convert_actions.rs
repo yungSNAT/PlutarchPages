@@ -1,0 +1,124 @@
+//! Save as PDF/A finds the actions the verifier reports (ISO 19005-2 6.5.1 and 6.5.2) by the same
+//! resolution: the value of an `/A`, `/OpenAction` or `/AA` entry on any dictionary, written in
+//! place or by reference, with its `/Next` chain. It guesses nothing from the other keys.
+use pdfcraft_cos::{Document, ObjRef};
+use pdfcraft_preflight::{Level, convert, verify};
+
+const JS: &str = "<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>";
+const GOTO: &str = "<< /S /GoTo /D [3 0 R /Fit] >>";
+
+fn build(objs: &[String]) -> Document {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(std::sync::Arc::new(out)).unwrap()
+}
+
+/// Where each extra entry goes: the catalog (1), the page (3), the link (4) and an outline item (7).
+/// Object 5 is the action the entries may name. Objects 8 to 10 are bystanders no entry names: a
+/// Launch dictionary with no `/P` or `/K`, a JavaScript one with both, and a structure element.
+/// Object 11 is a GoTo action chained to object 5, and object 12 a stream.
+struct Place<'a> {
+    catalog: &'a str,
+    page: &'a str,
+    link: &'a str,
+    annots: &'a str,
+    stream: &'a str,
+    item: &'a str,
+    action: &'a str,
+}
+
+const NONE: Place = Place { catalog: "", page: "", link: "", annots: "", stream: "", item: "", action: GOTO };
+
+fn doc(p: &Place) -> Document {
+    build(&[
+        format!("<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R {} >>", p.catalog),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [4 0 R {}] {} >>", p.annots, p.page),
+        format!("<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /P 3 0 R /F 4 {} >>", p.link),
+        p.action.into(),
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>".into(),
+        format!("<< /Title (t) /Parent 6 0 R {} >>", p.item),
+        "<< /S /Launch /F (x) >>".into(),
+        JS.into(),
+        "<< /Type /StructElem /S /Hide /P 3 0 R /K 0 >>".into(),
+        "<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 {} >>
+stream
+
+endstream",
+            p.stream
+        ),
+    ])
+}
+
+fn shown(doc: &Document, n: u32) -> String {
+    format!("{:?}", doc.get(ObjRef::new(n, 0)))
+}
+
+fn action_issues(doc: &Document) -> Vec<String> {
+    verify(doc, Level::A2b).into_iter().filter(|i| i.clause.starts_with("6.5")).map(|i| i.message).collect()
+}
+
+#[test]
+fn convert_removes_every_action_the_verifier_reports_and_leaves_the_other_dictionaries() {
+    let cases = [
+        ("a direct /OpenAction", Place { catalog: &format!("/OpenAction {JS}"), ..NONE }),
+        ("an /OpenAction by reference", Place { catalog: "/OpenAction 5 0 R", action: JS, ..NONE }),
+        ("a link's /A by reference", Place { link: "/A 5 0 R", action: JS, ..NONE }),
+        ("an outline item's /A by reference", Place { item: "/A 5 0 R", action: JS, ..NONE }),
+        ("an outline item's direct /A", Place { item: &format!("/A {JS}"), ..NONE }),
+        ("an outline item's /OpenAction", Place { item: "/OpenAction 5 0 R", action: JS, ..NONE }),
+        ("a page's /OpenAction", Place { page: "/OpenAction 5 0 R", action: JS, ..NONE }),
+        ("a page's /AA", Place { page: "/AA << /O 5 0 R >>", action: JS, ..NONE }),
+        ("the catalog's /AA", Place { catalog: "/AA << /WC 5 0 R >>", action: JS, ..NONE }),
+        ("an outline item's /AA", Place { item: "/AA << /E 5 0 R >>", action: JS, ..NONE }),
+        ("a dictionary written in /Annots", Place { annots: &format!("<< /A {JS} >>"), ..NONE }),
+        ("a stream's /A by reference", Place { stream: "/A 5 0 R", action: JS, ..NONE }),
+        ("a link's /AA written in place", Place { link: &format!("/AA << /E {JS} >>"), ..NONE }),
+        ("a /Next chain from an allowed action", Place { catalog: "/OpenAction << /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>", action: JS, ..NONE }),
+        ("a /Next chain from an outline item's /A by reference", Place { item: "/A 11 0 R", action: JS, ..NONE }),
+    ];
+    for (what, p) in cases {
+        let mut d = doc(&p);
+        assert!(!action_issues(&d).is_empty(), "{what}: the fixture starts with a finding");
+        let bystanders: Vec<String> = (8..=10).map(|n| shown(&d, n)).collect();
+        let report = convert(&mut d, Level::A2b).unwrap();
+        assert_eq!(action_issues(&d), Vec::<String>::new(), "{what}: verify after convert");
+        assert!(!report.remaining.iter().any(|i| i.clause.starts_with("6.5")), "{what}: {:#?}", report.remaining);
+        assert_eq!(bystanders, (8..=10).map(|n| shown(&d, n)).collect::<Vec<_>>(), "{what}: a dictionary no entry names is left alone");
+    }
+}
+
+#[test]
+fn convert_keeps_the_actions_part_2_allows() {
+    let named = "<< /S /Named /N /NextPage >>";
+    let cases = [
+        ("an outline item's GoTo", Place { item: &format!("/A {GOTO}"), ..NONE }),
+        ("an outline item's GoTo by reference", Place { item: "/A 5 0 R", ..NONE }),
+        ("a link's Named page move", Place { link: &format!("/A {named}"), ..NONE }),
+        ("an open action by reference", Place { catalog: "/OpenAction 5 0 R", ..NONE }),
+    ];
+    for (what, p) in cases {
+        let mut d = doc(&p);
+        assert!(action_issues(&d).is_empty(), "{what}: allowed to begin with");
+        let before: Vec<String> = [4, 5, 7].map(|n| shown(&d, n)).to_vec();
+        convert(&mut d, Level::A2b).unwrap();
+        assert_eq!(before, [4, 5, 7].map(|n| shown(&d, n)).to_vec(), "{what}");
+        assert_eq!(
+            d.get(ObjRef::new(1, 0)).as_dict().is_some_and(|c| c.get(b"OpenAction").is_some()),
+            p.catalog.contains("OpenAction"),
+            "{what}: the catalog's open action"
+        );
+    }
+}
