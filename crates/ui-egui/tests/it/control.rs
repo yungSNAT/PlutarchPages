@@ -22,9 +22,9 @@ pub(crate) type ControlClient = Sender<ControlRequest>;
 /// What a request came to: the result of the method, or the error it refused with.
 pub(crate) type Reply = Result<Value, String>;
 
-/// The app's identity for a test host.
+/// The app's identity for a test host: the app's own, at version `test`.
 pub(crate) fn info() -> AppInfo {
-    AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }
+    AppInfo { version: "test", ..pdfcraft_ui_egui::APP_INFO }
 }
 
 /// The services a test gives the app: no wake-ups, no autosave folder, the real GitHub check source,

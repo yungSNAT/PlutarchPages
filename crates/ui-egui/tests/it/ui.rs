@@ -733,34 +733,28 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         assert!(tab.right() <= open.left() + 0.5, "every tab fits before Open: {i} at {tab:?}, Open at {open:?}");
         previous_right = tab.right();
     }
-    // More tabs than fit, then twenty: Open stays in sight left of the buttons. Without upstream's
-    // Discord button the strip is wider, so the arrows come with the first tab that overflows (7
-    // upstream) rather than at a fixed count.
+    // More tabs than fit: until they overflow, every tab still fits before Open; then the strip's
+    // More tabs button (craft's overflow menu, which replaced the old strip's scroll arrows at the
+    // craft port) shows in sight, left of the buttons on the right. The count depends on the
+    // strip's width, so tabs are opened until the strip overflows, at most twenty.
     let mut count = 5;
-    while enabled(&h, "Scroll tabs left").is_none() && count < 12 {
+    while enabled(&h, "More tabs").is_none() && count < 20 {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &name(count), None, FIXTURE.to_vec()).unwrap();
         count += 1;
         h.run_steps(6);
-        if enabled(&h, "Scroll tabs left").is_none() {
-            // Until the arrows show, every tab still fits: none runs under Open or the buttons.
+        if enabled(&h, "More tabs").is_none() {
             let (tab, open) = (h.get_by_role_and_label(egui::accesskit::Role::Tab, &name(count - 1)).rect(), h.get_by_label("Open…").rect());
-            assert!(tab.right() <= open.left() + 0.5, "{count} tabs and no arrows: tab {tab:?} runs under Open {open:?}");
+            assert!(tab.right() <= open.left() + 0.5, "{count} tabs and no overflow: tab {tab:?} runs under Open {open:?}");
             let buttons = h.get_by_label("Keyboard shortcuts").rect();
-            assert!(open.right() <= buttons.left(), "{count} tabs and no arrows: Open {open:?} runs under {buttons:?}");
+            assert!(open.right() <= buttons.left(), "{count} tabs and no overflow: Open {open:?} runs under {buttons:?}");
         }
     }
-    assert_eq!((enabled(&h, "Scroll tabs left"), enabled(&h, "Scroll tabs right")), (Some(true), Some(false)), "{count} tabs");
-    let first = h.get_by_label(&name(0)).rect();
-    h.get_by_label("Scroll tabs left").click();
-    h.run_steps(4);
-    assert!(h.get_by_label(&name(0)).rect().left() > first.left(), "the left arrow scrolls the tabs back");
-    assert_eq!(enabled(&h, "Scroll tabs right"), Some(true), "and then there is more to the right");
-    let open = h.get_by_label("Open…").rect();
-    let right = h.get_by_label("Scroll tabs right").rect();
-    assert!(right.right() <= open.left() + 0.5 && open.right() <= h.get_by_label("Keyboard shortcuts").rect().left());
+    assert_eq!(enabled(&h, "More tabs"), Some(true), "{count} tabs overflow the strip");
+    let (more, buttons) = (h.get_by_label("More tabs").rect(), h.get_by_label("Keyboard shortcuts").rect());
+    assert!(more.left() > 0.0 && more.right() <= buttons.left(), "More tabs {more:?} is in sight left of {buttons:?}");
     // Twenty: Open stays in sight left of the buttons on the right.
-    for i in 0..20 - count {
+    for i in 0..20usize.saturating_sub(count) {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &format!("more-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
     }
