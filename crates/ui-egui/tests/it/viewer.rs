@@ -2496,6 +2496,15 @@ fn picture_menu() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     let (px, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
     h.set_option("quick", "edit-text").unwrap();
     h.run_steps(3);
+    // With the OCR models installed, Edit reads a page that is only a picture on its own; the menu
+    // is asked for once that run is over, as Recognize Text refuses to open while it goes.
+    for _ in 0..200 {
+        if h.state().ocr_run.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     h.hover_at(at);
