@@ -982,55 +982,8 @@ impl Drop for AttachmentDir {
     }
 }
 
-#[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
-fn attachment_save_preserves_bytes_metadata_and_selected_destination() {
-    if crate::support::skip_without_glyphs("attachment_save_preserves_bytes_metadata_and_selected_destination", "en", "user chosen 資料.bin") {
-        return;
-    }
-    let dir = AttachmentDir::new();
-    let chosen = dir.0.join("user chosen 資料.bin");
-    let original = attachment_fixture();
-    let mut h = harness(&[]);
-    let ctx_h = h.ctx.clone();
-    h.state_mut().open_bytes(&ctx_h, "attachment.pdf", None, original.clone()).unwrap();
-    h.steps(2);
-    let id = h.state().views[0].id;
-    let raw_name = "invoice\u{202e}fdp.exe";
-    let index = h.state().session.get(id).unwrap().info.attachments.iter().position(|a| a.name == raw_name).unwrap();
-    let ctx_h = h.ctx.clone();
-    h.state_mut().attachment_action(&ctx_h, id, index, false);
-    h.answer(Picked::Paths(vec![chosen.clone()]));
-    assert_eq!(std::fs::read(&chosen).unwrap(), b"hello notes");
-    let doc = h.state().session.get(id).unwrap();
-    assert_eq!(doc.info.attachments[index].name, raw_name);
-    assert_eq!(doc.bytes.as_ref(), &original);
-    assert!(!dir.0.join("invoicefdp.exe").exists());
-    std::fs::remove_file(&chosen).unwrap();
-    let ctx_h = h.ctx.clone();
-    h.state_mut().attachment_action(&ctx_h, id, index, false);
-    h.answer(Picked::Cancelled);
-    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
-    let doc = h.state().session.get(id).unwrap();
-    assert_eq!(doc.info.attachments[index].name, raw_name);
-    assert_eq!(doc.bytes.as_ref(), &original);
-}
-
-/// Windows: a saved attachment keeps the Mark-of-the-Web of the PDF it came from, and gets the
-/// Internet zone when that PDF has none or isn't a file (#3990).
-#[cfg(windows)]
-#[test]
-fn a_saved_attachment_carries_the_documents_zone() {
-    let dir = AttachmentDir::new();
-    let zone_of = |p: &std::path::Path| std::fs::read(format!("{}:Zone.Identifier", p.display())).ok();
-    let mail = dir.0.join("from mail.pdf");
-    std::fs::write(&mail, attachment_fixture()).unwrap();
-    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/invoice.pdf\r\n";
-    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
-    let local = dir.0.join("local.pdf");
-    std::fs::write(&local, attachment_fixture()).unwrap();
-    // Hold the native picker at the host boundary but save through the real filesystem,
-    // so the production callback can attach an actual NTFS alternate data stream.
+/// Hold the picker at the host boundary and read and write the chosen files on disk.
+fn attachment_save_harness() -> Rig {
     struct DiskWrites(Arc<ScriptedFiles>);
     impl craft::host::Files for DiskWrites {
         fn pick(&self, request: craft::host::PickRequest) -> craft::host::PickId {
@@ -1075,7 +1028,56 @@ fn a_saved_attachment_carries_the_documents_zone() {
     }
 
     let files = Arc::new(ScriptedFiles::held());
-    let mut h = rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)));
+    rig_with_file_service(&[], files.clone(), Arc::new(DiskWrites(files)))
+}
+
+#[test]
+fn attachment_save_preserves_bytes_metadata_and_selected_destination() {
+    if crate::support::skip_without_glyphs("attachment_save_preserves_bytes_metadata_and_selected_destination", "en", "user chosen 資料.bin") {
+        return;
+    }
+    let dir = AttachmentDir::new();
+    let chosen = dir.0.join("user chosen 資料.bin");
+    let original = attachment_fixture();
+    let mut h = attachment_save_harness();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "attachment.pdf", None, original.clone()).unwrap();
+    h.steps(2);
+    let id = h.state().views[0].id;
+    let raw_name = "invoice\u{202e}fdp.exe";
+    let index = h.state().session.get(id).unwrap().info.attachments.iter().position(|a| a.name == raw_name).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().attachment_action(&ctx_h, id, index, false);
+    h.answer(Picked::Paths(vec![chosen.clone()]));
+    assert_eq!(std::fs::read(&chosen).unwrap(), b"hello notes");
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.attachments[index].name, raw_name);
+    assert_eq!(doc.bytes.as_ref(), &original);
+    assert!(!dir.0.join("invoicefdp.exe").exists());
+    std::fs::remove_file(&chosen).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().attachment_action(&ctx_h, id, index, false);
+    h.answer(Picked::Cancelled);
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.attachments[index].name, raw_name);
+    assert_eq!(doc.bytes.as_ref(), &original);
+}
+
+/// Windows: a saved attachment keeps the Mark-of-the-Web of the PDF it came from, and gets the
+/// Internet zone when that PDF has none or isn't a file (#3990).
+#[cfg(windows)]
+#[test]
+fn a_saved_attachment_carries_the_documents_zone() {
+    let dir = AttachmentDir::new();
+    let zone_of = |p: &std::path::Path| std::fs::read(format!("{}:Zone.Identifier", p.display())).ok();
+    let mail = dir.0.join("from mail.pdf");
+    std::fs::write(&mail, attachment_fixture()).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/invoice.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let local = dir.0.join("local.pdf");
+    std::fs::write(&local, attachment_fixture()).unwrap();
+    let mut h = attachment_save_harness();
     let ctx = h.ctx.clone();
     let opened = [(Some(&mail), zone), (Some(&local), pdfcraft_platform::zone::INTERNET_ZONE), (None, pdfcraft_platform::zone::INTERNET_ZONE)];
     for (i, (path, expected)) in opened.into_iter().enumerate() {

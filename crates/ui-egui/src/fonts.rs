@@ -49,8 +49,8 @@ fn own_face(platform: FontPolicyPlatform, name: &str, bytes: &'static [u8]) -> F
     FontData::from_static(bytes).tweak(primary_tweak(platform, name))
 }
 
-/// The interface font stack for `lang`: Inter and JetBrains Mono first, then the craft-fonts faces
-/// (none without `CRAFT_FONTS_DIR`) and installed system fonts on demand, unless
+/// The interface font stack for `lang` combines Inter and JetBrains Mono with optional craft-fonts
+/// faces in script-specific order. Installed system fonts load on demand unless
 /// `PDFCRAFT_SYSTEM_FONTS=0`. Install it with [`UiFonts::install`] when the language changes.
 pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
     let platform = current_platform();

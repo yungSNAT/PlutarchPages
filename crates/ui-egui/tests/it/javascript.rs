@@ -371,7 +371,6 @@ fn native_script_prompts_show_an_app_owned_caption() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn native_script_prompt_uses_the_german_catalog_when_available() {
     use pdfcraft_ui_egui::i18n::{Lang, tr};
 
@@ -387,7 +386,7 @@ fn native_script_prompt_uses_the_german_catalog_when_available() {
     h.set_option("language", "de").unwrap();
     let id = h.state().active_ids().unwrap().1;
     h.run_button_script(id, "hello", "app.response({cQuestion:'Test',bPassword:true});");
-    wait_for(&mut h, heading);
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::Dialog, heading).is_some()), "{heading}");
     assert!(h.query_by_label("Dokument: form.pdf").is_some());
     // The warning in the catalog's words, which translators may reword, and never the English.
     let warning = "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document.";

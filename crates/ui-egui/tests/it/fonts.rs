@@ -50,7 +50,6 @@ fn layout_widths(fonts: &mut Fonts, text: &str) -> Vec<f32> {
 /// Built with craft-fonts, Japanese text renders with real glyphs (no tofu) in every family,
 /// from a craft-fonts face placed after the app's own fonts.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn japanese_ui_text_uses_craft_fonts() {
     if pdfcraft_fonts::ui_japanese_fonts().is_empty() {
         eprintln!("skipping japanese_ui_text_uses_craft_fonts: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
@@ -62,7 +61,9 @@ fn japanese_ui_text_uses_craft_fonts() {
         let first_jp = stack.iter().position(|n| n.starts_with("BIZ UDPGothic")).expect("BIZ UDPGothic is a fallback");
         let own = stack.iter().position(|n| n == "Inter" || n == "JetBrainsMono").expect("the app's own font");
         assert!(own < first_jp, "{family:?}: {stack:?}");
-        assert!(stack[first_jp..].iter().all(|n| pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n)), "{stack:?}");
+        let generic = stack.iter().position(|n| n == "Hack").expect("the bundled generic fallback");
+        assert!(first_jp < generic, "{family:?}: {stack:?}");
+        assert!(stack[first_jp..generic].iter().all(|n| pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n)), "{stack:?}");
     }
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {
@@ -101,23 +102,32 @@ fn chinese_ui_text_prefers_the_chinese_face() {
     }
 }
 
-/// Built with a craft-fonts Arabic face, Arabic text has real glyphs in every family, from a
-/// face placed after the app's own fonts.
+/// A non-CJK script that Inter cannot cover leads proportional text when it is the interface
+/// language. Monospace keeps its primary face and uses the script face for missing glyphs.
+fn assert_script_font_order(defs: &FontDefinitions, code: &str, faces: &[&pdfcraft_fonts::EmbeddedFace]) {
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let stack = &defs.families[&family];
+        let script = stack.iter().position(|n| faces.iter().any(|f| f.name() == *n)).expect("the bundled script face");
+        let inter = stack.iter().position(|n| n == "Inter").expect("the app's Latin face");
+        if family == FontFamily::Monospace {
+            let mono = stack.iter().position(|n| n == "JetBrainsMono").expect("the app's monospace face");
+            assert!(mono < inter && inter < script, "{code} {family:?}: {stack:?}");
+        } else {
+            assert_eq!(script < inter, Lang::from_code(code).is_some(), "{code} {family:?}: {stack:?}");
+        }
+    }
+}
+
+/// A bundled Arabic face supplies the glyphs in both interface families.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn arabic_ui_text_uses_craft_fonts() {
-    let arabic: Vec<String> = pdfcraft_fonts::ui_arabic_fonts().iter().map(|f| f.name()).collect();
+    let arabic = pdfcraft_fonts::ui_arabic_fonts();
     if arabic.is_empty() {
         eprintln!("skipping arabic_ui_text_uses_craft_fonts: no Arab face bundled (set CRAFT_FONTS_DIR with an Arabic face to run it)");
         return;
     }
     let defs = definitions("ar");
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        let stack = &defs.families[&family];
-        let first_ar = stack.iter().position(|n| arabic.contains(n)).expect("an Arab face is a fallback");
-        let own = stack.iter().position(|n| n == "Inter" || n == "JetBrainsMono").expect("the app's own font");
-        assert!(own < first_ar, "{family:?}: {stack:?}");
-    }
+    assert_script_font_order(&defs, "ar", &arabic);
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {
         assert!(fonts.has_glyphs(&id, ARABIC), "{id:?} lacks {ARABIC}");
@@ -152,24 +162,16 @@ fn telugu_ui_text_uses_craft_fonts() {
     }
 }
 
-/// Built with craft-fonts, Hindi text renders with real glyphs (no tofu) in every family: a
-/// `Deva` face is a fallback after the app's own fonts. Without craft-fonts it is the installed
-/// face's job (the framework's on-demand search), and the web build has neither.
+/// A bundled Devanagari face supplies Hindi glyphs and measurable text in both families.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn devanagari_ui_text_uses_craft_fonts() {
-    if pdfcraft_fonts::ui_devanagari_fonts().is_empty() {
+    let devanagari = pdfcraft_fonts::ui_devanagari_fonts();
+    if devanagari.is_empty() {
         eprintln!("skipping devanagari_ui_text_uses_craft_fonts: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
         return;
     }
     let defs = definitions("hi");
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        let stack = &defs.families[&family];
-        let first =
-            stack.iter().position(|n| pdfcraft_fonts::ui_devanagari_fonts().iter().any(|f| f.name() == *n)).expect("a Deva face is a fallback");
-        let own = stack.iter().position(|n| n == "Inter" || n == "JetBrainsMono").expect("the app's own font");
-        assert!(own < first, "{family:?}: {stack:?}");
-    }
+    assert_script_font_order(&defs, "hi", &devanagari);
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {
         assert!(fonts.has_glyphs(&id, DEVANAGARI), "{id:?} lacks {DEVANAGARI}");

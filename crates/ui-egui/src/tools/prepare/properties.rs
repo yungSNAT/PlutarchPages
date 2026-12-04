@@ -72,22 +72,22 @@ fn flag_box(ui: &mut egui::Ui, d: &mut FieldDraft, bit: u32, inverted: bool, lab
 }
 
 /// A labelled one-line text field.
-pub(super) fn text_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String) {
-    Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
+pub(super) fn text_row(ui: &mut egui::Ui, field_key: &'static str, label: &str, value: &mut String) {
+    Field::new(label.to_owned()).id_salt(field_key).show(ui, |ui, _| {
         TextField::new(label.to_owned(), Bind::bound(&mut *value)).show(ui);
     });
 }
 
 /// A labelled multi-line field for script text: monospaced, and Tab types a tab.
-pub(super) fn code_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut String, lines: usize) {
-    Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
+pub(super) fn code_row(ui: &mut egui::Ui, field_key: &'static str, label: &str, value: &mut String, lines: usize) {
+    Field::new(label.to_owned()).id_salt(field_key).show(ui, |ui, _| {
         TextField::new(label.to_owned(), Bind::bound(&mut *value)).lines(lines).mono().tab_inserts(true).show(ui);
     });
 }
 
 /// A labelled choice among `entries`.
-pub(super) fn select_row<T: Value>(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut T, entries: &[Entry<T>]) {
-    Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
+pub(super) fn select_row<T: Value>(ui: &mut egui::Ui, field_key: &'static str, label: &str, value: &mut T, entries: &[Entry<T>]) {
+    Field::new(label.to_owned()).id_salt(field_key).show(ui, |ui, _| {
         Select::new(label.to_owned(), Bind::bound(&mut *value), entries).show(ui);
     });
 }
@@ -95,7 +95,7 @@ pub(super) fn select_row<T: Value>(ui: &mut egui::Ui, salt: &'static str, label:
 /// A labelled number in `range`; an emptied field leaves the value as it was.
 pub(super) fn number_row(
     ui: &mut egui::Ui,
-    salt: &'static str,
+    field_key: &'static str,
     label: &str,
     value: &mut f64,
     range: RangeInclusive<f64>,
@@ -103,7 +103,7 @@ pub(super) fn number_row(
     enabled: bool,
 ) {
     let mut shown = Some(*value);
-    Field::new(label.to_owned()).id_salt(salt).show(ui, |ui, _| {
+    Field::new(label.to_owned()).id_salt(field_key).show(ui, |ui, _| {
         let mut field = NumberField::new(label.to_owned(), Bind::bound(&mut shown)).range(range.clone());
         if let Some(unit) = unit {
             field = field.unit(unit.to_owned());
@@ -116,9 +116,9 @@ pub(super) fn number_row(
 }
 
 /// A labelled whole number in `range`.
-pub(super) fn count_row(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut usize, range: RangeInclusive<usize>, enabled: bool) {
+pub(super) fn count_row(ui: &mut egui::Ui, field_key: &'static str, label: &str, value: &mut usize, range: RangeInclusive<usize>, enabled: bool) {
     let mut shown = *value as f64;
-    number_row(ui, salt, label, &mut shown, (*range.start() as f64)..=(*range.end() as f64), None, enabled);
+    number_row(ui, field_key, label, &mut shown, (*range.start() as f64)..=(*range.end() as f64), None, enabled);
     *value = shown.max(0.0) as usize;
 }
 
@@ -231,11 +231,11 @@ fn appearance_tab(ui: &mut egui::Ui, d: &mut FieldDraft, recent: &RecentColours,
 }
 
 fn position_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    for (i, (salt, label)) in
+    for (i, (field_key, label)) in
         [("left", tl!("Left:")), ("bottom", tl!("Bottom:")), ("width", tl!("Width:")), ("height", tl!("Height:"))].into_iter().enumerate()
     {
         let range = if i < 2 { -14_400.0..=14_400.0 } else { 4.0..=14_400.0 };
-        number_row(ui, salt, label, &mut d.position[i], range, Some(tl!("pt")), true);
+        number_row(ui, field_key, label, &mut d.position[i], range, Some(tl!("pt")), true);
     }
     note(ui, tl!("Points from the page's bottom-left corner."));
     // The field keeps its place and size: the rotation turns its content (#4296).

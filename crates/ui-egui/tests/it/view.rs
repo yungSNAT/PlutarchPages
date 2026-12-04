@@ -2952,12 +2952,15 @@ trailer << /Root 1 0 R >>
 #[test]
 fn full_screen_press_made_during_a_transition_opens_nothing_when_released() {
     let mut h = presenting_pdf(FIELD_BEHIND_SHORT_TRANSITION, &[]);
+    // Render both pages at the presentation size before timing the Wipe.
+    for (key, page) in [(Key::ArrowRight, 1), (Key::ArrowLeft, 0)] {
+        h.key_press(key);
+        frames_until(&mut h, |a| a.views[0].current() == page && a.views[0].presentation_settled());
+    }
     let r = h.state().views[0].page_screen_rect(0).expect("page 1 on screen");
     let on_field = egui::pos2(r.left() + r.width() * 0.5, r.top() + r.height() * (400.0 - 120.0) / 400.0);
     h.hover_at(on_field);
     h.run_steps(1);
-    // Page 2 renders ahead: once nothing is left to render, its Wipe starts with the key.
-    settle(&mut h);
     h.key_press(Key::ArrowRight);
     h.run_steps(1);
     assert!(h.state().views[0].presenting_a_transition(), "page 2 comes in with its Wipe");

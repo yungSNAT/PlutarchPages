@@ -52,7 +52,7 @@ pub(crate) fn app_on(host: Host) -> PdfCraftApp {
 
 /// An app on the default host: threads run its jobs and every picker answers Cancelled.
 pub(crate) fn new_app() -> PdfCraftApp {
-    app_on(Host::builder(info()).build())
+    app_on(Host::builder(info()).i18n(pdfcraft_ui_egui::i18n::shared()).build())
 }
 
 /// An app whose pickers answer from `files`.
@@ -121,6 +121,19 @@ fn fixture(n: usize) -> Vec<u8> {
 
 fn harness() -> (Harness<'static, PdfCraftApp>, ControlClient) {
     harness_pages(5)
+}
+
+#[test]
+fn an_open_about_dialog_follows_the_interface_language() {
+    if crate::support::skip_without_catalogs("an_open_about_dialog_follows_the_interface_language") {
+        return;
+    }
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "about" }));
+    for (code, label) in [("en", "Contributors"), ("uk", "Учасники"), ("en", "Contributors")] {
+        ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": code }));
+        assert!(crate::support::step_until(&mut h, |h| h.query_all_by_label(label).next().is_some()), "{code}: {label}");
+    }
 }
 
 fn harness_pages(pages: usize) -> (Harness<'static, PdfCraftApp>, ControlClient) {
@@ -941,7 +954,6 @@ fn german_preferences_and_search_keep_command_ids() {
 /// finds Split document by its Ukrainian name, its English name or its command id, and a refused
 /// edit's notice names the command in Ukrainian.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn ukrainian_preferences_and_search_keep_command_ids() {
     if crate::support::skip_without_catalogs("ukrainian_preferences_and_search_keep_command_ids") {
         return;
@@ -967,12 +979,14 @@ fn ukrainian_preferences_and_search_keep_command_ids() {
     for (dialog, label) in [("properties", "Властивості документа"), ("protect", "Захистити паролем"), ("about", "Учасники")]
     {
         ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": dialog }));
+        h.run_steps(2);
         let found = ok(&mut h, &c, "ui.inspect", json!({ "query": label }));
         assert!(found["count"].as_u64().unwrap() > 0, "{dialog}: {found}");
     }
     ok(&mut h, &c, "ui.set", json!({ "key": "dialog", "value": "none" }));
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    h.step();
     let state = ok(&mut h, &c, "ui.state", json!({}));
     assert_eq!(state["language"], "uk");
     assert_eq!(state["notice"], "Помилка «Видалити сторінки»: a document must keep at least one page");
@@ -1040,7 +1054,6 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn japanese_dialogs_errors_and_custom_action_names() {
     if crate::support::skip_without_catalogs("japanese_dialogs_errors_and_custom_action_names") {
         return;
@@ -1068,6 +1081,7 @@ fn japanese_dialogs_errors_and_custom_action_names() {
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "none"}));
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    h.step();
     let state = ok(&mut h, &c, "ui.state", json!({}));
     // The frame is translated; the engine's own error text is shown as it is.
     assert_eq!(state["notice"], "操作「ページを削除」に失敗しました: a document must keep at least one page");
@@ -1089,7 +1103,6 @@ fn japanese_dialogs_errors_and_custom_action_names() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn simplified_chinese_signature_prompts_and_errors_keep_document_state() {
     if crate::support::skip_without_catalogs("simplified_chinese_signature_prompts_and_errors_keep_document_state") {
         return;
@@ -1103,24 +1116,22 @@ fn simplified_chinese_signature_prompts_and_errors_keep_document_state() {
     settle(&mut h);
     ok(&mut h, &c, "ui.set", json!({"key": "dialog", "value": "signature"}));
     settle(&mut h);
-    let typed = ok(&mut h, &c, "ui.inspect", json!({"query": "请输入您的签名。"}));
-    assert!(typed["count"].as_u64().unwrap() > 0, "{typed}");
-    // The shell also has a Draw control; the modal's button is registered after the shell.
+    let typed = ok(&mut h, &c, "ui.inspect", json!({"query": "输入文本"}));
+    assert!(typed["widgets"].as_array().unwrap().iter().any(|w| w["role"] == "TextInput" && w["label"] == "输入文本"), "signature text input");
+    // The signature dialog's Draw radio and drawing pad share their translated label.
     let draw = ok(&mut h, &c, "ui.inspect", json!({"query": "绘制"}));
-    let id = draw["widgets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rev()
-        .find(|w| w["label"] == "绘制" && w["clickable"] == true)
-        .expect("signature Draw button")["id"]
-        .clone();
+    let id =
+        draw["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "RadioButton" && w["label"] == "绘制").expect("signature Draw radio")["id"]
+            .clone();
     ok(&mut h, &c, "ui.click", json!({"id": id}));
-    let drawn = ok(&mut h, &c, "ui.inspect", json!({"query": "请在下方绘制您的签名。"}));
-    assert!(drawn["count"].as_u64().unwrap() > 0, "{drawn}");
+    h.run_steps(2);
+    let drawn = ok(&mut h, &c, "ui.inspect", json!({"query": "绘制"}));
+    assert!(drawn["widgets"].as_array().unwrap().iter().any(|w| w["role"] == "Image" && w["label"] == "绘制"), "signature drawing pad");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "输入文本").is_none());
     ok(&mut h, &c, "ui.click", json!({"label": "取消"}));
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1, 2, 3, 4] }));
+    h.step();
     let state = ok(&mut h, &c, "ui.state", json!({}));
     assert_eq!(state["notice"], "删除页面失败：a document must keep at least one page");
     assert_eq!(state["documents"], documents, "a language change and failed edit must preserve the document");

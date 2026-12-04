@@ -177,7 +177,7 @@ impl PdfCraftApp {
     pub fn with_intake(ctx: &egui::Context, intake: FileIntake) -> Self {
         let services = AppServices::system(ctx, intake);
         let (files, panels) = craft::dialogs::service::FileService::new(services.wake.clone());
-        let host = Host::builder(APP_INFO).files(Arc::new(files)).build();
+        let host = Host::builder(APP_INFO).i18n(i18n::shared()).files(Arc::new(files)).build();
         let mut app = Self::with_host(Arc::new(host), services);
         app.file_panels = Some(panels);
         app
@@ -187,7 +187,7 @@ impl PdfCraftApp {
     /// wake-ups, no autosave folder, the GitHub update source, a fresh intake and an inline watch.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn for_unit_tests() -> Self {
-        Self::for_unit_tests_on(Arc::new(Host::builder(APP_INFO).build()))
+        Self::for_unit_tests_on(Arc::new(Host::builder(APP_INFO).i18n(i18n::shared()).build()))
     }
 
     /// [`for_unit_tests`](Self::for_unit_tests) over `host`, for a test whose jobs or files are scripted.

@@ -72,19 +72,19 @@ fn radios<T: Value + Copy>(ui: &mut egui::Ui, name: &str, value: &mut T, options
 }
 
 /// A choice among the `names`, numbered from 0, over `value`.
-fn index_row<T: Value + Copy + TryFrom<usize> + Into<usize>>(ui: &mut egui::Ui, salt: &'static str, label: &str, value: &mut T, names: &[&str]) {
+fn index_row<T: Value + Copy + TryFrom<usize> + Into<usize>>(ui: &mut egui::Ui, field_key: &'static str, label: &str, value: &mut T, names: &[&str]) {
     let entries: Vec<Entry<usize>> = names.iter().enumerate().map(|(i, name)| Entry::new(i, (*name).to_owned())).collect();
     let mut shown: usize = (*value).into();
-    select_row(ui, salt, label, &mut shown, &entries);
+    select_row(ui, field_key, label, &mut shown, &entries);
     if let Ok(v) = T::try_from(shown) {
         *value = v;
     }
 }
 
 /// A whole number of `decimals` places.
-fn decimals_row(ui: &mut egui::Ui, salt: &'static str, decimals: &mut u8) {
+fn decimals_row(ui: &mut egui::Ui, field_key: &'static str, decimals: &mut u8) {
     let mut shown = usize::from(*decimals);
-    count_row(ui, salt, tl!("Decimal places:"), &mut shown, 0..=10, true);
+    count_row(ui, field_key, tl!("Decimal places:"), &mut shown, 0..=10, true);
     *decimals = u8::try_from(shown).unwrap_or(10);
 }
 
@@ -189,11 +189,11 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
         d.validate = Validate::Range { min: Some(0.0), max: Some(100.0) };
     }
     if let Validate::Range { min, max } = &mut d.validate {
-        for (salt, label, bound, fallback) in [("min", tl!("From:"), min, 0.0), ("max", tl!("To:"), max, 100.0)] {
+        for (field_key, label, bound, fallback) in [("min", tl!("From:"), min, 0.0), ("max", tl!("To:"), max, 100.0)] {
             let mut has = bound.is_some();
             check(ui, label, &mut has, true);
             let mut v = bound.unwrap_or(fallback);
-            super::properties::number_row(ui, salt, label, &mut v, f64::MIN..=f64::MAX, None, has);
+            super::properties::number_row(ui, field_key, label, &mut v, f64::MIN..=f64::MAX, None, has);
             *bound = has.then_some(v);
         }
     }

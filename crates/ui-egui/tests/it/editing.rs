@@ -1204,7 +1204,6 @@ fn the_custom_tab_refuses_names_a_custom_property_cannot_have() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone() {
     // `/Client#20name` and `/Project#20` are valid PDF names with a space in them, which a new custom
     // property can't have; `/Project#20` is not `/Project`. `/Dept#E9` is not UTF-8 and is listed as
@@ -1227,18 +1226,18 @@ fn a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone() {
         }
     });
     h.run_steps(4);
-    for name in ["Client name", "Project ", "Dept\u{FFFD}"] {
-        h.get_by_label(name).click();
+    for row in ["Client name, Acme", "Project , Padded", "Dept\u{FFFD}, Sales"] {
+        h.get_by_role_and_label(Role::ListItem, row).click();
         h.run_steps(3);
         for button in ["Update", "Delete"] {
-            assert!(h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "{button} is off for {name:?}");
+            assert!(h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "{button} is off for {row:?}");
         }
     }
     clear(&mut h, "Name:");
     type_into(&mut h, "Name:", "Revision");
     assert!(h.get_by_role_and_label(Role::Button, "Add").accesskit_node().is_disabled(), "Add would overwrite the number");
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Value:").value().as_deref(), Some("Sales"));
-    h.get_by_label_contains("Project").click();
+    h.get_by_role_and_label(Role::ListItem, "Project, Apollo").click();
     h.run_steps(3);
     clear(&mut h, "Value:");
     type_into(&mut h, "Value:", "Gemini");

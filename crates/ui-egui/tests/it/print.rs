@@ -399,17 +399,22 @@ fn invalid_ranges_are_explained_in_the_preview() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn print_is_disabled_while_the_page_range_is_invalid() {
     let mut h = harness();
+    list_printers(&mut h, &["Test_Queue"]);
     h.open();
-    h.set("which", json!("range"));
-    h.set("range", json!("7"));
-    h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled(), "an out-of-range page range leaves Print disabled");
-    h.set("range", json!("1"));
-    h.run_steps(3);
-    assert!(!h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled(), "a valid range enables Print");
+    h.settle();
+    for (destination, button) in [(Some("Test_Queue"), "Print"), (None, "Save as PDF")] {
+        h.pick(destination);
+        h.settle();
+        h.set("which", json!("range"));
+        h.set("range", json!("7"));
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "an out-of-range page disables {button}");
+        h.set("range", json!("1"));
+        h.run_steps(3);
+        assert!(!h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled(), "a valid range enables {button}");
+    }
 }
 
 #[test]

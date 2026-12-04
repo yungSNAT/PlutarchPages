@@ -18,6 +18,12 @@ impl PdfCraftApp {
             for declined in &output.declined {
                 self.run_declined(declined);
             }
+            if let Some(catalog) = self.host.i18n()
+                && let Some(lang) = catalog.from_code(crate::i18n::Lang::from_pref(&self.language).code())
+                && lang != self.host.lang()
+            {
+                self.host = self.host.with_lang(lang).into();
+            }
             let commands = crate::commands::catalog::command_input(self, ctx);
             FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
         });
