@@ -51,55 +51,6 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     host::run(app, ui);
 }
 
-// Port pending: Split dialog (upstream moved it onto the dialog host).
-#[cfg(all(test, port_pending))]
-mod split_dialog_tests {
-    use super::*;
-    use crate::{SplitMode, SplitPlan};
-    use pdfcraft_engine::SplitBy;
-
-    #[test]
-    fn split_dialog_prepares_plans_only_when_the_document_can_split() {
-        let mut app = PdfCraftApp::new();
-        let ctx = egui::Context::default();
-        let plan = |app: &mut PdfCraftApp| {
-            let mut req = Pending::default();
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let footer = dialog_body(ui, app, Dialog::Split, &mut req);
-                assert_eq!(footer, app.active_ids().is_some());
-            });
-            output.textures_delta.clear();
-            req.split_ready
-        };
-        assert_eq!(plan(&mut app), None);
-
-        let bytes = app.session.create_blank(200.0, 300.0, 4).unwrap();
-        app.open_bytes("split.pdf", None, bytes.to_vec()).unwrap();
-        let (view, doc) = app.active_ids().unwrap();
-        app.split_draft.every = 4;
-        assert_eq!(plan(&mut app), None);
-        app.split_draft.every = 2;
-        assert_eq!(plan(&mut app), Some(SplitPlan::By(SplitBy::PageCount(2))));
-
-        app.views[view].selected.insert(0);
-        app.split_draft.mode = SplitMode::Selection;
-        assert_eq!(plan(&mut app), Some(SplitPlan::By(SplitBy::PageCount(2))));
-        assert_eq!(app.split_draft.mode, SplitMode::Pages);
-        app.views[view].selected.insert(2);
-        app.split_draft.mode = SplitMode::Selection;
-        assert_eq!(plan(&mut app), Some(SplitPlan::By(SplitBy::Before(vec![2]))));
-
-        app.split_draft.mode = SplitMode::Size;
-        app.split_draft.size_mb = 0.5;
-        assert_eq!(plan(&mut app), Some(SplitPlan::Size(524_288)));
-
-        app.split_draft.mode = SplitMode::Bookmarks;
-        assert_eq!(plan(&mut app), None);
-        app.session.apply(doc, Edit::AddBookmark { parent: Vec::new(), index: 0, title: "Part two".into(), page: 2, left: None, top: None }).unwrap();
-        assert_eq!(plan(&mut app), Some(SplitPlan::Bookmarks));
-    }
-}
-
 #[cfg(test)]
 mod password_draft_tests {
     use super::*;
