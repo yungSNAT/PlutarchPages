@@ -1777,7 +1777,8 @@ fn required_fields_get_a_red_border_when_highlighting() {
     let at = egui::pos2(r.min.x + r.width() * (50.0 / 300.0) + 0.75, r.min.y + r.height() * (1.0 - 315.0 / 400.0));
     let img = h.render().expect("renders");
     let px = *img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32);
-    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").unwrap();
+    // PlutarchPages draws with its own Mermaid theme, not craft's Graphite.
+    let theme = pdfcraft_ui_egui::palette::mermaid().expect("the bundled theme parses");
     let appearance = craft::theme::Appearance {
         mode: craft::theme::Mode::Light,
         contrast: craft::theme::Contrast::Standard,
@@ -1785,7 +1786,7 @@ fn required_fields_get_a_red_border_when_highlighting() {
         text_size: Default::default(),
         reduced_motion: false,
     };
-    let expected = craft::theme::resolve(theme, appearance, None).tokens.color.status.bad.solid.0;
+    let expected = craft::theme::resolve(&theme, appearance, None).tokens.color.status.bad.solid.0;
     assert_eq!(px.0, expected, "the required field uses the status-bad border");
 }
 
@@ -3154,7 +3155,7 @@ fn a_page_whose_content_was_cut_is_named_in_a_notice() {
     h.run_steps(2);
     assert_eq!(h.state().views[0].cut_pages(), [0]);
     assert!(h.state().views[0].page_errors().is_empty(), "a cut page still draws");
-    h.get_by_label_contains("Page 1 holds more content than PdfCraft can read");
+    h.get_by_label_contains("Page 1 holds more content than PlutarchPages can read");
     // Automation counts pages from 1, as the notice does (review on #2113).
     let state = crate::control::ok(&mut h, &client, "ui.state", serde_json::json!({}));
     assert_eq!(state["active"]["cut_pages"], serde_json::json!([1]), "{state}");

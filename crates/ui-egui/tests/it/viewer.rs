@@ -1358,14 +1358,14 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf — PlutarchPages");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
         s.session.apply(id, Edit::SetInfo { key: "Subject".into(), value: "Budget".into() }).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — PdfCraft", "unsaved changes (#3640)");
+    assert_eq!(h.state().window_title, "b.pdf • — PlutarchPages", "unsaved changes (#3640)");
     assert!(h.execute("file.save"));
     h.run_steps(2);
     let s = h.state();
