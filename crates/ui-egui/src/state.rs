@@ -228,6 +228,8 @@ pub struct PasswordPrompt {
     pub error: Option<String>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
+    /// The last session's restore asked for this file: choosing Home, Combine or a tab keeps it behind.
+    pub(crate) from_session_restore: bool,
     /// The bytes are a recovery snapshot: once the document is open it takes the snapshot's
     /// path and recovery entry. Cancelling the prompt drops the association with it (#813).
     pub(crate) recovered: Option<craft::platform::autosave::RecoveryEntry>,

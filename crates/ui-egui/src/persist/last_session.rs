@@ -43,6 +43,7 @@ impl PdfCraftApp {
         let last = std::mem::take(&mut self.last_session);
         #[cfg(not(target_arch = "wasm32"))]
         if self.reopen_last_session {
+            let has_cli_files = !skip.is_empty();
             // A command-line file with open parameters (`a.pdf#page=2`) names `a.pdf` (PATCHES.md).
             let skip: Vec<String> = skip
                 .iter()
@@ -60,6 +61,8 @@ impl PdfCraftApp {
                 let front = last.active.as_deref().is_none_or(|active| active == document.path);
                 self.reopen_path(&document.path, place, front);
             }
+            // Should the saved active file not open, the last restored tab takes focus (`settle_session_restore_focus`).
+            self.session_restore_needs_focus = !has_cli_files && !self.pending_opens.is_empty();
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (last, skip);

@@ -205,6 +205,7 @@ impl PdfCraftApp {
             display_override: None,
             ready: None,
             reopen: false,
+            from_session_restore: false,
         });
         token
     }
@@ -263,6 +264,7 @@ impl PdfCraftApp {
         // earlier waiting replies, without consuming a blocked receiver's result.
         waiting.append(&mut self.pending_opens);
         self.pending_opens = waiting;
+        self.settle_session_restore_focus();
         self.settle_launch_options(ctx);
         self.settle_launch_layout();
     }
@@ -300,7 +302,15 @@ impl PdfCraftApp {
                 Err(error) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
             },
             open_worker::ResultKind::Prepared { bytes, result, named } => match *result {
-                Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
+                // A delayed session-restore open never steals focus from a tab or Combine that is already in front.
+                Ok(prepared) => match self.finish_open(
+                    ctx,
+                    &pending.name,
+                    pending.path.clone(),
+                    bytes.len(),
+                    prepared,
+                    pending.activate && !(pending.from_session_restore && (self.active.is_some() || self.combine_showing())),
+                ) {
                     Ok(id) => {
                         if let Some(path) = pending.path.as_deref() {
                             self.watch.known_as(id, std::path::Path::new(path), pending.stamp);
@@ -342,6 +352,7 @@ impl PdfCraftApp {
                         stamp: pending.stamp,
                         error: password_error,
                         activate: pending.activate,
+                        from_session_restore: pending.from_session_restore,
                         recovered: pending.recovered,
                         then: pending.then,
                         after_open: pending.after_open,
@@ -382,6 +393,7 @@ impl PdfCraftApp {
                     stamp,
                     error,
                     activate,
+                    from_session_restore: false,
                     recovered: None,
                     then: None,
                     after_open: None,
@@ -451,6 +463,8 @@ impl PdfCraftApp {
         self.views.push(view);
         if activate {
             self.active = Some(self.views.len() - 1);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.suppress_session_restore_activation();
         }
         self.apply_initial_view(self.views.len() - 1, &initial);
         self.apply_viewer_preferences(self.views.len() - 1, &initial, activate);
@@ -761,6 +775,7 @@ impl PdfCraftApp {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
+                self.settle_session_restore_focus();
                 self.settle_launch_options(ctx);
                 self.settle_launch_layout();
             }
@@ -782,6 +797,7 @@ impl PdfCraftApp {
             });
             if let Some(pending) = self.pending_opens.iter_mut().find(|pending| pending.token == token) {
                 pending.display_override = p.display_override;
+                pending.from_session_restore = p.from_session_restore;
             }
             // Replies behind it that ask for a password wait for its outcome (`poll_pending_opens`).
             self.password_retry = Some(token);
@@ -934,6 +950,10 @@ impl PdfCraftApp {
             if after_open.is_some() {
                 pending.after_open = after_open;
             }
+            // Named by the user while the last session's restore is still opening it: it comes to the front.
+            if std::mem::take(&mut pending.from_session_restore) {
+                pending.activate = true;
+            }
             return OpenOutcome::Pending;
         }
         // The same file named again while its password is being asked for joins that prompt
@@ -948,6 +968,9 @@ impl PdfCraftApp {
             }
             if then.is_some() {
                 prompt.then = then;
+            }
+            if std::mem::take(&mut prompt.from_session_restore) {
+                prompt.activate = true;
             }
             return OpenOutcome::Pending;
         }
@@ -976,11 +999,30 @@ impl PdfCraftApp {
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reopen_path(&mut self, path: &str, place: pdfcraft_render::RemoteDestination, front: bool) {
+        // A file the session lists twice keeps the first entry's page.
+        if self.pending_opens.iter().any(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            return;
+        }
         if !matches!(self.open_file_request(path, Some(place), None, None), OpenOutcome::Pending) {
             return;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
             pending.activate = front;
+            pending.from_session_restore = true;
+        }
+    }
+
+    /// If a last-session restore finished without its saved active file opening (a failed read or a
+    /// cancelled password prompt), bring the last restored tab forward instead of leaving the user on
+    /// Home, unless the user chose Home, Combine or a tab meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settle_session_restore_focus(&mut self) {
+        if !self.session_restore_needs_focus || !self.pending_opens.is_empty() || self.password_prompt.is_some() {
+            return;
+        }
+        self.session_restore_needs_focus = false;
+        if self.active.is_none() && !self.combine_showing() && !self.views.is_empty() {
+            self.active = Some(self.views.len() - 1);
         }
     }
 

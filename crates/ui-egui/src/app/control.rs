@@ -19,14 +19,32 @@ impl PdfCraftApp {
         self.control = Some(channel);
     }
 
-    /// Navigate explicitly to Home, leaving Combine.
+    /// Cancel pending session-restore focus and background activation when the user explicitly
+    /// chooses Home, Combine or a document tab, without suppressing explicit CLI, tool, link or
+    /// recovery opens.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn suppress_session_restore_activation(&mut self) {
+        self.session_restore_needs_focus = false;
+        for pending in self.pending_opens.iter_mut().filter(|pending| pending.from_session_restore) {
+            pending.activate = false;
+        }
+        if let Some(prompt) = self.password_prompt.as_mut().filter(|prompt| prompt.from_session_restore) {
+            prompt.activate = false;
+        }
+    }
+
+    /// Navigate explicitly to Home, leaving Combine and cancelling any pending session-restore focus or activation.
     pub(crate) fn select_home(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.suppress_session_restore_activation();
         self.active = None;
         self.combine_tab.focused = false;
     }
 
-    /// Focus an open document tab, leaving Combine.
+    /// Focus an open document tab, leaving Combine and cancelling any pending session-restore focus or activation.
     pub(crate) fn select_tab(&mut self, index: usize) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.suppress_session_restore_activation();
         self.active = Some(index);
         self.combine_tab.focused = false;
     }

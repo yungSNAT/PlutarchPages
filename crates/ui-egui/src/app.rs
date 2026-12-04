@@ -390,6 +390,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             launch_options: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            session_restore_needs_focus: false,
+            #[cfg(not(target_arch = "wasm32"))]
             launch_display_target: None,
             picks: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

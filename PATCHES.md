@@ -501,9 +501,16 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   the startup opens settle (`PdfCraftApp::set_launch_option`, `apps/pdfcraft/src/main.rs`); upstream
   applies them straight after scheduling the opens, so they reach the tab already in front or none.
   Window preferences (`--theme`, `--language` and the like) still apply at once. Tests:
-  `platform/open_worker/tests/launch_options.rs`. The fork's older startup tests
-  (`platform/open_worker/tests/fork_tests.rs`, session-restore focus) stay behind `#[cfg(port_pending)]`
-  until session-restore focus is rebuilt on `schedule_open`.
+  `platform/open_worker/tests/launch_options.rs`.
+- Last-session restore keeps the user's choice (#197). A restored file opens behind unless it is the
+  saved active one; if that one fails (not a PDF, password cancelled), the last restored tab takes
+  focus rather than Home (`settle_session_restore_focus`); choosing Home, Combine or a tab while a
+  restore is still opening keeps it behind (`suppress_session_restore_activation`); naming such a file
+  again brings it to the front; a file the session lists twice opens once, at the first page.
+  Upstream restores the saved active file in front whatever the user did meanwhile. Tests:
+  `platform/open_worker/tests/session_restore.rs`. The fork's older startup tests
+  (`platform/open_worker/tests/fork_tests.rs` and its `focus.rs`, `precedence.rs`) stay behind
+  `#[cfg(port_pending)]`; PORT-LIST names which of them the new tests replace.
 
 ## Fixed differently upstream
 

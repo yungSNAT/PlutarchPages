@@ -25,6 +25,7 @@ use crate::{AppServices, PdfCraftApp};
 #[cfg(port_pending)]
 mod fork_tests;
 mod launch_options;
+mod session_restore;
 
 fn fixture(pages: usize) -> Vec<u8> {
     let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];

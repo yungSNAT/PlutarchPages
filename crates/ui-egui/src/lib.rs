@@ -213,6 +213,8 @@ struct PendingOpen {
     ready: Option<open_worker::ResultKind>,
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
     reopen: bool,
+    /// The last session's restore queued it: the user's choice of Home, Combine or a tab cancels its activation.
+    from_session_restore: bool,
 }
 
 /// A named destination being looked up in a document.
@@ -482,6 +484,10 @@ pub struct PdfCraftApp {
     /// Command-line options that act on documents, held in their order until startup opens settle.
     #[cfg(not(target_arch = "wasm32"))]
     launch_options: Vec<(String, String)>,
+    /// A last-session restore is open: once its opens settle without the saved active file in front,
+    /// the last restored tab takes focus (see `settle_session_restore_focus`).
+    #[cfg(not(target_arch = "wasm32"))]
+    session_restore_needs_focus: bool,
     #[cfg(not(target_arch = "wasm32"))]
     launch_display_target: Option<DocId>,
     /// The file picks asked of the host's file service and not answered yet.
