@@ -175,6 +175,22 @@ impl PrefsDraft {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_date_format(&mut self, value: &str) -> Result<(), String> {
+        self.session.set_date_format(value)?;
+        if let Some(prefs) = &mut self.preferences {
+            prefs.draft.date_format = self.session.date_format().to_string();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn set_date_language(&mut self, value: Option<&str>) -> Result<(), String> {
+        self.session.set_date_language(value)?;
+        if let Some(prefs) = &mut self.preferences {
+            prefs.draft.date_language = self.session.date_language().map(str::to_string);
+        }
+        Ok(())
+    }
+
     /// Opens Preferences, or leaves the open window as it is.
     pub fn open_preferences(&mut self) {
         if self.preferences.is_none() {
@@ -910,7 +926,7 @@ mod reset_tests {
     fn resetting_the_documents_page_restores_the_external_converters_default() {
         let ctx = egui::Context::default();
         // The pages measure their texts, which needs the fonts a first pass installs.
-        let _first_pass = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let mut app = PdfCraftApp::new(&ctx);
         app.open_preferences();
         let mut session = app.preferences.take().expect("Preferences is open");

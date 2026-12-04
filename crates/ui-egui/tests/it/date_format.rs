@@ -134,7 +134,6 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn month_names_follow_the_date_language_or_else_the_interface_language() {
     if crate::support::skip_without_catalogs("month_names_follow_the_date_language_or_else_the_interface_language") {
         return;
@@ -155,8 +154,10 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
     assert_eq!(text(&h), h.state().session.today_text(None, Some("cs")).unwrap(), "follows the interface (Czech)");
     // The picker offers following the interface first, then the interface languages.
     assert!(shows(&h, "Stejný jako rozhraní (Čeština)"));
+    h.set_option("date-format", "yyyy mmmm d").unwrap();
     h.set_option("date-language", "es").unwrap();
     h.run_steps(2);
+    assert_eq!(h.state().session.date_format(), "yyyy mmmm d");
     assert_eq!(text(&h), h.state().session.today_text(None, Some("es")).unwrap());
     assert!(shows(&h, "Español"));
 

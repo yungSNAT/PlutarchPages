@@ -254,21 +254,16 @@ fn selected_text_copy_floating_button_honours_permissions() {
                 let mut app = app_on(app_clipboard);
                 app.set_option(&egui::Context::default(), "language", "en").unwrap();
                 app.open_bytes(&egui::Context::default(), "no-copy.pdf", None, bytes).unwrap();
-                app.submit_password(&egui::Context::default(), Some(password.into()));
                 app.set_option(&egui::Context::default(), "left", "closed").unwrap();
                 app
             }
         });
-        let mut loaded = false;
-        for _ in 0..200 {
-            h.run_steps(2);
-            if h.state_mut().views[0].select_all() {
-                loaded = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(loaded);
+        crate::support::wait_until(&mut h, "password prompt", |app| app.password_prompt.is_some());
+        h.submit_password(Some(password.into()));
+        assert!(
+            crate::support::step_until(&mut h, |h| h.state_mut().views.first_mut().is_some_and(|view| view.select_all())),
+            "authenticated document text available"
+        );
         h.run_steps(2);
         h.get_by_label("Copy").click();
         for _ in 0..4 {
