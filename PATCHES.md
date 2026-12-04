@@ -589,6 +589,21 @@ Upstream's UI port onto its craft framework (#8160) removed the code these fork 
   and `narrow_tab_strips_accept_vertical_wheel_scrolling`) and the merge had kept: upstream's
   bodies, unchanged in the fork, for the title bar and tab strip craft now draws. Deleted as upstream did.
 
+## Parity evidence taken from upstream
+
+The port left 158 `parity/acrobat-features.toml` evidence entries pointing at tests it removed or renamed, so the
+`parity` step failed. Upstream's fix `f4e722029` ('parity: point evidence at the craft-port UI tests') is taken whole:
+62 entries repointed to the port's tests and 96 dropped, each drop named in its feature's notes as 'still to replace'
+(`comment.connector-lines` and `misc.ui-screenshots` fall from shipped to partial). It conflicted in 2 features, resolved by hand:
+
+- `organize.bookmark-appearance`: the fork's tools and notes kept; its 2 lost UI tests (`bookmark_titles_take_their_style_and_colour`,
+  `a_document_colour_is_kept_where_it_reads`) are dropped and named in the notes.
+- `comment.edit-comment-text`: cites upstream's `panel_and_card_actions_become_engine_edits` (it edits a reply's text) and the fork's
+  `undo_and_redo_keep_a_reply_draft_left_open`; `ctrl_enter_posts_a_highlight_comment_and_shift_enter_adds_a_line` and
+  `double_clicking_a_cards_text_edits_it` are named as lost.
+
+Also `create.export-docx` cites `word_names_plutarchpages_and_its_fonts` after the fork's rename.
+
 ## Theme colours measured as drawn
 
 The dark accent is Crimson (`accent.solid` `#990024`), a fill behind platinum text: menu rows, checked
