@@ -16,7 +16,7 @@ use super::*;
 #[test]
 fn undo_and_redo_keep_a_reply_draft_left_open() {
     let mut h = harness_with_bytes(THREE_REPLIES.to_vec(), |app| {
-        app.set_option("panel", "comments").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app.views[0].comments.selected = Some((0, 0));
     });
     let texts = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
@@ -76,15 +76,15 @@ fn undo_and_redo_keep_a_reply_draft_left_open() {
 #[test]
 fn undo_from_the_menu_takes_back_typing_in_a_comment_editor() {
     let mut h = harness_with_bytes(THREE_REPLIES.to_vec(), |app| {
-        app.set_option("panel", "comments").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app.views[0].comments.selected = Some((0, 0));
     });
     draft_reply(&mut h, "Reply B", "B's draft");
     h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("test-menu")));
-    assert!(h.state_mut().execute("edit.undo"), "Undo is enabled for the editor's typing");
+    assert!(h.execute("edit.undo"), "Undo is enabled for the editor's typing");
     h.run_steps(3);
     assert_eq!(h.state().views[0].comments.editing, Some((0, 2, "Reply B".to_string())), "the editor takes the typing back and stays open");
-    assert!(h.state_mut().execute("edit.redo"), "Redo is enabled for the editor's own step");
+    assert!(h.execute("edit.redo"), "Redo is enabled for the editor's own step");
     h.run_steps(3);
     assert_eq!(h.state().views[0].comments.editing, Some((0, 2, "B's draft".to_string())), "Redo puts the typing back");
     let s = h.state();
@@ -96,7 +96,7 @@ fn undo_from_the_menu_takes_back_typing_in_a_comment_editor() {
 #[test]
 fn a_reopened_comment_editor_has_no_earlier_typing_to_undo() {
     let mut h = harness_with_bytes(THREE_REPLIES.to_vec(), |app| {
-        app.set_option("panel", "comments").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
         app.views[0].comments.selected = Some((0, 0));
     });
     for reopen in ["Reply B", "Reply C"] {
@@ -120,7 +120,7 @@ fn a_reopened_comment_editor_has_no_earlier_typing_to_undo() {
 /// out of view too (PATCHES.md; upstream's #5488 lays out only the cards in view).
 #[test]
 fn screen_reader_mode_lays_out_every_comment_card() {
-    let mut h = harness_with_bytes(one_comment_per_page(120), |app| app.set_option("panel", "comments").unwrap());
+    let mut h = harness_with_bytes(one_comment_per_page(120), |app| app.set_option(&egui::Context::default(), "panel", "comments").unwrap());
     h.ctx.memory_mut(|m| m.options.screen_reader = true);
     h.run_steps(4);
     assert!(h.query_by_label("Card 120").is_some(), "the last card is far out of view and still laid out");

@@ -4,8 +4,8 @@ PlutarchPages is upstream [PdfCraft](https://github.com/storytold/pdfcraft) plus
 [Fork changes](README.md#fork-changes) describes them for users; this file is for whoever merges
 upstream next.
 
-Last upstream merge: `b192e36f` (23 November 2026), the last commit before upstream's UI port onto
-its craft framework (#8160). Upstream's `main` after it is the next merge.
+Last upstream merge: `97d53c47` (23 November 2026), upstream's UI port onto its craft framework
+(#8160). Upstream's `main` after it is the next merge.
 
 Upstream drift is checked every Monday at 04:43 UTC, and on demand through the
 **Upstream drift** workflow. It records the exact revisions, ahead/behind counts (every commit, and
@@ -310,11 +310,11 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   presentation forms, Persian yeh and kaf and Arabic-Indic digits. Redaction word search stays on
   `PageText::find_for_redaction`, which adds back the literal matches: if an upstream merge moves a
   redaction caller to `find_opts`, it can mark less.
-- Comments panel: upstream lays out only the cards in view once a list has more than
-  `LAY_OUT_WHOLE` (#5488, `crates/ui-egui/src/panels/comments_panel.rs`), which replaced this
-  fork's own stand-ins. In screen-reader mode every card is laid out, so a screen reader reaches
-  the cards out of view too: keep that condition on `virtual_list`
-  (`screen_reader_mode_lays_out_every_comment_card`).
+- Last session and the command line: a file named with open parameters (`a.pdf#page=2`) counts as
+  `a.pdf` when the last session skips the files the command line opens, so it does not open twice
+  (`reopen_last_files` in `crates/ui-egui/src/persist/last_session.rs`;
+  `a_command_line_file_with_open_parameters_is_skipped_by_the_last_session` in
+  `crates/ui-egui/tests/it/editing/fork_tests.rs`). Upstream compares the raw argument.
 - Hidden text in the text tools: `text_extract`, `text_find`, `text_lines` and `text_paragraphs`
   add `hidden_text` (`{reason, text, text_truncated, rect}`, at most 50, text cut to 200
   characters) and `hidden_text_count` to each page, match, line or paragraph, and each description
@@ -532,6 +532,46 @@ upstream change inside the hunk, as the pick's lines are already in it. Delete t
   are upstream's apart from the fork change 'Auto-tag running text' above (in
   `crates/a11y/src/autotag_running.rs`: keep it when the merge brings upstream's version); the
   following merge brings #8160 too (R4915).
+
+## Dropped at the `97d53c47` merge
+
+Upstream's UI port onto its craft framework (#8160) removed the code these fork changes sat on.
+
+- Comments panel in screen-reader mode laid every card out (`virtual_list` in
+  `panels/comments_panel.rs`). The panel is now craft's `CommentsPanel`, whose list builds only
+  the rows in view and offers no public way to build them all; each row carries its position and
+  the list's size for AccessKit, and the lead card stays built. The fork test
+  `screen_reader_mode_lays_out_every_comment_card` stays gated (`tests/it/comments/fork_tests.rs`)
+  until craft offers that hook.
+- Protect's password strength colours from theme tokens: upstream's Protect dialog no longer has a
+  strength meter.
+- The shared page-range controls of Enhance scanned file and Recognize Text (`OcrPages::controls`,
+  with accessible names): both dialogs now use craft's `PageRangeOptions` parameter.
+- The image crop drag's clamp on bounds that round (`clamp_crop`, which could panic in `f32::clamp`) and
+  its test `crop_drag_survives_bounds_that_round`: upstream's crop is craft's `CropOverlay` with
+  `min_side`, and neither the app's crop path nor craft's crop geometry (rev `0a6e42b8`) calls
+  `clamp` with bounds that come from the picture.
+- `external_ui::stem` and its test: converted files are named by upstream's `open_converted_pdf`
+  (`a_finished_conversion_opens_as_a_pdf_named_after_its_source` covers the name).
+
+## Lints upstream fails
+
+Upstream at `97d53c47` fails `cargo clippy --workspace --all-targets --locked -- -D warnings` on
+stable 1.100.1 (45 errors in `pdfcraft-ui-egui`'s lib test alone, before its other targets build).
+Where every finding of a lint is upstream's own line, the root `Cargo.toml` allows the lint so
+upstream's files stay unedited: `dead_code` (12, all in `ui-egui`'s `tests/it` and
+`apps/pdfcraft/src/windows_manifest.rs`), `iter_cloned_collect` (8), `cmp_owned` (2),
+`unnecessary_cast` (2), and one each of `clone_on_copy`, `cloned_ref_to_slice_refs`,
+`derivable_impls`, `double_ended_iterator_last`, `err_expect`, `field_reassign_with_default`,
+`items_after_test_module`, `needless_borrow`, `redundant_closure_call`, `single_range_in_vec_init`,
+`type_complexity` and `unnecessary_map_or`. Remove each allow once upstream's lines pass.
+
+Lints that guard production code were not allowed. Their upstream findings were fixed in place at
+this merge, so take upstream's side of these at the next merge if upstream is clean by then: test
+modules under `#[cfg(all(test, ..))]` split into `#[cfg(test)]` and a platform `cfg` so
+`allow-*-in-tests` applies (`platform/open_worker.rs`, `menus/tab_context.rs`), unused imports and
+variables in `ui-egui`, a duplicate `let ctx` in `script_dialog.rs` and `persist/recovery.rs`, and
+an empty line after a doc comment in `notices.rs`.
 
 ## Merging upstream
 

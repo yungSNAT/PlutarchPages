@@ -1,6 +1,6 @@
 # craft-pdf, vendored
 
-Base: `9eb02be84f21898e247daeb2af5827c9fe85a3a0` (storytold/craft-libs `crates/pdf`, MIT OR Apache-2.0).
+Base: `0a6e42b80bfd586aee6ee1144aa98cf1ea37a844` (storytold/craft-libs `crates/pdf`, MIT OR Apache-2.0).
 
 Upstream PdfCraft moved its object layer (`pdfcraft-cos`, `-crypt`, `-filters` and `-content`)
 into craft-pdf, and those 4 crates became one-line facades over it. This fork had fixed that code

@@ -10,17 +10,24 @@ use super::*;
 /// would have written reaches neither the field nor the saved file.
 #[test]
 fn a_save_whilst_a_button_script_runs_discards_the_script() {
-    let mut h = harness();
+    // The Save picker answers with `path`; the saved bytes stay in the scripted file service.
+    let path = std::path::PathBuf::from("save-during-script/form.pdf");
+    let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![path.clone()])]));
+    let host = crate::support::host_with_files(files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "form.pdf", None, form()).unwrap();
+        app
+    });
+    h.run_steps(4);
     let id = h.state().active_ids().unwrap().1;
-    // The build's own scratch folder, not the shared temporary one.
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-during-script-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("form.pdf");
-    h.state_mut().save_override = Some(path.to_string_lossy().into_owned());
     let before = value(&h, "greeting");
-    h.state_mut().run_button_script(id, "hello", "app.popUpMenuEx({cName:'Wait',cReturn:'yes'});getField('greeting').value='stale';");
+    h.run_button_script(id, "hello", "app.popUpMenuEx({cName:'Wait',cReturn:'yes'});getField('greeting').value='stale';");
     wait_for(&mut h, "Wait");
-    assert!(h.state_mut().save_active(pdfcraft_ui_egui::SaveTarget::InPlace));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace));
     h.run_steps(5);
     assert!(h.query_by_label("Wait").is_none(), "the menu of a script the save ended must go");
     // The worker stays reserved until the abandoned menu exits; the script's write never lands.
@@ -33,7 +40,6 @@ fn a_save_whilst_a_button_script_runs_discards_the_script() {
     h.run_steps(5);
     assert_eq!(value(&h, "greeting"), before);
     assert!(!h.state().session.get(id).unwrap().dirty, "nothing changed after the save");
-    let saved = std::fs::read(&path).unwrap();
+    let saved = files.file(&path).expect("the save wrote the file");
     assert!(!saved.windows(5).any(|w| w == b"stale"));
-    std::fs::remove_dir_all(&dir).ok();
 }

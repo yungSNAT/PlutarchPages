@@ -10,7 +10,7 @@ use super::*;
 #[test]
 fn the_watermark_dialog_names_a_character_it_cannot_draw() {
     let mut h = harness();
-    assert!(h.state_mut().execute("edit.watermark"));
+    assert!(h.execute("edit.watermark"));
     h.run_steps(2);
     h.state_mut().marks_draft.wm.text = "ΑΠΟΡΡΗΤΟ".into();
     h.run_steps(2);

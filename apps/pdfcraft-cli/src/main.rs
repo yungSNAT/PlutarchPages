@@ -98,8 +98,8 @@ pdfcraft-cli run    --script steps.json [--root DIR] [--report]
 ",
     mcp_usage!(),
     "\
-pdfcraft-cli ui     --control FILE <method> [key=value …] [--out shot.png]
-                                                           drive a running app started with --control FILE
+pdfcraft-cli ui     --control PORT (--control-token-file FILE | --control-token TOKEN) <method> [key=value …] [--out shot.png]
+                                                           drive a running app started with --control PORT
 pdfcraft-cli completions <bash|zsh|fish|powershell>       shell completion script
 report problems: https://github.com/yungSNAT/PlutarchPages/issues"
 );

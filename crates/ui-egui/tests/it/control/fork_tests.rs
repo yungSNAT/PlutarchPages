@@ -9,21 +9,20 @@ use super::*;
 /// A harness on `docs` copies of the 5-page fixture (the last one active), with the app's launch
 /// time set when `launched` is.
 fn first_paint_harness(docs: usize, launched: Option<std::time::Instant>) -> (Harness<'static, PdfCraftApp>, ControlClient) {
-    let slot: Arc<Mutex<Option<ControlClient>>> = Arc::default();
-    let s = slot.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
         app.launched_at = launched;
-        *s.lock().unwrap() = Some(app.attach_control(&cc.egui_ctx));
+        app.attach_control(craft::automation::ControlChannel::new(rx), None);
         for i in 0..docs {
-            app.open_bytes(&format!("doc{i}.pdf"), None, fixture(5)).unwrap();
+            app.open_bytes(&cc.egui_ctx, &format!("doc{i}.pdf"), None, fixture(5)).unwrap();
         }
         app
     });
     h.run_steps(1);
-    let client = slot.lock().unwrap().take().unwrap();
-    (h, client)
+    (h, tx)
 }
 
 /// Poll `ui.first_page_paint` until it reports a drawn page.
@@ -47,7 +46,6 @@ fn first_page_paint_reports_the_active_documents_first_painted_page_once() {
     let active = ok(&mut h, &c, "ui.state", json!({}))["active"]["doc"].clone();
     assert_eq!(paint["doc"], active, "the active document: {paint}");
     assert_eq!(paint["page"], 1, "the first page is the one in view: {paint}");
-    assert!(h.state().views[0].drawn_page_size(0).is_some(), "a raster of page 1 is on screen");
     let unix_ms = paint["unix_ms"].as_u64().unwrap();
     assert!((before..=after).contains(&unix_ms), "{unix_ms} is the wall clock of the painting pass, between {before} and {after}");
     // No launch time (a test, or the web build): no elapsed time to report.

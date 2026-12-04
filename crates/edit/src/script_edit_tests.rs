@@ -361,7 +361,7 @@ fn fonts_shown(doc: &Document) -> BTreeSet<String> {
         .collect()
 }
 
-fn face(family: &str) -> Option<&'static pdfcraft_fonts::CraftFont> {
+fn face(family: &str) -> Option<&'static pdfcraft_fonts::EmbeddedFace> {
     pdfcraft_fonts::CRAFT_FONTS.iter().find(|f| f.family == family && f.style == "Regular")
 }
 
@@ -472,7 +472,7 @@ const TYPED_NEW: &str = "عليكم السَّلامُ نعم";
 
 /// The glyphs `face` draws a medial lam-alef with, in visual order (alef, then lam): Noto Sans
 /// Arabic's required ligature is a pair of forms that lam and alef take nowhere else.
-fn lam_alef(face: &pdfcraft_fonts::CraftFont) -> [u32; 2] {
+fn lam_alef(face: &pdfcraft_fonts::EmbeddedFace) -> [u32; 2] {
     let ids =
         |text: &str| -> Vec<u32> { pdfcraft_fonts::source_shaping::shape(face.bytes, text).unwrap().glyphs.iter().map(|g| g.id.to_u32()).collect() };
     let (pair, plain) = (ids("سلا"), ids("سلم"));
@@ -553,7 +553,7 @@ fn glyphs_shown(doc: &Document) -> Vec<(String, u16)> {
 
 /// Edits `page`'s paragraph to `typed` and checks it reads back as typed and draws as the face
 /// draws it, all of it in the bundled Arabic outlines: nothing in the page's subset, `F1`.
-fn falls_back_for_the_run(face: &pdfcraft_fonts::CraftFont, mut page: Document, typed: &str) {
+fn falls_back_for_the_run(face: &pdfcraft_fonts::EmbeddedFace, mut page: Document, typed: &str) {
     let edit = replace_block(&mut page, 0, 0, typed).unwrap();
     let (reopened, _) = saved(&page);
     let read: Vec<String> = text_blocks(&reopened, 0).unwrap().into_iter().map(|b| b.text).collect();
@@ -566,7 +566,7 @@ fn falls_back_for_the_run(face: &pdfcraft_fonts::CraftFont, mut page: Document, 
 }
 
 /// The craft-fonts Arabic face; `None`, saying the test is skipped, in a build without it.
-fn arabic_face() -> Option<&'static pdfcraft_fonts::CraftFont> {
+fn arabic_face() -> Option<&'static pdfcraft_fonts::EmbeddedFace> {
     let found = face("Noto Sans Arabic");
     if found.is_none() {
         eprintln!("skipping: built without the craft-fonts Arabic face (set CRAFT_FONTS_DIR)");
@@ -672,7 +672,7 @@ fn kept_arabic_in_a_subset_whose_cmap_maps_a_letter_to_a_joining_form_falls_back
 /// Edits kept text on a page whose subset kept the isolated forms, each with ink, and has `gsub`
 /// for its GSUB, under which every letter stays isolated: the whole run must be drawn in the
 /// bundled face.
-fn isolated_only_falls_back_for_the_run(face: &pdfcraft_fonts::CraftFont, gsub: Vec<u8>) {
+fn isolated_only_falls_back_for_the_run(face: &pdfcraft_fonts::EmbeddedFace, gsub: Vec<u8>) {
     let page = producer_page_with(face.bytes, "NotoSansArabic", ORIGINAL, |keep| {
         let keep: BTreeSet<usize> = keep.iter().copied().chain(ORIGINAL.chars().map(|c| usize::from(nominal(face.bytes, c)))).collect();
         with_table(&subset(face.bytes, &keep, true), b"GSUB", gsub)
@@ -727,7 +727,7 @@ fn kept_arabic_marks_in_a_subset_without_mark_positioning_fall_back_for_the_run(
 }
 
 /// The face's subset of the glyphs in `keep`, with its cmap, GSUB and GDEF but no GPOS.
-fn subset_without_gpos(face: &pdfcraft_fonts::CraftFont, keep: &BTreeSet<usize>) -> Vec<u8> {
+fn subset_without_gpos(face: &pdfcraft_fonts::EmbeddedFace, keep: &BTreeSet<usize>) -> Vec<u8> {
     let out: Vec<([u8; 4], Vec<u8>)> =
         tables(&subset(face.bytes, keep, true)).into_iter().filter(|(t, _)| t != b"GPOS").map(|(t, d)| (t, d.to_vec())).collect();
     assemble(&out)
@@ -763,7 +763,7 @@ fn without_lookups(gpos: &[u8], features: &[&[u8; 4]]) -> (Vec<u8>, usize) {
 
 /// Edits kept text on a page whose subset has the lookups of its GPOS `features` emptied: the
 /// whole run must be drawn in the bundled face.
-fn emptied_lookups_fall_back_for_the_run(face: &pdfcraft_fonts::CraftFont, features: &[&[u8; 4]]) {
+fn emptied_lookups_fall_back_for_the_run(face: &pdfcraft_fonts::EmbeddedFace, features: &[&[u8; 4]]) {
     let page = producer_page_with(face.bytes, "NotoSansArabic", ORIGINAL, |keep| {
         let program = subset(face.bytes, keep, true);
         let (gpos, emptied) = without_lookups(tables(&program)[b"GPOS"], features);

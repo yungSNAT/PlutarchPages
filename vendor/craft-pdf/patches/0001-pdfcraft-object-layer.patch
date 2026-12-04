@@ -410,7 +410,7 @@ index 4076370..d0f9382 100644
  }
  
 diff --git a/src/cos/document/objects.rs b/src/cos/document/objects.rs
-index 71cfdce..b7fb082 100644
+index 12bc69f..42d1820 100644
 --- a/src/cos/document/objects.rs
 +++ b/src/cos/document/objects.rs
 @@ -73,7 +73,8 @@ impl Document {
@@ -425,7 +425,7 @@ index 71cfdce..b7fb082 100644
              while end < d.len() && matches!(d[end], b'\r' | b'\n') && end - (from + at + 5) < 2 {
 @@ -364,13 +365,19 @@ impl Document {
      /// Follow a reference if `o` is one; otherwise return `o` itself. An object can be nothing but
-     /// a reference to another, which is followed too, up to [`MAX_REFERENCE_HOPS`] of them.
+     /// a reference to another, which is followed too, up to 32 of them.
      pub fn resolve(&self, o: &Object) -> Arc<Object> {
 -        let Object::Ref(r) = o else { return Arc::new(o.clone()) };
 -        let mut held = self.get(*r);

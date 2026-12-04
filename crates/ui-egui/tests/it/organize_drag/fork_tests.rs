@@ -15,7 +15,7 @@ fn files_dragged_over_the_grid_show_a_plus_by_the_pointer() {
     h.hover_at(p);
     h.run_steps(2);
     let at = p + egui::vec2(16.0, 16.0);
-    let platinum = pdfcraft_ui_egui::theme::PLATINUM;
+    let platinum = pdfcraft_ui_egui::palette::PLATINUM;
     let strokes = h
         .output()
         .shapes
