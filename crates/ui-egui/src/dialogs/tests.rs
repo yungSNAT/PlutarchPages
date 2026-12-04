@@ -29,8 +29,8 @@ fn page_rotations(app: &PdfCraftApp) -> Vec<u16> {
     app.session.get(id).unwrap().info.pages.iter().map(|page| page.rotation).collect()
 }
 
-fn choose_rotation_option(h: &mut Harness<'_, PdfCraftApp>, shown: &str, chosen: &str) {
-    h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some(shown)).expect(shown).click();
+fn choose_rotation_option(h: &mut Harness<'_, PdfCraftApp>, label: &str, chosen: &str) {
+    h.get_by_role_and_label(Role::ComboBox, label).click();
     h.run_steps(2);
     h.get_by_label(chosen).click();
     h.run_steps(3);
@@ -39,12 +39,8 @@ fn choose_rotation_option(h: &mut Harness<'_, PdfCraftApp>, shown: &str, chosen:
 #[test]
 fn rotate_pages_applies_direction_range_and_filters() {
     let mut h = rotation_dialog();
-    for (shown, chosen) in [
-        ("Clockwise 90 degrees", "Counterclockwise 90 degrees"),
-        ("Even and Odd Pages", "Even Pages Only"),
-        ("Landscape and Portrait Pages", "Portrait Pages"),
-    ] {
-        choose_rotation_option(&mut h, shown, chosen);
+    for (label, chosen) in [("Direction:", "Counterclockwise 90 degrees"), ("Rotate:", "Even Pages Only"), ("Orientation:", "Portrait Pages")] {
+        choose_rotation_option(&mut h, label, chosen);
     }
     h.get_by_role_and_label(Role::RadioButton, "From").click();
     h.run_steps(2);
@@ -65,10 +61,8 @@ fn rotate_pages_applies_direction_range_and_filters() {
 #[test]
 fn cancelling_rotate_pages_leaves_the_document_untouched() {
     let mut h = rotation_dialog();
-    for (shown, chosen) in
-        [("Clockwise 90 degrees", "180 degrees"), ("Even and Odd Pages", "Odd Pages Only"), ("Landscape and Portrait Pages", "Landscape Pages")]
-    {
-        choose_rotation_option(&mut h, shown, chosen);
+    for (label, chosen) in [("Direction:", "180 degrees"), ("Rotate:", "Odd Pages Only"), ("Orientation:", "Landscape Pages")] {
+        choose_rotation_option(&mut h, label, chosen);
     }
     let draft = &h.state().rotate_draft;
     assert_eq!(draft.degrees, 180);

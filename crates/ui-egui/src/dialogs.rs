@@ -1187,7 +1187,7 @@ fn dialog_rotate_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
     ui.label(egui::RichText::new(tl!("Rotate Pages")).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     egui::Grid::new("rotate-pages").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tl!("Direction:"));
+        let direction_label = ui.label(tl!("Direction:"));
         craft_ui::ComboBox::from_id_salt("rotate-dir")
             .selected_text(match d.degrees {
                 270 => tl!("Counterclockwise 90 degrees"),
@@ -1198,7 +1198,9 @@ fn dialog_rotate_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
                 ui.selectable_value(&mut d.degrees, 90, tl!("Clockwise 90 degrees"));
                 ui.selectable_value(&mut d.degrees, 270, tl!("Counterclockwise 90 degrees"));
                 ui.selectable_value(&mut d.degrees, 180, tl!("180 degrees"));
-            });
+            })
+            .response
+            .labelled_by(direction_label.id);
         ui.end_row();
         ui.label(tl!("Pages:"));
         ui.vertical(|ui| {
@@ -1214,7 +1216,7 @@ fn dialog_rotate_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
             });
         });
         ui.end_row();
-        ui.label(tl!("Rotate:"));
+        let parity_label = ui.label(tl!("Rotate:"));
         craft_ui::ComboBox::from_id_salt("rotate-parity")
             .selected_text(match d.parity {
                 P::Both => tl!("Even and Odd Pages"),
@@ -1225,9 +1227,11 @@ fn dialog_rotate_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
                 ui.selectable_value(&mut d.parity, P::Both, tl!("Even and Odd Pages"));
                 ui.selectable_value(&mut d.parity, P::Even, tl!("Even Pages Only"));
                 ui.selectable_value(&mut d.parity, P::Odd, tl!("Odd Pages Only"));
-            });
+            })
+            .response
+            .labelled_by(parity_label.id);
         ui.end_row();
-        ui.label("");
+        let orientation_label = ui.label(tl!("Orientation:"));
         craft_ui::ComboBox::from_id_salt("rotate-orient")
             .selected_text(match d.orientation {
                 O::Both => tl!("Landscape and Portrait Pages"),
@@ -1238,7 +1242,9 @@ fn dialog_rotate_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
                 ui.selectable_value(&mut d.orientation, O::Both, tl!("Landscape and Portrait Pages"));
                 ui.selectable_value(&mut d.orientation, O::Landscape, tl!("Landscape Pages"));
                 ui.selectable_value(&mut d.orientation, O::Portrait, tl!("Portrait Pages"));
-            });
+            })
+            .response
+            .labelled_by(orientation_label.id);
         ui.end_row();
     });
     widgets::keep_range_ordered(d.from, &mut d.to, typing_to);
