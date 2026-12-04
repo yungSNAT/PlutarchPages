@@ -1137,6 +1137,10 @@ fn check_objects(
     for (r, o) in objects {
         let Some(d) = dict_of(o) else { continue };
         check_one_object(doc, level, d, o, drawing.contains(r), page_of(*r), issue);
+        // The dictionaries written inside it too (a field's direct /Parent, a direct outline item).
+        for (_, v) in d.iter() {
+            each_direct_dict(v, 1, &mut |nested| check_actions(doc, nested, issue));
+        }
     }
     for (i, p) in pdfcraft_model::pages(doc).into_iter().enumerate() {
         if let Some(a) = p.dict.get(b"Annots").map(|a| doc.resolve(a))
@@ -1187,7 +1191,7 @@ fn check_one_object(
 }
 
 /// The entries of `dict` that hold a forbidden action, with its kind: `/A` and `/OpenAction`, and
-/// each action of `/AA`, written in or referenced, whatever else the action holds (`/P` and `/K`
+/// each value of `/AA`, written in or referenced, whatever else the action holds (`/P` and `/K`
 /// included), and the actions its `/Next` entries chain on. The key is `AA` for any of its actions.
 fn forbidden_actions(doc: &Document, dict: &Dict) -> Vec<(&'static [u8], String)> {
     let additional = dict.get(b"AA").map(|aa| doc.resolve(aa));
@@ -1196,8 +1200,33 @@ fn forbidden_actions(doc: &Document, dict: &Dict) -> Vec<(&'static [u8], String)
         .into_iter()
         .filter_map(|key| dict.get(key).map(|a| (key, a)))
         .chain(additional)
-        .filter_map(|(key, action)| Some((key, chain_forbidden(doc, doc.resolve(action).as_dict()?)?)))
+        .filter_map(|(key, action)| Some((key, value_forbidden(doc, action)?)))
         .collect()
+}
+
+/// The first forbidden action type in the value of an action entry: an action, an array of them
+/// (not what ISO 32000 asks for, but read as a `/Next` value is), or a reference to either, all
+/// within one [`MAX_ACTION_CHAIN`].
+fn value_forbidden(doc: &Document, value: &Object) -> Option<String> {
+    let mut start = Dict::new();
+    start.set(b"Next".to_vec(), value.clone());
+    chain_forbidden(doc, &start)
+}
+
+/// Call `f` on each dictionary written inside `o`, to [`MAX_DIRECT_DEPTH`]. References are left to
+/// the pass over indirect objects.
+fn each_direct_dict(o: &Object, depth: u8, f: &mut impl FnMut(&Dict)) {
+    if depth > MAX_DIRECT_DEPTH {
+        return;
+    }
+    match o {
+        Object::Dict(d) => {
+            f(d);
+            d.iter().for_each(|(_, v)| each_direct_dict(v, depth + 1, f));
+        }
+        Object::Array(a) => a.iter().for_each(|v| each_direct_dict(v, depth + 1, f)),
+        _ => {}
+    }
 }
 
 /// 6.5.1: the forbidden actions the object points at.
@@ -1388,9 +1417,9 @@ impl From<pdfcraft_cos::CosError> for ConvertError {
 /// whole chain counts as forbidden, since it can't be checked.
 const MAX_ACTION_CHAIN: usize = 1024;
 
-/// The first forbidden action type in the action `a` or in the actions written directly in its
-/// `/Next` (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an object of its
-/// own). An action `/Next` refers to is an object of its own, checked and removed as one.
+/// The first forbidden action type in the action `a` or in the actions its `/Next` chains on,
+/// written in or referenced (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an
+/// object of its own). [`convert`] removes the entry that names `a`, never the objects themselves.
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
     chain_forbidden_by(doc, a, part2_forbidden)
 }
@@ -1527,6 +1556,30 @@ fn strip_forbidden_actions(doc: &Document, d: &mut Dict) -> bool {
     !found.is_empty()
 }
 
+/// [`strip_forbidden_actions`] on `d` and on each dictionary written inside it, to
+/// [`MAX_DIRECT_DEPTH`], the same ones `verify` reads.
+fn strip_within(doc: &Document, d: &mut Dict, depth: u8) -> bool {
+    let mut changed = strip_forbidden_actions(doc, d);
+    let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.to_vec()).collect();
+    for k in keys {
+        if let Some(v) = d.get_mut(&k) {
+            changed |= strip_value(doc, v, depth + 1);
+        }
+    }
+    changed
+}
+
+fn strip_value(doc: &Document, v: &mut Object, depth: u8) -> bool {
+    if depth > MAX_DIRECT_DEPTH {
+        return false;
+    }
+    match v {
+        Object::Dict(d) => strip_within(doc, d, depth),
+        Object::Array(a) => a.iter_mut().fold(false, |c, v| strip_value(doc, v, depth + 1) | c),
+        _ => false,
+    }
+}
+
 /// Take the annotations `gone` off every page that lists them, each page's list rewritten once, and
 /// replace their indirect objects with `Null`.
 fn remove_from_pages(doc: &mut Document, gone: &std::collections::HashSet<ObjRef>) -> Result<(), pdfcraft_cos::CosError> {
@@ -1606,7 +1659,9 @@ fn convert_direct_page_annots(
         if is_annot || nd.get(b"FT").is_some() {
             changed |= fix_annot_or_field(doc, &mut nd, is_annot, sub.as_deref(), actions, flags);
         } else {
-            changed |= strip_forbidden_actions(doc, &mut nd);
+            let stripped = strip_forbidden_actions(doc, &mut nd);
+            *actions += stripped as usize;
+            changed |= stripped;
         }
         kept.push(Object::Dict(nd));
     }
@@ -1753,7 +1808,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for (r, o) in objects(doc) {
         let mut object = (*o).clone();
         let (Object::Dict(d) | Object::Stream(Stream { dict: d, .. })) = &mut object else { continue };
-        if strip_forbidden_actions(doc, d) {
+        if strip_within(doc, d, 0) {
             doc.set_existing(r, object)?;
             actions += 1;
         }
