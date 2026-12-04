@@ -64,7 +64,8 @@ const GOTO: &str = "<< /S /GoTo /D [3 0 R /Fit] >>";
 
 /// Where each extra entry goes: the catalog (1), the page (3), the link (4) and an outline item (7).
 /// Object 5 is the action the entries may name. Objects 8 to 10 are bystanders no entry names: a
-/// Launch dictionary with no `/P` or `/K`, a JavaScript one with both, and a structure element.
+/// GoTo action, a JavaScript dictionary with `/P` and `/K` as a structure element has, and a
+/// structure element.
 /// Object 11 is a GoTo action chained to object 5, and object 12 a stream.
 struct Place<'a> {
     catalog: &'a str,
@@ -87,7 +88,7 @@ fn doc(p: &Place) -> Document {
         p.action.into(),
         "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>".into(),
         format!("<< /Title (t) /Parent 6 0 R {} >>", p.item),
-        "<< /S /Launch /F (x) >>".into(),
+        GOTO.into(),
         JS.into(),
         "<< /Type /StructElem /S /Hide /P 3 0 R /K 0 >>".into(),
         "<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>".into(),
@@ -251,26 +252,154 @@ fn convert_counts_an_action_removed_from_a_direct_page_entry() {
     assert!(report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")), "{:?}", report.fixed);
 }
 
-/// Both stop at the same depth: an action written more than `MAX_DIRECT_DEPTH` dictionaries down is
-/// neither reported nor removed, and a few levels up it is both.
+/// `verify` and `convert` find actions by one walk over every object and everything written in it,
+/// so for each structure here `verify` reports the action, `convert` removes it, `verify` then
+/// reports nothing, a second `convert` finds nothing more and a full save names no forbidden
+/// action. Objects 1 to 3 are the catalog, the page tree and the page; the rest follow from 4.
 #[test]
-fn verify_and_convert_stop_at_the_same_depth() {
-    let nested = |levels: usize| {
-        let inner = (0..levels).fold("/A 5 0 R".to_string(), |inner, _| format!("/X << {inner} >>"));
-        let outlines = format!("<< /Type /Outlines /Count 0 {inner} >>");
-        let objs = [
+fn convert_removes_every_action_verify_reports_wherever_it_is() {
+    let js = "<< /S /JavaScript /JS (app.alert(1)) >>";
+    let js_stream = "<< /S /JavaScript /JS (app.alert(1)) /Length 0 >>\nstream\n\nendstream";
+    let submit = "<< /S /SubmitForm /F (x) >>";
+    let deep = |levels: usize| (0..levels).fold("/A 5 0 R".to_string(), |inner, _| format!("/X << {inner} >>"));
+    let rows: Vec<(&str, String, String, Vec<String>)> = vec![
+        (
+            "an indirect /Fields array",
+            "/AcroForm << /Fields 4 0 R >>".into(),
+            "".into(),
+            vec!["[ << /FT /Tx /T (f) /AA << /K 5 0 R >> >> ]".into(), js.into()],
+        ),
+        (
+            "an indirect /Annots array",
+            "".into(),
+            "/Annots 4 0 R".into(),
+            vec!["[ << /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /F 4 /Parent << /FT /Tx /T (f) /AA << /K 5 0 R >> >> >> ]".into(), js.into()],
+        ),
+        (
+            "an indirect /Kids array",
+            "/AcroForm << /Fields [6 0 R] >>".into(),
+            "".into(),
+            vec!["[ << /T (c) /AA << /K 5 0 R >> >> ]".into(), js.into(), "<< /T (p) /Kids 4 0 R >>".into()],
+        ),
+        ("an open action that is a stream", "/OpenAction 4 0 R".into(), "".into(), vec![js_stream.into()]),
+        (
+            "a link's /A naming a stream",
+            "".into(),
+            "/Annots [5 0 R]".into(),
+            vec![js_stream.into(), "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /A 4 0 R >>".into()],
+        ),
+        ("a /Next naming a stream", "/OpenAction << /S /GoTo /D [3 0 R /Fit] /Next 4 0 R >>".into(), "".into(), vec![js_stream.into()]),
+        (
+            "a /Next chain by reference",
+            "/OpenAction 4 0 R".into(),
+            "".into(),
+            vec!["<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>".into(), "<< /S /Launch /F (calc.exe) >>".into()],
+        ),
+        (
+            "a /Next cycle",
+            "/OpenAction 4 0 R".into(),
+            "".into(),
+            vec!["<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>".into(), "<< /S /GoTo /D [3 0 R /Fit] /Next [4 0 R 6 0 R] >>".into(), js.into()],
+        ),
+        ("an /OpenAction array", "/OpenAction [4 0 R]".into(), "".into(), vec![js.into()]),
+        ("an /OpenAction dictionary", format!("/OpenAction {js}"), "".into(), vec![]),
+        ("a page's /AA", "".into(), "/AA << /O 4 0 R >>".into(), vec![js.into()]),
+        ("the document's /AA", "/AA << /WC 4 0 R >>".into(), "".into(), vec![js.into()]),
+        (
+            "a field's /AA without /FT",
+            "/AcroForm << /Fields [4 0 R] >>".into(),
+            "".into(),
+            vec!["<< /T (p) /Kids [] /AA << /K [5 0 R] >> >>".into(), js.into()],
+        ),
+        (
+            "an /AA two fields share",
+            "/AcroForm << /Fields [4 0 R 5 0 R] >>".into(),
+            "".into(),
+            vec!["<< /T (a) /Kids [] /AA 6 0 R >>".into(), "<< /T (b) /Kids [] /AA 6 0 R >>".into(), "<< /K 7 0 R >>".into(), js.into()],
+        ),
+        ("a field written in place", format!("/AcroForm << /Fields [ << /FT /Tx /T (f) /AA << /K {submit} >> >> ] >>"), "".into(), vec![]),
+        (
+            "a widget written in place",
+            "/AcroForm << /Fields [4 0 R] >>".into(),
+            "".into(),
+            vec![format!("<< /FT /Tx /T (f) /Kids [ << /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /F 4 /AA << /E {submit} >> >> ] >>")],
+        ),
+        (
+            "a field that is a stream",
+            "/AcroForm << /Fields [4 0 R] >>".into(),
+            "".into(),
+            vec![format!("<< /FT /Tx /T (f) /AA << /K {submit} >> /Length 0 >>\nstream\n\nendstream")],
+        ),
+        (
+            "an outline item",
+            "/Outlines 4 0 R".into(),
+            "".into(),
+            vec!["<< /Type /Outlines /First 5 0 R /Count 1 >>".into(), "<< /Title (t) /Parent 4 0 R /A 6 0 R >>".into(), js.into()],
+        ),
+        (
+            "an outline item written in place",
+            "/Outlines 4 0 R".into(),
+            "".into(),
+            vec![format!("<< /Type /Outlines /First << /Title (t) /Parent 4 0 R /A {js} >> /Count 1 >>")],
+        ),
+        ("the /JavaScript name tree", "/Names << /JavaScript 4 0 R >>".into(), "".into(), vec!["<< /Names [(a) 5 0 R] >>".into(), js.into()]),
+        ("a /Names object", "/Names 4 0 R".into(), "".into(), vec!["<< /JavaScript << /Names [(a) 5 0 R] >> >>".into(), js.into()]),
+        ("an action no entry names", "".into(), "".into(), vec![js.into()]),
+        ("an action in an array no entry names", "/Outlines 4 0 R".into(), "".into(), vec![format!("<< /Type /Outlines /Count 0 /X [ {js} ] >>")]),
+        ("a reference to another generation", "/OpenAction 4 1 R".into(), "".into(), vec![js.into()]),
+        ("an action 100 levels down", "/Outlines 4 0 R".into(), "".into(), vec![format!("<< /Type /Outlines /Count 0 {} >>", deep(100)), js.into()]),
+    ];
+    let mut docs: Vec<(&str, Document)> = rows
+        .iter()
+        .map(|(what, catalog, page, rest)| {
+            let catalog = format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>");
+            let page = format!("<< /Type /Page /Parent 2 0 R {page} >>");
+            let mut objs = vec![catalog.as_str(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", page.as_str()];
+            objs.extend(rest.iter().map(String::as_str));
+            (*what, build(&objs, ""))
+        })
+        .collect();
+    // Deeper than a file may nest (the parser refuses it), so built in memory.
+    let mut far = build(
+        &[
             "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
             "<< /Type /Page /Parent 2 0 R >>",
-            outlines.as_str(),
-            "<< /S /JavaScript /JS (x) >>",
-        ];
-        build(&objs, "")
-    };
-    let (mut shallow, mut deep) = (nested(7), nested(9));
-    assert!(!action_issues(&shallow).is_empty() && action_issues(&deep).is_empty());
-    convert(&mut shallow, Level::A2b).unwrap();
-    convert(&mut deep, Level::A2b).unwrap();
-    assert!(action_issues(&shallow).is_empty() && action_issues(&deep).is_empty());
-    assert!(!shown(&shallow, 4).contains("[65]") && shown(&deep, 4).contains("[65]"), "the shallow /A went, the deep one stayed");
+            "<< >>",
+            js,
+        ],
+        "",
+    );
+    let mut outlines = pdfcraft_cos::Dict::new();
+    outlines.set(b"A".to_vec(), Object::Ref(ObjRef::new(5, 0)));
+    for _ in 0..1000 {
+        let mut d = pdfcraft_cos::Dict::new();
+        d.set(b"X".to_vec(), Object::Dict(outlines));
+        outlines = d;
+    }
+    far.set(ObjRef::new(4, 0), Object::Dict(outlines));
+    docs.push(("an action 1000 levels down", far));
+    let plain = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let mut failed = Vec::new();
+    for (what, mut d) in docs {
+        if action_issues(&d).is_empty() {
+            failed.push(format!("{what}: not reported before convert"));
+        }
+        let report = convert(&mut d, Level::A2b).unwrap();
+        let after = action_issues(&d);
+        if !after.is_empty() || report.remaining.iter().any(|i| i.clause.starts_with("6.5")) {
+            failed.push(format!("{what}: reported after convert: {after:?}"));
+        }
+        let bytes = pdfcraft_cos::write_full(&d, &plain).unwrap();
+        for name in ["/JavaScript", "/Launch", "/SubmitForm"] {
+            if bytes.windows(name.len()).any(|w| w == name.as_bytes()) {
+                failed.push(format!("{what}: {name} is still in a full save"));
+            }
+        }
+        let again = convert(&mut d, Level::A2b).unwrap();
+        if again.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
+            failed.push(format!("{what}: a second run removed more"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
