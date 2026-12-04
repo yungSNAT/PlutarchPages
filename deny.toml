@@ -41,6 +41,8 @@ allow-git = [
     # The reviewed egui 0.37 and winit 0.30.13 fork revisions (immutable pins in Cargo.toml).
     "https://github.com/storytold/egui",
     "https://github.com/storytold/winit",
+    # vectorcraft-geom and vectorcraft-pathops, reached through craft-ui-contract (pinned by rev in Cargo.lock).
+    "https://github.com/storytold/vectorcraft",
 ]
 
 [advisories]
@@ -82,4 +84,17 @@ allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 # only, never into PdfCraft. Remove when winprint makes those build-dependencies optional.
 [[licenses.exceptions]]
 crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
+# option-ext 0.2.0 is MPL-2.0 (file-level copyleft). It is an unmodified dependency of `dirs` 7 and
+# of craft-settings, with its source published on crates.io. Permissive-only stays the policy: this
+# one pinned version is excepted, MPL-2.0 is not on the general allow list.
+[[licenses.exceptions]]
+crate = "option-ext@0.2.0"
+allow = ["MPL-2.0"]
+
+# webpki-roots is the Mozilla CA bundle as CDLA-Permissive-2.0 data, a permissive data licence;
+# same licence as the webpki-root-certs exception above.
+[[licenses.exceptions]]
+crate = "webpki-roots"
 allow = ["CDLA-Permissive-2.0"]
