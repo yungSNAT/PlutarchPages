@@ -1072,6 +1072,53 @@ fn added_picture_resizes_repeatedly_and_drags_back_from_out_of_bounds_without_sm
     crate::support::settle(&mut h);
 }
 
+/// #3938, #4477 for added text, the item the move preview draws from its rasters: a box reaching
+/// past the top of a blank page, dragged down onto it, shows only the glyphs that were on the
+/// page. Its raster ends at the page edge, so the part that was off the page stays empty instead
+/// of repeating the edge row's ink.
+#[test]
+fn added_text_dragged_back_from_past_the_page_edge_does_not_smear() {
+    let _gpu = gpu();
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+    let mut h = harness_bytes(pdf.as_bytes().to_vec());
+    // The glyphs run from about y = 386 to 407, across the page's top edge at 400.
+    let text = pdfcraft_engine::AddedText { rect: [40.0, 370.0, 240.0, 410.0], text: "MMMMMM".into(), size: 30.0, ..Default::default() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    crate::support::settle(&mut h);
+    // The box's height follows its lines.
+    let rect = added(&h)[0].content.rect();
+    let from = item_on_screen(&h, rect);
+    let page_top = h.state().views[0].page_screen_rect(0).unwrap().top();
+    assert!(from.top() + 10.0 < page_top && page_top + 20.0 < from.bottom(), "the box straddles the page's top edge: {from:?}, page top {page_top}");
+    let grab = pos2(from.right() - 12.0, from.bottom() - 6.0);
+    let shift = egui::vec2(0.0, 120.0);
+    h.hover_at(grab);
+    h.run_steps(1);
+    h.drag_at(grab);
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(grab + shift * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
+    crate::support::settle(&mut h);
+    let moved = from.translate(shift);
+    let cut = moved.top() + (page_top - from.top());
+    let was_off = egui::Rect::from_min_max(pos2(moved.left() + 2.0, moved.top() + 2.0), pos2(moved.right() - 2.0, cut - 1.0));
+    let was_on = egui::Rect::from_min_max(pos2(moved.left() + 2.0, cut + 1.0), pos2(moved.right() - 2.0, moved.bottom() - 2.0));
+    let pixels = h.render().unwrap();
+    if let Ok(dir) = std::env::var("PDFCRAFT_SHOTS") {
+        pixels.save(format!("{dir}/added-text-outside-page-drag.png")).unwrap();
+    }
+    assert_eq!(added(&h)[0].content.rect(), rect, "nothing is applied before release");
+    assert!(ink(&pixels, was_on) > 20, "the glyphs that were on the page follow the drag");
+    assert_eq!(ink(&pixels, was_off), 0, "the part that was off the page must not repeat the edge row's ink");
+    h.drop_at(grab + shift);
+    crate::support::settle(&mut h);
+}
+
 /// A short page leaves empty window under the scroll content. A handle dragged into that
 /// margin has to start another resize after the pointer is released.
 #[test]
