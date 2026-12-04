@@ -733,13 +733,17 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         assert!(tab.right() <= open.left() + 0.5, "every tab fits before Open: {i} at {tab:?}, Open at {open:?}");
         previous_right = tab.right();
     }
-    // Seven and twenty tabs: Open stays in sight left of Discord.
-    for i in 5..7 {
+    // More tabs than fit, then twenty: Open stays in sight left of the buttons. Without upstream's
+    // Discord button the strip is wider, so the arrows come with the first tab that overflows (7
+    // upstream) rather than at a fixed count.
+    let mut count = 5;
+    while enabled(&h, "Scroll tabs left").is_none() && count < 12 {
         let ctx_h = h.ctx.clone();
-        h.state_mut().open_bytes(&ctx_h, &name(i), None, FIXTURE.to_vec()).unwrap();
+        h.state_mut().open_bytes(&ctx_h, &name(count), None, FIXTURE.to_vec()).unwrap();
+        count += 1;
+        h.run_steps(6);
     }
-    h.run_steps(6);
-    assert_eq!((enabled(&h, "Scroll tabs left"), enabled(&h, "Scroll tabs right")), (Some(true), Some(false)));
+    assert_eq!((enabled(&h, "Scroll tabs left"), enabled(&h, "Scroll tabs right")), (Some(true), Some(false)), "{count} tabs");
     let first = h.get_by_label(&name(0)).rect();
     h.get_by_label("Scroll tabs left").click();
     h.run_steps(4);
@@ -749,7 +753,7 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
     let right = h.get_by_label("Scroll tabs right").rect();
     assert!(right.right() <= open.left() + 0.5 && open.right() <= h.get_by_label("Keyboard shortcuts").rect().left());
     // Twenty: Open stays in sight left of the buttons on the right.
-    for i in 0..13 {
+    for i in 0..20 - count {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &format!("more-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
     }

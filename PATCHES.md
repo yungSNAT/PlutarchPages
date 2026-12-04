@@ -596,7 +596,7 @@ The theme test names that pair as a known gap, pinned at 4.27:1, awaiting the ow
 Canvas overlays (selection frames, their handles) are drawn in the theme's `overlay.line`, the
 accent itself: Crimson in light mode, not upstream's blue. Tests that find a selection frame by
 colour use that token (`support::overlay_line`): `fill_sign`'s handle check looks for it, and
-`content`'s count of the red test picture leaves it out, as Crimson is red too.
+`content` counts only the test picture's own red, as Crimson and its blends are red too.
 
 ## Page shadows
 
