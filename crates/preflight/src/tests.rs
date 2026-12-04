@@ -632,6 +632,12 @@ fn a_wide_direct_next_array_is_refused_and_an_alias_is_followed() {
     let mut action = uri();
     action.set(b"Next".to_vec(), Object::Ref(alias));
     assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("JavaScript"));
+    // `/Next` -> an action that is a stream, read by its dictionary.
+    let mut js = Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    let stream = doc.add(Object::Stream(Stream::from_raw(js, Vec::new())));
+    action.set(b"Next".to_vec(), Object::Ref(stream));
+    assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("JavaScript"));
 }
 
 /// Every distinct output intent is declared, past eight; an identifier longer than any real one

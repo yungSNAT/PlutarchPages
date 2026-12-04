@@ -306,6 +306,12 @@ fn convert_removes_every_action_verify_reports_wherever_it_is() {
         ("a page's /AA", "".into(), "/AA << /O 4 0 R >>".into(), vec![js.into()]),
         ("the document's /AA", "/AA << /WC 4 0 R >>".into(), "".into(), vec![js.into()]),
         (
+            "a link's /AA, allowed actions only",
+            "".into(),
+            "/Annots [4 0 R]".into(),
+            vec!["<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /AA << /E << /S /GoTo /D [3 0 R /Fit] >> >> >>".into()],
+        ),
+        (
             "a field's /AA without /FT",
             "/AcroForm << /Fields [4 0 R] >>".into(),
             "".into(),
