@@ -553,6 +553,9 @@ Upstream's UI port onto its craft framework (#8160) removed the code these fork 
   `clamp` with bounds that come from the picture.
 - `external_ui::stem` and its test: converted files are named by upstream's `open_converted_pdf`
   (`a_finished_conversion_opens_as_a_pdf_named_after_its_source` covers the name).
+- The platinum + by the pointer while files are dragged over the Organize grid: the grid is now
+  craft's tile grid, which marks the insert gap in the accent and draws no + by the pointer. The
+  fork test `files_dragged_over_the_grid_show_a_plus_by_the_pointer` stays, ignored with that reason.
 
 ## Theme colours measured as drawn
 

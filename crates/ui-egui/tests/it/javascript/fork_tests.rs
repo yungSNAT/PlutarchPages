@@ -27,7 +27,9 @@ fn a_save_whilst_a_button_script_runs_discards_the_script() {
     h.run_button_script(id, "hello", "app.popUpMenuEx({cName:'Wait',cReturn:'yes'});getField('greeting').value='stale';");
     wait_for(&mut h, "Wait");
     let ctx = h.ctx.clone();
-    assert!(h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace));
+    // A document opened from bytes has no file yet, so the save asks where and writes on a later
+    // pass, once the scripted picker answers; the file read at the end shows that it did.
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::InPlace));
     h.run_steps(5);
     assert!(h.query_by_label("Wait").is_none(), "the menu of a script the save ended must go");
     // The worker stays reserved until the abandoned menu exits; the script's write never lands.

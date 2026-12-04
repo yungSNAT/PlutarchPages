@@ -1553,8 +1553,10 @@ fn type3_pages_go_to_windows_printers_as_images_and_the_dialog_says_so() {
     assert_eq!(type3(&h), None);
     assert!(h.query_by_label_contains(note).is_none());
     h.state_mut().print_draft.as_image = false;
-    // Save as PDF keeps the pages as they are.
-    h.state_mut().print_draft.printer = None;
+    // Save as PDF keeps the pages as they are. Picked as the Printer list does: the dialog reads its
+    // draft back from its fields each pass.
+    let (ctx, id) = (h.ctx.clone(), h.state().dialogs.open_dialogs().last().expect("the Print dialog").id);
+    h.state_mut().dialogs.set_json_field(&ctx, id, "printer", json!(null)).unwrap();
     h.run_steps(2);
     assert_eq!(type3(&h), None);
     assert!(h.query_by_label_contains(note).is_none());
@@ -1607,11 +1609,11 @@ fn a_printer_job_is_built_off_the_ui_thread() {
     assert!(handing_over < building / 2, "print_now took {handing_over:?}; building the job takes {building:?}");
     // The worker reports what became of the job: this printer doesn't exist.
     let deadline = Instant::now() + Duration::from_secs(120);
-    while h.query_by_label_contains(printer).is_none() && Instant::now() < deadline {
+    while h.query_all_by_label_contains(printer).next().is_none() && Instant::now() < deadline {
         h.run_steps(1);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(h.query_by_label_contains(printer).is_some(), "the progress card or the job's answer names the printer");
+    assert!(h.query_all_by_label_contains(printer).next().is_some(), "the progress card or the job's answer names the printer");
 }
 
 /// #5861: The print dialog supports all papers detected from the printer driver, matches custom

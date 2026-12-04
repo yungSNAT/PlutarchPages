@@ -29,7 +29,10 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
     }
     let str_param = |k: &str| p.get(k).and_then(Value::as_str).ok_or_else(|| format!("{method}: missing string parameter {k}"));
     let r: Result<Value, String> = (|| match method {
-        "ui.first_page_paint" => Ok(app.first_page_paint()),
+        "ui.first_page_paint" => {
+            only_params(p, method, &[])?;
+            Ok(app.first_page_paint())
+        }
         "ui.state" => {
             let mut state = app.state(ctx);
             // The viewport's facts are fresh in `logic`; the last UI pass's rectangle can be stale.

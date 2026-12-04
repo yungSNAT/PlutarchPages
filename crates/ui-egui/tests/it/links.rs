@@ -30,7 +30,8 @@ fn home_screen_links() {
         ("Upstream PdfCraft", "https://github.com/storytold/pdfcraft"),
     ] {
         let mut h = harness(|_| {});
-        h.get_by_label("PlutarchPages is a fork of PdfCraft");
+        // The card is a group named by its heading, which is a second node of the same name.
+        h.get_by_role_and_label(egui::accesskit::Role::Group, "PlutarchPages is a fork of PdfCraft");
         h.get_by_label(label).click();
         let urls = step_collecting_urls(&mut h, 2);
         assert_eq!(urls, [url], "{label}");
