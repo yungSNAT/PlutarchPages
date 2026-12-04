@@ -573,6 +573,11 @@ modules under `#[cfg(all(test, ..))]` split into `#[cfg(test)]` and a platform `
 variables in `ui-egui`, a duplicate `let ctx` in `script_dialog.rs` and `persist/recovery.rs`, and
 an empty line after a doc comment in `notices.rs`.
 
+Upstream at `97d53c47` also fails to build on Windows: Print's Page Setup calls a
+`main_window_handle` that does not exist (`workflows/print_ui/dialog.rs`). Upstream's own fix in
+`940c2b6b8` (parent the driver's dialog to the active window) is applied here word for word, so the
+next merge takes upstream's side.
+
 ## Merging upstream
 
 No schedule sets when to merge. Upstream merges have landed 1 to 9 days apart since 30 October
