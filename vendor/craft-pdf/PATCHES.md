@@ -21,7 +21,7 @@ building this copy after a revision bump.
 | Fix | Files | Tests |
 | --- | --- | --- |
 | A Document Open password is asked for rather than the file opened owner-first (#603, `45444a9b`, `7033a2e9`) | `src/crypt.rs`, `src/cos/document/open.rs` | `crypt::tests::a_non_empty_user_password_is_reported_as_mandatory`; `crates/cos/tests/it/encryption.rs` |
-| A crypt filter named by a reference that can't be read is never `/Identity`, and a stream is never saved in the clear through a filter `/CF` doesn't hold (#63, #66, `4af80e92`, `68391f05`) | `src/cos/security.rs`, `src/cos/document/open.rs`, `src/cos/document/tests.rs` | `crates/cos/tests/it/encryption.rs` |
+| A crypt filter named by a reference that can't be read is never `/Identity`, and a stream is never saved in the clear through a filter `/CF` doesn't hold (#63, #66, `4af80e92`, `68391f05`) | `src/cos/security.rs`, `src/cos/document/open.rs`, `src/cos/document/tests.rs`, `tests/cos/encryption.rs` | `crates/cos/tests/it/encryption.rs`; the base's `a_crypt_filter_reference_to_itself_or_nothing_reads_as_absent`, which expects `/Identity` for those references, is ignored |
 | `Document::try_resolve` keeps the error of a reference that can't be loaded, for the redaction audit (#76, `0e676540`) | `src/cos/document/objects.rs` | `crates/audit` tests |
 | The weak-hash lines carry `NOSONAR` (#58) | `src/crypt.rs` | `cargo xtask fork-check` |
 | Failed operands are read again a bounded number of times (#128, `f74779bb`): a backstop beside the base's depth limit, which bounds nested brackets only | `src/cos/content.rs` | `cos::content::tests::unclosed_dictionaries_and_arrays_are_read_a_bounded_number_of_times` |
