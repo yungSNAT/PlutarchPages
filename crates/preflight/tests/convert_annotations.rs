@@ -353,6 +353,48 @@ fn convert_removes_every_action_verify_reports_wherever_it_is() {
         ("an action no entry names", "".into(), "".into(), vec![js.into()]),
         ("an action in an array no entry names", "/Outlines 4 0 R".into(), "".into(), vec![format!("<< /Type /Outlines /Count 0 /X [ {js} ] >>")]),
         ("a reference to another generation", "/OpenAction 4 1 R".into(), "".into(), vec![js.into()]),
+        (
+            "an action with /P and /K behind /OpenAction by another generation",
+            "/OpenAction 4 1 R".into(),
+            "".into(),
+            vec!["<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>".into()],
+        ),
+        (
+            "an action with /P and /K behind /AA by another generation",
+            "".into(),
+            "/AA << /O 4 1 R >>".into(),
+            vec!["<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>".into()],
+        ),
+        (
+            "an action with /P and /K behind a link's /A by another generation",
+            "".into(),
+            "/Annots [4 0 R]".into(),
+            vec![
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /A 5 1 R >>".into(),
+                "<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>".into(),
+            ],
+        ),
+        (
+            "an action with another /Type behind /OpenAction by another generation",
+            "/OpenAction 4 1 R".into(),
+            "".into(),
+            vec!["<< /Type /Foo /S /JavaScript /JS (app.alert(1)) >>".into()],
+        ),
+        (
+            "an action with another /Type behind /AA by another generation",
+            "".into(),
+            "/AA << /O 4 1 R >>".into(),
+            vec!["<< /Type /Foo /S /JavaScript /JS (app.alert(1)) >>".into()],
+        ),
+        (
+            "an action with another /Type behind a link's /A by another generation",
+            "".into(),
+            "/Annots [4 0 R]".into(),
+            vec![
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /A 5 1 R >>".into(),
+                "<< /Type /Foo /S /JavaScript /JS (app.alert(1)) >>".into(),
+            ],
+        ),
         ("an action 100 levels down", "/Outlines 4 0 R".into(), "".into(), vec![format!("<< /Type /Outlines /Count 0 {} >>", deep(100)), js.into()]),
     ];
     let mut docs: Vec<(&str, Document)> = rows
@@ -405,6 +447,43 @@ fn convert_removes_every_action_verify_reports_wherever_it_is() {
         let again = convert(&mut d, Level::A2b).unwrap();
         if again.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
             failed.push(format!("{what}: a second run removed more"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A key named `/JavaScript` that is no document JavaScript name tree (a named destination, a role
+/// map entry, a font resource) is not reported, not removed and still there after `convert`.
+#[test]
+fn convert_leaves_a_key_named_javascript_alone_when_it_is_no_name_tree() {
+    let cases = [
+        (
+            "a named destination",
+            "/Dests 4 0 R",
+            "/Annots [5 0 R]",
+            vec!["<< /JavaScript [3 0 R /Fit] >>", "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 /Dest /JavaScript >>"],
+        ),
+        ("a role map entry", "/StructTreeRoot 4 0 R", "", vec!["<< /Type /StructTreeRoot /RoleMap << /JavaScript /Code >> >>"]),
+        ("a font resource", "", "/Resources << /Font << /JavaScript 4 0 R >> >>", vec!["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]),
+    ];
+    let mut failed = Vec::new();
+    for (what, catalog, page, rest) in cases {
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>");
+        let page = format!("<< /Type /Page /Parent 2 0 R {page} >>");
+        let mut objs = vec![catalog.as_str(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", page.as_str()];
+        objs.extend(rest);
+        let mut d = build(&objs, "");
+        let before: Vec<String> = (1..=objs.len() as u32).map(|n| shown(&d, n)).collect();
+        if !action_issues(&d).is_empty() {
+            failed.push(format!("{what}: reported before convert"));
+        }
+        let report = convert(&mut d, Level::A2b).unwrap();
+        if report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
+            failed.push(format!("{what}: something was removed: {:?}", report.fixed));
+        }
+        let after: Vec<String> = (1..=objs.len() as u32).map(|n| shown(&d, n)).collect();
+        if before != after {
+            failed.push(format!("{what}: an object changed"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
