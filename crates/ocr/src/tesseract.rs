@@ -792,6 +792,29 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn language_discovery_retries_after_failure_and_caches_success() {
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("synthetic-recognizer");
+        let unavailable = "#!/bin/sh\nexit 1\n";
+        std::fs::write(&script, unavailable).unwrap();
+        make_executable(&script);
+        let recognizer = TesseractCli::new(script.clone());
+
+        assert!(!recognizer.available());
+        assert!(recognizer.languages().is_empty());
+
+        std::fs::write(&script, "#!/bin/sh\n[ \"$1\" = --list-langs ] || exit 1\nprintf 'List of available languages (2):\\neng\\nosd\\n' >&2\n")
+            .unwrap();
+        let languages = recognizer.languages();
+        assert_eq!(languages.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["eng", "osd"]);
+
+        std::fs::write(&script, unavailable).unwrap();
+        assert!(recognizer.available());
+        assert_eq!(recognizer.languages(), languages);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn recognize_refuses_a_truncated_reading() {
         let dir = TempDir::create().unwrap();
         let script = dir.path.join("synthetic-recognizer");
