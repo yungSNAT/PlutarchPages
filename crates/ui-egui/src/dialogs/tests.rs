@@ -1,11 +1,12 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 use crate::{Dialog, PdfCraftApp};
-use pdfcraft_engine::Edit;
+use pdfcraft_engine::{Edit, PageOrientation, PageParity};
 
 fn rotation_dialog() -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|_| {
@@ -28,6 +29,13 @@ fn page_rotations(app: &PdfCraftApp) -> Vec<u16> {
     app.session.get(id).unwrap().info.pages.iter().map(|page| page.rotation).collect()
 }
 
+fn choose_rotation_option(h: &mut Harness<'_, PdfCraftApp>, shown: &str, chosen: &str) {
+    h.get_by_role_and_label(Role::ComboBox, shown).click();
+    h.run_steps(2);
+    h.get_by_label(chosen).click();
+    h.run_steps(3);
+}
+
 #[test]
 fn rotate_pages_applies_direction_range_and_filters() {
     let mut h = rotation_dialog();
@@ -36,12 +44,9 @@ fn rotate_pages_applies_direction_range_and_filters() {
         ("Even and Odd Pages", "Even Pages Only"),
         ("Landscape and Portrait Pages", "Portrait Pages"),
     ] {
-        h.get_by_label(shown).click();
-        h.run_steps(2);
-        h.get_by_label(chosen).click();
-        h.run_steps(2);
+        choose_rotation_option(&mut h, shown, chosen);
     }
-    h.get_by_label("From").click();
+    h.get_by_role_and_label(Role::RadioButton, "From").click();
     h.run_steps(2);
     assert_eq!(h.state().rotate_draft.which, 2);
     let range = &mut h.state_mut().rotate_draft;
@@ -60,12 +65,15 @@ fn rotate_pages_applies_direction_range_and_filters() {
 #[test]
 fn cancelling_rotate_pages_leaves_the_document_untouched() {
     let mut h = rotation_dialog();
-    for (shown, chosen) in [("Clockwise 90 degrees", "180 degrees"), ("Even and Odd Pages", "Odd Pages Only")] {
-        h.get_by_label(shown).click();
-        h.run_steps(2);
-        h.get_by_label(chosen).click();
-        h.run_steps(2);
+    for (shown, chosen) in
+        [("Clockwise 90 degrees", "180 degrees"), ("Even and Odd Pages", "Odd Pages Only"), ("Landscape and Portrait Pages", "Landscape Pages")]
+    {
+        choose_rotation_option(&mut h, shown, chosen);
     }
+    let draft = &h.state().rotate_draft;
+    assert_eq!(draft.degrees, 180);
+    assert_eq!(draft.parity, PageParity::Odd);
+    assert_eq!(draft.orientation, PageOrientation::Landscape);
     h.get_by_label("Cancel").click();
     h.run_steps(2);
 
