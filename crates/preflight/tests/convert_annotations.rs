@@ -129,15 +129,21 @@ fn convert_removes_every_action_the_verifier_reports_and_leaves_the_other_dictio
         ("a /Next chain from an allowed action", Place { catalog: "/OpenAction << /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>", action: JS, ..NONE }),
         ("a /Next chain from an outline item's /A by reference", Place { item: "/A 11 0 R", action: JS, ..NONE }),
     ];
+    // Every placement is tried and every failure reported, not only the first.
+    let mut failed = Vec::new();
     for (what, p) in cases {
         let mut d = doc(&p);
         assert!(!action_issues(&d).is_empty(), "{what}: the fixture starts with a finding");
         let bystanders: Vec<String> = (8..=10).map(|n| shown(&d, n)).collect();
         let report = convert(&mut d, Level::A2b).unwrap();
-        assert_eq!(action_issues(&d), Vec::<String>::new(), "{what}: verify after convert");
-        assert!(!report.remaining.iter().any(|i| i.clause.starts_with("6.5")), "{what}: {:#?}", report.remaining);
-        assert_eq!(bystanders, (8..=10).map(|n| shown(&d, n)).collect::<Vec<_>>(), "{what}: a dictionary no entry names is left alone");
+        if !action_issues(&d).is_empty() || report.remaining.iter().any(|i| i.clause.starts_with("6.5")) {
+            failed.push(format!("{what}: verify after convert still reports an action"));
+        }
+        if bystanders != (8..=10).map(|n| shown(&d, n)).collect::<Vec<_>>() {
+            failed.push(format!("{what}: a dictionary no entry names was changed"));
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[test]
@@ -161,4 +167,86 @@ fn convert_keeps_the_actions_part_2_allows() {
             "{what}: the catalog's open action"
         );
     }
+}
+
+/// A forbidden action reached only through a dictionary written inside another object, or through
+/// an action entry holding an array, is reported, removed and left out of a full save.
+#[test]
+fn convert_removes_actions_behind_direct_dictionaries_and_arrays() {
+    let pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>";
+    let js = "<< /S /JavaScript /JS (app.alert(1)) >>";
+    let cases: [(&str, [&str; 5]); 4] = [
+        (
+            "a widget's direct parent field",
+            [
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+                pages,
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+                "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /P 3 0 R /F 4 /Parent << /FT /Tx /T (f) /AA << /K 5 0 R >> >> >>",
+                js,
+            ],
+        ),
+        (
+            "a direct outline item",
+            [
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+                pages,
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Outlines /First << /Title (t) /Parent 4 0 R /A 5 0 R >> /Count 1 >>",
+                js,
+            ],
+        ),
+        (
+            "an /AA value that is an array, on a field without /FT",
+            [
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+                pages,
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /T (p) /Kids [] /AA << /K [5 0 R] >> >>",
+                js,
+            ],
+        ),
+        (
+            "an /A value that is an array, on an outline item",
+            [
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>",
+                pages,
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Outlines /First << /Title (t) /Parent 4 0 R /A [5 0 R] >> /Count 1 >>",
+                js,
+            ],
+        ),
+    ];
+    let plain = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let mut failed = Vec::new();
+    for (what, objs) in cases {
+        let mut d = build(&objs, "");
+        if action_issues(&d).is_empty() {
+            failed.push(format!("{what}: not reported before convert"));
+        }
+        let report = convert(&mut d, Level::A2b).unwrap();
+        if !action_issues(&d).is_empty() {
+            failed.push(format!("{what}: reported after convert"));
+        }
+        if !report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
+            failed.push(format!("{what}: not counted in {:?}", report.fixed));
+        }
+        let bytes = pdfcraft_cos::write_full(&d, &plain).unwrap();
+        if bytes.windows(11).any(|w| w == b"/JavaScript") {
+            failed.push(format!("{what}: still in a full save"));
+        }
+        let again = convert(&mut d, Level::A2b).unwrap();
+        if again.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")) {
+            failed.push(format!("{what}: a second run removed more"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The report counts an action taken from a dictionary written in `/Annots` that is no annotation.
+#[test]
+fn convert_counts_an_action_removed_from_a_direct_page_entry() {
+    let mut d = doc(&Place { annots: &format!("<< /A {JS} >>"), ..NONE });
+    let report = convert(&mut d, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")), "{:?}", report.fixed);
 }
