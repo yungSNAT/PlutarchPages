@@ -497,6 +497,13 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   raises no error (`XHost::remove_instance`); and the host does not read `mergeMode`, so an add,
   a remove or a move goes ahead on a subform under `mergeMode="matchTemplate"`, which Adobe's
   reference says disables them.
+- Command-line options that act on documents (`--page`, `--zoom`, panels, tools, dialogs) wait until
+  the startup opens settle (`PdfCraftApp::set_launch_option`, `apps/pdfcraft/src/main.rs`); upstream
+  applies them straight after scheduling the opens, so they reach the tab already in front or none.
+  Window preferences (`--theme`, `--language` and the like) still apply at once. Tests:
+  `platform/open_worker/tests/launch_options.rs`. The fork's older startup tests
+  (`platform/open_worker/tests/fork_tests.rs`, session-restore focus) stay behind `#[cfg(port_pending)]`
+  until session-restore focus is rebuilt on `schedule_open`.
 
 ## Fixed differently upstream
 

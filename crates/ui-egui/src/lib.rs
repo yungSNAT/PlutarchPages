@@ -478,6 +478,9 @@ pub struct PdfCraftApp {
     /// Explicit CLI layout waits for flagged launch opens, never targeting restored tabs.
     #[cfg(not(target_arch = "wasm32"))]
     launch_layout: Option<(craft::pages::PageDisplay, bool)>,
+    /// Command-line options that act on documents, held in their order until startup opens settle.
+    #[cfg(not(target_arch = "wasm32"))]
+    launch_options: Vec<(String, String)>,
     #[cfg(not(target_arch = "wasm32"))]
     launch_display_target: Option<DocId>,
     /// The file picks asked of the host's file service and not answered yet.

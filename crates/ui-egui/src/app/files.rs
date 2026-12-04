@@ -20,6 +20,42 @@ fn asks_for_password(kind: &open_worker::ResultKind) -> bool {
     )
 }
 
+/// Whether command-line option `key` is a window preference that can apply before the first frame
+/// without touching the documents being opened, their dialogs or the other options' order.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_immediate_launch_option(key: &str) -> bool {
+    matches!(
+        key,
+        "theme"
+            | "language"
+            | "ui-scale"
+            | "system-title-bar"
+            | "hotbar-size"
+            | "hotbar-full-side"
+            | "hotbar-tools"
+            | "hotbar-side"
+            | "tools-side"
+            | "rail-side"
+            | "show_page_edge_shadows"
+            | "animation_effects"
+            | "scroll_speed"
+            | "invert_middle_drag"
+            | "update_check_at_start"
+            | "recent-files"
+            | "author"
+            | "folder-collapsed"
+            | "comment-tool-pinned"
+            | "hide-empty-highlight-hover"
+            | "text-links"
+            | "secured-notice"
+            | "flatten-fill-sign"
+            | "combine-view"
+            | "combine-zoom"
+            | "date-format"
+            | "date-language"
+    )
+}
+
 /// Whether two paths name the same file: equal, or the same once resolved on disk.
 pub(crate) fn same_file(open: &str, path: &str) -> bool {
     craft::platform::open::same_file(std::path::Path::new(open), std::path::Path::new(path), None)
@@ -227,6 +263,7 @@ impl PdfCraftApp {
         // earlier waiting replies, without consuming a blocked receiver's result.
         waiting.append(&mut self.pending_opens);
         self.pending_opens = waiting;
+        self.settle_launch_options(ctx);
         self.settle_launch_layout();
     }
 
@@ -723,7 +760,10 @@ impl PdfCraftApp {
                 self.recovered.push(meta);
             }
             #[cfg(not(target_arch = "wasm32"))]
-            self.settle_launch_layout();
+            {
+                self.settle_launch_options(ctx);
+                self.settle_launch_layout();
+            }
             return;
         };
         #[cfg(not(target_arch = "wasm32"))]
@@ -941,6 +981,31 @@ impl PdfCraftApp {
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
             pending.activate = front;
+        }
+    }
+
+    /// Apply a command-line option (`--page`, `--zoom`, `--theme`, …). Window preferences apply at
+    /// once so the first frame shows them; options that act on documents, panels or dialogs wait,
+    /// in command-line order, until the startup opens settle, so `--page` and `--zoom` reach the
+    /// opened document (#197).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_launch_option(&mut self, ctx: &egui::Context, key: &str, value: &str) -> Result<(), String> {
+        if (!self.pending_opens.is_empty() || self.password_prompt.is_some()) && !is_immediate_launch_option(key) {
+            self.launch_options.push((key.to_string(), value.to_string()));
+            return Ok(());
+        }
+        self.set_option(ctx, key, value)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn settle_launch_options(&mut self, ctx: &egui::Context) {
+        if !self.pending_opens.is_empty() || self.password_prompt.is_some() {
+            return;
+        }
+        for (key, value) in std::mem::take(&mut self.launch_options) {
+            if let Err(error) = self.set_option(ctx, &key, &value) {
+                log::warn!("--{key} {value}: {error}");
+            }
         }
     }
 

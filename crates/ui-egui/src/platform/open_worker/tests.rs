@@ -24,6 +24,7 @@ use crate::{AppServices, PdfCraftApp};
 // Port pending: startup opens and session-restore focus (#197) on `schedule_open`; see PATCHES.md.
 #[cfg(port_pending)]
 mod fork_tests;
+mod launch_options;
 
 fn fixture(pages: usize) -> Vec<u8> {
     let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
