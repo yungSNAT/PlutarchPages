@@ -1,8 +1,9 @@
 # PlutarchPages
 
 > A fork of PdfCraft: a clean-room PDF application in pure Rust for macOS, Windows, Linux, FreeBSD
-> and the web. It is alpha: pages are still drawn by the `hayro` crate, and editing existing text and
-> OCR beyond Latin script are thin or missing. Office files are converted through LibreOffice.
+> and the web. It is alpha: pages are still drawn by the `hayro` crate, and editing existing text is limited.
+> Desktop and web builds use PP-OCRv6 Small to make scans searchable, including Japanese text.
+> Office files are converted through LibreOffice.
 
 Download a build from the [latest release](https://github.com/yungSNAT/PlutarchPages/releases/latest)
 (Windows, macOS, Linux, FreeBSD and web packages; unsigned), or build from source with Rust 1.95 or later, for example

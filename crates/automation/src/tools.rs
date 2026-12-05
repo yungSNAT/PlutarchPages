@@ -1567,7 +1567,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
                     "language": { "type": "string", "enum": language_enum(), "description": "Document language (default en)." },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default ocrs). auto: ocrs first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
+                    "engine": { "type": "string", "enum": ["pp-ocrv6", "auto", "ocrs", "tesseract"], "description": "Which engine reads the pages (default pp-ocrv6). auto: PP-OCRv6 Small first and tesseract as the second engine, combined by strategy (only the engines that can run take part)." },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
                     "out": { "type": "string", "description": "Where the editable output is written (required with output_mode editable; a new file: never the source path, never an existing file)." },
@@ -1592,7 +1592,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "engine": { "type": "string", "enum": ["pp-ocrv6", "auto", "ocrs", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },
@@ -1619,7 +1619,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": { "type": "string", "enum": language_enum() },
-                    "engine": { "type": "string", "enum": ["auto", "ocrs", "tesseract"] },
+                    "engine": { "type": "string", "enum": ["pp-ocrv6", "auto", "ocrs", "tesseract"] },
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false)." },
@@ -1631,7 +1631,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
-        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: ocrs (built in, models) and tesseract (an installed program, with its path).")
+        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: PP-OCRv6 Small (default), ocrs and tesseract (an installed program, with its path).")
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),

@@ -74,11 +74,11 @@ deliberately.
 
 **OCR models:** desktop packaging stages the Scan & OCR models (#103).
 The packaging scripts call `stage_models` (`packaging/env.sh`; `package.ps1` on Windows), which runs `cargo xtask models` to fetch every `kind = "model"` file in `ATTRIBUTION.toml` and verify its SHA-256.
-The current detection and recognition files are `text-detection.onnx` and `text-recognition.onnx`.
+PP-OCRv6 Small uses `pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx` and `ppocrv6_dict.txt` (31.1 MB combined, Apache-2.0). The optional ocrs engine uses `text-detection.onnx` and `text-recognition.onnx`.
 Each model ships with its licence text and the directory's `ATTRIBUTION.txt`, so packaging needs the network.
 Upstream announced the legacy RTEN download URLs' brownout in [ocrs #282](https://github.com/robertknight/ocrs/issues/282) on 2026-10-27 and directs consumers to the ONNX models.
 
-Runtime discovery prefers a complete ONNX detection/recognition pair within each directory, then a complete legacy `text-detection.rten` / `text-recognition.rten` pair.
+PP-OCRv6 requires all 3 files in the same directory and verifies their SHA-256 before inference. The optional ocrs engine prefers a complete ONNX detection/recognition pair within each directory, then a complete legacy `text-detection.rten` / `text-recognition.rten` pair.
 An incomplete ONNX update can therefore use an intact RTEN pair in the same directory.
 Discovery never combines model formats or files from different directories.
 Discovery tries an explicit `$PDFCRAFT_MODELS` override first, then the release-package
@@ -86,7 +86,7 @@ locations beside the executable. Debug builds also try the source tree's `assets
 The first directory with a complete supported pair wins, even if an earlier legacy pair precedes a later ONNX pair.
 
 The release-package locations are `models\` beside `pdfcraft.exe` (MSI, portable zip), `PlutarchPages.app/Contents/Resources/models` (macOS), and `share/pdfcraft/models` beside `bin/` (deb, rpm, tar.gz, AppImage, Flatpak, FreeBSD).
-The web build does not include these models, and OCR remains limited to the Latin alphabet without accents.
+The web package stages the same files under `models/`. The browser fetches the selected engine on first use. PP-OCRv6 Small reads Japanese, Chinese and Latin scripts locally.
 
 A model entry may name a second HTTPS location in `mirror_url` for the exact same bytes.
 The downloader uses it if the primary download fails and verifies the same SHA-256.
@@ -163,7 +163,7 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   doesn't have. "Combine files in PdfCraft" (#585) is a second verb in the same component,
   `PdfCraft.Combine`, running `pdfcraft --combine "<file>"` once per selected file; the
   single-instance hand-off sends them with `"combine": true`, and the running app adds them to
-  its Combine files tab (`OsEvent::Combine`). Both verbs come and go with `INSTALLPDFCONTEXTMENU`.
+  its Combine files tab (`Intake::OpenFor` with action "combine"). Both verbs come and go with `INSTALLPDFCONTEXTMENU`.
 - The image right-click entry (#190) is the same kind of verb, `PdfCraft.CreatePdf`, for ten image
   types, in its own component (`PdfcraftImageContextMenu`) since it became optional. Its rows moved
   out of `PdfcraftApp`; that's safe because `MajorUpgrade` removes the old version before installing

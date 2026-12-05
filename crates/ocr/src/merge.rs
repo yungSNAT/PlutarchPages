@@ -8,7 +8,7 @@
 use crate::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
 /// How the chosen engines combine. The default is [`MergeStrategy::PrimaryOnly`] with the
-/// default engine (ocrs), which is today's behavior.
+/// default PP-OCRv6 Small engine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum MergeStrategy {
     /// Only the primary engine runs.

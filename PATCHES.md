@@ -4,8 +4,8 @@ PlutarchPages is upstream [PdfCraft](https://github.com/storytold/pdfcraft) plus
 [Fork changes](README.md#fork-changes) describes them for users; this file is for whoever merges
 upstream next.
 
-Last upstream merge: `b192e36f` (23 November 2026), the last commit before upstream's UI port onto
-its craft framework (#8160). Upstream's `main` after it is the next merge.
+Last upstream merge: `97d53c47` (23 November 2026), upstream's UI port onto its craft framework
+(#8160). Upstream's `main` after it is the next merge.
 
 Upstream drift is checked every Monday at 04:43 UTC, and on demand through the
 **Upstream drift** workflow. It records the exact revisions, ahead/behind counts (every commit, and
@@ -105,6 +105,8 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
 
 ## Only here
 
+- The fork uses the Apache-2.0 licence for `constant_time_eq` 0.6.2, a dependency of `zip` 9.9.0.
+  The distribution includes [the Apache licence](LICENSE-APACHE).
 - Upstream's object layer is craft-pdf (storytold/craft-libs), with `crates/cos`, `crypt`, `filters`
   and `content` as facades over it. The fork's fixes to that code are applied to a vendored copy,
   `vendor/craft-pdf`, which the root `Cargo.toml` patches in;
@@ -310,11 +312,11 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   presentation forms, Persian yeh and kaf and Arabic-Indic digits. Redaction word search stays on
   `PageText::find_for_redaction`, which adds back the literal matches: if an upstream merge moves a
   redaction caller to `find_opts`, it can mark less.
-- Comments panel: upstream lays out only the cards in view once a list has more than
-  `LAY_OUT_WHOLE` (#5488, `crates/ui-egui/src/panels/comments_panel.rs`), which replaced this
-  fork's own stand-ins. In screen-reader mode every card is laid out, so a screen reader reaches
-  the cards out of view too: keep that condition on `virtual_list`
-  (`screen_reader_mode_lays_out_every_comment_card`).
+- Last session and the command line: a file named with open parameters (`a.pdf#page=2`) counts as
+  `a.pdf` when the last session skips the files the command line opens, so it does not open twice
+  (`reopen_last_files` in `crates/ui-egui/src/persist/last_session.rs`;
+  `a_command_line_file_with_open_parameters_is_skipped_by_the_last_session` in
+  `crates/ui-egui/tests/it/editing/fork_tests.rs`). Upstream compares the raw argument.
 - Hidden text in the text tools: `text_extract`, `text_find`, `text_lines` and `text_paragraphs`
   add `hidden_text` (`{reason, text, text_truncated, rect}`, at most 50, text cut to 200
   characters) and `hidden_text_count` to each page, match, line or paragraph, and each description
@@ -497,6 +499,20 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   raises no error (`XHost::remove_instance`); and the host does not read `mergeMode`, so an add,
   a remove or a move goes ahead on a subform under `mergeMode="matchTemplate"`, which Adobe's
   reference says disables them.
+- Command-line options that act on documents (`--page`, `--zoom`, panels, tools, dialogs) wait until
+  the startup opens settle (`PdfCraftApp::set_launch_option`, run in order by `apply_launch_options`, called from `apps/pdfcraft/src/main.rs`); upstream
+  applies them straight after scheduling the opens, so they reach the tab already in front or none.
+  Window preferences (`--theme`, `--language` and the like) still apply at once. Tests:
+  `platform/open_worker/tests/launch_options.rs`.
+- Last-session restore keeps the user's choice (#197). A restored file opens behind unless it is the
+  saved active one; if that one fails (not a PDF, password cancelled), the last restored tab takes
+  focus rather than Home (`settle_session_restore_focus`); choosing Home, Combine or a tab while a
+  restore is still opening keeps it behind (`suppress_session_restore_activation`); naming such a file
+  again brings it to the front; a file the session lists twice opens once, at the first page.
+  Upstream restores the saved active file in front whatever the user did meanwhile. Tests:
+  `platform/open_worker/tests/session_restore.rs`. The fork's older startup tests
+  (`platform/open_worker/tests/fork_tests.rs` and its `focus.rs`, `precedence.rs`) stay behind
+  `#[cfg(port_pending)]`; PORT-LIST names which of them the new tests replace.
 
 ## Fixed differently upstream
 
@@ -532,6 +548,209 @@ upstream change inside the hunk, as the pick's lines are already in it. Delete t
   are upstream's apart from the fork change 'Auto-tag running text' above (in
   `crates/a11y/src/autotag_running.rs`: keep it when the merge brings upstream's version); the
   following merge brings #8160 too (R4915).
+
+- Snapshot tests on the tests' recording clipboard: the test file's harness line from upstream
+  `0cee4164` (23 November 2026, 'use deterministic native UI fixtures in CI'), taken alone. At
+  `97d53c47` `tests/it/snapshot_tabs.rs` builds its app on the system clipboard, which a runner
+  with no display cannot reach ('the system clipboard can't be reached'); upstream's own CI runs
+  no virtual display for its tests and fixed the test instead. The rest of that commit (editing,
+  pickers, print) comes with the next merge.
+- The update check's dialog closes when a check finds a release, so the release's prompt can open:
+  `crates/ui-egui/src/platform/updates.rs` from upstream `3d0e75c9` (26 November 2026), with the
+  fork's `RELEASES_PAGE`. At `97d53c47` the check dialog stays open over the queued prompt, saying
+  'Updates have not been checked yet.', and a dialog closed by Escape reopened whilst the status
+  was not idle (the commit's own reason). The fork test
+  `a_launcher_pin_on_the_shared_id_does_not_stop_update_offers` needs the prompt. The rest of that
+  commit (pickers, text selection, open worker tests) comes with the next merge.
+- The script prompt test settles the prompt before clicking OK: upstream #8247 (`8668de71`, 27
+  November 2026), unchanged. At `97d53c47` `native_button_popup_and_response_resume_without_replaying_the_script`
+  clicks OK on the first frame the prompt shows, whilst it is still recentring, so the click can
+  miss and the field stays empty (upstream #8222).
+
+## Dropped at the `97d53c47` merge
+
+Upstream's UI port onto its craft framework (#8160) removed the code these fork changes sat on.
+
+- Comments panel in screen-reader mode laid every card out (`virtual_list` in
+  `panels/comments_panel.rs`). The panel is now craft's `CommentsPanel`, whose list builds only
+  the rows in view and offers no public way to build them all; each row carries its position and
+  the list's size for AccessKit, and the lead card stays built. The fork test
+  `screen_reader_mode_lays_out_every_comment_card` stays gated (`tests/it/comments/fork_tests.rs`)
+  until craft offers that hook.
+- Protect's password strength colours from theme tokens: upstream's Protect dialog no longer has a
+  strength meter.
+- The shared page-range controls of Enhance scanned file and Recognize Text (`OcrPages::controls`,
+  with accessible names): both dialogs now use craft's `PageRangeOptions` parameter.
+- The image crop drag's clamp on bounds that round (`clamp_crop`, which could panic in `f32::clamp`) and
+  its test `crop_drag_survives_bounds_that_round`: upstream's crop is craft's `CropOverlay` with
+  `min_side`, and neither the app's crop path nor craft's crop geometry (rev `0a6e42b8`) calls
+  `clamp` with bounds that come from the picture.
+- `external_ui::stem` and its test: converted files are named by upstream's `open_converted_pdf`
+  (`a_finished_conversion_opens_as_a_pdf_named_after_its_source` covers the name).
+- The platinum + by the pointer while files are dragged over the Organize grid: the grid is now
+  craft's tile grid, which marks the insert gap in the accent and draws no + by the pointer. The
+  fork test `files_dragged_over_the_grid_show_a_plus_by_the_pointer` stays, ignored with that reason.
+
+- The old menu's labelled 'Scroll menu up' and 'Scroll menu down' arrows: the View menu is now craft's,
+  so the fork's `view::long_view_menu_fits_a_short_window` checks that its last row, then Side
+  panels, scroll inside the 400 pt window.
+- 6 tests upstream deleted in its title bar port (`f06e027f`: the 5 macOS mirrored title bar tests
+  and `narrow_tab_strips_accept_vertical_wheel_scrolling`) and the merge had kept: upstream's
+  bodies, unchanged in the fork, for the title bar and tab strip craft now draws. Deleted as upstream did.
+
+## Parity evidence taken from upstream
+
+The port left 158 `parity/acrobat-features.toml` evidence entries pointing at tests it removed or renamed, so the
+`parity` step failed. Upstream's fix `f4e722029` ('parity: point evidence at the craft-port UI tests') is taken whole:
+62 entries repointed to the port's tests and 96 dropped, each drop named in its feature's notes as 'still to replace'
+(`comment.connector-lines` and `misc.ui-screenshots` fall from shipped to partial). It conflicted in 2 features, resolved by hand:
+
+- `organize.bookmark-appearance`: the fork's tools and notes kept; its 2 lost UI tests (`bookmark_titles_take_their_style_and_colour`,
+  `a_document_colour_is_kept_where_it_reads`) are dropped and named in the notes.
+- `comment.edit-comment-text`: cites upstream's `panel_and_card_actions_become_engine_edits` (it edits a reply's text) and the fork's
+  `undo_and_redo_keep_a_reply_draft_left_open`; `ctrl_enter_posts_a_highlight_comment_and_shift_enter_adds_a_line` and
+  `double_clicking_a_cards_text_edits_it` are named as lost.
+
+Also `create.export-docx` cites `word_names_plutarchpages_and_its_fonts` after the fork's rename.
+
+## Theme colours measured as drawn
+
+The dark accent is Crimson (`accent.solid` `#990024`), a fill behind platinum text: menu rows, checked
+boxes. Craft also checks `accent.solid` as a mark on the panels (3:1), which Crimson on black (2.38:1)
+cannot meet without leaving the palette, so `palette::tests::the_theme_resolves_with_no_contrast_warnings`
+skips that one dark pair and measures platinum on each accent fill instead. The theme pins dark
+`accent.hover` and `accent.pressed` to Tyrian purple (platinum 10.08:1) and `accent.border`, the outline
+of a selected control, to Red (4.55:1 on black). Craft draws some marks on the background straight from
+`accent.solid` (links, the tab underline, the drop mark), which stay at 2.38:1 until craft offers a
+separate token for them. Dark `state.hover` is Onyx `#2A2727` (1.42:1 on black). Light `text.faint`
+stays `#5c5b5a`, 4.27:1 on the chrome strip and pressed rows: no palette grey in that role reaches
+4.5:1 there (`#5B5B63`, the neutral border, is 4.23:1 on `#cecdcb` and 4.01:1 on `state.selected`).
+The theme test names that pair as a known gap, pinned at 4.27:1, awaiting the owner's decision; the
+4.5:1 threshold stays for every other pair.
+
+Canvas overlays (selection frames, their handles) are drawn in the theme's `overlay.line`, the
+accent itself: Crimson in light mode, not upstream's blue. Tests that find a selection frame by
+colour use that token (`support::overlay_line`): `fill_sign`'s handle check looks for it, and
+`content` counts only the test picture's own red, as Crimson and its blends are red too.
+
+## Page shadows
+
+Craft draws the page drop shadow in `surface.shadow`, black with alpha, over `surface.canvas`. The
+dark canvas here is true black, so in dark mode the shadow is invisible and the 'Show Page Edge
+Shadows' preference changes no pixel. No colour is added for it: in `tests/page_shadows.rs` only the
+dark-mode checks that the shadow shows (`viewer_shadows_follow_the_preference_without_moving_pages`,
+`rendered_page_content_is_identical_with_and_without_decoration`) are skipped, through
+`DARK_SHADOW_GATED`; every light-mode check and the dark checks that pages and their content stay put
+still run. The dark shadow colour awaits the owner's decision.
+
+## Tests upstream fails
+
+- The XFA signing tests open a second tab. The click test waits for that page’s screen rectangle, and the
+  cancellation test signs by field name as soon as the form opens. Waiting for every tab to finish rendering
+  timed out on FreeBSD before the cancellation test reached signing. Both tests still check the script’s effects.
+
+- `platform::open_worker::tests::startup_files_wait_for_absolute_link_consent_and_preparation` fails on
+  Windows at upstream `97d53c47` (run of unmodified upstream with only the Windows compile fixes,
+  4 December 2026: panic 'the link asks before the file is touched'). The likely cause, not confirmed: the test writes the target's
+  Windows path into a PDF literal string, where each backslash starts an escape, so the link names
+  another file. It is ignored on Windows only, with that reason.
+- 20 integration tests in `crates/ui-egui/tests/it` fail on Linux at upstream `97d53c47`. Proof: a run
+  of unmodified upstream on Ubuntu with the gate's environment (craft-fonts `b076417b`, craft-i18n
+  `866aff71`), 4 December 2026, failed each with the same panic as this fork's Ubuntu gate. Upstream's
+  own Ubuntu gate on that commit stopped at its PDF dependency step before any test ran. The fork still
+  ignores these 3 tests on Linux.
+
+  - `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings`
+  - `control::german_preferences_and_search_keep_command_ids`
+  - `control::japanese_controls_and_search_keep_command_ids`
+
+  The other 17 now run on Linux.
+
+  - `control::japanese_dialogs_errors_and_custom_action_names`
+  - `control::lithuanian_inspector_title_updates_through_the_control_channel`
+  - `control::preferences_menu_and_shortcut_allow_switching_interface_languages`
+  - `control::simplified_chinese_signature_prompts_and_errors_keep_document_state`
+  - `control::ukrainian_preferences_and_search_keep_command_ids`
+  - `date_format::a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first`
+  - `date_format::month_names_follow_the_date_language_or_else_the_interface_language`
+  - `editing::a_custom_property_whose_name_the_tools_refuse_is_listed_and_left_alone`
+  - `fonts::arabic_ui_text_uses_craft_fonts`
+  - `fonts::devanagari_ui_text_uses_craft_fonts`
+  - `fonts::japanese_ui_text_uses_craft_fonts`
+  - `fonts::primary_ui_fonts_cover_latin_and_cyrillic_catalogs`
+  - `forms::lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values`
+  - `javascript::native_script_prompt_uses_the_german_catalog_when_available`
+  - `pickers::attachment_save_preserves_bytes_metadata_and_selected_destination`
+  - `print::print_is_disabled_while_the_page_range_is_invalid`
+  - `ui::long_german_tool_labels_stay_within_the_sidebar`
+
+- `xtask` `parity::tests::run_reports_default_partial_and_json_on_committed_manifest` (the fork's
+  test of upstream's manifest) is ignored on every platform. Upstream's own
+  `parity/acrobat-features.toml` at `97d53c47` cites 148 test functions and 6 files its tree no longer
+  has: `cargo xtask parity` on unmodified upstream `97d53c47` (4 December 2026) exits 1 with 157
+  parity errors, the same 156 distinct errors as this fork's gate. The fork's own manifest entries
+  give none. The entries stay as upstream wrote them, so later merges take upstream's fixes cleanly.
+
+Form detection and the tests that select the built-in recogniser check its own model files.
+
+PP-OCRv6 Small is the default desktop and web recogniser. Its pinned detector, recogniser and
+dictionary are listed in `ATTRIBUTION.toml` and staged by `cargo xtask models`. Instructions for
+shipping the assets and their notices are in `docs/releasing.md` and `packaging/web/README.md`.
+Model, geometry and worker format regressions live in `crates/ocr/src/paddle/`.
+The Recognize Text dialog gives the shared page selector a zero-based index. Its integration test
+checks that the current page on a one-page document is displayed as page 1.
+
+The command palette can run its selected command whilst open. The menus remain gated whilst
+the palette or a modal dialog holds the window. The keyboard selection regression is in
+`crates/ui-egui/tests/it/commands/fork_tests.rs`.
+
+## Upstream files outside the fork's size limits
+
+Codacy's Lizard flags these upstream files at `97d53c47` against the fork's limits (500 non-comment
+lines a file, 8 parameters a function). The fork does not split upstream's files, so `.codacy.yaml`
+excludes exactly these paths from Lizard alone; every other Codacy tool still analyses them. Values
+are Lizard's on the merged files, whose fork changes are a few lines at most.
+
+| File | Metric | Value |
+|---|---|---|
+| `crates/ui-egui/src/app/control.rs` | non-comment lines | 525 |
+| `crates/ui-egui/src/app/prefs.rs` | non-comment lines | 539 |
+| `crates/ui-egui/src/app/settings.rs` | non-comment lines | 557 |
+| `crates/ui-egui/src/canvas.rs` | non-comment lines | 1818 |
+| `crates/ui-egui/src/canvas/page_menu.rs` | parameters of `arrange_row` | 9 |
+| `crates/ui-egui/src/canvas/page_overlays.rs` | non-comment lines | 631 |
+| `crates/ui-egui/src/canvas/page_tools.rs` | non-comment lines | 632 |
+| `crates/ui-egui/src/canvas/signature_drag.rs` | non-comment lines | 505 |
+| `crates/ui-egui/src/canvas/tests.rs` | non-comment lines | 568 |
+| `crates/ui-egui/src/dialogs/comment_props.rs` | non-comment lines | 540 |
+
+Remove a path once upstream's file falls within the limits.
+
+## Lints upstream fails
+
+Upstream at `97d53c47` fails `cargo clippy --workspace --all-targets --locked -- -D warnings` on
+stable 1.100.1 (45 errors in `pdfcraft-ui-egui`'s lib test alone, before its other targets build).
+Where every finding of a lint is upstream's own line, the root `Cargo.toml` allows the lint so
+upstream's files stay unedited: `dead_code` (12, all in `ui-egui`'s `tests/it` and
+`apps/pdfcraft/src/windows_manifest.rs`), `iter_cloned_collect` (8), `cmp_owned` (2),
+`unnecessary_cast` (2), and one each of `clone_on_copy`, `cloned_ref_to_slice_refs`,
+`derivable_impls`, `double_ended_iterator_last`, `err_expect`, `field_reassign_with_default`,
+`items_after_test_module`, `needless_borrow`, `redundant_closure_call`, `single_range_in_vec_init`,
+`type_complexity` and `unnecessary_map_or`. Remove each allow once upstream's lines pass.
+
+Lints that guard production code were not allowed. Their upstream findings were fixed in place at
+this merge, so take upstream's side of these at the next merge if upstream is clean by then: test
+modules under `#[cfg(all(test, ..))]` split into `#[cfg(test)]` and a platform `cfg` so
+`allow-*-in-tests` applies (`platform/open_worker.rs`, `menus/tab_context.rs`), unused imports and
+variables in `ui-egui`, a duplicate `let ctx` in `script_dialog.rs` and `persist/recovery.rs`, and
+an empty line after a doc comment in `notices.rs`.
+
+Upstream at `97d53c47` also fails to build on Windows: Print's Page Setup calls a
+`main_window_handle` that does not exist (`workflows/print_ui/dialog.rs`). Upstream's own fix in
+`940c2b6b8` (parent the driver's dialog to the active window) is applied here word for word, so the
+next merge takes upstream's side. Its Windows clippy also fails on an unused `RecoveryStore` import
+in `persist/recovery.rs`'s tests (the one test that uses it is Unix-only); upstream's own fix in
+`ffcb87b57` (the import moved into that test) is applied word for word.
 
 ## Merging upstream
 

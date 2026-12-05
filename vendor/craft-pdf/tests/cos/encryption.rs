@@ -216,7 +216,7 @@ fn unencrypted_metadata_is_left_readable() {
 /// silent skip would cost the most -- see `oracle.rs`, which makes absence loud.
 #[test]
 fn qpdf_agrees() {
-    let qpdf = crate::oracle::or_skip!(crate::oracle::qpdf());
+    let qpdf = super::oracle::or_skip!(super::oracle::qpdf());
     let dir = private_temp_dir("pdfcraft-enc");
     for alg in ALL {
         let path = dir.join(format!("{alg:?}.pdf"));
@@ -800,6 +800,9 @@ fn a_file_identifier_of_many_references_is_two_strings() {
 /// nothing. They read as absent, so a stream with `/Crypt` is `/Identity` (ISO 32000-2 §7.4.10),
 /// and one that names no filter follows the document's. Loading ends either way.
 #[test]
+// The fork reads these references as naming no filter, so the stream follows the document's (#63):
+// pdfcraft-cos's `a_crypt_filter_reference_that_cannot_be_read_is_the_documents_own_filter` checks that.
+#[ignore = "the fork follows the document's filter here (#63); see pdfcraft-cos's fork_tests"]
 fn a_crypt_filter_reference_to_itself_or_nothing_reads_as_absent() {
     let named = |n: Object| {
         let mut d = craft_pdf::cos::Dict::new();

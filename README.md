@@ -378,7 +378,7 @@ Documents restricted by their author show a clear notice, and PdfCraft honours t
 
 ### Scan pages, then read the words back before trusting them
 
-**Scan & OCR ▸ Recognize text** turns a scan into searchable text: the current page, a range, or a folder of files written as searchable copies, with optional cleanup before reading (auto-rotate, deskew, denoise, binarize; word boxes map back to the original scan) and a second engine: an installed Tesseract joins the built-in one, merged per your strategy. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied. A build with `pdfcraft-ocr`'s off-by-default `arabic` feature reads Arabic lines too, still in pure Rust: 96.97% of the characters on its test scan, against 11.52% before (measured 19 November 2026; [crates/ocr](crates/ocr/README.md)).
+**Scan & OCR ▸ Recognize text** makes a page, a range or a folder of scans searchable. The default PP-OCRv6 Small engine runs locally on desktop and web. It reads Japanese, Chinese and Latin scripts and places text over the corresponding words. Optional cleanup includes auto-rotate, deskew, denoise and binarize. A searchable result applies as one undoable step; the **Editable text** output opens the **OCR Verify screen** instead, where each word carries the engine's confidence as a colour, suspects are one keypress away, and corrections, a user dictionary and Re-OCR of a region or a page happen before Accept writes the new document. **Scan & OCR ▸ Correct recognized text** reviews any recognition there before it is applied. Selecting ocrs in a build with `pdfcraft-ocr`'s optional `arabic` feature reads Arabic lines too, still in pure Rust: 96.97% of the characters on its test scan, against 11.52% before (measured 19 November 2026; [crates/ocr](crates/ocr/README.md)).
 
 <p align="center">
   <img src="docs/images/pdfcraft-ocr-verify.png" alt="The OCR Verify screen: a scanned note with each recognized word boxed in its confidence colour, the info strip reporting a 95% average confidence and one low-confidence word, and the confidence legend with its thresholds below" width="100%">
@@ -451,21 +451,23 @@ Edits stay in memory, undoable, until `doc_save`. Saving to the same file append
 
 #### Driving the app itself
 
-Start the desktop app with `pdfcraft --control ~/.pdfcraft-control.json` and an agent can see and operate the real interface: the widget tree with labels and positions (from the accessibility tree), clicks, typing, keys, commands, view options and screenshots. This is also off by default. It listens only on loopback, and every connection must present the random token written to that file, which only you can read.
+Start the desktop app with `pdfcraft --control 4242 --control-token-file ~/.pdfcraft-token` and an agent can see and operate the real interface: the widget tree with labels and positions (from the accessibility tree), clicks, typing, keys, commands, view options and screenshots. This is also off by default. It listens only on loopback, and every connection must present the random token, which the app writes to the token file, where only you can read it.
 
-Keep the control file in a folder only you can write, not a shared one such as `/tmp`: another user could create the file there first and receive your commands. `pdfcraft-cli ui` refuses a control file that is a symbolic link, or one that another user owns, or that another user or a group such as Administrators can read or write: on macOS, Linux and FreeBSD by its owner and mode (the app writes it with mode 600), on Windows by its owner and access list (the app gives it one with only you and SYSTEM on it). The app doesn't start if it can't write the file. On Windows, cmd.exe doesn't expand `~`: use `%USERPROFILE%\.pdfcraft-control.json` there.
+Keep the token file in a folder only you can write. `pdfcraft-cli ui` refuses a token file that is not a regular file or that a group or other users can read: on macOS, Linux and FreeBSD by its mode (the app writes it with mode 600), on Windows by its owner and access list (the app gives it one with only you and SYSTEM on it). The port comes from your own `--control` flag, so no file can send the token to another user's listener. On Windows, cmd.exe doesn't expand `~`: use `%USERPROFILE%\.pdfcraft-token` there.
 
 ```sh
-pdfcraft-cli ui --control ~/.pdfcraft-control.json inspect query=rotate      # find widgets
-pdfcraft-cli ui --control ~/.pdfcraft-control.json click label="Organize pages"
-pdfcraft-cli ui --control ~/.pdfcraft-control.json key key=K modifiers='["command"]'
-pdfcraft-cli ui --control ~/.pdfcraft-control.json command id=comment.square   # pick a tool, then draw:
-pdfcraft-cli ui --control ~/.pdfcraft-control.json drag from='[400,300]' to='[600,420]'
-pdfcraft-cli ui --control ~/.pdfcraft-control.json screenshot --out window.png
-pdfcraft-cli ui --control ~/.pdfcraft-control.json resize width=1200 height=800
-pdfcraft-cli ui --control ~/.pdfcraft-control.json focus label="Read"
-pdfcraft-cli ui --control ~/.pdfcraft-control.json inspect focused=true
-pdfcraft-cli ui --control ~/.pdfcraft-control.json quit
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token inspect query=rotate      # find widgets
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token click label="Organize pages"
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token key key=K modifiers='["command"]'
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token command id=comment.square   # pick a tool, then draw:
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token click x=400 y=300 hold=true
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token move x=600 y=420
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token release
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token screenshot --out window.png
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token resize width=1200 height=800
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token focus label="Read"
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token inspect focused=true
+pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token quit
 ```
 
 `ui.panel` opens, closes or sizes a side panel: `{"panel":"tools"|"side","open":true|false,"width":320}`.
@@ -522,7 +524,7 @@ PdfCraft is young and moving fast. The aim is a workbench where you can view, or
 
 - **Good today:** viewing and search; organizing, combining and splitting; most kinds of comment; filling and authoring forms (with sandboxed JavaScript); passwords, redaction and sanitizing; basic digital signatures; printing; the Accessibility Checker; agent control through the CLI and MCP.
 - **Still borrowed:** pages are drawn by the `hayro` crate while our own renderer is built.
-- **Thin or missing:** reliable editing of existing text beyond the tested one-line Chinese, Japanese, Korean, Arabic and Hebrew pages (Arabic by paragraph only; vertical and mixed-direction text untested), OCR beyond Latin script (Arabic only in a build with the `arabic` feature, tested on one scan), office document import/export, signature tokens and online long-term validation, Preflight and PDF/X/UA, printing from the web build, physical printer fidelity, and full XFA forms.
+- **Thin or missing:** reliable editing of existing text beyond the tested one-line Chinese, Japanese, Korean, Arabic and Hebrew pages (Arabic by paragraph only; vertical and mixed-direction text untested), OCR accuracy on scripts beyond the tested Latin and Japanese scans (the optional ocrs Arabic model was tested on one scan), office document import/export, signature tokens and online long-term validation, Preflight and PDF/X/UA, printing from the web build, physical printer fidelity, and full XFA forms.
 - **Hardening:** fuzzing still turns up crashes and hangs on hostile files; each one is fixed with a regression test. Quality has not yet been benchmarked side by side.
 
 **Next, in order:** office-document-to-PDF and a .docx export that keeps layout, the reported bugs and the Chinese interface font, a fidelity harness against a reference renderer, editing existing content, then professional workflows (OCR, office formats, Preflight, signatures, accessibility tagging) and 1.0 polish.

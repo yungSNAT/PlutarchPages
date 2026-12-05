@@ -1,6 +1,6 @@
 # hayro-interpret, vendored
 
-Base: `9eb02be84f21898e247daeb2af5827c9fe85a3a0` (storytold/craft-libs `vendor/hayro-interpret`, Apache-2.0 OR MIT).
+Base: `0a6e42b80bfd586aee6ee1144aa98cf1ea37a844` (storytold/craft-libs `vendor/hayro-interpret`, Apache-2.0 OR MIT).
 
 Upstream PdfCraft builds hayro from craft-libs at that revision. This copy is craft-libs' own with
 one fork patch, and the root `Cargo.toml` patches it in with `[patch.crates-io]`.

@@ -100,43 +100,58 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
     // `pdfcraft_ocr::text_layer` (#3029), the text is drawn inside `q … Q` so the invisible
     // rendering mode cannot leak into later content streams on the page.
     let mut content = String::from("/OCR BMC\nq\nBT\n3 Tr\n");
-    for w in words {
-        let count = w.text.chars().count();
-        if count == 0 || w.up[0].hypot(w.up[1]) <= 0.0 || w.across[0].hypot(w.across[1]) <= 0.0 {
-            continue;
-        }
-        let mut start = 0;
-        let mut run = Vec::new();
-        let mut font_index = None;
-        let emit = |content: &mut String, font: usize, start: usize, run: &[u8]| {
-            let n = count as f64;
-            let at = start as f64 / n;
-            let hex: String = run.iter().map(|b| format!("{b:02X}")).collect();
-            content.push_str(&format!(
-                "/{} 1 Tf\n{} {} {} {} {} {} Tm <{hex}> Tj\n",
-                names[font],
-                w.across[0] / n,
-                w.across[1] / n,
-                w.up[0],
-                w.up[1],
-                w.origin[0] + at * w.across[0] + 0.2 * w.up[0],
-                w.origin[1] + at * w.across[1] + 0.2 * w.up[1]
-            ));
-        };
-        for (i, ch) in w.text.chars().enumerate() {
-            let Some(&(font, code)) = codes.get(&ch) else { continue };
-            if let Some(previous) = font_index
-                && previous != font
-            {
-                emit(&mut content, previous, start, &run);
-                run.clear();
-                start = i;
+    // Keep scripts without word spaces selectable as one logical string even when
+    // each character has its own position and orientation.
+    for group in words.chunk_by(|_, next| next.joined) {
+        if group.len() > 1 {
+            use std::fmt::Write;
+            content.push_str("/Span << /ActualText <FEFF");
+            for unit in group.iter().flat_map(|w| w.text.encode_utf16()) {
+                let _ = write!(content, "{unit:04X}");
             }
-            font_index = Some(font);
-            run.push(code);
+            content.push_str("> >> BDC\n");
         }
-        if let Some(font) = font_index {
-            emit(&mut content, font, start, &run);
+        for w in group {
+            let count = w.text.chars().count();
+            if count == 0 || w.up[0].hypot(w.up[1]) <= 0.0 || w.across[0].hypot(w.across[1]) <= 0.0 {
+                continue;
+            }
+            let mut start = 0;
+            let mut run = Vec::new();
+            let mut font_index = None;
+            let emit = |content: &mut String, font: usize, start: usize, run: &[u8]| {
+                let n = count as f64;
+                let at = start as f64 / n;
+                let hex: String = run.iter().map(|b| format!("{b:02X}")).collect();
+                content.push_str(&format!(
+                    "/{} 1 Tf\n{} {} {} {} {} {} Tm <{hex}> Tj\n",
+                    names[font],
+                    w.across[0] / n,
+                    w.across[1] / n,
+                    w.up[0],
+                    w.up[1],
+                    w.origin[0] + at * w.across[0] + 0.2 * w.up[0],
+                    w.origin[1] + at * w.across[1] + 0.2 * w.up[1]
+                ));
+            };
+            for (i, ch) in w.text.chars().enumerate() {
+                let Some(&(font, code)) = codes.get(&ch) else { continue };
+                if let Some(previous) = font_index
+                    && previous != font
+                {
+                    emit(&mut content, previous, start, &run);
+                    run.clear();
+                    start = i;
+                }
+                font_index = Some(font);
+                run.push(code);
+            }
+            if let Some(font) = font_index {
+                emit(&mut content, font, start, &run);
+            }
+        }
+        if group.len() > 1 {
+            content.push_str("EMC\n");
         }
     }
     content.push_str("ET\nQ\nEMC\n");

@@ -6,6 +6,16 @@
 
 use super::*;
 
+/// A fresh folder of this test run's own under the temporary folder.
+fn scratch() -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("pdfcraft-fork-test-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 #[test]
 fn direct3d_12_alone_is_tried_first_only_on_windows_when_nothing_was_chosen() {
     use super::super::{RendererChoice, dx12_first};
@@ -20,7 +30,7 @@ fn direct3d_12_alone_is_tried_first_only_on_windows_when_nothing_was_chosen() {
 fn the_direct3d_12_run_is_narrowed_only_where_displays_pick_the_adapter() {
     use eframe::wgpu;
     // Without a displays-based selector (no display information), nothing is narrowed.
-    let mut native = super::super::native_options(false, false, eframe::Renderer::Wgpu);
+    let mut native = super::super::native_options(false, eframe::Renderer::Wgpu);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else {
         panic!("default setup creates its own instance")
     };
@@ -30,7 +40,7 @@ fn the_direct3d_12_run_is_narrowed_only_where_displays_pick_the_adapter() {
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &native.wgpu_options.wgpu_setup else { panic!("default setup creates its own instance") };
     assert_eq!(setup.instance_descriptor.backends, before);
     // With one, the run lists Direct3D 12 alone.
-    let mut native = super::super::native_options(false, false, eframe::Renderer::Wgpu);
+    let mut native = super::super::native_options(false, eframe::Renderer::Wgpu);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else {
         panic!("default setup creates its own instance")
     };

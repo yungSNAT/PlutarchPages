@@ -10,6 +10,7 @@
 //! it with the real engines (models required: `cargo xtask models`) and opens the OCR Verify
 //! screen on the result, as a reviewer sees it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
@@ -21,7 +22,7 @@ use pdfcraft_ui_egui::PdfCraftApp;
 /// recognize it with the engines named in `settings` and open the OCR Verify screen on the
 /// result — the same path the review tests use, with a real recognition behind it. The toolbar
 /// dropdowns are seeded to the ensemble the shot ran.
-fn load_ocr_verify(app: &mut PdfCraftApp) -> Result<(), String> {
+fn load_ocr_verify(app: &mut PdfCraftApp, ctx: &egui::Context) -> Result<(), String> {
     let mut s = Session::new();
     let text = s
         .create_from_text(
@@ -46,9 +47,8 @@ fn load_ocr_verify(app: &mut PdfCraftApp) -> Result<(), String> {
         OcrSettings { engine: pdfcraft_engine::ocr::EngineChoice::Auto, strategy: MergeStrategy::ConfidenceWeighted, ..OcrSettings::default() };
     app.ocr_draft.engine = settings.engine;
     app.ocr_draft.strategy = settings.strategy;
-    app.open_bytes("scan.pdf", None, scan).map_err(|e| e.to_string())?;
-    app.run_inline = true;
-    if !app.execute("ocr.correct") {
+    app.open_bytes(ctx, "scan.pdf", None, scan).map_err(|e| e.to_string())?;
+    if !app.execute(ctx, "ocr.correct") {
         return Err("ocr.correct did not run".into());
     }
     let Some((_, id)) = app.active_ids() else { return Err("no open document".into()) };
@@ -81,10 +81,17 @@ fn main() -> Result<(), String> {
             None => file = Some(a),
         }
     }
-    let mut harness = Harness::builder().with_size(size).with_pixels_per_point(scale).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
+    let mut harness = Harness::builder().with_size(size).with_pixels_per_point(scale).build_eframe(move |cc| {
+        let ctx = &cc.egui_ctx;
+        let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::window::system::NoWindows));
+        let fonts = pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN);
+        if let Err(e) = craft::ui::shell::embed::install(ctx, spec, &fonts) {
+            eprintln!("shot: {e}");
+            std::process::exit(1);
+        }
+        let mut app = PdfCraftApp::new(ctx);
         if ocr_verify {
-            if let Err(e) = load_ocr_verify(&mut app) {
+            if let Err(e) = load_ocr_verify(&mut app, ctx) {
                 eprintln!("shot: --ocr-verify: {e}");
                 // an empty Verify screen must not pass for the documentation's screenshot
                 std::process::exit(1);
@@ -92,12 +99,12 @@ fn main() -> Result<(), String> {
         } else if let Some(f) = &file {
             let bytes = std::fs::read(f).unwrap_or_default();
             let name = std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            if let Err(e) = app.open_bytes(&name, Some(f.clone()), bytes) {
+            if let Err(e) = app.open_bytes(ctx, &name, Some(f.clone()), bytes) {
                 eprintln!("shot: {f}: {e}");
             }
         }
         for (k, v) in &opts {
-            if let Err(e) = app.set_option(k, v) {
+            if let Err(e) = app.set_option(ctx, k, v) {
                 eprintln!("shot: --{k} {v}: {e}");
             }
         }

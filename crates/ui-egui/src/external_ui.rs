@@ -13,7 +13,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use pdfcraft_engine::SourceKind;
 use pdfcraft_engine::external::READ_PAGES;
 
-use crate::{PdfCraftApp, theme};
+use craft::ui::contract::Bind;
+use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+
+use crate::PdfCraftApp;
 
 #[cfg(test)]
 mod fork_tests;
@@ -30,6 +34,8 @@ pub(crate) struct External {
     pub(crate) jobs: Vec<Job>,
     /// The Create ▸ From web page dialog's address.
     pub(crate) url: String,
+    /// The open Create ▸ From web page dialog.
+    pub(crate) web_page: Option<DialogId>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) speech: pdfcraft_engine::Speech,
 }
@@ -42,36 +48,45 @@ impl Drop for External {
     }
 }
 
-fn stem(name: &str) -> &str {
-    name.rsplit_once('.').map_or(name, |(s, _)| s)
-}
+impl PdfCraftApp {
+    /// Create ▸ From web page: ask for the address; a newer open replaces the old dialog.
+    pub(crate) fn open_web_page_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(old) = self.external.web_page.take() {
+            self.dialogs.cancel_by_id(ctx, old);
+        }
+        let note = if self.session.external_converters().enabled {
+            tl!(
+                "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+            )
+        } else {
+            tl!("External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.")
+        };
+        let url = self.external.url.clone();
+        let mut dialog = HostedParamDialog::new(ctx, "web-page", DialogFields::new(), move |fields| {
+            ParamDialog::new(
+                "web-page",
+                tl!("Create PDF from web page"),
+                vec![Param::new("url", tl!("Web address (http or https)"), ParamKind::text(url.clone()))],
+            )
+            .values(Bind::bound(fields))
+        });
+        dialog.set_notes(vec![note.into()]);
+        self.external.web_page = Some(self.dialogs.open(dialog));
+    }
 
-/// The Create ▸ From web page dialog. Returns (create, cancel).
-pub(crate) fn web_page_body(ui: &mut egui::Ui, app: &mut PdfCraftApp) -> (bool, bool) {
-    let t = theme::Tokens::get(ui.ctx());
-    ui.heading(tl!("Create PDF from web page"));
-    ui.add_space(6.0);
-    let label = ui.label(tl!("Web address (http or https)"));
-    let edit = ui.add(egui::TextEdit::singleline(&mut app.external.url).desired_width(f32::INFINITY).char_limit(2048)).labelled_by(label.id);
-    ui.add_space(6.0);
-    let on = app.session.external_converters().enabled;
-    let note = if on {
-        tl!(
-            "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
-        )
-    } else {
-        tl!("External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.")
-    };
-    ui.label(egui::RichText::new(note).small().color(t.text_muted));
-    ui.add_space(12.0);
-    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    let mut go = false;
-    let mut cancel = false;
-    ui.horizontal(|ui| {
-        go = crate::widgets::pill_button(ui, tl!("Create"), true).clicked() || enter;
-        cancel = crate::widgets::pill_button(ui, tl!("Cancel"), false).clicked();
-    });
-    (go, cancel)
+    /// One pass over the web page dialog: its OK starts the conversion with the address given.
+    pub(crate) fn web_page_pass(&mut self) {
+        let Some(dialog) = self.external.web_page else { return };
+        match self.dialogs.take_by_id::<HostedParamDialog>(dialog) {
+            Some(DialogResult::Ok(result)) => {
+                self.external.web_page = None;
+                self.external.url = result.fields.text("url").unwrap_or_default().trim().to_owned();
+                self.start_web_page();
+            }
+            Some(_) => self.external.web_page = None,
+            None => {}
+        }
+    }
 }
 
 impl PdfCraftApp {
@@ -114,16 +129,14 @@ impl PdfCraftApp {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
-        let ctx = self.ctx.clone();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             // A panic in the converter's caller must not take the app down; report it instead.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&flag)))
                 .unwrap_or_else(|_| Err("the conversion stopped unexpectedly".into()));
             // The receiver may be gone (the app quit): nothing to report to then.
             let _ = tx.send(result);
-            if let Some(ctx) = ctx {
-                ctx.request_repaint();
-            }
+            wake.wake();
         });
         self.external.jobs.push(Job { name: name.to_string(), cancel, rx });
         self.notify_fmt("Converting {name}…", &[("name", name)]);
@@ -144,7 +157,7 @@ impl PdfCraftApp {
             }
         });
         for (name, result) in finished {
-            let opened = self.open_created_bytes(&format!("{}.pdf", stem(&name)), result.map(Arc::new));
+            let opened = self.open_converted_pdf(&name, result.map(Arc::new));
             if let Err(e) = opened {
                 self.notify_fmt("Couldn't convert {name}: {e}", &[("name", &name), ("e", &e)]);
             }
@@ -159,7 +172,7 @@ impl PdfCraftApp {
             return;
         };
         let (current, pages) = match (self.views.get(view), self.session.get(id)) {
-            (Some(v), Some(d)) => (v.current, d.info.pages.len()),
+            (Some(v), Some(d)) => (v.current(), d.info.pages.len()),
             _ => return,
         };
         let last = if to_end { pages.min(current.saturating_add(READ_PAGES)) } else { current.saturating_add(1).min(pages) };

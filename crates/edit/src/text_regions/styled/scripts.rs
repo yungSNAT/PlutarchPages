@@ -1,7 +1,7 @@
 //! The fork's choice of bundled faces for Arabic and Chinese, Japanese and Korean spans of an
 //! edited paragraph (see `PATCHES.md`).
 
-use super::super::{CraftFont, Dict, Document, EditError, Metrics, Object, TextLine, has_arabic_letters, row_break};
+use super::super::{Dict, Document, EditError, EmbeddedFace, Metrics, Object, TextLine, has_arabic_letters, row_break};
 use super::{covers_rows, program_candidates, shape_with_program};
 use pdfcraft_fonts::source_shaping::{ShapedRun, drawn_like_page, joins_arabic};
 
@@ -173,8 +173,8 @@ pub(super) fn codes_are_glyph_ids(doc: &Document, font: &Dict) -> bool {
 }
 
 /// Whether a bundled face is for Chinese, Japanese or Korean.
-pub(super) fn is_cjk_face(face: &CraftFont) -> bool {
-    ["Jpan", "Hani", "Hans", "Hant", "Kore", "Hang"].iter().any(|script| face.covers(script))
+pub(super) fn is_cjk_face(face: &EmbeddedFace) -> bool {
+    ["Jpan", "Hani", "Hans", "Hant", "Kore", "Hang"].iter().any(|script| face.has_script(script))
 }
 
 /// `text` shaped with the bundled Arabic face, whose outlines draw it ([`ArabicSpan::Outlines`]).

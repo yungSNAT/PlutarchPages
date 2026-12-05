@@ -18,14 +18,16 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
 // keeps every Unicode character with empty Type3 programs and a ToUnicode map beyond WinAnsi.
 ```
 
-- **Engines behind one trait.** A [`Recognizer`] reports its `id`, whether it is `available`,
-  the languages it reads, and reads `Vec<Line>` from an image. Two exist: the pure-Rust
-  `OcrsRecognizer` (the `ocrs` crate, MIT/Apache-2.0, with its pre-trained models,
-  CC-BY-SA-4.0, fetched by `cargo xtask models`; found via `$PDFCRAFT_MODELS` or `models/`
-  beside the executable — see ATTRIBUTION.toml), and — off the web build —
-  `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external
-  process: never linked, bundled or downloaded. Implementations are shared across threads
-  (`Send + Sync`); nothing spawns on wasm32.
+- **Default recogniser.** `paddle::PaddleOcr` runs PP-OCRv6 Small on desktop and web. The
+  Apache-2.0 detector, multilingual recogniser and dictionary come from `cargo xtask models`.
+  The browser fetches these 3 assets on first use. Desktop packages include them. Each loader
+  checks the files against the published SHA-256 values before inference.
+- **Word positions.** PP-OCRv6 maps recognition timesteps and visible ink back to the scan.
+  Japanese and Chinese characters keep their individual boxes and original spacing. The PDF
+  text layer retains the reading direction of rotated words. Confidence accompanies each word.
+- **Engine selection.** `Recognizer` provides availability, languages and recognised lines.
+  Selecting `ocrs` uses its CC-BY-SA-4.0 model pair. Desktop users can also select an installed
+  Tesseract. The `auto` choice combines available readings according to the selected strategy.
 - **Arabic lines (cargo feature `arabic`, off by default).** With it, `OcrsRecognizer` also
   runs PaddleOCR's Arabic text-line recogniser (`arabic_PP-OCRv5_mobile_rec`, Apache-2.0, the
   publisher's 8 MB ONNX export, run by rten: still pure Rust) on every line ocrs's detector

@@ -33,7 +33,7 @@
 	Report a problem	Problem melden
 	Upstream PdfCraft	Ursprüngliches PdfCraft
 	Web page	Webseite
-	A fork of PdfCraft by the ArtCraft team. PlutarchPages is not an ArtCraft product.	Ein Fork von PdfCraft des ArtCraft-Teams. PlutarchPages ist kein ArtCraft-Produkt.
+	A fork of PdfCraft by the ArtCraft team.	Ein Fork von PdfCraft des ArtCraft-Teams.
 	Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub.	Basiert auf PdfCraft des ArtCraft-Teams. Probleme mit PlutarchPages bitte auf GitHub melden.
 	Convert Office files, HTML files and web pages with installed programs	Office-Dateien, HTML-Dateien und Webseiten mit installierten Programmen umwandeln
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	In Graustufen umgewandelt: {ops} Farben, {images} Bilder, {forms} Formulare; {left} unverändert gelassen
@@ -47,3 +47,4 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Verwendet LibreOffice (26.2.5 oder neuer) für Office-Dateien sowie Chrome oder Edge für HTML-Dateien und Webseiten, jeweils mit einem frischen privaten Profil. Lokales HTML wird ohne Skripte und ohne Netzwerk geöffnet. PlutarchPages führt diese Programme nicht in einer Sandbox aus: Wandeln Sie nur Dateien um, denen Sie vertrauen.
 	Web address (http or https)	Webadresse (http oder https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	Die Seite wird in einem frischen, privaten Fenster Ihres installierten Chrome oder Edge geöffnet und als PDF gedruckt. Öffnen Sie nur Seiten, denen Sie vertrauen: Eine öffentliche Seite kann trotzdem auf Adressen in Ihrem eigenen Netzwerk umleiten oder sie laden.
+	This request comes from the document, not PlutarchPages. Only enter a password if you trust this document.	Diese Anfrage stammt aus dem Dokument und nicht von PlutarchPages. Gib ein Passwort nur ein, wenn du diesem Dokument vertraust.
