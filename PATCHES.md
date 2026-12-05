@@ -693,6 +693,8 @@ PP-OCRv6 Small is the default desktop and web recogniser. Its pinned detector, r
 dictionary are listed in `ATTRIBUTION.toml` and staged by `cargo xtask models`. Instructions for
 shipping the assets and their notices are in `docs/releasing.md` and `packaging/web/README.md`.
 Model, geometry and worker format regressions live in `crates/ocr/src/paddle/`.
+The Recognize Text dialog gives the shared page selector a zero-based index. Its integration test
+checks that the current page on a one-page document is displayed as page 1.
 
 The command palette can run its selected command whilst open. The menus remain gated whilst
 the palette or a modal dialog holds the window. The keyboard selection regression is in
