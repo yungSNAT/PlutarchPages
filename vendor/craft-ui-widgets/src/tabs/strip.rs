@@ -636,20 +636,33 @@ impl<'a, K: Clone + Eq + Hash + Send + Sync + std::fmt::Debug + 'static> TabStri
         }
     }
 
-    /// PdfCraft patch: an AccessKit click on a tab reaches the strip as its member's activation, which the collection
-    /// runs on the lead, the shown tab; the clicked tab is shown instead, as a pointer click shows it.
+    /// PdfCraft patch: an AccessKit click on a tab targets the strip's focusable item node for that tab, which the key
+    /// stage routes to the strip as a plain activation (`craft-ui-contract` `keys::route_access`), so the collection
+    /// activates the lead, the shown tab; the clicked tab is shown instead, as a pointer click shows it.
     fn access_step(&mut self, cx: &Cx<'_, Self>) {
         use std::hash::Hasher as _;
-        let Some(member) = cx.activated_member() else { return };
+        let clicked: Vec<_> = cx.core.ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    egui::Event::AccessKitActionRequest(request) if request.action == egui::accesskit::Action::Click => Some(request.target_node),
+                    _ => None,
+                })
+                .collect()
+        });
+        if clicked.is_empty() {
+            return;
+        }
         let id = cx.core.id;
-        // A member's id is the collection's sub-id for its key's hash (`craft-ui-contract` `items::members`).
-        let member_id = |key: &K| {
+        // A tab's item node is the strip's sub-node of its key's hash (`craft-ui-contract` `items::members::lead_node`).
+        let item_node = |key: &K| {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             key.hash(&mut hasher);
-            crate::runtime::memory::sub(id, ("key", hasher.finish()))
+            crate::runtime::access::sub_node_id(id, PartKey::new("item_node").at(hasher.finish())).accesskit_id()
         };
         let texts = self.texts.borrow();
-        if let Some((key, _)) = texts.iter().find(|(key, _)| member_id(key) == member && self.shown.as_ref() != Some(key)) {
+        if let Some((key, _)) = texts.iter().find(|(key, _)| self.shown.as_ref() != Some(key) && clicked.contains(&item_node(key))) {
             self.wheeled = Some(key.clone());
         }
     }

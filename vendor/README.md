@@ -34,7 +34,7 @@ base's text apart from 2 fixes, each marked `PdfCraft patch:`:
 
 | Fix | Files | Tests |
 | --- | --- | --- |
-| An AccessKit click on a tab that isn't shown shows it. The click reaches the strip as its member's activation, which the collection ran on the lead, the shown tab. | `src/tabs/strip.rs` (`access_step`) | `tabs::an_accessibility_click_selects_the_named_tab` here; `control::german_preferences_and_search_keep_command_ids` and `control::japanese_controls_and_search_keep_command_ids` in `crates/ui-egui/tests/it` |
+| An AccessKit click on a tab that isn't shown shows it. The click targets the strip's focusable item node for the tab, which craft-ui-contract routes to the strip as a plain activation, so the collection ran it on the lead, the shown tab; the strip now reads which item node the click named. | `src/tabs/strip.rs` (`access_step`) | `tabs::an_accessibility_click_selects_the_named_tab` here; `control::german_preferences_and_search_keep_command_ids` and `control::japanese_controls_and_search_keep_command_ids` in `crates/ui-egui/tests/it` |
 | A shortcut names its modifiers from the catalogue's `key` context as well as its key (`Strg+Umschalt+S` in German); macOS glyphs are unchanged. | `src/display/words.rs`, `src/display/kbd.rs` | `keys::chord_text_translates_modifiers_in_key_context` here; `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings` in `crates/ui-egui/tests/it` |
 
 Its own tests need the craft-libs workspace: copy `src` and `tests` over `crates/ui-widgets` in a craft-libs

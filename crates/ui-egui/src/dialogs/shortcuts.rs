@@ -16,6 +16,9 @@ pub(crate) struct ShortcutsSession {
     keymap: Keymap,
     options: Options,
     language: crate::i18n::Lang,
+    /// The generation of the host whose words the dialog's chords were written in: the host takes a new language a
+    /// frame after the app does.
+    host: u64,
 }
 
 /// The keys the document view handles itself, which no catalog command binds.
@@ -53,21 +56,21 @@ fn fixed_rows(ctx: &egui::Context) -> Vec<FixedRow> {
 }
 
 impl ShortcutsSession {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new(ctx: &egui::Context, host: u64) -> Self {
         let mut options = Options::default();
         options.editable = false;
         options.fixed = fixed_rows(ctx);
         // The catalog the keys run on, in the app scope; the page view's own keys are the fixed rows.
         let defs = crate::commands::catalog::shared_catalog(crate::commands::mac_shortcuts(ctx)).map(|c| c.defs().to_vec()).unwrap_or_default();
         let keymap = Keymap::new(defs, Scopes::new(), craft::keymap::egui::platform(ctx));
-        Self { state: DialogState::new(), keymap, options, language: crate::i18n::current() }
+        Self { state: DialogState::new(), keymap, options, language: crate::i18n::current(), host }
     }
 }
 
 impl PdfCraftApp {
     /// Opens the shortcuts window (Help ▸ Keyboard shortcuts, `help.shortcuts`).
     pub(crate) fn open_shortcuts(&mut self, ctx: &egui::Context) {
-        self.shortcuts = Some(ShortcutsSession::new(ctx));
+        self.shortcuts = Some(ShortcutsSession::new(ctx, self.host.generation()));
     }
 
     /// Shows the shortcuts window for one pass; closing it drops the session.
@@ -76,9 +79,12 @@ impl PdfCraftApp {
             return;
         };
         // Craft caches translated rows and area names. Rebuild them on a locale or platform change, keeping the reader's place.
-        if session.language != crate::i18n::current() || session.keymap.platform() != craft::keymap::egui::platform(ui.ctx()) {
+        if session.language != crate::i18n::current()
+            || session.host != self.host.generation()
+            || session.keymap.platform() != craft::keymap::egui::platform(ui.ctx())
+        {
             let previous = session.state.snapshot(&session.keymap);
-            *session = ShortcutsSession::new(ui.ctx());
+            *session = ShortcutsSession::new(ui.ctx(), self.host.generation());
             if let Some(previous) = previous {
                 for (field, value) in [("area", previous.area), ("search", previous.query)] {
                     // A platform-specific area may have disappeared; the new dialog then starts in All Commands.

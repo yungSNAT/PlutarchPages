@@ -914,7 +914,8 @@ fn opening_the_same_path_again_focuses_its_tab() {
 
 #[test]
 fn opening_a_missing_file_fails_and_tells_the_user() {
-    let mut h = session_harness(|_| {});
+    // On the calling thread: a background read could still be running after the steps below.
+    let mut h = inline_session_harness();
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
     // The open is queued; its failure is reported once the read fails.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
