@@ -869,6 +869,25 @@ fn inverted_middle_drag_moves_the_view_the_way_the_pointer_goes() {
     assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
 }
 
+/// Selects an interface language from the virtualised Preferences list.
+fn select_interface_language(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, current: &str, next: &str, code: &str) {
+    let selector = ok(h, c, "ui.inspect", json!({ "query": current }));
+    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox" && w["value"] == current).expect("language selector");
+    ok(h, c, "ui.click", json!({ "id": combo["id"] }));
+    // The open list exposes only the options that fit in its viewport.
+    assert!(crate::support::step_until(h, |h| h.query_all_by_role(egui::accesskit::Role::ListBoxOption).next().is_some()));
+    let list = h.get_by_role(egui::accesskit::Role::ListBox).rect();
+    for _ in 0..=pdfcraft_ui_egui::i18n::LANGUAGES.len() {
+        if h.query_by_role_and_label(egui::accesskit::Role::ListBoxOption, next).is_some() {
+            break;
+        }
+        ok(h, c, "ui.wheel", json!({ "x": list.center().x, "y": list.center().y, "dy": -list.height() / 2.0 }));
+        h.run_steps(2);
+    }
+    ok(h, c, "ui.click", json!({ "label": next }));
+    assert_eq!(ok(h, c, "ui.state", json!({}))["language"], code);
+}
+
 /// In a Japanese interface, the mode tabs and Preferences show Japanese labels, the command
 /// palette finds commands by their Japanese or English names or their ids, and switching back to
 /// English keeps the tabs working.
@@ -926,16 +945,8 @@ fn german_preferences_and_search_keep_command_ids() {
     h.run_steps(2);
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "Sprache der Oberfläche" }));
     assert!(prefs["count"].as_u64().unwrap() > 0, "{prefs}");
-    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "Deutsch" }));
-    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
-    ok(&mut h, &c, "ui.click", json!({ "id": combo["id"] }));
-    ok(&mut h, &c, "ui.click", json!({ "label": "English" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "en");
-    let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": "English" }));
-    let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
-    ok(&mut h, &c, "ui.click", json!({ "id": combo["id"] }));
-    ok(&mut h, &c, "ui.click", json!({ "label": "Deutsch" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "de");
+    select_interface_language(&mut h, &c, "Deutsch", "English", "en");
+    select_interface_language(&mut h, &c, "English", "Deutsch", "de");
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
     for query in ["Dokument teilen", "Split document", "page.split"] {
         ok(&mut h, &c, "ui.command", json!({ "id": "view.palette" }));
@@ -1027,22 +1038,7 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     h.run_steps(2);
     for (current, next, code) in [("日本語", "English", "en"), ("English", "Українська", "uk"), ("Українська", "日本語", "ja")]
     {
-        let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": current }));
-        let combo =
-            selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox" && w["value"] == current).expect("language selector");
-        ok(&mut h, &c, "ui.click", json!({ "id": combo["id"] }));
-        // The open list exposes only the options that fit in its viewport.
-        assert!(crate::support::step_until(&mut h, |h| h.query_all_by_role(egui::accesskit::Role::ListBoxOption).next().is_some()));
-        let list = h.get_by_role(egui::accesskit::Role::ListBox).rect();
-        for _ in 0..=pdfcraft_ui_egui::i18n::LANGUAGES.len() {
-            if h.query_by_role_and_label(egui::accesskit::Role::ListBoxOption, next).is_some() {
-                break;
-            }
-            ok(&mut h, &c, "ui.wheel", json!({ "x": list.center().x, "y": list.center().y, "dy": -list.height() / 2.0 }));
-            h.run_steps(2);
-        }
-        ok(&mut h, &c, "ui.click", json!({ "label": next }));
-        assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
+        select_interface_language(&mut h, &c, current, next, code);
     }
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
     ok(&mut h, &c, "ui.key", json!({ "key": ",", "modifiers": {"command": true} }));

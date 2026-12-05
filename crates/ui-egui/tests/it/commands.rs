@@ -529,17 +529,26 @@ fn clear_recent_files_runs_from_the_palette_and_is_saved() {
     assert!(support::shown_notice(&h).is_some_and(|m| m.contains("No recent files")), "nothing to clear is said, not silent");
 }
 
+mod fork_tests;
+
 #[test]
 #[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings() {
     if crate::support::skip_without_catalogs("localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings") {
         return;
     }
-    let mut h = harness();
+    let (mut h, c) = harness_controlled();
     h.ctx.set_os(OperatingSystem::Windows);
     h.set_option("language", "de").unwrap();
     h.execute("help.shortcuts");
     h.run_steps(3);
+    // The shortcuts table renders only the visible rows. Filter on the stable command id.
+    let catalog = pdfcraft_ui_egui::i18n::shared();
+    let de = catalog.from_code("de").unwrap();
+    let search = catalog.tid(de, "keyboardShortcuts.search", "Search:");
+    let field = ok(&mut h, &c, "ui.inspect", json!({ "role": "TextInput", "query": search }));
+    ok(&mut h, &c, "ui.focus", json!({ "id": field["widgets"][0]["id"] }));
+    ok(&mut h, &c, "ui.type", json!({ "text": "file.save_as" }));
     h.get_by_label("Strg+Umschalt+S");
     h.set_option("language", "en").unwrap();
     h.run_steps(2);
@@ -548,12 +557,14 @@ fn localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings(
     h.ctx.set_os(OperatingSystem::Mac);
     h.run_steps(2);
     h.get_by_label("⇧⌘S");
-    h.key_press(Key::Escape);
+    let close = catalog.tid(de, "keyboardShortcuts.close", "Close");
+    ok(&mut h, &c, "ui.click", json!({ "label": close }));
+    assert_ne!(ok(&mut h, &c, "ui.state", json!({}))["dialog"], "shortcuts");
     h.run_steps(2);
     h.ctx.set_os(OperatingSystem::Windows);
     h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::K);
     h.run_steps(3);
-    assert!(palette_open(&h), "the localized Strg+K display still binds Ctrl+K");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["palette_open"], true, "the localized Strg+K display still binds Ctrl+K");
     // Searching by the stable command id still works in a translated interface: the id is typed
     // into the open palette and Enter runs the match.
     h.event(egui::Event::Text("view.read_mode".into()));

@@ -266,8 +266,7 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
-/// Whether a dialog, a prompt or the command palette holds the window: the one gate over commands
-/// and the menus.
+/// Whether a dialog, a prompt or the command palette holds the window and blocks its menus.
 pub(crate) fn gated(app: &PdfCraftApp) -> bool {
     app.modal_open() || app.palette_open
 }
