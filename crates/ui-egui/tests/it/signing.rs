@@ -551,7 +551,7 @@ fn signing_an_xfa_box_runs_its_signing_scripts_in_the_app() {
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
     h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
+    assert!(crate::support::step_until(&mut h, |h| h.state().views[1].page_screen_rect(0).is_some()), "XFA page on screen");
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()
@@ -610,7 +610,6 @@ fn cancelling_signing_takes_back_the_presign_scripts_changes() {
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "events.pdf", None, bytes).unwrap();
     h.state_mut().active = Some(1);
-    crate::support::settle(&mut h);
     let named = |h: &Harness<'static, PdfCraftApp>, n: &str| {
         let s = h.state();
         s.session.get(s.views[1].id).unwrap().form.iter().find(|f| f.name == n || f.name.ends_with(&format!(".{n}[0]"))).cloned().unwrap()

@@ -645,6 +645,10 @@ still run. The dark shadow colour awaits the owner's decision.
 
 ## Tests upstream fails
 
+- The XFA signing tests open a second tab. The click test waits for that page’s screen rectangle, and the
+  cancellation test signs by field name as soon as the form opens. Waiting for every tab to finish rendering
+  timed out on FreeBSD before the cancellation test reached signing. Both tests still check the script’s effects.
+
 - `platform::open_worker::tests::startup_files_wait_for_absolute_link_consent_and_preparation` fails on
   Windows at upstream `97d53c47` (run of unmodified upstream with only the Windows compile fixes,
   4 December 2026: panic 'the link asks before the file is touched'). The likely cause, not confirmed: the test writes the target's
