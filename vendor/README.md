@@ -23,6 +23,25 @@ at the revision the root `Cargo.toml` names, with the fork's object-layer fixes.
 [craft-pdf/PATCHES.md](craft-pdf/PATCHES.md) lists the fixes, their tests and how to move to
 another revision.
 
+## craft-ui-widgets
+
+Base: `0a6e42b80bfd586aee6ee1144aa98cf1ea37a844` (storytold/craft-libs `crates/ui-widgets`, MIT OR Apache-2.0),
+the revision the root `Cargo.toml` names, swapped in with `[patch."https://github.com/storytold/craft-libs"]`
+beside craft-pdf. `LICENSE-APACHE`, `LICENSE-MIT` and `NOTICE` are craft-libs' own, from its root at the base.
+`Cargo.toml` writes out the craft-libs workspace's fields, lints and dependencies, with sibling crates as git
+dependencies at the base and `publish = false`; the base's manifest is `Cargo.toml.orig`. The rest is the
+base's text apart from 2 fixes, each marked `PdfCraft patch:`:
+
+| Fix | Files | Tests |
+| --- | --- | --- |
+| An AccessKit click on a tab that isn't shown shows it. The click reaches the strip as its member's activation, which the collection ran on the lead, the shown tab. | `src/tabs/strip.rs` (`access_step`) | `tabs::an_accessibility_click_selects_the_named_tab` here; `control::german_preferences_and_search_keep_command_ids` and `control::japanese_controls_and_search_keep_command_ids` in `crates/ui-egui/tests/it` |
+| A shortcut names its modifiers from the catalogue's `key` context as well as its key (`Strg+Umschalt+S` in German); macOS glyphs are unchanged. | `src/display/words.rs`, `src/display/kbd.rs` | `keys::chord_text_translates_modifiers_in_key_context` here; `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings` in `crates/ui-egui/tests/it` |
+
+Its own tests need the craft-libs workspace: copy `src` and `tests` over `crates/ui-widgets` in a craft-libs
+checkout at the base and run `cargo test -p craft-ui-widgets --test it`. To move to another revision, copy
+`crates/ui-widgets` at it over this folder, keep this manifest's form, reapply both fixes, or remove the copy
+once upstream has them.
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit

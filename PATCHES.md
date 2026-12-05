@@ -114,6 +114,11 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `cargo xtask fork-check` fails when the revision `Cargo.toml` names isn't the vendored base. The
   detached fuzz workspaces of the facades repeat the patch, and the PRC fuzz target moved to
   `crates/prc-render/fuzz` when the PRC reader became craft-prc.
+- craft-ui-widgets (storytold/craft-libs) is vendored at the shared revision with 2 fixes, each marked
+  `PdfCraft patch:` (`vendor/README.md`): an AccessKit click on a tab that isn't shown shows it, which
+  the mode tabs' German and Japanese control tests rely on, and shortcuts name their modifiers from the
+  catalogue (`Strg+Umschalt+S` in German), which
+  `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings` checks.
 - `pdfcraft-cli audit --before <original>` (and `--before-password`) audits the original as
   well and adds `leaks` and `before` to the JSON line and `leaks: N before -> M after` to stderr
   (`apps/pdfcraft-cli/src/check.rs`, `options.rs`); without `--before` the output is upstream's.
@@ -657,14 +662,8 @@ still run. The dark shadow colour awaits the owner's decision.
 - 20 integration tests in `crates/ui-egui/tests/it` fail on Linux at upstream `97d53c47`. Proof: a run
   of unmodified upstream on Ubuntu with the gate's environment (craft-fonts `b076417b`, craft-i18n
   `866aff71`), 4 December 2026, failed each with the same panic as this fork's Ubuntu gate. Upstream's
-  own Ubuntu gate on that commit stopped at its PDF dependency step before any test ran. The fork still
-  ignores these 3 tests on Linux.
-
-  - `commands::localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings`
-  - `control::german_preferences_and_search_keep_command_ids`
-  - `control::japanese_controls_and_search_keep_command_ids`
-
-  The other 17 now run on Linux.
+  own Ubuntu gate on that commit stopped at its PDF dependency step before any test ran. All 20 now
+  run on Linux.
 
   - `control::japanese_dialogs_errors_and_custom_action_names`
   - `control::lithuanian_inspector_title_updates_through_the_control_channel`

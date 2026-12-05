@@ -532,7 +532,6 @@ fn clear_recent_files_runs_from_the_palette_and_is_saved() {
 mod fork_tests;
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings() {
     if crate::support::skip_without_catalogs("localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings") {
         return;

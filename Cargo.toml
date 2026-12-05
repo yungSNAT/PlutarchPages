@@ -201,6 +201,8 @@ strip = true
 # revision, so `cargo xtask fork-check` fails when that revision and the vendored base differ.
 [patch."https://github.com/storytold/craft-libs"]
 craft-pdf = { path = "vendor/craft-pdf" }
+# craft-ui-widgets at the same revision, with a tab and a shortcut fix (vendor/README.md).
+craft-ui-widgets = { path = "vendor/craft-ui-widgets" }
 
 # Vendored, patched third-party crates (see vendor/README.md). Each patch is meant to go upstream.
 [workspace.metadata.cl]

@@ -892,7 +892,6 @@ fn select_interface_language(h: &mut Harness<'static, PdfCraftApp>, c: &ControlC
 /// palette finds commands by their Japanese or English names or their ids, and switching back to
 /// English keeps the tabs working.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn japanese_controls_and_search_keep_command_ids() {
     if crate::support::skip_without_catalogs("japanese_controls_and_search_keep_command_ids") {
         return;
@@ -932,7 +931,6 @@ fn japanese_controls_and_search_keep_command_ids() {
 /// selector switches to English and back, and the command palette finds Split document by its
 /// German name, its English name or its command id.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn german_preferences_and_search_keep_command_ids() {
     if crate::support::skip_without_catalogs("german_preferences_and_search_keep_command_ids") {
         return;
