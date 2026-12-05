@@ -258,11 +258,12 @@ mod tests {
         h.run_steps(2);
     }
 
-    fn open_and_fill(h: &mut Harness<'static, PdfCraftApp>, password: &str) {
+    fn open_and_fill(h: &mut Harness<'static, PdfCraftApp>) {
+        let password = getrandom::u64().unwrap().to_string();
         h.state_mut().open_protect();
         h.run_steps(2);
-        type_into(h, "Type Password", password);
-        type_into(h, "Re-type Password", password);
+        type_into(h, "Type Password", &password);
+        type_into(h, "Re-type Password", &password);
         assert!(h.query_by(|n| n.label().as_deref() == Some("Apply") && !n.is_disabled()).is_some(), "matching passwords enable Apply");
     }
 
@@ -286,7 +287,7 @@ mod tests {
             }
         });
 
-        open_and_fill(&mut h, "TopSecret123!");
+        open_and_fill(&mut h);
         h.get_by_label("Cancel").click();
         h.run_steps(2);
         assert!(h.query_by_label("Apply").is_none(), "Cancel closes the dialog");
@@ -296,7 +297,7 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_by_label("Apply").is_none(), "Escape closes the dialog");
 
-        open_and_fill(&mut h, "AnotherSecret!");
+        open_and_fill(&mut h);
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
         assert!(h.query_by_label("Apply").is_none());

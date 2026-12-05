@@ -44,3 +44,17 @@ fn the_worker_checks_the_implied_fourth_corner() {
     assert!(read([[0., 9.], [7., 12.], [2., 1.]]).is_err());
     assert!(read([[0., 9.], [6., 12.], [2., 1.]]).is_ok());
 }
+
+#[test]
+fn ink_bounds_follow_visible_glyphs_on_light_and_dark_pages() {
+    let width = 40;
+    for (paper, ink) in [(255, 0), (16, 240)] {
+        let mut pixels = vec![paper; width * HEIGHT];
+        for row in pixels.chunks_exact_mut(width).skip(9).take(22) {
+            row[10..29].fill(ink);
+        }
+        let measured = Ink::new(pixels, width);
+        assert_eq!(measured.extent(0., 1.), [10. / 40., 9. / 48., 29. / 40., 31. / 48.]);
+        assert_eq!(measured.extent(0.75, 1.), [0.75, 0., 1., 1.]);
+    }
+}

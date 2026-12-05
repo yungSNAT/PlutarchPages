@@ -37,3 +37,11 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
     let blank = OcrImage::new(160, 96, vec![255; 160 * 96 * 4]).unwrap();
     assert!(engine.recognize(&blank, &Default::default()).unwrap().is_empty());
 }
+
+#[test]
+fn transparent_pixels_are_white_and_sampling_keeps_the_model_channel_order() {
+    let image = OcrImage::new(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 0]).unwrap();
+    assert_eq!(sample(&image, -1., 0.), [0., 0., 255.]);
+    assert_eq!(sample(&image, 0.5, 0.), [127.5, 127.5, 255.]);
+    assert_eq!(sample(&image, 2., 0.), [255.; 3]);
+}
