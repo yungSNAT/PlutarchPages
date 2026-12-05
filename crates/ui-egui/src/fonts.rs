@@ -78,7 +78,7 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         .languages(&codes)
         .ui_language(lang.code())
         .cjk_rows(CjkRows::Grow);
-    // Fork: U+FFFD from an installed face (PATCHES.md).
+    // One installed face for U+FFFD and other glyphs outside the bundled families.
     #[cfg(not(target_arch = "wasm32"))]
     let fonts = fonts.system_provider(Arc::new(crate::replacement_face::provider));
     let fonts = match os_locale() {

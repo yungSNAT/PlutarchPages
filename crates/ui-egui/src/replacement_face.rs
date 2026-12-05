@@ -1,7 +1,6 @@
-//! U+FFFD, which the interface shows for bytes that are not text, drawn by a face already
-//! installed on this machine. No bundled face has it in the proportional families, and craft's
-//! on-demand fonts choose a face by script, which U+FFFD has none of. Read at runtime, never
-//! embedded or shipped (AGENTS.md §1.4); `PDFCRAFT_SYSTEM_FONTS=0` turns it off.
+//! One installed interface fallback for U+FFFD and other missing glyphs that the same face
+//! covers. Read at runtime, never embedded or shipped (AGENTS.md §1.4).
+//! `PDFCRAFT_SYSTEM_FONTS=0` turns it off.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -9,22 +8,22 @@ use std::sync::{Arc, OnceLock};
 use craft::ui::fonts::{FontCandidates as _, SystemCandidates};
 use egui::FontData;
 use egui::epaint::text::{FallbackRequest, FontInsert, FontPriority, InsertFontFamily};
+use skrifa::MetadataProvider as _;
 
 const REPLACEMENT: char = '\u{FFFD}';
 /// Larger files are not read: a font path is still untrusted input.
 const MAX_BYTES: u64 = 32 << 20;
 
-/// The provider [`crate::fonts::ui_fonts`] installs: a face only for a cluster that starts with
-/// U+FFFD, nothing otherwise.
+/// The last fallback for a character absent from the interface's configured families.
 pub fn provider(request: &FallbackRequest<'_>) -> Option<FontInsert> {
     insert(request, face)
 }
 
 fn insert(request: &FallbackRequest<'_>, face: impl FnOnce() -> Option<Arc<FontData>>) -> Option<FontInsert> {
-    if !request.cluster.starts_with(REPLACEMENT) {
-        return None;
-    }
+    let character = request.cluster.chars().next()?;
     let data = face()?;
+    let font = skrifa::FontRef::from_index(data.font.as_ref().as_ref(), data.index).ok()?;
+    font.charmap().map(character)?;
     let family = InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest };
     Some(FontInsert::new("system-replacement-fallback", (*data).clone(), vec![family]))
 }
@@ -117,9 +116,58 @@ mod tests {
     }
 
     #[test]
-    fn only_the_replacement_character_is_answered() {
+    fn the_same_face_can_supply_other_glyphs_and_declines_missing_ones() {
         let family = egui::FontFamily::Proportional;
-        assert!(provider(&FallbackRequest { cluster: "a", family: &family }).is_none());
+        let face = read(&with_replacement()).unwrap();
+        for (cluster, covered) in [("a", true), ("", false), ("\u{10FFFF}", false)] {
+            assert_eq!(insert(&FallbackRequest { cluster, family: &family }, || Some(face.clone())).is_some(), covered);
+        }
+    }
+
+    #[test]
+    fn a_missing_glyph_uses_the_same_face_on_the_first_frame() {
+        let mut defs = egui::FontDefinitions::empty();
+        let inter = pdfcraft_fonts::INTER_REGULAR;
+        assert!(SystemCandidates.covers(inter, 'ℂ').is_none());
+        defs.font_data.insert("Inter".into(), Arc::new(FontData::from_static(inter)));
+        for family in defs.families.values_mut() {
+            family.push("Inter".into());
+        }
+        let fallback = read(&with_replacement()).unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        ctx.set_font_providers(vec![Arc::new(move |request: &FallbackRequest<'_>| {
+            if request.cluster != "ℂ" {
+                return None;
+            }
+            insert(request, || Some(fallback.clone()))
+        })]);
+        ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let text = ui.painter().layout_no_wrap("ℂ".to_owned(), egui::FontId::proportional(13.0), egui::Color32::WHITE);
+            assert!(text.size().x > 0.0);
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn the_first_lao_menu_frame_can_use_the_installed_fallback() {
+        let family = egui::FontFamily::Proportional;
+        let Some(face) = face() else { return };
+        let font = skrifa::FontRef::from_index(face.font.as_ref().as_ref(), face.index).unwrap();
+        if font.charmap().map('ໄ').is_none() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Panic);
+        crate::fonts::ui_fonts(crate::i18n::Lang::EN).install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let text = ui.painter().layout_no_wrap("ໄ".to_owned(), egui::FontId::new(13.0, family.clone()), egui::Color32::WHITE);
+            assert!(text.size().x > 0.0);
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]
