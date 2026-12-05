@@ -129,6 +129,30 @@ fn convert_fixes_all_but_fonts() {
     assert_eq!(verify(&back, Level::A2b).len(), 1);
 }
 
+/// Whatever `convert` accepts, `verify` finds no action left in: the actions fixtures of this
+/// module, converted, report nothing under 6.5.
+#[test]
+fn convert_then_verify_finds_no_forbidden_action() {
+    for mut doc in [messy(), iso_6_5_fixture()] {
+        assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause.starts_with("6.5")));
+        convert(&mut doc, Level::A2b).unwrap();
+        let left: Vec<_> = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause.starts_with("6.5")).collect();
+        assert!(left.is_empty(), "{left:#?}");
+    }
+}
+
+fn iso_6_5_fixture() -> Document {
+    build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /AA << /O 4 0 R >> >>",
+            "<< /S /JavaScript /JS (x) /P 3 0 R /K 0 >>",
+        ],
+        "",
+    )
+}
+
 #[test]
 fn embedded_files_differ_between_parts() {
     let doc = build(
@@ -607,6 +631,12 @@ fn a_wide_direct_next_array_is_refused_and_an_alias_is_followed() {
     let alias = doc.add(Object::Ref(list));
     let mut action = uri();
     action.set(b"Next".to_vec(), Object::Ref(alias));
+    assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("JavaScript"));
+    // `/Next` -> an action that is a stream, read by its dictionary.
+    let mut js = Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    let stream = doc.add(Object::Stream(Stream::from_raw(js, Vec::new())));
+    action.set(b"Next".to_vec(), Object::Ref(stream));
     assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("JavaScript"));
 }
 
