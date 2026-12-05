@@ -7,7 +7,7 @@
 //! while the document is still the one that was read — [`Session::apply_ocr_checked`] refuses a
 //! stale result with a named reason instead of writing into a changed document.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
@@ -15,11 +15,13 @@ use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
 pub use pdfcraft_ocr::{
-    ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
+    ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
 };
 
 use crate::{DocId, Edit, EditError, Session};
+
+pub use pdfcraft_ocr::paddle::{PADDLE_ASSETS, PADDLE_LANGUAGES as LANGUAGES, PaddleOcr};
 
 pub mod dictionary;
 pub(crate) mod layer;
@@ -29,13 +31,11 @@ pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -
     layer::validate_words(words).map_err(|e| e.to_string())
 }
 
-/// Which recognition engine to use. The default is ocrs, the pure-Rust engine; "Automatic" is
-/// an ensemble — ocrs reading first, Tesseract as a second opinion, merged per the strategy —
-/// when both are available.
+/// The default PP-OCRv6 Small recogniser runs locally on desktop and web.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EngineChoice {
-    /// The pure-Rust ocrs engine (the default).
     #[default]
+    Paddle,
     Ocrs,
     /// The installed `tesseract` binary, as an external process.
     Tesseract,
@@ -44,13 +44,14 @@ pub enum EngineChoice {
 }
 
 impl EngineChoice {
-    /// Parse a choice; unknown names fall back to the default (ocrs), like Acrobat's dialogs
+    /// Parse a choice; unknown names fall back to the default (PP-OCRv6 Small), like Acrobat's dialogs
     /// fall back for unknown persisted values.
     pub fn parse(s: &str) -> EngineChoice {
         match s.trim().to_ascii_lowercase().as_str() {
             "tesseract" => EngineChoice::Tesseract,
             "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
-            _ => EngineChoice::Ocrs,
+            "ocrs" => Self::Ocrs,
+            _ => Self::Paddle,
         }
     }
 
@@ -60,13 +61,14 @@ impl EngineChoice {
     pub fn default_strategy(self) -> MergeStrategy {
         match self {
             EngineChoice::Auto => MergeStrategy::ConfidenceWeighted,
-            EngineChoice::Ocrs | EngineChoice::Tesseract => MergeStrategy::PrimaryOnly,
+            EngineChoice::Paddle | EngineChoice::Ocrs | EngineChoice::Tesseract => MergeStrategy::PrimaryOnly,
         }
     }
 
     /// The name settings and tools use for this choice.
     pub fn name(self) -> &'static str {
         match self {
+            EngineChoice::Paddle => "pp-ocrv6",
             EngineChoice::Ocrs => "ocrs",
             EngineChoice::Tesseract => "tesseract",
             EngineChoice::Auto => "auto",
@@ -108,7 +110,7 @@ impl OutputMode {
 pub struct OcrSettings {
     /// Resolution pages are rendered at for recognition (Acrobat's "Downsample to" choices).
     pub dpi: f32,
-    /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
+    /// Language code from [`LANGUAGES`]. PP-OCRv6 recognises supported scripts automatically.
     pub language: String,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
@@ -229,7 +231,7 @@ pub struct OcrPage {
 
 impl OcrPage {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        pdfcraft_ocr::join_words(self.words.iter().map(|w| (w.text.as_str(), w.joined)))
     }
 
     /// Mean of the confidences the page's words report (`None` when none do).
@@ -254,25 +256,33 @@ pub struct Recognizers {
     pub secondary: Option<Arc<dyn Recognizer>>,
 }
 
-struct EngineCache {
-    ocrs: Option<Arc<dyn Recognizer>>,
-}
+static PADDLE: OnceLock<Arc<dyn Recognizer>> = OnceLock::new();
+static OCRS: OnceLock<Arc<dyn Recognizer>> = OnceLock::new();
+// Only inference jobs take this lock. Availability queries can still run whilst a model is loading.
+static LOADING_MODELS: Mutex<()> = Mutex::new(());
 
-/// The engines built so far (see [`recognizers`] and [`install`]).
-static ENGINES: Mutex<Option<EngineCache>> = Mutex::new(None);
-
-/// Share an ocrs recogniser loaded some other way than from the model files [`Models::find`]
-/// looks for: the web build downloads the models and loads them with [`Ocr::from_bytes`]. From
-/// then on [`recognizers`] hands it out and the engine counts as available.
+/// Share a verified legacy recogniser downloaded by the browser.
 pub fn install(ocr: Ocr) -> Arc<dyn Recognizer> {
-    let ocrs: Arc<dyn Recognizer> = Arc::new(pdfcraft_ocr::OcrsRecognizer::from_ocr(ocr));
-    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| EngineCache { ocrs: None }).ocrs = Some(ocrs.clone());
-    ocrs
+    OCRS.get_or_init(|| Arc::new(pdfcraft_ocr::OcrsRecognizer::from_ocr(ocr))).clone()
 }
 
-/// Whether an ocrs recogniser has been loaded (from the model files, or by [`install`]).
-fn ocrs_loaded() -> bool {
-    ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
+/// Share the verified default recogniser downloaded by the browser.
+pub fn install_paddle(engine: PaddleOcr) {
+    PADDLE.get_or_init(|| Arc::new(engine));
+}
+
+fn builtin(choice: EngineChoice) -> Result<Arc<dyn Recognizer>, OcrError> {
+    let legacy = choice == EngineChoice::Ocrs;
+    let slot = if legacy { &OCRS } else { &PADDLE };
+    if let Some(r) = slot.get() {
+        return Ok(r.clone());
+    }
+    let _loading = LOADING_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = slot.get() {
+        return Ok(r.clone());
+    }
+    let r: Arc<dyn Recognizer> = if legacy { Arc::new(pdfcraft_ocr::OcrsRecognizer::find()?) } else { Arc::new(PaddleOcr::find()?) };
+    Ok(slot.get_or_init(|| r).clone())
 }
 
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
@@ -413,15 +423,16 @@ fn cache_lookup(slot: Option<&CachedTesseract>, configured: Option<&str>, now: I
 /// Whether the ocrs models are installed, remembered like the Tesseract probe (found: for the
 /// session; missing: for [`NEGATIVE_TTL`]), so per-frame UI checks do not search the disk.
 #[cfg(not(target_arch = "wasm32"))]
-fn models_installed_cached() -> bool {
-    static MODELS: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
-    let mut slot = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+fn models_installed_cached(engine: EngineChoice) -> bool {
+    static MODELS: Mutex<[Option<(bool, Instant)>; 2]> = Mutex::new([None, None]);
+    let mut entries = MODELS.lock().unwrap_or_else(|e| e.into_inner());
+    let slot = &mut entries[usize::from(engine == EngineChoice::Ocrs)];
     if let Some((found, at)) = *slot
         && probe_fresh(found, at, Instant::now())
     {
         return found;
     }
-    let found = Models::find().is_some();
+    let found = if engine == EngineChoice::Ocrs { ocrs_available() } else { paddle_available() };
     *slot = Some((found, Instant::now()));
     found
 }
@@ -429,8 +440,8 @@ fn models_installed_cached() -> bool {
 /// The web build has no model files: the models count as installed once [`install`] has
 /// loaded the ones it downloaded.
 #[cfg(target_arch = "wasm32")]
-fn models_installed_cached() -> bool {
-    ocrs_loaded()
+fn models_installed_cached(engine: EngineChoice) -> bool {
+    if engine == EngineChoice::Ocrs { OCRS.get().is_some() } else { paddle_available() }
 }
 
 /// The program's `--version` line, remembered per program path for the session (`ocr_status`
@@ -492,8 +503,15 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
-    let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
+    let mut out = [(EngineChoice::Paddle, paddle_available()), (EngineChoice::Ocrs, ocrs_available())]
+        .map(|(choice, available)| EngineStatus {
+            id: choice.name(),
+            available,
+            why_not: (!available).then(models_missing),
+            program: None,
+            version: None,
+        })
+        .to_vec();
     #[cfg(not(target_arch = "wasm32"))]
     {
         let configured = configured_tesseract(settings);
@@ -536,29 +554,24 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 /// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
 /// cannot start fails with its cause named.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
-    // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
-    // recognition on other threads is never blocked behind someone's discovery. A job that
-    // names its engines never starts it: only Tesseract and Automatic read anything from it,
-    // so an ocrs-only job pays no process and no wait.
-    let configured = configured_tesseract(settings);
-    let tesseract =
-        if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
-    let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if cache.ocrs.is_none() {
-        // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+    let external = if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) {
+        tesseract_engine(configured_tesseract(settings).as_deref())
+    } else {
+        None
+    };
+    if settings.engine == EngineChoice::Tesseract {
+        return Ok(Recognizers { primary: external.ok_or_else(tesseract_unavailable)?, secondary: None });
     }
-    let ocrs = cache.ocrs.clone();
-    match settings.engine {
-        EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
-        EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
-        EngineChoice::Auto => match (ocrs, tesseract) {
-            (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
-            (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
-            (None, None) => Err(models_missing()),
-        },
+    let mut primary = builtin(settings.engine);
+    if settings.engine == EngineChoice::Auto && matches!(primary, Err(OcrError::NoModels)) {
+        primary = builtin(EngineChoice::Ocrs);
+        if matches!(primary, Err(OcrError::NoModels))
+            && let Some(primary) = external
+        {
+            return Ok(Recognizers { primary, secondary: None });
+        }
     }
+    Ok(Recognizers { primary: primary.map_err(|e| e.to_string())?, secondary: external })
 }
 
 /// Why Tesseract cannot run, named for the user.
@@ -579,13 +592,23 @@ fn models_missing() -> String {
     pdfcraft_ocr::OcrError::NoModels.to_string()
 }
 
+/// Whether the built-in recogniser is loaded or its models are installed.
+pub fn ocrs_available() -> bool {
+    OCRS.get().is_some() || Models::find().is_some()
+}
+
+/// Whether the default recogniser is loaded or its model files are installed.
+pub fn paddle_available() -> bool {
+    PADDLE.get().is_some() || PaddleOcr::model_dir().is_some()
+}
+
 /// Whether recognition can run at all: the ocrs models are installed, or (off the web) a
 /// Tesseract program is found. This may run the Tesseract probe (a process, cached) and so
 /// waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`], which
 /// never waits.
 pub fn available() -> bool {
     let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
-    ocrs_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
+    paddle_available() || ocrs_available() || tesseract_engine(configured.as_deref()).is_some()
 }
 
 /// Why `engine` cannot run right now, named for the UI's tooltips (the Engine dropdown
@@ -599,7 +622,9 @@ pub fn available() -> bool {
 /// first Tesseract probe lands the choice reads as "still checking" (see
 /// [`engine_probe_running`], to ask for another frame meanwhile).
 pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
-    let ocrs = models_installed_cached();
+    if matches!(engine, EngineChoice::Paddle | EngineChoice::Ocrs) {
+        return (!models_installed_cached(engine)).then(models_missing);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let tesseract = {
         let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
@@ -612,9 +637,8 @@ pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     let tesseract: Result<(), String> = Err(tesseract_unavailable());
     match engine {
-        EngineChoice::Ocrs => (!ocrs).then(models_missing),
         EngineChoice::Tesseract => tesseract.err(),
-        EngineChoice::Auto => match (ocrs, tesseract) {
+        _ => match (models_installed_cached(EngineChoice::Paddle) || models_installed_cached(EngineChoice::Ocrs), tesseract) {
             (true, _) | (false, Ok(())) => None,
             (false, Err(why)) => Some(format!("{}; {why}", models_missing())),
         },
@@ -1404,8 +1428,8 @@ mod tests {
         assert_eq!(EngineChoice::parse("tesseract"), EngineChoice::Tesseract);
         assert_eq!(EngineChoice::parse(" AUTO "), EngineChoice::Auto);
         assert_eq!(EngineChoice::parse("ocrs"), EngineChoice::Ocrs);
-        assert_eq!(EngineChoice::parse("wat"), EngineChoice::Ocrs, "unknown names fall back to the default");
-        assert_eq!(EngineChoice::default().name(), "ocrs");
+        assert_eq!(EngineChoice::parse("wat"), EngineChoice::Paddle, "unknown names fall back to the default");
+        assert_eq!(EngineChoice::default().name(), "pp-ocrv6");
     }
 
     /// Automatic reads with the second engine when the first is unsure unless a strategy was
@@ -1417,11 +1441,11 @@ mod tests {
         assert_eq!(EngineChoice::Tesseract.default_strategy(), MergeStrategy::PrimaryOnly);
     }
 
-    /// Settings default to today's behavior: ocrs, PrimaryOnly, no preprocessing, searchable.
+    /// Default settings select PP-OCRv6 Small, PrimaryOnly, no preprocessing, searchable.
     #[test]
-    fn settings_default_to_the_ocrs_status_quo() {
+    fn settings_default_to_pp_ocrv6() {
         let s = OcrSettings::default();
-        assert_eq!(s.engine, EngineChoice::Ocrs);
+        assert_eq!(s.engine, EngineChoice::Paddle);
         assert_eq!(s.strategy, MergeStrategy::PrimaryOnly);
         assert_eq!(s.output_mode, OutputMode::Searchable);
         assert!(!s.auto_rotate && !s.deskew && !s.denoise && !s.binarize);
@@ -1504,8 +1528,8 @@ mod tests {
     /// yields the same words, in the same places (needs the models).
     #[test]
     fn preprocessing_flags_flow_through_the_job() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !paddle_available() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -1532,6 +1556,7 @@ mod tests {
     #[test]
     fn page_suspects_are_the_low_band_words() {
         let word = |t: &str, c: Option<f32>| PlacedWord {
+            joined: false,
             text: t.into(),
             origin: [0.0; 2],
             across: [1.0, 0.0],
@@ -1634,8 +1659,8 @@ mod tests {
     /// edited document applies.
     #[test]
     fn stale_results_are_refused_end_to_end_through_the_recognition_flow() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !paddle_available() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -1909,8 +1934,9 @@ mod tests {
         let ocr = Ocr::from_bytes(std::fs::read(&models.detection).unwrap(), std::fs::read(&models.recognition).unwrap()).unwrap();
         let installed = install(ocr);
         assert!(installed.available());
+        assert!(ocrs_available());
         assert!(available());
-        let r = recognizers(&OcrSettings::default()).unwrap();
+        let r = recognizers(&OcrSettings { engine: EngineChoice::Ocrs, ..Default::default() }).unwrap();
         assert!(Arc::ptr_eq(&r.primary, &installed), "the installed recogniser is the one handed out");
         assert!(engines_status().iter().any(|e| e.id == "ocrs" && e.available));
     }
@@ -1948,6 +1974,7 @@ mod tests {
     #[test]
     fn low_confidence_pages_counts_the_batch_rule() {
         let word = |c: f32| PlacedWord {
+            joined: false,
             text: "w".into(),
             origin: [0.0; 2],
             across: [1.0, 0.0],
@@ -1989,6 +2016,7 @@ mod tests {
         // A word in the source page's user space, high on the page (the fixture's pages are
         // 200 x 300 pt, so the box stays inside them).
         let w = PlacedWord {
+            joined: false,
             text: "Editable".into(),
             origin: [20.0, 200.0],
             across: [120.0, 0.0],
@@ -2030,6 +2058,7 @@ mod tests {
         // user space, exactly as recognition left it.
         let (o, br, tl) = (info.view_to_user(20.0, 60.0), info.view_to_user(120.0, 60.0), info.view_to_user(20.0, 48.0));
         let w = PlacedWord {
+            joined: false,
             text: "Word".into(),
             origin: [f64::from(o[0]), f64::from(o[1])],
             across: [f64::from(br[0] - o[0]), f64::from(br[1] - o[1])],
@@ -2054,6 +2083,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = PlacedWord {
+            joined: false,
             text: "日本語".into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2081,6 +2111,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, line)| PlacedWord {
+                joined: false,
                 text: line.clone(),
                 origin: [20.0, 80.0 - 10.0 * i as f64],
                 across: [160.0, 0.0],
@@ -2111,8 +2142,15 @@ mod tests {
     fn searchable_unicode_rejects_excessive_or_non_finite_input_atomically() {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
-        let word =
-            PlacedWord { text: "日".into(), origin: [20.0, 80.0], across: [30.0, 0.0], up: [0.0, 5.0], confidence: None, source: "test".into() };
+        let word = PlacedWord {
+            joined: false,
+            text: "日".into(),
+            origin: [20.0, 80.0],
+            across: [30.0, 0.0],
+            up: [0.0, 5.0],
+            confidence: None,
+            source: "test".into(),
+        };
         let before = crate::tests::page_texts(&s, id);
         let mut non_finite = word.clone();
         non_finite.origin[0] = f64::NAN;
@@ -2132,8 +2170,15 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         let before = s.save_bytes(id).unwrap();
-        let word =
-            PlacedWord { text: "word".into(), origin: [20.0, 80.0], across: [30.0, 0.0], up: [0.0, 5.0], confidence: None, source: "test".into() };
+        let word = PlacedWord {
+            joined: false,
+            text: "word".into(),
+            origin: [20.0, 80.0],
+            across: [30.0, 0.0],
+            up: [0.0, 5.0],
+            confidence: None,
+            source: "test".into(),
+        };
         let page = |page, words| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() };
         let mut invalid = word.clone();
         invalid.origin[0] = f64::INFINITY;
@@ -2156,6 +2201,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let w = PlacedWord {
+            joined: false,
             text: "Привет".into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2187,6 +2233,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = |text: &str, y: f64, w: f64| PlacedWord {
+            joined: false,
             text: text.into(),
             origin: [20.0, y],
             across: [w, 0.0],
@@ -2237,6 +2284,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         let word = |text: &str| PlacedWord {
+            joined: false,
             text: text.into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2266,6 +2314,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = PlacedWord {
+            joined: false,
             text: "日本語のテキスト".into(),
             origin: [20.0, 250.0],
             across: [100.0, 0.0],
@@ -2387,8 +2436,7 @@ mod tests {
     /// Needs the OCR models (`cargo xtask models`).
     #[test]
     fn the_first_and_last_letters_of_a_line_are_read() {
-        // The default engine is ocrs: Tesseract alone makes `available()` true but cannot run it.
-        if Models::find().is_none() {
+        if !ocrs_available() {
             eprintln!("skipped: OCR models not installed");
             return;
         }
@@ -2405,7 +2453,7 @@ mod tests {
         let scan = s.create_from_images(&[("1.png".into(), png)]).unwrap();
         let mut reader = Session::new();
         let id = reader.open("scan.pdf", None, scan, None).unwrap();
-        let read = reader.recognize_text(id, &[], OcrSettings::default()).unwrap()[0].text();
+        let read = reader.recognize_text(id, &[], OcrSettings { engine: EngineChoice::Ocrs, ..Default::default() }).unwrap()[0].text();
         let (got, want): (Vec<&str>, Vec<&str>) = (read.split_whitespace().collect(), text.split_whitespace().collect());
         // Word-level edit distance.
         let mut row: Vec<usize> = (0..=want.len()).collect();

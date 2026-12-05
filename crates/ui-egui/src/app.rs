@@ -447,6 +447,8 @@ impl PdfCraftApp {
             ocr_web_batch: None,
             #[cfg(target_arch = "wasm32")]
             ocr_web_waiting: None,
+            #[cfg(target_arch = "wasm32")]
+            form_waiting_for_ocr: None,
             ocr_verify: ocr_verify::OcrVerify::default(),
             panicking_frames: 0,
             frame_panicked: false,

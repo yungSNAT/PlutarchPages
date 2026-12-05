@@ -1646,6 +1646,7 @@ mod tests {
         use pdfcraft_engine::ocr::PlacedWord;
         // A word box as OCR draws it around capitals: the cap height of a `size` pt word.
         let word = |text: &str, x0: f64, x1: f64, size: f64| PlacedWord {
+            joined: false,
             text: text.into(),
             origin: [x0, 70.0],
             across: [x1 - x0, 0.0],

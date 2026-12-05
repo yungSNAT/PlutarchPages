@@ -6737,8 +6737,8 @@ milestone = "M10"
 status = "partial"
 commands = ["ocr.recognize"]
 tools = ["ocr_recognize"]
-evidence = ["crates/ui-egui/tests/it/ocr.rs::recognize_text_dialog_adds_searchable_text", "crates/ocr/src/tesseract.rs::language_table_maps_and_falls_back"]
-notes = "The choice feeds both engines: ocrs reads only unaccented Latin (its model table holds English); tesseract maps 12 allow-listed codes (the language enum comes from the engine's own table) but only as far as the installed language packs cover. Recognition quality beyond the tested English set is unproven."
+evidence = ["crates/ui-egui/tests/it/ocr.rs::recognize_text_dialog_adds_searchable_text", "crates/ocr/src/paddle/decode/fork_tests.rs::cjk_tokens_keep_their_positions_and_original_spaces_through_the_worker", "crates/ocr/src/tesseract.rs::language_table_maps_and_falls_back"]
+notes = "PP-OCRv6 Small recognises supported scripts automatically on desktop and web. The language picker includes English, Chinese, Japanese, German, French, Spanish, Italian, Portuguese and Dutch. The optional ocrs reader uses its own model table. Desktop Tesseract uses installed language data."
 
 [[feature]]
 id = "ocr.searchable-image"

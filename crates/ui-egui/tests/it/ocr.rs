@@ -7,7 +7,7 @@ use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
+use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord, paddle_available};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -65,7 +65,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(2);
     h.get_by_label("Document language");
     h.get_by_label("Output");
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -81,7 +81,7 @@ fn recognize_text_dialog_adds_searchable_text() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -143,7 +143,7 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     assert!(h.state().ocr_draft.settings().skip_text_pages, "pages with text are skipped by default");
     // The draft takes the dialog's values when it is confirmed.
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -178,6 +178,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
             let id = app.views[0].id;
             let ph = app.session.get(id).unwrap().info.pages[0].height as f64;
             let words = vec![PlacedWord {
+                joined: false,
                 text: "Recognize".into(),
                 origin: [72.0, ph - 100.0],
                 across: [80.0, 0.0],
@@ -234,7 +235,7 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -258,7 +259,7 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -275,7 +276,7 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -332,7 +333,7 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -362,7 +363,7 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
-    if !pdfcraft_engine::ocr::available() {
+    if !paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -387,7 +388,15 @@ fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
 
 /// A placed word the review can hold (its box sits where a real one would).
 fn placed(text: &str, confidence: f32) -> PlacedWord {
-    PlacedWord { text: text.into(), origin: [40.0, 40.0], across: [50.0, 0.0], up: [0.0, 12.0], confidence: Some(confidence), source: "ocrs".into() }
+    PlacedWord {
+        joined: false,
+        text: text.into(),
+        origin: [40.0, 40.0],
+        across: [50.0, 0.0],
+        up: [0.0, 12.0],
+        confidence: Some(confidence),
+        source: "ocrs".into(),
+    }
 }
 
 /// The OCR Verify screen (Scan & OCR ▸ Correct recognized text) in the real shell: every

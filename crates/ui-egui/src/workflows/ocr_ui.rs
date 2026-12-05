@@ -237,7 +237,7 @@ pub(crate) fn keep_asking_while_probing(ctx: &egui::Context) {
 }
 
 /// Every engine the dialog offers, in its order.
-const ENGINES: [EngineChoice; 3] = [EngineChoice::Auto, EngineChoice::Ocrs, EngineChoice::Tesseract];
+const ENGINES: [EngineChoice; 4] = [EngineChoice::Paddle, EngineChoice::Auto, EngineChoice::Ocrs, EngineChoice::Tesseract];
 
 /// The resolutions "Downsample to" offers.
 const DPI_CHOICES: [u32; 4] = [600, 300, 150, 72];
@@ -356,7 +356,8 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
-        EngineChoice::Ocrs => tl!("Built-in"),
+        EngineChoice::Paddle => "PP-OCRv6 Small",
+        EngineChoice::Ocrs => "ocrs",
         EngineChoice::Tesseract => tl!("Tesseract"),
     };
     let mut engine_row = Param::new(
@@ -366,7 +367,9 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     )
     .option_description(EngineChoice::Auto.name(), tl!("Both engines, combined as the Strategy says"));
     for choice in ENGINES {
-        if let Some(why) = engine_unavailable_text(choice) {
+        if (choice == EngineChoice::Tesseract || !cfg!(target_arch = "wasm32"))
+            && let Some(why) = engine_unavailable_text(choice)
+        {
             engine_row = engine_row.disabled_option(choice.name(), why);
         }
     }
@@ -455,12 +458,12 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     // The web build has no model files: it downloads the models the first time they're needed.
     #[cfg(target_arch = "wasm32")]
     let download_notice =
-        (engine != EngineChoice::Tesseract && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()).then(|| {
-            match crate::ocr_web::state() {
+        (engine != EngineChoice::Tesseract && pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_some()).then(
+            || match crate::ocr_web::state(engine) {
                 crate::ocr_web::State::Failed(e) => crate::i18n::fmt(tl!("Couldn't download the text recognition models: {e}"), &[("e", &e)]),
                 _ => tl!("Downloading the text recognition models…").to_string(),
-            }
-        });
+            },
+        );
     #[cfg(not(target_arch = "wasm32"))]
     let download_notice: Option<String> = None;
 
@@ -513,10 +516,10 @@ impl PdfCraftApp {
         if let Some(open) = self.dialogs.get_by_id::<HostedParamDialog>(dialog_id) {
             let engine = EngineChoice::parse(open.fields().text("engine").unwrap_or_default());
             if engine != EngineChoice::Tesseract
-                && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_some()
-                && crate::ocr_web::state() == crate::ocr_web::State::NotStarted
+                && pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_some()
+                && crate::ocr_web::state(engine) == crate::ocr_web::State::NotStarted
             {
-                crate::ocr_web::start(self.wake.clone());
+                crate::ocr_web::start(engine, self.wake.clone());
             }
         }
         // The Output folder row's Choose… asks for a folder; the answer fills the row.
@@ -592,8 +595,8 @@ impl PdfCraftApp {
     fn await_ocr_models(&mut self, scan: &ScanToRead) {
         self.views[scan.view].auto_ocr_awaiting_models.insert(scan.page, scan.generation);
         #[cfg(target_arch = "wasm32")]
-        if crate::ocr_web::state() == crate::ocr_web::State::NotStarted {
-            crate::ocr_web::start(self.wake.clone());
+        if crate::ocr_web::state(self.ocr_draft.engine) == crate::ocr_web::State::NotStarted {
+            crate::ocr_web::start(self.ocr_draft.engine, self.wake.clone());
             self.notify(tl!("Downloading the text recognition models…"));
         }
     }
@@ -825,14 +828,14 @@ impl PdfCraftApp {
             }
             return;
         }
-        match crate::ocr_web::state() {
+        match crate::ocr_web::state(settings.engine) {
             crate::ocr_web::State::Loading => {}
             crate::ocr_web::State::Failed(e) => {
                 self.ocr_web_waiting = None;
                 self.notify(failed(&e));
             }
             // Not loading and not loaded (nothing has started the download): start it.
-            crate::ocr_web::State::NotStarted => crate::ocr_web::start(self.wake.clone()),
+            crate::ocr_web::State::NotStarted => crate::ocr_web::start(settings.engine, self.wake.clone()),
         }
     }
 
@@ -891,11 +894,11 @@ impl PdfCraftApp {
     /// run for want of them, start (or retry) the download, say so and return `true`.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn web_models_missing(&mut self, engine: EngineChoice) -> bool {
-        if pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() {
+        if engine == EngineChoice::Tesseract || pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() {
             return false;
         }
-        if crate::ocr_web::state() != crate::ocr_web::State::Loading {
-            crate::ocr_web::start(self.wake.clone());
+        if crate::ocr_web::state(engine) != crate::ocr_web::State::Loading {
+            crate::ocr_web::start(engine, self.wake.clone());
         }
         self.notify(tl!("Downloading the text recognition models…"));
         true
@@ -905,8 +908,9 @@ impl PdfCraftApp {
     #[cfg(target_arch = "wasm32")]
     fn pump_web_ocr(&mut self, ctx: &egui::Context) {
         self.start_waiting_web_batch();
+        self.resume_scanned_form(ctx);
         if self.views.iter().any(|v| !v.auto_ocr_awaiting_models.is_empty())
-            && pdfcraft_engine::ocr::engine_unavailable_reason(EngineChoice::Ocrs).is_none()
+            && pdfcraft_engine::ocr::engine_unavailable_reason(self.ocr_draft.engine).is_none()
         {
             self.ocr_models_loaded();
         }
@@ -1241,6 +1245,7 @@ mod tests {
     /// A page of one confident word.
     fn one_word_page(confidence: Option<f32>, notes: Vec<String>) -> OcrPage {
         let word = pdfcraft_engine::ocr::PlacedWord {
+            joined: false,
             text: "scanned".into(),
             origin: [72.0, 700.0],
             across: [60.0, 0.0],

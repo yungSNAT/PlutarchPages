@@ -1,10 +1,10 @@
 //! pdfcraft-ocr — Scan & OCR ▸ Recognize text (L4).
 //!
-//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`]. Two
-//! engines exist: the pure-Rust `OcrsRecognizer` (ocrs, MIT/Apache-2.0, with its pre-trained
-//! models, CC-BY-SA-4.0, fetched by `cargo xtask models`; see ATTRIBUTION.toml) and — off the
-//! web — `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external
-//! process. `merge` combines two engines' readings (ROVER), `preprocess` cleans the raster up
+//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`].
+//! The default [`paddle::PaddleOcr`] runs PP-OCRv6 Small locally on desktop and web. Optional
+//! engines are [`OcrsRecognizer`] and an installed Tesseract on desktop. `cargo xtask models`
+//! fetches the bundled assets recorded in ATTRIBUTION.toml.
+//! `merge` combines readings (ROVER) and `preprocess` cleans the raster up
 //! between rendering and recognition, and [`text_layer`] turns words placed in user space into
 //! page content: invisible text (rendering mode 3) over each word, so the page becomes a
 //! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
@@ -25,6 +25,7 @@ mod arabic;
 pub mod confidence;
 pub mod merge;
 mod ocrs;
+pub mod paddle;
 mod pitch;
 pub mod preprocess;
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,7 +154,11 @@ impl OcrImage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
+    /// This token directly follows the previous one in the recognised line.
+    pub joined: bool,
     pub rect: [f32; 4],
+    /// Bottom left, bottom right and top left in reading orientation, when supplied.
+    pub corners: Option<[[f32; 2]; 3]>,
     /// How sure the engine is, 0–100, when it reports a confidence at all (`None`: the ocrs
     /// engine does not).
     pub confidence: Option<f32>,
@@ -164,7 +169,7 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, rect: [f32; 4], source: &str) -> Word {
-        Word { text: text.into(), rect, confidence: None, source: source.into() }
+        Word { text: text.into(), joined: false, rect, corners: None, confidence: None, source: source.into() }
     }
 
     /// Set the confidence (builder style), clamped to the documented 0–100 scale (a negative
@@ -182,9 +187,21 @@ pub struct Line {
     pub words: Vec<Word>,
 }
 
+/// Reassemble tokens, retaining spaces recognised between runs of text in different scripts.
+pub fn join_words<'a>(words: impl IntoIterator<Item = (&'a str, bool)>) -> String {
+    let mut text = String::new();
+    for (word, joined) in words {
+        if !text.is_empty() && !joined {
+            text.push(' ');
+        }
+        text.push_str(word);
+    }
+    text
+}
+
 impl Line {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        join_words(self.words.iter().map(|w| (w.text.as_str(), w.joined)))
     }
 }
 
@@ -223,6 +240,8 @@ pub trait Recognizer: Send + Sync {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedWord {
     pub text: String,
+    /// The source contained no space before this token.
+    pub joined: bool,
     pub origin: [f64; 2],
     pub across: [f64; 2],
     pub up: [f64; 2],
@@ -237,10 +256,9 @@ impl PlacedWord {
     /// user space.
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
         let [l, t, r, b] = word.rect;
-        let o = to_user(l, b);
-        let br = to_user(r, b);
-        let tl = to_user(l, t);
+        let [o, br, tl] = word.corners.unwrap_or([[l, b], [r, b], [l, t]]).map(|[x, y]| to_user(x, y));
         PlacedWord {
+            joined: word.joined,
             text: word.text.clone(),
             origin: o,
             across: [br[0] - o[0], br[1] - o[1]],
@@ -471,12 +489,16 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
 }
 
 /// The recognised lines as JSON, `[[["word", left, top, right, bottom], …], …]`, with the
-/// word's confidence as a sixth item when it has one: how the web build's OCR workers send what
-/// they found back to the page.
+/// word's optional confidence and, for positioned tokens, their spacing and oriented corners.
 pub fn lines_to_json(lines: &[Line]) -> String {
     let word = |w: &Word| {
         let mut items = vec![serde_json::json!(w.text), w.rect[0].into(), w.rect[1].into(), w.rect[2].into(), w.rect[3].into()];
-        items.extend(w.confidence.map(serde_json::Value::from));
+        if w.joined || w.corners.is_some() {
+            items.push(w.confidence.into());
+            items.push(serde_json::json!([w.joined, w.corners]));
+        } else {
+            items.extend(w.confidence.map(serde_json::Value::from));
+        }
         serde_json::Value::Array(items)
     };
     serde_json::Value::Array(lines.iter().map(|l| serde_json::Value::Array(l.words.iter().map(word).collect())).collect()).to_string()
@@ -502,16 +524,38 @@ pub fn lines_from_json(json: &str, source: &str) -> Result<Vec<Line>, OcrError> 
             if count > MAX_JSON_WORDS {
                 return Err(bad("too many words"));
             }
-            let (text, rect, confidence) = match word.as_array().map(Vec::as_slice) {
-                Some([serde_json::Value::String(text), l, t, r, b]) => (text, [l, t, r, b], None),
-                Some([serde_json::Value::String(text), l, t, r, b, c]) => (text, [l, t, r, b], Some(c)),
-                _ => return Err(bad("a word is not [text, left, top, right, bottom, confidence?]")),
+            let (text, rect, confidence, geometry) = match word.as_array().map(Vec::as_slice) {
+                Some([serde_json::Value::String(text), l, t, r, b]) => (text, [l, t, r, b], None, None),
+                Some([serde_json::Value::String(text), l, t, r, b, c]) => (text, [l, t, r, b], Some(c), None),
+                Some([serde_json::Value::String(text), l, t, r, b, c, g]) => (text, [l, t, r, b], (!c.is_null()).then_some(c), Some(g)),
+                _ => return Err(bad("invalid word record")),
             };
             let mut r = [0f32; 4];
             for (slot, v) in r.iter_mut().zip(rect) {
                 *slot = number(v).ok_or_else(|| bad("a word's box is not finite numbers"))?;
             }
             let mut w = Word::new(text.clone(), r, source);
+            if let Some(g) = geometry {
+                let (joined, corners): (bool, Option<[[f32; 2]; 3]>) = serde_json::from_value(g.clone()).map_err(|_| bad("invalid word geometry"))?;
+                if let Some([bl, br, tl]) = corners {
+                    let across = [br[0] - bl[0], br[1] - bl[1]];
+                    let up = [tl[0] - bl[0], tl[1] - bl[1]];
+                    let tr = [br[0] + up[0], br[1] + up[1]];
+                    let area = across[0] * up[1] - across[1] * up[0];
+                    // Independent f32 corner calculations can differ by several ulps on a large page.
+                    let eps = 8. * f32::EPSILON * r.iter().copied().map(f32::abs).fold(1., f32::max);
+                    if !area.is_finite()
+                        || area == 0.
+                        || [bl, br, tl, tr]
+                            .into_iter()
+                            .any(|[x, y]| !x.is_finite() || !y.is_finite() || x < r[0] - eps || y < r[1] - eps || x > r[2] + eps || y > r[3] + eps)
+                    {
+                        return Err(bad("invalid oriented word bounds"));
+                    }
+                }
+                w.joined = joined;
+                w.corners = corners;
+            }
             if let Some(c) = confidence {
                 w = w.with_confidence(number(c).ok_or_else(|| bad("a word's confidence is not a finite number"))?);
             }
@@ -575,7 +619,15 @@ mod tests {
 
     #[test]
     fn text_layer_is_invisible_text_fitted_to_each_box() {
-        let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "Hi".into(),
+            origin: [10.0, 20.0],
+            across: [30.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("3 Tr") && s.contains("/PCHelv 1 Tf"), "{s}");
         let width = helvetica_width("Hi", 1.0);
@@ -589,7 +641,15 @@ mod tests {
     /// after it on the page starts from the graphics state it had before.
     #[test]
     fn the_layer_restores_the_graphics_state_it_changes() {
-        let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "Hi".into(),
+            origin: [10.0, 20.0],
+            across: [30.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         let mut depth = 0_i32;
         for token in s.split_ascii_whitespace() {
@@ -615,7 +675,15 @@ mod tests {
         assert_eq!(ink_extent("Gallus.Ze@camtel.cm"), (CAP_HEIGHT, 0.0));
         assert_eq!(ink_extent("Corporation"), (CAP_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("--"), (BOX_EM - DESCENT, -DESCENT));
-        let w = PlacedWord { text: "gap".into(), origin: [0.0, 100.0], across: [20.0, 0.0], up: [0.0, 7.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "gap".into(),
+            origin: [0.0, 100.0],
+            across: [20.0, 0.0],
+            up: [0.0, 7.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         let em = 7.3 / (X_HEIGHT + DESCENT);
         assert!(s.contains(&format!(" 0 0 {} 0 {} Tm (gap) Tj", num(em), num(100.0 + em * DESCENT))), "{s}");
@@ -627,6 +695,7 @@ mod tests {
     #[test]
     fn text_layer_refuses_non_finite_and_degenerate_boxes() {
         let word = |across: [f64; 2], up: [f64; 2], origin: [f64; 2]| PlacedWord {
+            joined: false,
             text: "Hi".into(),
             origin,
             across,
@@ -652,7 +721,15 @@ mod tests {
     /// percentage computed from real Helvetica metrics: `Tz` × natural advance = box width.
     #[test]
     fn visible_text_layer_scales_by_a_percentage_of_real_metrics() {
-        let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [40.0, 0.0], up: [0.0, 9.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "Hi".into(),
+            origin: [10.0, 20.0],
+            across: [40.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let s = String::from_utf8(visible_text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("0 Tr"), "visible, not invisible: {s}");
         let size = 9.3 / BOX_EM;
@@ -667,6 +744,7 @@ mod tests {
     #[test]
     fn visible_text_layer_skips_degenerate_words() {
         let word = |across: [f64; 2], up: [f64; 2], text: &str| PlacedWord {
+            joined: false,
             text: text.into(),
             origin: [0.0; 2],
             across,
@@ -689,8 +767,15 @@ mod tests {
     /// infinite origin would put "NaN"/"inf" into the content stream.
     #[test]
     fn visible_text_layer_refuses_non_finite_origins() {
-        let word =
-            |origin: [f64; 2]| PlacedWord { text: "Hi".into(), origin, across: [10.0, 0.0], up: [0.0, 9.0], confidence: None, source: "ocrs".into() };
+        let word = |origin: [f64; 2]| PlacedWord {
+            joined: false,
+            text: "Hi".into(),
+            origin,
+            across: [10.0, 0.0],
+            up: [0.0, 9.0],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         for (why, origin) in [("NaN x", [f64::NAN, 100.0]), ("inf y", [10.0, f64::INFINITY]), ("NaN both", [f64::NAN; 2])] {
             let s = String::from_utf8(visible_text_layer(&[word(origin)], &TextPlan::default())).unwrap();
             assert!(!s.contains("NaN") && !s.contains("inf"), "{why}: {s}");
@@ -707,6 +792,7 @@ mod tests {
             return;
         }
         let word = |text: &str| PlacedWord {
+            joined: false,
             text: text.into(),
             origin: [10.0, 20.0],
             across: [60.0, 0.0],
@@ -740,8 +826,15 @@ mod tests {
             eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
             return;
         }
-        let w =
-            PlacedWord { text: "日本".into(), origin: [10.0, 20.0], across: [60.0, 0.0], up: [0.0, 9.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "日本".into(),
+            origin: [10.0, 20.0],
+            across: [60.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let mut plan = TextPlan::for_words(["日本"]);
         // The names the registrar (pdfcraft_edit::add_type3_fonts) fills in — this crate
         // cannot reach it, so the test sets them where it reads them.
@@ -766,8 +859,15 @@ mod tests {
     /// fonts are registered) the WinAnsi path stands, '?' included.
     #[test]
     fn unplanned_words_fall_back_to_win_ansi_question_marks() {
-        let w =
-            PlacedWord { text: "日本".into(), origin: [10.0, 20.0], across: [60.0, 0.0], up: [0.0, 9.3], confidence: None, source: "ocrs".into() };
+        let w = PlacedWord {
+            joined: false,
+            text: "日本".into(),
+            origin: [10.0, 20.0],
+            across: [60.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("(??) Tj"), "{s}");
         assert!(!s.contains("PCOcr"), "{s}");
@@ -782,6 +882,7 @@ mod tests {
             return;
         }
         let w = PlacedWord {
+            joined: false,
             text: "日\u{1f4a9}語".into(),
             origin: [0.0, 0.0],
             across: [60.0, 0.0],
@@ -1027,7 +1128,7 @@ mod tests {
         }
     }
 
-    mod test_image {
+    pub(super) mod test_image {
         /// "HELLO WORLD" drawn with blocky 5×7 letters, 4 pixels per dot, black on white.
         pub fn hello() -> (u32, u32, Vec<u8>) {
             let (dot, x0, y0) = (4u32, 40u32, 40u32);

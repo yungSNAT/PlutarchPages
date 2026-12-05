@@ -317,7 +317,7 @@ try {
   # FileName can contain a generated 8.3 name before the long name: SHORT|long.
   while ($record = $view.Fetch()) { $modelFiles += ($record.StringData(1) -split '\|')[-1] }
 } finally { [void] $view.Close() }
-foreach ($model in @('text-detection.onnx', 'text-recognition.onnx')) {
+foreach ($model in @('pp-ocrv6_small_det.onnx', 'pp-ocrv6_small_rec.onnx', 'ppocrv6_dict.txt', 'pp-ocrv6_small_det.onnx.LICENCE.txt', 'pp-ocrv6_small_rec.onnx.LICENCE.txt', 'ppocrv6_dict.txt.LICENCE.txt', 'ATTRIBUTION.txt', 'text-detection.onnx', 'text-recognition.onnx')) {
   Assert-Equal (@($modelFiles | Where-Object { $_ -ceq $model }).Count) 1 "OCR model $model in models\"
 }
 $rm = Read-Row 'SELECT `Dialog` FROM `Dialog` WHERE `Dialog` = ''MsiRMFilesInUse''' 1

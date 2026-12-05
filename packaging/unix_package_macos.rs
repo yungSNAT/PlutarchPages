@@ -6,7 +6,8 @@
 use super::unix_package_cert::SecretString;
 use super::unix_package_env::{EnvCtx, non_empty_env, render_template};
 use super::unix_package_fs::{
-    copy_file_checked, create_symlink_unix, ensure_real_dir_path, remove_checked_file, reset_real_dir, run_staged_binary, run_status,
+    copy_dir_no_symlinks, copy_file_checked, create_symlink_unix, ensure_real_dir_path, remove_checked_file, reset_real_dir, run_staged_binary,
+    run_status,
 };
 use super::{AppError, AppResult};
 use std::fs;
@@ -369,6 +370,7 @@ fn build_cli_zip(env: &EnvCtx, sign_ctx: &SignCtx, work: &Path, cli_zip: &Path, 
     ensure_real_dir_path(&cli_dir)?;
     let cli_bin = cli_dir.join("pdfcraft-cli");
     copy_file_checked(&work.join("bin/pdfcraft-cli"), &cli_bin)?;
+    copy_dir_no_symlinks(&work.join("PlutarchPages.app/Contents/Resources/models"), &cli_dir.join("models"))?;
     env.copy_docs(&cli_dir)?;
     sign_ctx.sign(&["--options", "runtime"], &cli_bin)?;
     run_status(Command::new("codesign").args(["--verify", "--strict", "--verbose=2"]).arg(&cli_bin), "codesign verify cli")?;

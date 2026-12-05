@@ -571,6 +571,9 @@ pub struct PdfCraftApp {
     /// the settings they were chosen with: read once the models are ready.
     #[cfg(target_arch = "wasm32")]
     ocr_web_waiting: Option<ocr_ui::WaitingFiles>,
+    /// Document and revision of a scanned form waiting for its label recogniser.
+    #[cfg(target_arch = "wasm32")]
+    form_waiting_for_ocr: Option<(DocId, u64)>,
     /// Scan & OCR ▸ Correct recognized text: the OCR Verify screen (its state, never persisted).
     pub ocr_verify: ocr_verify::OcrVerify,
     /// The OCR Verify screen's runs and re-reads.

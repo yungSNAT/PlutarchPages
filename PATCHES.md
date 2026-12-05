@@ -687,6 +687,17 @@ still run. The dark shadow colour awaits the owner's decision.
   parity errors, the same 156 distinct errors as this fork's gate. The fork's own manifest entries
   give none. The entries stay as upstream wrote them, so later merges take upstream's fixes cleanly.
 
+Form detection and the tests that select the built-in recogniser check its own model files.
+
+PP-OCRv6 Small is the default desktop and web recogniser. Its pinned detector, recogniser and
+dictionary are listed in `ATTRIBUTION.toml` and staged by `cargo xtask models`. Instructions for
+shipping the assets and their notices are in `docs/releasing.md` and `packaging/web/README.md`.
+Model, geometry and worker format regressions live in `crates/ocr/src/paddle/`.
+
+The command palette can run its selected command whilst open. The menus remain gated whilst
+the palette or a modal dialog holds the window. The keyboard selection regression is in
+`crates/ui-egui/tests/it/commands/fork_tests.rs`.
+
 ## Upstream files outside the fork's size limits
 
 Codacy's Lizard flags these upstream files at `97d53c47` against the fork's limits (500 non-comment

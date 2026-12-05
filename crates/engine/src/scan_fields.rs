@@ -143,6 +143,12 @@ fn corners(r: [f64; 4]) -> [[f64; 2]; 4] {
 }
 
 impl Session {
+    /// Whether Prepare a Form may need OCR for scanned field labels on this document.
+    #[cfg(target_arch = "wasm32")]
+    pub fn form_has_scanned_pages(&self, id: DocId) -> bool {
+        self.get(id).is_some_and(|doc| doc.info.pages.iter().enumerate().any(|(page, info)| is_scan(doc, page, info)))
+    }
+
     /// The fields on scanned `page` of `id`, in user space, and how far the page turns them
     /// (its `/Rotate`). `text` is the page's text layer, `existing` its widget rectangles.
     pub(crate) fn detect_on_scan(
@@ -183,7 +189,7 @@ impl Session {
 
     /// The words text recognition reads on `page`, in the frame; none without the models.
     fn recognized_words(&self, id: DocId, page: usize, frame: &Frame) -> Vec<Word> {
-        if !ocr::available() {
+        if !ocr::paddle_available() {
             return Vec::new();
         }
         let settings = ocr::OcrSettings::default();

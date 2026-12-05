@@ -156,6 +156,7 @@ fn language_name(code: &str, name: &str) -> String {
 /// say what they do. Automatic's description names the Strategy that combines the two.
 fn engine_entries() -> Vec<Entry<EngineChoice>> {
     [
+        (EngineChoice::Paddle, engine_label(EngineChoice::Paddle), tl!("The built-in engine (pure Rust)")),
         (EngineChoice::Auto, engine_label(EngineChoice::Auto), tl!("Both engines, combined as the Strategy says")),
         (EngineChoice::Ocrs, engine_label(EngineChoice::Ocrs), tl!("The built-in engine (pure Rust)")),
         (EngineChoice::Tesseract, engine_label(EngineChoice::Tesseract), tl!("The tesseract program, run as an external process")),
@@ -163,6 +164,9 @@ fn engine_entries() -> Vec<Entry<EngineChoice>> {
     .into_iter()
     .map(|(choice, label, what)| {
         let entry = Entry::new(choice, label);
+        if cfg!(target_arch = "wasm32") && choice != EngineChoice::Tesseract {
+            return entry.description(what);
+        }
         match pdfcraft_engine::ocr::engine_unavailable_reason(choice) {
             Some(reason) => entry.disabled_reason(crate::i18n::t(&reason).to_string()),
             None => entry.description(what),
@@ -175,7 +179,8 @@ fn engine_entries() -> Vec<Entry<EngineChoice>> {
 fn engine_label(engine: EngineChoice) -> &'static str {
     match engine {
         EngineChoice::Auto => tl!("Automatic"),
-        EngineChoice::Ocrs => tl!("Built-in"),
+        EngineChoice::Paddle => "PP-OCRv6 Small",
+        EngineChoice::Ocrs => "ocrs",
         EngineChoice::Tesseract => "Tesseract",
     }
 }

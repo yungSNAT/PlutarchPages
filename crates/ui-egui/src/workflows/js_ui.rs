@@ -412,6 +412,37 @@ impl PdfCraftApp {
     /// Prepare a form ▸ detect fields from the page's blanks, lines and boxes.
     pub fn detect_fields(&mut self, ctx: &egui::Context) {
         let Some((i, id)) = self.active_ids() else { return };
+        #[cfg(target_arch = "wasm32")]
+        if !pdfcraft_engine::ocr::paddle_available()
+            && self.session.form_has_scanned_pages(id)
+            && self.web_models_missing(pdfcraft_engine::ocr::EngineChoice::Paddle)
+        {
+            self.form_waiting_for_ocr = self.session.get(id).map(|d| (id, d.edit_generation()));
+            return;
+        }
+        self.detect_form_fields_now(ctx, i, id);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn resume_scanned_form(&mut self, ctx: &egui::Context) {
+        let Some((doc, generation)) = self.form_waiting_for_ocr else { return };
+        let Some((view, id)) =
+            self.active_ids().filter(|(_, id)| *id == doc && self.session.get(*id).is_some_and(|d| d.edit_generation() == generation))
+        else {
+            self.form_waiting_for_ocr = None;
+            return;
+        };
+        if pdfcraft_engine::ocr::paddle_available() {
+            self.form_waiting_for_ocr = None;
+            self.detect_form_fields_now(ctx, view, id);
+        } else if let crate::ocr_web::State::Failed(e) = crate::ocr_web::state(pdfcraft_engine::ocr::EngineChoice::Paddle) {
+            self.form_waiting_for_ocr = None;
+            self.detect_form_fields_now(ctx, view, id);
+            self.notify_error(e);
+        }
+    }
+
+    fn detect_form_fields_now(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) {
         match self.session.auto_detect_fields(id, &[]) {
             Ok(names) if names.is_empty() => self.notify_tr("No form fields were detected"),
             Ok(names) => {

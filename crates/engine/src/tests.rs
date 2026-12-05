@@ -6835,7 +6835,7 @@ fn reading_a_page_at_a_time_finds_the_same_words() {
 /// `cargo xtask models`; skipped without them).
 #[test]
 fn recognize_text_reads_the_euro_sign() {
-    if !ocr::available() {
+    if !ocr::paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -6882,7 +6882,7 @@ fn synthetic_ocr_scan_keeps_the_original_page_size_without_models() {
 
 #[test]
 fn recognize_text_makes_a_scanned_page_searchable() {
-    if !ocr::available() {
+    if !ocr::paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -6915,7 +6915,7 @@ fn recognize_text_makes_a_scanned_page_searchable() {
 /// with `skip_text_pages: false` the picture is read and the page's own text is not added again.
 #[test]
 fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
-    if !ocr::available() {
+    if !ocr::paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -6958,7 +6958,7 @@ fn recognize_text_reads_a_picture_on_a_page_that_has_text() {
 /// (`native_text_only`): a text box over the picture is not the page's text, page content is.
 #[test]
 fn native_text_only_ignores_comments_but_not_page_text() {
-    if !ocr::available() {
+    if !ocr::paddle_available() {
         eprintln!("skipped: OCR models not installed");
         return;
     }
@@ -7875,7 +7875,7 @@ fn detecting_fields_on_a_scanned_form() {
             assert!(r.iter().zip(w).zip(tol).all(|((a, b), t)| (a - b).abs() <= t), "{scan:?}: {r:?}, want {w:?}");
         }
         let names: Vec<&str> = found.iter().map(|(_, c)| c.name.as_str()).collect();
-        if ocr::available() {
+        if ocr::paddle_available() {
             // (Askew, recognition may read "Haupt" and "Zweig" as one phrase.)
             assert!(names.contains(&"Name") && names.contains(&"Telefon") && names.iter().any(|n| n.starts_with("Haupt")), "{scan:?}: {names:?}");
         } else {
@@ -11000,8 +11000,15 @@ fn ocr_words_refresh_only_the_page_content_they_add() {
     let others = (words_on(&s, 0), words_on(&s, 2));
     assert!(!words_on(&s, 1).iter().any(|w| w.contains("HELLO")));
     take_full_refreshes();
-    let word =
-        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    let word = PlacedWord {
+        joined: false,
+        text: "HELLO".into(),
+        origin: [40.0, 40.0],
+        across: [60.0, 0.0],
+        up: [0.0, 20.0],
+        confidence: None,
+        source: "ocrs".into(),
+    };
     assert_eq!(s.apply_ocr(id, &[OcrPage { page: 1, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
     assert_eq!(take_full_refreshes(), 0, "applying OCR words doesn't re-inspect the document");
     let after = s.get(id).unwrap();

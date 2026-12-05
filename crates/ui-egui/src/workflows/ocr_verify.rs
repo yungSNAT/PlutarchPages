@@ -979,14 +979,16 @@ impl OcrVerify {
         if self.awaiting_models.is_none() {
             return;
         }
-        use pdfcraft_engine::ocr::{EngineChoice, engine_unavailable_reason};
-        if engine_unavailable_reason(EngineChoice::Ocrs).is_none() {
-            // The models are in. An engine the browser can never run (Tesseract) says why
-            // rather than waiting for ever.
-            let outcome = engine_unavailable_reason(app.ocr_draft.engine).map_or(Ok(()), Err);
-            self.models_landed(app, outcome);
-        } else if let crate::ocr_web::State::Failed(e) = crate::ocr_web::state() {
-            self.models_landed(app, Err(e));
+        use pdfcraft_engine::ocr::engine_unavailable_reason;
+        let engine = app.ocr_draft.engine;
+        match engine_unavailable_reason(engine) {
+            None => self.models_landed(app, Ok(())),
+            Some(e) if engine == pdfcraft_engine::ocr::EngineChoice::Tesseract => self.models_landed(app, Err(e)),
+            Some(_) => match crate::ocr_web::state(engine) {
+                crate::ocr_web::State::Failed(e) => self.models_landed(app, Err(e)),
+                crate::ocr_web::State::NotStarted => crate::ocr_web::start(engine, app.wake.clone()),
+                crate::ocr_web::State::Loading => {}
+            },
         }
     }
 
@@ -1487,7 +1489,15 @@ mod tests {
     /// A word box that sits where a real placed word would (high on the page, reading left
     /// to right).
     fn word(text: &str, conf: Option<f32>) -> PlacedWord {
-        PlacedWord { text: text.into(), origin: [72.0, 700.0], across: [40.0, 0.0], up: [0.0, 12.0], confidence: conf, source: "ocrs".into() }
+        PlacedWord {
+            joined: false,
+            text: text.into(),
+            origin: [72.0, 700.0],
+            across: [40.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: conf,
+            source: "ocrs".into(),
+        }
     }
 
     /// One page of words with the given confidences, and a review loaded with it (the guard
@@ -1705,7 +1715,15 @@ mod tests {
 
     /// A word at `x` on the first line of a US Letter page, with a Low confidence.
     fn word_at(text: &str, x: f64) -> PlacedWord {
-        PlacedWord { text: text.into(), origin: [x, 700.0], across: [40.0, 0.0], up: [0.0, 12.0], confidence: Some(40.0), source: "ocrs".into() }
+        PlacedWord {
+            joined: false,
+            text: text.into(),
+            origin: [x, 700.0],
+            across: [40.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: Some(40.0),
+            source: "ocrs".into(),
+        }
     }
 
     /// Whole-page re-read: review marks are positional, so the page's marks go with the old
@@ -1945,6 +1963,7 @@ mod tests {
         // The drawn region and the worker's reading of it: one word, "new".
         let region = [290.0, 70.0, 350.0, 100.0];
         let new_word = PlacedWord {
+            joined: false,
             text: "new".into(),
             origin: [300.0, 700.0],
             across: [40.0, 0.0],

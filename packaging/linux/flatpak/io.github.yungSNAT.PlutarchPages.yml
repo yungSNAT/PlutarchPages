@@ -113,6 +113,9 @@ modules:
       - cargo --offline build --release --locked -p pdfcraft
       - install -Dm755 target/release/pdfcraft /app/bin/pdfcraft
       - install -Dm644 NOTICE /app/share/doc/pdfcraft/NOTICE
+      - install -d /app/share/pdfcraft/models
+      - for model in pp-ocrv6_small_det.onnx pp-ocrv6_small_rec.onnx ppocrv6_dict.txt; do install -m644 "ocr-models/$model" /app/share/pdfcraft/models/ && install -m644 ocr-models/LICENSE-APACHE "/app/share/pdfcraft/models/$model.LICENCE.txt" || exit 1; done
+      - install -m644 ATTRIBUTION.md /app/share/pdfcraft/models/ATTRIBUTION.txt
       - install -Dm644 packaging/linux/ai.storyteller.pdfcraft.desktop /app/share/applications/io.github.yungSNAT.PlutarchPages.desktop
       - sed -i -e 's/^Icon=.*/Icon=io.github.yungSNAT.PlutarchPages/' -e 's/^StartupWMClass=.*/StartupWMClass=io.github.yungSNAT.PlutarchPages/' /app/share/applications/io.github.yungSNAT.PlutarchPages.desktop
       - install -Dm644 packaging/linux/ai.storyteller.pdfcraft.mime.xml /app/share/mime/packages/io.github.yungSNAT.PlutarchPages.xml
@@ -137,4 +140,24 @@ modules:
         url: https://github.com/storytold/craft-i18n
         commit: 866aff71dd63d8369eb100b9c432b5af1400c22a
         dest: craft-i18n
+      - type: file
+        url: https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/pp-ocrv6_small_det.onnx
+        sha256: d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e
+        dest: ocr-models
+        dest-filename: pp-ocrv6_small_det.onnx
+      - type: file
+        url: https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/pp-ocrv6_small_rec.onnx
+        sha256: 5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634
+        dest: ocr-models
+        dest-filename: pp-ocrv6_small_rec.onnx
+      - type: file
+        url: https://github.com/GreatV/oar-ocr/releases/download/v0.7.0/ppocrv6_dict.txt
+        sha256: b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d
+        dest: ocr-models
+        dest-filename: ppocrv6_dict.txt
+      - type: file
+        url: https://www.apache.org/licenses/LICENSE-2.0.txt
+        sha256: cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+        dest: ocr-models
+        dest-filename: LICENSE-APACHE
       - cargo-sources.json
