@@ -299,9 +299,8 @@ impl Lang {
     }
 
     /// The name to show in the language picker: the native name when the current fonts can draw
-    /// it, otherwise the English name. With egui 0.37's default `MissingGlyphPolicy::Panic`, a
-    /// native name whose script has no face (for example Hindi in a build without a Devanagari
-    /// face and with installed fonts turned off) would otherwise abort while the list opens.
+    /// it, otherwise the English name. A missing face makes the option unreadable and triggers a
+    /// panic in headless tests that require every glyph to render.
     pub fn picker_name(self, drawable: impl FnOnce(&str) -> bool) -> &'static str {
         if drawable(self.name()) { self.name() } else { self.english_name() }
     }
@@ -678,6 +677,15 @@ pub fn menu_label(id: &str, label: &str) -> String {
     match own_id(lang, id, label).then(|| lang.i18n().get(lang.lang, "@id", id)).flatten() {
         Some(translated) => translated.to_owned(),
         None => command_label(label),
+    }
+}
+
+/// The command names the framework requests for the window being drawn.
+pub(crate) struct CommandLabels;
+
+impl craft::host::Commands for CommandLabels {
+    fn label(&self, id: &str, english: &str) -> String {
+        menu_label(id, english)
     }
 }
 

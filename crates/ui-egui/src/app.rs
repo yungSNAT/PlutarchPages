@@ -177,7 +177,7 @@ impl PdfCraftApp {
     pub fn with_intake(ctx: &egui::Context, intake: FileIntake) -> Self {
         let services = AppServices::system(ctx, intake);
         let (files, panels) = craft::dialogs::service::FileService::new(services.wake.clone());
-        let mut app = Self::with_localised_host(Host::builder(APP_INFO).files(Arc::new(files)), services);
+        let mut app = Self::with_localised_host(Self::host_builder(APP_INFO).files(Arc::new(files)), services);
         app.file_panels = Some(panels);
         app
     }
@@ -186,7 +186,7 @@ impl PdfCraftApp {
     /// wake-ups, no autosave folder, the GitHub update source, a fresh intake and an inline watch.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn for_unit_tests() -> Self {
-        Self::with_localised_host(Host::builder(APP_INFO), Self::unit_test_services())
+        Self::with_localised_host(Self::host_builder(APP_INFO), Self::unit_test_services())
     }
 
     /// [`for_unit_tests`](Self::for_unit_tests) over `host`, for a test whose jobs or files are scripted.
@@ -213,6 +213,11 @@ impl PdfCraftApp {
     pub(crate) fn install_runtime(ctx: &egui::Context) {
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::window::system::NoWindows));
         craft::ui::shell::embed::install(ctx, spec, &crate::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+    }
+
+    /// Starts an app host with the interface's command labels. Callers can supply their own services on the builder.
+    pub fn host_builder(info: craft::host::AppInfo) -> craft::host::HostBuilder {
+        Host::builder(info).commands(Arc::new(i18n::CommandLabels))
     }
 
     /// Builds a first-party host whose widgets use this app's interface language for text and dates.

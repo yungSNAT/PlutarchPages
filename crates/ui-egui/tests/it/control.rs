@@ -52,7 +52,7 @@ pub(crate) fn app_on(host: Host) -> PdfCraftApp {
 
 /// An app on the default host: threads run its jobs and every picker answers Cancelled.
 pub(crate) fn new_app() -> PdfCraftApp {
-    PdfCraftApp::with_localised_host(Host::builder(info()), services())
+    PdfCraftApp::with_localised_host(PdfCraftApp::host_builder(info()), services())
 }
 
 /// An app whose pickers answer from `files`.
@@ -997,7 +997,6 @@ fn ukrainian_preferences_and_search_keep_command_ids() {
 /// the document stays open. Preferences is in Edit on Windows and Linux, and in the app menu (as
 /// Settings…) on macOS.
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     if crate::support::skip_without_catalogs("preferences_menu_and_shortcut_allow_switching_interface_languages") {
         return;
@@ -1029,8 +1028,19 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     for (current, next, code) in [("日本語", "English", "en"), ("English", "Українська", "uk"), ("Українська", "日本語", "ja")]
     {
         let selector = ok(&mut h, &c, "ui.inspect", json!({ "query": current }));
-        let combo = selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox").expect("language selector");
+        let combo =
+            selector["widgets"].as_array().unwrap().iter().find(|w| w["role"] == "ComboBox" && w["value"] == current).expect("language selector");
         ok(&mut h, &c, "ui.click", json!({ "id": combo["id"] }));
+        // The open list exposes only the options that fit in its viewport.
+        assert!(crate::support::step_until(&mut h, |h| h.query_all_by_role(egui::accesskit::Role::ListBoxOption).next().is_some()));
+        let list = h.get_by_role(egui::accesskit::Role::ListBox).rect();
+        for _ in 0..=pdfcraft_ui_egui::i18n::LANGUAGES.len() {
+            if h.query_by_role_and_label(egui::accesskit::Role::ListBoxOption, next).is_some() {
+                break;
+            }
+            ok(&mut h, &c, "ui.wheel", json!({ "x": list.center().x, "y": list.center().y, "dy": -list.height() / 2.0 }));
+            h.run_steps(2);
+        }
         ok(&mut h, &c, "ui.click", json!({ "label": next }));
         assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], code);
     }
@@ -1041,15 +1051,87 @@ fn preferences_menu_and_shortcut_allow_switching_interface_languages() {
     ok(&mut h, &c, "ui.click", json!({ "label": "OK" }));
 
     ok(&mut h, &c, "ui.command", json!({ "id": "help.shortcuts" }));
-    for label in ["キーボードショートカット", "開く", "環境設定", "次／前の検索結果", "ダブルクリック", "閉じる"]
-    {
-        let found = ok(&mut h, &c, "ui.inspect", json!({ "query": label }));
-        assert!(found["count"].as_u64().unwrap() > 0, "{label}: {found}");
+    let title = ok(&mut h, &c, "ui.inspect", json!({ "query": "キーボードショートカット" }));
+    assert!(title["count"].as_u64().unwrap() > 0, "{title}");
+    let catalog = pdfcraft_ui_egui::i18n::shared();
+    let ja = catalog.from_code("ja").unwrap();
+    let search = catalog.tid(ja, "keyboardShortcuts.search", "Search:");
+    let show = catalog.tid(ja, "keyboardShortcuts.show", "Show:");
+    let fixed_keys = catalog.tid(ja, "keyboardShortcuts.fixedKeys", "Fixed Keys");
+    for (area, searches) in [
+        (None, [("file.open", "開く"), ("app.preferences", "環境設定")]),
+        (Some(fixed_keys), [("次／前の検索結果", "次／前の検索結果"), ("ダブルクリック", "ダブルクリック")]),
+    ] {
+        if let Some(area) = area {
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, show).click();
+            assert!(crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListBoxOption, area).is_some()));
+            ok(&mut h, &c, "ui.click", json!({ "label": area }));
+        }
+        for (query, label) in searches {
+            let input = ok(&mut h, &c, "ui.inspect", json!({ "role": "TextInput", "query": search }));
+            ok(&mut h, &c, "ui.focus", json!({ "id": input["widgets"][0]["id"] }));
+            ok(&mut h, &c, "ui.key", json!({ "key": "A", "modifiers": { "command": true } }));
+            ok(&mut h, &c, "ui.type", json!({ "text": query }));
+            let rows = ok(&mut h, &c, "ui.inspect", json!({ "role": "Row", "query": label }));
+            assert!(rows["count"].as_u64().unwrap() > 0, "{query}: {rows}");
+        }
     }
     let english = ok(&mut h, &c, "ui.inspect", json!({ "query": "Next / previous match" }));
     assert_eq!(english["count"], 0);
     ok(&mut h, &c, "ui.click", json!({ "label": "閉じる" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["name"], "doc.pdf");
+}
+
+#[test]
+fn shortcut_rows_keep_the_host_command_label_and_hint() {
+    struct PickerCommands;
+    impl craft::host::Commands for PickerCommands {
+        fn label(&self, id: &str, english: &str) -> String {
+            if id == "file.open" { "Open with picker".into() } else { english.into() }
+        }
+
+        fn hint(&self, id: &str) -> Option<String> {
+            (id == "file.open").then(|| "Choose from the supplied picker".into())
+        }
+    }
+    let builder = PdfCraftApp::host_builder(info()).commands(Arc::new(PickerCommands));
+    let (mut h, c) = harness_on(PdfCraftApp::with_localised_host(builder, services()), 1, 1400.0, 1.0);
+    ok(&mut h, &c, "ui.command", json!({ "id": "help.shortcuts" }));
+    let row = h.get_by_role_and_label(egui::accesskit::Role::Row, "Open with picker").rect();
+    ok(&mut h, &c, "ui.click", json!({ "x": row.left() + 25.0, "y": row.center().y }));
+    let hint = ok(&mut h, &c, "ui.inspect", json!({ "query": "Choose from the supplied picker" }));
+    assert!(hint["count"].as_u64().unwrap() > 0, "{hint}");
+}
+
+#[test]
+fn shortcut_search_stays_on_the_same_command_across_languages() {
+    use egui::accesskit::Role;
+    use egui::os::OperatingSystem;
+    use egui_kittest::kittest::NodeT;
+
+    if crate::support::skip_without_catalogs("shortcut_search_stays_on_the_same_command_across_languages") {
+        return;
+    }
+    let (mut h, c) = harness();
+    h.ctx.set_os(OperatingSystem::Windows);
+    ok(&mut h, &c, "ui.command", json!({ "id": "help.shortcuts" }));
+    let field = ok(&mut h, &c, "ui.inspect", json!({ "role": "TextInput", "query": "Search" }));
+    ok(&mut h, &c, "ui.focus", json!({ "id": field["widgets"][0]["id"] }));
+    ok(&mut h, &c, "ui.type", json!({ "text": "file.open" }));
+    let row = h.get_by_role_and_label(Role::Row, "Open…").rect();
+    ok(&mut h, &c, "ui.click", json!({ "x": row.left() + 25.0, "y": row.center().y }));
+    for (language, os, label, chord) in [
+        ("en", OperatingSystem::Mac, "Open…", "⌘O"),
+        ("de", OperatingSystem::Mac, "Öffnen…", "⌘O"),
+        ("en", OperatingSystem::Windows, "Open…", "Ctrl+O"),
+    ] {
+        h.ctx.set_os(os);
+        ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": language }));
+        let field = ok(&mut h, &c, "ui.inspect", json!({ "role": "TextInput", "query": "file.open" }));
+        assert!(field["widgets"].as_array().unwrap().iter().any(|w| w["value"] == "file.open"), "{field}");
+        assert_eq!(h.get_by_role_and_label(Role::Row, label).accesskit_node().is_selected(), Some(true));
+        assert!(h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|s| s.contains(label) && s.contains(chord))).next().is_some());
+    }
 }
 
 #[test]

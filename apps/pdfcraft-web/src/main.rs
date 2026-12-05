@@ -38,7 +38,7 @@ fn main() {
                     let files = craft::platform::browser_files::BrowserFiles::new(move || wake.wake())
                         .limits(limits)
                         .page_saves(craft_web_host::files::page_save);
-                    let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO).files(Arc::new(files));
+                    let app_host = PdfCraftApp::host_builder(pdfcraft_ui_egui::APP_INFO).files(Arc::new(files));
                     let mut app = PdfCraftApp::with_localised_host(app_host, AppServices::system(&cc.egui_ctx, intake));
                     app.apply_settings(&settings.get());
                     app.attach_settings(settings);

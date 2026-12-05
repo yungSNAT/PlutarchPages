@@ -79,11 +79,11 @@ pub(super) fn open_files(app: &mut PdfCraftApp, files: &[String], two_paged: boo
 /// An app on an in-memory host whose jobs run inline, so an open has finished when it returns.
 #[cfg(test)]
 pub(crate) fn test_app() -> PdfCraftApp {
-    use craft::host::{AppInfo, Host, InlineJobs, Wake};
+    use craft::host::{AppInfo, InlineJobs, Wake};
     use craft::platform::clipboard::{Clipboard, SystemClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(std::sync::Arc::new(InlineJobs));
+    let host = PdfCraftApp::host_builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(std::sync::Arc::new(InlineJobs));
     let clipboard = Clipboard::new(SystemClipboard::new());
     let services = pdfcraft_ui_egui::AppServices::new(
         Wake::none(),
