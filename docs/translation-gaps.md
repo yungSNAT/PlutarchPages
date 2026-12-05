@@ -1,7 +1,7 @@
 # Translation gaps
 
 The PlutarchPages strings each interface language has no translation for: what
-`cargo xtask i18n-report --fork` printed on `main` at `68ccbe91b` (19 November 2026), with the
+`cargo xtask i18n-report --fork` printed for the fork translations at `fb13eb0a5` (5 December 2026), with the
 catalogues at the pinned craft-i18n revision `866aff71` (`CRAFT_I18N_DIR` set to a checkout of
 it). A missing string shows in English. [TRANSLATING.md](../TRANSLATING.md) says how to fill a
 gap in `crates/ui-egui/i18n-fork/`.
@@ -12,40 +12,48 @@ shared PdfCraft strings are filled in craft-i18n; `cargo xtask i18n-report`, whi
 prints their gaps.
 
 ```text
-Fork translation gaps: 49 overlay keys
-  ja         3 missing,   0 kept in English
+Fork translation gaps: 50 overlay keys
+  ja         4 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
-  zh-hans    5 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  zh-hans    6 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  zh-hant    5 missing,   0 kept in English
+  zh-hant    6 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  cs         0 missing,   0 kept in English
-  pt-br      0 missing,   1 kept in English
+  cs         1 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  pt-br      1 missing,   1 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
   de         3 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
-  es         0 missing,   0 kept in English
-  fr         1 missing,   0 kept in English
+  es         1 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  fr         2 missing,   0 kept in English
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
-  ru         6 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  ru         7 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "PlutarchPages is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  kk        23 missing,   0 kept in English
+  kk        24 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -65,38 +73,45 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  bg         5 missing,   0 kept in English
+  bg         6 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  te         8 missing,   0 kept in English
+  te         9 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "PlutarchPages is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The fonts PlutarchPages writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
     "This field's font can't draw “{c}” ({code}), so PlutarchPages shows ? in its place. The value is saved, and other PDF viewers redraw the field from it."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  hu         3 missing,   0 kept in English
+  hu         4 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
-  uk         3 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  uk         4 missing,   0 kept in English
     "PlutarchPages can't check this signature yet: {}."
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
-  it         1 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  it         2 missing,   0 kept in English
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
-  ar         1 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  ar         2 missing,   0 kept in English
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
-  ckb       21 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  ckb       22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -114,11 +129,12 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  fa        20 missing,   0 kept in English
+  fa        21 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -135,12 +151,14 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  pl         0 missing,   0 kept in English
-  sl        23 missing,   0 kept in English
+  pl         1 missing,   0 kept in English
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
+  sl        24 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -160,11 +178,12 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  bs        48 missing,   0 kept in English
+  bs        49 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "About PlutarchPages"
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
@@ -203,6 +222,7 @@ Fork translation gaps: 49 overlay keys
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
     "This field's font can't draw “{c}” ({code}), so PlutarchPages shows ? in its place. The value is saved, and other PDF viewers redraw the field from it."
     "This is a dynamic XFA form, which PlutarchPages can't display yet. What you see is the file's placeholder page."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
@@ -213,7 +233,7 @@ Fork translation gaps: 49 overlay keys
     "{name} submits the form to {url}; PlutarchPages doesn't send form data. Save the document to keep your entries."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}."
     "{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents."
-  el        23 missing,   0 kept in English
+  el        24 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -233,11 +253,12 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  tr        23 missing,   0 kept in English
+  tr        24 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -257,11 +278,12 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  lt        20 missing,   1 kept in English
+  lt        21 missing,   1 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -278,11 +300,12 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  id        21 missing,   0 kept in English
+  id        22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -300,11 +323,12 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  vi        20 missing,   0 kept in English
+  vi        21 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -321,11 +345,12 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  fi        20 missing,   0 kept in English
+  fi        21 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -342,11 +367,12 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  sq        23 missing,   1 kept in English
+  sq        24 missing,   1 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -366,11 +392,12 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  th        21 missing,   0 kept in English
+  th        22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -388,11 +415,12 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  ca        20 missing,   1 kept in English
+  ca        21 missing,   1 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -409,11 +437,12 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  ro        20 missing,   1 kept in English
+  ro        21 missing,   1 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -430,11 +459,12 @@ Fork translation gaps: 49 overlay keys
     "Remove PDF/A and PDF/X identification"
     "Report a problem"
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  lo        23 missing,   0 kept in English
+  lo        24 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -454,11 +484,12 @@ Fork translation gaps: 49 overlay keys
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
     "The signer's certificate has critical extensions PlutarchPages does not recognize ({})."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  hi        21 missing,   0 kept in English
+  hi        22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -476,11 +507,12 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  ko        21 missing,   0 kept in English
+  ko        22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -498,11 +530,12 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
     "Web page"
-  nb        21 missing,   0 kept in English
+  nb        22 missing,   0 kept in English
     "A fork of PdfCraft by the ArtCraft team."
     "Based on PdfCraft by the ArtCraft team. Report problems with PlutarchPages on GitHub."
     "Convert Office files, HTML files and web pages with installed programs"
@@ -520,6 +553,7 @@ Fork translation gaps: 49 overlay keys
     "Report a problem"
     "The certificate of {} has critical extensions PlutarchPages does not recognize, so it is not used to vouch for {}."
     "The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network."
+    "This request comes from the document, not PlutarchPages. Only enter a password if you trust this document."
     "Upstream PdfCraft"
     "Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust."
     "Web address (http or https)"
