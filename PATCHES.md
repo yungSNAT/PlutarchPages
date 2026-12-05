@@ -105,6 +105,8 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
 
 ## Only here
 
+- The fork uses the Apache-2.0 licence for `constant_time_eq` 0.6.2, a dependency of `zip` 9.9.0.
+  The distribution includes [the Apache licence](LICENSE-APACHE).
 - Upstream's object layer is craft-pdf (storytold/craft-libs), with `crates/cos`, `crypt`, `filters`
   and `content` as facades over it. The fork's fixes to that code are applied to a vendored copy,
   `vendor/craft-pdf`, which the root `Cargo.toml` patches in;
