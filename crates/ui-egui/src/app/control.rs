@@ -570,6 +570,7 @@ impl PdfCraftApp {
             }
             "none" => {
                 self.cancel_dialogs(ctx);
+                self.preferences = None;
                 self.redact_props = None;
                 self.redact_search_open = false;
                 self.hidden_draft = None;

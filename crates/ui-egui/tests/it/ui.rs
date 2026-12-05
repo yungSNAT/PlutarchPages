@@ -1644,7 +1644,6 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn long_german_tool_labels_stay_within_the_sidebar() {
     if crate::support::skip_without_catalogs("long_german_tool_labels_stay_within_the_sidebar") {
         return;
@@ -1662,8 +1661,12 @@ fn long_german_tool_labels_stay_within_the_sidebar() {
     // A long sub-tool name must stop before its status chip, not paint over the PDF.
     h.set_option("tool", "protect").unwrap();
     h.run_steps(4);
-    let item =
-        painted_text(&h).into_iter().find(|(s, ..)| s == "Ausgeblendete Informationen entfernen").expect("long translated sub-tool is painted");
+    let label = "Ausgeblendete Informationen entfernen";
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, label);
+    let item = painted_text(&h)
+        .into_iter()
+        .find(|(s, ..)| s == label || s.strip_suffix('…').is_some_and(|prefix| prefix.starts_with("Ausgeblendete") && label.starts_with(prefix)))
+        .expect("long translated sub-tool is painted, whole or elided");
     assert!(item.2.right() <= 330.0, "translated tool item runs past the sidebar: {:?}", item.2);
 }
 

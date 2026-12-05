@@ -83,10 +83,7 @@ pub(crate) fn test_app() -> PdfCraftApp {
     use craft::platform::clipboard::{Clipboard, SystemClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" })
-        .i18n(pdfcraft_ui_egui::i18n::shared())
-        .jobs(std::sync::Arc::new(InlineJobs))
-        .build();
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(std::sync::Arc::new(InlineJobs));
     let clipboard = Clipboard::new(SystemClipboard::new());
     let services = pdfcraft_ui_egui::AppServices::new(
         Wake::none(),
@@ -96,7 +93,7 @@ pub(crate) fn test_app() -> PdfCraftApp {
         FileIntake::new(Wake::none()).0,
         FileWatch::new(Wake::none()).inline(),
     );
-    PdfCraftApp::with_host(std::sync::Arc::new(host), services)
+    PdfCraftApp::with_localised_host(host, services)
 }
 
 /// `app` in a window: an open it starts finishes on the window's next frame, as at launch.

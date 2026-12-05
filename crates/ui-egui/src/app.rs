@@ -177,8 +177,7 @@ impl PdfCraftApp {
     pub fn with_intake(ctx: &egui::Context, intake: FileIntake) -> Self {
         let services = AppServices::system(ctx, intake);
         let (files, panels) = craft::dialogs::service::FileService::new(services.wake.clone());
-        let host = Host::builder(APP_INFO).i18n(i18n::shared()).files(Arc::new(files)).build();
-        let mut app = Self::with_host(Arc::new(host), services);
+        let mut app = Self::with_localised_host(Host::builder(APP_INFO).files(Arc::new(files)), services);
         app.file_panels = Some(panels);
         app
     }
@@ -187,21 +186,25 @@ impl PdfCraftApp {
     /// wake-ups, no autosave folder, the GitHub update source, a fresh intake and an inline watch.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn for_unit_tests() -> Self {
-        Self::for_unit_tests_on(Arc::new(Host::builder(APP_INFO).i18n(i18n::shared()).build()))
+        Self::with_localised_host(Host::builder(APP_INFO), Self::unit_test_services())
     }
 
     /// [`for_unit_tests`](Self::for_unit_tests) over `host`, for a test whose jobs or files are scripted.
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn for_unit_tests_on(host: Arc<Host>) -> Self {
-        let services = AppServices::new(
+        Self::with_host(host, Self::unit_test_services())
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fn unit_test_services() -> AppServices {
+        AppServices::new(
             Wake::none(),
             Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),
             None,
             None,
             FileIntake::new(Wake::none()).0,
             craft::platform::watch::FileWatch::new(Wake::none()).inline(),
-        );
-        Self::with_host(host, services)
+        )
     }
 
     /// Installs the framework runtime on a unit test harness's context, as the app's window does,
@@ -210,6 +213,16 @@ impl PdfCraftApp {
     pub(crate) fn install_runtime(ctx: &egui::Context) {
         let spec = craft::ui::InstallSpec::new(craft::host::target::ShellInfo::default(), Arc::new(craft::window::system::NoWindows));
         craft::ui::shell::embed::install(ctx, spec, &crate::fonts::ui_fonts(i18n::Lang::EN)).expect("the runtime installs on a fresh context");
+    }
+
+    /// Builds a first-party host whose widgets use this app's interface language for text and dates.
+    pub fn with_localised_host(builder: craft::host::HostBuilder, services: AppServices) -> Self {
+        let catalog = i18n::embedded();
+        let host = builder.i18n(Arc::clone(&catalog)).build();
+        catalog.set_dates(craft_i18n::DateFormat::from_tag(catalog.code(host.lang())));
+        let mut app = Self::with_host(Arc::new(host), services);
+        app.localise_host_dates = true;
+        app
     }
 
     /// The app over `host` and `services`, with no document open: every queue runs on the host's
@@ -267,6 +280,7 @@ impl PdfCraftApp {
             font_scan: queue(&host, &wake, "pdfcraft-font-scan"),
             print_tasks: print_ui::PrintTasks::new(host.jobs_shared().clone(), wake.clone()),
             host,
+            localise_host_dates: false,
             wake,
             intake,
             #[cfg(not(target_arch = "wasm32"))]

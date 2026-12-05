@@ -52,7 +52,7 @@ pub(crate) fn app_on(host: Host) -> PdfCraftApp {
 
 /// An app on the default host: threads run its jobs and every picker answers Cancelled.
 pub(crate) fn new_app() -> PdfCraftApp {
-    app_on(Host::builder(info()).i18n(pdfcraft_ui_egui::i18n::shared()).build())
+    PdfCraftApp::with_localised_host(Host::builder(info()), services())
 }
 
 /// An app whose pickers answer from `files`.
@@ -462,24 +462,23 @@ fn theme_commands_and_options_report_preference_and_effective_colours() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
-fn lithuanian_inspector_title_updates_through_the_control_channel() {
-    if crate::support::skip_without_catalogs("lithuanian_inspector_title_updates_through_the_control_channel") {
+fn lithuanian_comments_panel_title_updates_through_the_control_channel() {
+    if crate::support::skip_without_catalogs("lithuanian_comments_panel_title_updates_through_the_control_channel") {
         return;
     }
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "panel", "value": "comments" }));
     h.run_steps(2);
-    h.get_by_label("Inspector");
+    h.get_by_role_and_label(egui::accesskit::Role::TabPanel, "Comments");
     let documents = ok(&mut h, &c, "ui.state", json!({}))["documents"].clone();
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "lt" }));
     h.run_steps(2);
-    h.get_by_label("Inspektorius");
-    assert!(h.query_by_label("Inspector").is_none());
+    h.get_by_role_and_label(egui::accesskit::Role::TabPanel, "Komentarai");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TabPanel, "Comments").is_none());
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"], documents);
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "en" }));
     h.run_steps(2);
-    h.get_by_label("Inspector");
+    h.get_by_role_and_label(egui::accesskit::Role::TabPanel, "Comments");
 }
 
 /// Switching the interface language changes labels only: documents, their dirty state and the

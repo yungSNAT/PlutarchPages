@@ -174,7 +174,6 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
     if crate::support::skip_without_glyphs(
         "a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first",
@@ -202,6 +201,7 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
 
     h.set_option("dialog", "none").unwrap();
     h.run_steps(2);
+    assert!(h.query_by_label_contains("can't be written into the PDF yet").is_none(), "Preferences closed");
     assert!(h.execute("sign.fill.date"));
     h.run_steps(2);
     let r = h.state().views[0].page_screen_rect(0).expect("on screen");

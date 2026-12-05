@@ -22,6 +22,9 @@ impl PdfCraftApp {
                 && let Some(lang) = catalog.from_code(crate::i18n::Lang::from_pref(&self.language).code())
                 && lang != self.host.lang()
             {
+                if self.localise_host_dates {
+                    catalog.set_dates(craft_i18n::DateFormat::from_tag(catalog.code(lang)));
+                }
                 self.host = self.host.with_lang(lang).into();
             }
             let commands = crate::commands::catalog::command_input(self, ctx);

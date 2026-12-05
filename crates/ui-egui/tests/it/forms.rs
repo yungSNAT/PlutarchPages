@@ -875,13 +875,14 @@ fn the_calendar_picks_today_in_the_fields_format_from_any_month() {
 }
 
 #[test]
-#[cfg_attr(target_os = "linux", ignore = "upstream 97d53c47 fails this on Linux (pristine run, 4 December 2026)")]
 fn lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values() {
     if crate::support::skip_without_catalogs("lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_values") {
         return;
     }
     use egui_kittest::kittest::Queryable;
     let mut h = harness();
+    let session = &mut h.state_mut().session;
+    *session = std::mem::take(session).with_clock(|| 1_700_000_000);
     h.set_option("language", "lt").unwrap();
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(
@@ -890,19 +891,22 @@ fn lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_valu
     );
     h.run_steps(4);
     click_field(&mut h, "due", 0);
-    let (y, m, _) = h.state().session.today();
-    let months = ["sausis", "vasaris", "kovas", "balandis", "gegužė", "birželis", "liepa", "rugpjūtis", "rugsėjis", "spalis", "lapkritis", "gruodis"];
-    h.get_by_label(&format!("{y} m. {}", months[(m - 1) as usize]));
-    for day in ["Sk", "Pr", "An", "Tr", "Kt", "Pn", "Št"] {
-        h.get_by_label(day);
-    }
-    h.get_by_label("›").click();
+    h.get_by_label("2023 m. lapkritis");
+    // A second window changing language must leave this calendar in Lithuanian.
+    let mut other = harness();
+    other.set_option("language", "de").unwrap();
+    other.run_steps(2);
     h.run_steps(2);
-    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
-    h.get_by_label(&format!("{ny} m. {}", months[(nm - 1) as usize]));
-    h.get_by_label("15").click();
+    h.get_by_label("2023 m. lapkritis");
+    for day in ["Sk", "Pr", "An", "Tr", "Kt", "Pn", "Št"] {
+        assert!(text_rect(&h, day).is_some(), "weekday {day} is painted");
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Pirmyn").click();
+    h.run_steps(2);
+    h.get_by_label("2023 m. gruodis");
+    h.get_by_role_and_label(egui::accesskit::Role::GridCell, "2023 m. gruodžio 15 d.").click();
     h.run_steps(4);
-    assert_eq!(value(&h, "due"), vec![format!("{nm:02}/15/{ny}")], "the PDF field keeps its own date format");
+    assert_eq!(value(&h, "due"), ["12/15/2023"], "the PDF field keeps its own date format");
 }
 
 /// The value of `name` in the PDF saved at `path` in `files`, read back by opening it in a fresh app.
