@@ -6,8 +6,9 @@ impl PdfCraftApp {
     /// momentary Hand) and the tool host has taken its tools' keys.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         // Dialogs and prompts are modal: nothing runs underneath them (⌘W closed the file behind
-        // Preferences, #870).
-        if self.modal_open() || self.prompts.full_screen.is_some() {
+        // Preferences, #870). The startup recovery offer leaves the menus on but its Escape is its own: it shows
+        // after this pass, so the window must not take that Escape first.
+        if self.modal_open() || self.prompts.full_screen.is_some() || self.dialogs.is_open::<craft::ui::dialog::RecoveryDialog>() {
             return;
         }
         // The window's Escape: the one no component took this pass (a dialog, a menu, a field, the
