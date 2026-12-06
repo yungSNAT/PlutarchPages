@@ -97,7 +97,8 @@ fn escape_during_a_marquee_restores_the_selection_it_started_from() {
     let other = {
         let s = h.state();
         let doc = s.session.get(s.views[0].id).unwrap();
-        let field = doc.form.iter().find(|f| f.name != "Text1" && f.widgets.first().is_some_and(|w| w.page == Some(0))).expect("another field on page 1");
+        let field =
+            doc.form.iter().find(|f| f.name != "Text1" && f.widgets.first().is_some_and(|w| w.page == Some(0))).expect("another field on page 1");
         field.widgets[0].rect
     };
     let (a, b) = (user_at(&h, other[0] - 4.0, other[1] - 4.0), user_at(&h, other[2] + 4.0, other[3] + 4.0));
