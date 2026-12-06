@@ -2746,17 +2746,6 @@ usage = "README header; text and emblem drawn as SVG paths, no embedded fonts or
 sha256 = "66fc72414979e8175427f08a160102458eca4f967fd899a2cc24376571046194"
 
 [[asset]]
-path = ".github/assets/badges/fork-of.svg"
-title = "PlutarchPages README badge: fork of PdfCraft"
-author = "shields.io contributors (static badge template); badge text by yungSNAT"
-source = "https://img.shields.io/badge/fork%20of-PdfCraft-66023C?labelColor=000000&style=flat&color=66023C (badges/shields)"
-licence = "Apache-2.0"
-licence_file = "LICENSE-APACHE"
-kind = "image"
-usage = "README badge row; committed static SVG, text names the font family only, no embedded fonts"
-sha256 = "d71088659bb81995bdc9661fa77f32bea68db7cd2e796f08e01ca0361a564fa7"
-
-[[asset]]
 path = ".github/assets/badges/licence.svg"
 title = "PlutarchPages README badge: licence"
 author = "shields.io contributors (static badge template); badge text by yungSNAT"
