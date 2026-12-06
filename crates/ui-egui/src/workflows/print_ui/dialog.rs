@@ -422,3 +422,6 @@ impl PdfCraftApp {
 
 /// A page's width and height in points.
 type PageSize = (f64, f64);
+
+#[cfg(test)]
+mod cov_c_tests;

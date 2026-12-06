@@ -1686,3 +1686,6 @@ mod tests {
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
     }
 }
+
+#[cfg(test)]
+mod cov_c_tests;

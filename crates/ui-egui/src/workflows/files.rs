@@ -1001,3 +1001,6 @@ mod tests {
         assert_eq!(jobs.waiting(), 0, "no second scan is started");
     }
 }
+
+#[cfg(test)]
+mod cov_c_tests;

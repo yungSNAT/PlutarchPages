@@ -401,3 +401,6 @@ mod tests {
         assert!(RegionTool::new(Vec::new(), Some([700.0, 900.0, 800.0, 1000.0]), page).outline(&view).is_none());
     }
 }
+
+#[cfg(test)]
+mod cov_c_tests;

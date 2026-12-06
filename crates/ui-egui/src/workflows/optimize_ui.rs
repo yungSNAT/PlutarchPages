@@ -845,3 +845,6 @@ mod tests {
         assert!(h.query_all_by_label("Optimization cancelled").next().is_some());
     }
 }
+
+#[cfg(test)]
+mod cov_c_tests;

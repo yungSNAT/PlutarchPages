@@ -365,3 +365,6 @@ struct ExportTask_ {
     pages: Vec<usize>,
     stem: String,
 }
+
+#[cfg(test)]
+mod cov_c_tests;

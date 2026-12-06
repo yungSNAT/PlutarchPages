@@ -296,3 +296,6 @@ pub(super) fn table(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<RowActio
     }
     action
 }
+
+#[cfg(test)]
+mod cov_c_tests;

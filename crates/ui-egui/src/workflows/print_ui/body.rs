@@ -689,3 +689,6 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         }
     }
 }
+
+#[cfg(test)]
+mod cov_c_tests;
