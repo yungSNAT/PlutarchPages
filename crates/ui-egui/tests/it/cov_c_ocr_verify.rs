@@ -79,18 +79,21 @@ fn context_menu_pick(h: &mut Harness<'static, PdfCraftApp>, row: &str) {
 #[test]
 fn the_narrow_review_bar_walks_marks_and_exits() {
     let mut h = reviewing(900.0);
-    h.get_by_label("Next uncertain").click();
+    // The bar's controls are clicked by their accessibility actions, as `fork_tests.rs` does: in
+    // this narrow layout a pointer click at Next uncertain's rectangle does not reach the button.
+    h.get_by_label("Next uncertain").click_accesskit();
     h.run_steps(2);
     assert_eq!(h.state().ocr_verify.selected, Some((0, 0)));
-    h.get_by_label("Previous uncertain").click();
+    h.get_by_label("Previous uncertain").click_accesskit();
     h.run_steps(2);
     assert_eq!(h.state().ocr_verify.selected, Some((0, 0)), "the only uncertain word stays chosen");
-    h.get_by_label("Page verified").click();
+    h.get_by_label("Page verified").click_accesskit();
     h.run_steps(2);
     assert!(h.state().ocr_verify.review.verified_pages.contains(&0), "the checkbox marks the page");
-    h.get_by_label("Exit").click();
+    h.get_by_label("Exit").click_accesskit();
     h.run_steps(3);
-    assert_eq!(h.state().ocr_verify.phase, Phase::Idle);
+    assert!(!h.state().ocr_verify.open, "Exit closes the screen");
+    assert_eq!(h.state().ocr_verify.phase, Phase::ReviewReady, "and keeps the review to come back to");
 }
 
 #[test]

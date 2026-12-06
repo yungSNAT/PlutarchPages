@@ -89,17 +89,35 @@ fn escape_drops_the_selected_field_and_then_is_the_apps() {
     assert_eq!((selected(&h), rect_of(&h, "Text1")), (None, r));
 }
 
+/// A Shift marquee adds to the selection it starts from; Escape before the release restores that
+/// selection, without the field the marquee had reached.
 #[test]
 fn escape_during_a_marquee_restores_the_selection_it_started_from() {
     let mut h = with_new_field();
-    // A marquee over empty page, started away from every field, would select nothing.
-    let (a, b) = (at(&h, 220.0, 20.0), at(&h, 290.0, 60.0));
-    press_and_move(&mut h, a, b);
+    let other = {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let field = doc.form.iter().find(|f| f.name != "Text1" && f.widgets.first().is_some_and(|w| w.page == Some(0))).expect("another field on page 1");
+        field.widgets[0].rect
+    };
+    let (a, b) = (user_at(&h, other[0] - 4.0, other[1] - 4.0), user_at(&h, other[2] + 4.0, other[3] + 4.0));
+    let shift = egui::Modifiers::SHIFT;
+    h.hover_at(a);
+    h.event(egui::Event::ModifiersChanged(shift));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: shift });
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(a + (b - a) * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    h.drop_at(b);
+    h.event(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: shift });
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(3);
     assert_eq!(selected(&h).as_deref(), Some("Text1"), "the cancelled marquee keeps the field selected");
+    assert!(h.state().views[0].session.prepare.also.is_empty(), "and adds nothing it reached");
 }
 
 #[test]

@@ -61,15 +61,22 @@ fn has_group(h: &Harness<'static, PdfCraftApp>, label: &str) -> bool {
     h.query_by_role_and_label(Role::Group, label).is_some()
 }
 
-/// Opens the Appearance tab and brings the group `label` into view.
+/// Ticks the Enable box of the row `label`: a row's controls stay disabled until it applies.
+fn enable(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    h.get_by_role_and_label(Role::Group, label).get_by_role_and_label(Role::CheckBox, "Enable").click();
+    h.run_steps(4);
+}
+
+/// Opens the Appearance tab, brings the group `label` into view and ticks its Enable box.
 fn appearance_group(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     h.get_by_label("Appearance").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Group, label).scroll_to_me();
     h.run_steps(4);
+    enable(h, label);
 }
 
-/// Answers the colour picker Other… opened with `hex`.
+/// Answers the colour picker Other… opened with `hex`: Enter in the hex box is the picker's OK.
 fn pick_hex(h: &mut Harness<'static, PdfCraftApp>, group: &str, hex: &str) {
     h.get_by_role_and_label(Role::Group, group).get_by_label("Other colour…").click();
     h.run_steps(2);
@@ -77,9 +84,6 @@ fn pick_hex(h: &mut Harness<'static, PdfCraftApp>, group: &str, hex: &str) {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.get_by_role_and_label(Role::TextInput, "Hex color").type_text(hex);
     h.key_press(egui::Key::Enter);
-    h.run_steps(2);
-    // The picker's OK is the last OK in the tree; the shared dialog's own stays open below it.
-    h.get_all_by_label("OK").last().expect("the picker has an OK").click();
     h.run_steps(4);
 }
 
@@ -106,14 +110,13 @@ fn text_fields_get_their_options_and_a_multiline_choice_applies() {
     }
     assert!(!has_group(&h, "Button Style:"), "check box rows are not shown for text fields");
     h.get_by_label("Character limit 0 means no limit. A comb of characters needs a limit.");
+    enable(&mut h, "Multi-line");
+    assert_eq!(shared(&h)["multiline"]["apply"], true);
     h.get_by_role_and_label(Role::Group, "Multi-line").get_by_role(Role::ComboBox).click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::ListBoxOption, "Yes").click();
     h.run_steps(4);
     assert_eq!(shared(&h)["multiline"]["value"], true);
-    h.get_by_role_and_label(Role::Group, "Multi-line").get_by_role_and_label(Role::CheckBox, "Enable").click();
-    h.run_steps(4);
-    assert_eq!(shared(&h)["multiline"]["apply"], true);
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert!(!open(&h));

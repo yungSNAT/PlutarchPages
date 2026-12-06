@@ -51,7 +51,7 @@ fn select_text_takes_page_from_and_to() {
     }
     assert_eq!(app.set_option(&ctx, "select-text", "2:1-2"), Err("select-text: no such page".to_string()));
     assert_eq!(app.set_option(&ctx, "select-text", "0:1-2"), Err("select-text: no such page".to_string()));
-    assert_eq!(app.set_option(&ctx, "select-text", " 1 : 0 - 0 "), usage, "the span splits on its own dash");
+    assert_eq!(app.set_option(&ctx, "select-text", " 1 : 0 - 0 "), Ok(()), "spaces around each number are trimmed");
     assert_eq!(app.set_option(&ctx, "select-text", "1:0-0"), Ok(()));
 }
 

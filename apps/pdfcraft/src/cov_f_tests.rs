@@ -21,5 +21,12 @@ fn a_port_needs_a_token_or_a_token_file() {
 
 #[test]
 fn a_port_and_a_token_open_the_channel_with_that_token() {
-    assert_eq!(control_options(Some("4567".into()), Some("s3cret-ledger".into()), None), Ok(Some((4567, "s3cret-ledger".to_string()))));
+    let token = "0123456789abcdef".repeat(4);
+    assert_eq!(control_options(Some("4567".into()), Some(token.clone()), None), Ok(Some((4567, token))));
+}
+
+#[test]
+fn a_token_that_is_not_64_hexadecimal_characters_is_refused() {
+    let error = control_options(Some("4567".into()), Some("s3cret-ledger".into()), None).unwrap_err();
+    assert!(error.contains("64 hexadecimal"), "{error}");
 }

@@ -51,8 +51,8 @@ fn document_commands_without_a_document_change_nothing() {
     }
     let mut app = PdfCraftApp::for_unit_tests();
     let ctx = egui::Context::default();
-    assert!(app.execute(&ctx, "view.rotate.cw"), "a view command is handled with no view to turn");
-    assert!(app.execute(&ctx, "view.next_page"));
+    assert!(!app.execute(&ctx, "view.rotate.cw"), "a view command needs a document: it is refused");
+    assert!(!app.execute(&ctx, "view.next_page"));
     assert!(!app.execute(&ctx, crate::menus::PASTE), "Paste with no document has nothing to paste into");
 }
 

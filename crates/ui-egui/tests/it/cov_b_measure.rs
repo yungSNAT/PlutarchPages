@@ -55,6 +55,11 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
     Pos2::new(r.left() + x * r.width() / 300.0, r.top() + (300.0 - y) * r.height() / 300.0)
 }
 
+/// Whether any node is labelled `label`.
+fn shows(h: &Harness<'static, PdfCraftApp>, label: &str) -> bool {
+    h.query_all_by_label(label).next().is_some()
+}
+
 fn press(p: Pos2, pressed: bool, modifiers: Modifiers) -> Event {
     Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers }
 }
@@ -129,9 +134,10 @@ fn backspace_removes_vertices_enter_is_the_apps_for_a_distance_and_escape_cancel
 #[test]
 fn the_panel_asks_for_a_document_when_none_is_open() {
     let mut h = harness(Arc::new(ScriptedFiles::default()), false);
-    h.run_command("measure.scale");
+    // The Measure commands need a document; the tool group opens from the tools list without one.
+    h.state_mut().set_option(&egui::Context::default(), "tool", "measure").unwrap();
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Open a PDF to measure it.").is_some());
+    h.get_by_label_contains("Open a PDF to measure it.");
     assert!(h.query_by_label("Apply scale").is_none());
 }
 
@@ -148,18 +154,19 @@ fn the_panel_picks_tools_and_shows_snapping_and_viewport_fields_on_demand() {
     h.run_steps(2);
     assert_eq!(format!("{:?}", h.state().quick_tool), "Measure(Area)");
     // Snapping's sensitivity shows only while snapping is on.
-    assert!(h.query_by_label("Sensitivity").is_some());
+    // The row's group, its label, its number box and its slider all carry the name.
+    assert!(shows(&h, "Sensitivity"));
     h.get_by_label("Snap to drawing").click();
     h.run_steps(2);
     assert!(!h.state().views[0].session.measure.snap_enabled);
-    assert!(h.query_by_label("Sensitivity").is_none());
+    assert!(!shows(&h, "Sensitivity"));
     // The viewport's rectangle fields show only for part of the page.
-    assert!(h.query_by_label("Width").is_none());
+    assert!(!shows(&h, "Width"));
     h.get_by_label("Entire page").click();
     h.run_steps(2);
     assert!(!h.state().views[0].session.measure.whole_page);
     for name in ["X", "Y", "Width", "Height"] {
-        assert!(h.query_by_label(name).is_some(), "{name}");
+        assert!(shows(&h, name), "{name}");
     }
     let rect = h.state().views[0].session.measure.rect;
     h.run_steps(2);

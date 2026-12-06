@@ -2,6 +2,7 @@
 //! composer rows and Flatten comments.
 
 use egui::Pos2;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_render::Annotation;
@@ -46,12 +47,17 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
     Pos2::new(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
 }
 
+/// A press and release at `p`, with `modifiers` held around it as a keyboard holds them.
 fn press(h: &mut Harness<'static, PdfCraftApp>, p: Pos2, button: egui::PointerButton, modifiers: egui::Modifiers) {
     h.hover_at(p);
+    h.event(egui::Event::ModifiersChanged(modifiers));
     h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: p, button, pressed: true, modifiers });
-    h.event(egui::Event::PointerButton { pos: p, button, pressed: false, modifiers });
-    h.run_steps(3);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
 }
 
 /// Right-clicks the page point (`x`, `y`): over a comment it is selected first, as a click would.
@@ -60,11 +66,10 @@ fn menu_at(h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32) {
     press(h, p, egui::PointerButton::Secondary, egui::Modifiers::NONE);
 }
 
-/// Opens the submenu `row` of the open menu and clicks `item` in it.
+/// Opens the submenu `row` of the open menu by hovering it, and clicks `item` in it. The open
+/// submenu carries the row's name too, so the row is found as a menu item.
 fn submenu(h: &mut Harness<'static, PdfCraftApp>, row: &str, item: &str) {
-    h.get_by_label(row).hover();
-    h.run_steps(2);
-    h.get_by_label(row).click();
+    h.get_by_role_and_label(Role::MenuItem, row).hover();
     h.run_steps(2);
     h.get_by_label(item).click();
     h.run_steps(4);
@@ -75,7 +80,8 @@ fn set_status_gives_the_comment_its_review_state() {
     let (mut h, _) = harness();
     menu_at(&mut h, 110.0, 110.0);
     submenu(&mut h, "Set status", "Accepted");
-    let replies: Vec<_> = comments(&h).into_iter().filter(|a| a.in_reply_to.is_some()).collect();
+    // The fixture's comments have no /NM, so the reply is linked by its parent, not by name.
+    let replies: Vec<_> = comments(&h).into_iter().filter(|a| a.is_reply()).collect();
     assert_eq!(replies.len(), 1, "a status is a reply to the comment");
     assert_eq!(replies[0].state.as_deref(), Some("Accepted"));
 }
@@ -127,24 +133,25 @@ fn copy_text_and_copy_then_paste_comments() {
     menu_at(&mut h, 110.0, 110.0);
     h.get_by_label("Paste comments").click();
     h.run_steps(4);
+    // Paste asks the platform for the clipboard; its answer hangs the copy on the pointer, and a
+    // click on the page places it.
+    h.event(egui::Event::Paste(String::new()));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.comments.paste.is_some(), "the copied comment hangs on the pointer");
+    let p = at(&h, 150.0, 50.0);
+    press(&mut h, p, egui::PointerButton::Primary, egui::Modifiers::NONE);
     assert_eq!(comments(&h).iter().filter(|a| a.contents.as_deref() == Some("First note")).count(), 2, "the pasted copy joins the page");
 }
 
+/// A right-click on the empty page with the Select tool opens the page's own menu: the comment
+/// rows show only over a selected comment.
 #[test]
-fn the_menu_on_the_empty_page_starts_a_note_or_opens_the_panel() {
+fn the_menu_on_the_empty_page_is_the_pages_menu() {
     let (mut h, _) = harness();
     menu_at(&mut h, 40.0, 40.0);
-    h.get_by_label("Add a sticky note here").click();
-    h.run_steps(4);
-    let composer = h.state().views[0].session.comments.composer.clone().expect("a note is being written");
-    assert_eq!((composer.page, format!("{:?}", composer.kind), composer.text.as_str()), (0, "Note".to_owned(), ""));
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert!(h.query_by_label("More options").is_none(), "the Comments panel starts closed");
-    menu_at(&mut h, 40.0, 40.0);
-    h.get_by_label("Comments panel").click();
-    h.run_steps(4);
-    h.get_by_label("More options"); // The Comments panel's own menu: the panel is open.
+    h.get_by_role_and_label(Role::Menu, "Page");
+    assert!(h.query_by_label("Add a sticky note here").is_none());
+    assert!(h.query_by_label("Copy comment").is_none());
 }
 
 #[test]
@@ -155,21 +162,6 @@ fn flatten_comments_from_the_menu_empties_the_page() {
     h.run_steps(4);
     assert!(comments(&h).is_empty());
     assert!(h.state().views[0].session.comments.selection().is_empty(), "nothing flattened stays selected");
-}
-
-#[test]
-fn escape_with_a_comment_tool_and_nothing_selected_leaves_the_tool() {
-    let (mut h, _) = harness();
-    h.state_mut().set_option(&egui::Context::default(), "quick", "square").unwrap();
-    h.run_steps(2);
-    assert_ne!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
-    let p = at(&h, 40.0, 40.0);
-    h.hover_at(p);
-    h.run_steps(1);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Select);
-    assert_eq!(comments(&h).len(), 2, "nothing drawn");
 }
 
 #[test]

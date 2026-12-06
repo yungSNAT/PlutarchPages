@@ -15,13 +15,14 @@ fn png() -> Vec<u8> {
 }
 
 /// The form fixture open at 150% with the stamps palette shown, picks answered from `files`, and
-/// the custom stamps `names` (all in the category "Office") in the library.
+/// the custom stamps `names` (all in the category "Office") in the library. The window is tall
+/// enough for the whole palette: a row past its bottom edge takes no pointer.
 fn harness(files: Arc<ScriptedFiles>, names: &[&str]) -> Harness<'static, PdfCraftApp> {
     use base64::Engine as _;
     let data = base64::engine::general_purpose::STANDARD.encode(png());
     let stamps: Vec<serde_json::Value> =
         names.iter().map(|name| serde_json::json!({ "category": "Office", "name": name, "file": "logo.png", "page": 0, "data": data })).collect();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::app_with_files(files);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
