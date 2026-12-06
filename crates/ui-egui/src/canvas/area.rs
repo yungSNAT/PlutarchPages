@@ -273,3 +273,6 @@ pub(super) fn set_layers(app: &mut PdfCraftApp, index: usize, changes: &[(LayerO
         app.views[index].invalidate_content();
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;

@@ -142,4 +142,6 @@ impl PdfCraftApp {
 type DroppedRead = Result<(String, Vec<u8>), (String, String)>;
 
 #[cfg(test)]
+mod cov2_a_tests;
+#[cfg(test)]
 mod cov_f_tests;

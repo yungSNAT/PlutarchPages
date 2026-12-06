@@ -336,3 +336,6 @@ mod tests {
         assert_eq!(super::ink_bounds(w, h, &vec![255u8; w * h * 4]), None);
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;

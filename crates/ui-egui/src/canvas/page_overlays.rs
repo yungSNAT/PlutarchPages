@@ -820,3 +820,6 @@ fn paint_sign_tab(draw: &Draw<'_>, tab: &SignTab, style: &PageOverlaysStyle) {
         draw.text(Rect::from_min_max(pos2(at.x, tab.rect.top()), tab.rect.right_bottom()), &run);
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;

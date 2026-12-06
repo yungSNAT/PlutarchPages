@@ -525,3 +525,6 @@ impl Component for PageParts<'_> {
         PagePartsOutput { response: cx.response.clone(), press, context, key, tab, hovered, focused }
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;

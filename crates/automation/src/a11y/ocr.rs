@@ -674,3 +674,6 @@ mod shared_output_name_tests {
         assert_eq!(dot.len(), if cfg!(windows) { 2 } else { 0 }, "{dot:?}");
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;

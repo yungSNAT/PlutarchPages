@@ -135,3 +135,6 @@ impl CanvasTool for CropTool<'_> {
         ToolPath::Command("the Set Page Boxes dialog")
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;
