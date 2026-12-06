@@ -648,3 +648,6 @@ impl PageCx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_a_tests;

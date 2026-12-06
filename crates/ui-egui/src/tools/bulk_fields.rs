@@ -629,3 +629,6 @@ fn options(ui: &mut Ui, d: &mut Draft) {
         note(ui, "Character limit 0 means no limit. A comb of characters needs a limit.");
     }
 }
+
+#[cfg(test)]
+mod cov_a_tests;

@@ -351,3 +351,6 @@ pub(crate) fn show_hidden(app: &mut PdfCraftApp, ui: &mut Ui) {
         (None, None) => app.hidden_draft = Some(draft),
     }
 }
+
+#[cfg(test)]
+mod cov_b_tests;

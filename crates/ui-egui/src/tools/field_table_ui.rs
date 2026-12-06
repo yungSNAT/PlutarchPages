@@ -477,3 +477,6 @@ mod tests {
         assert!(second.edit.is_ok());
     }
 }
+
+#[cfg(test)]
+mod cov_a_tests;

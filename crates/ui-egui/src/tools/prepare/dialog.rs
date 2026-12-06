@@ -262,3 +262,6 @@ impl StackDialog for FieldPropsDialog {
         }))
     }
 }
+
+#[cfg(test)]
+mod cov_b_tests;

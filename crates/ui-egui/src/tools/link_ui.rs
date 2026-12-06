@@ -578,6 +578,22 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 
 #[cfg(test)]
 mod tests {
+    /// A press the page's link parts report: a click selects, a second opens, a secondary press sets
+    /// the menu's link, and following one selects nothing.
+    #[test]
+    fn link_presses_select_open_and_set_the_menus_link() {
+        use super::{LinkEvent, LinkView, link_edit_press};
+        let mut view = LinkView::default();
+        link_edit_press(&mut view, &LinkEvent::Follow { target: pdfcraft_render::LinkTarget::Uri("https://example.com".into()), javascript: None });
+        assert_eq!(view, LinkView::default());
+        link_edit_press(&mut view, &LinkEvent::Select { page: 1, index: 2, clicks: 1 });
+        assert_eq!((view.selected, view.open_existing), (Some((1, 2)), None));
+        link_edit_press(&mut view, &LinkEvent::Select { page: 1, index: 2, clicks: 2 });
+        assert_eq!(view.open_existing, Some((1, 2)));
+        link_edit_press(&mut view, &LinkEvent::Context { page: 0, index: 5 });
+        assert_eq!((view.selected, view.context), (Some((0, 5)), Some((0, 5))));
+    }
+
     use super::{LinkDraft, edit_for, zoom_label};
     use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
 

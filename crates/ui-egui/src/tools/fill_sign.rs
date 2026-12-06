@@ -565,3 +565,6 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp)
 
 /// A pair of indices naming one place in a grid.
 type CellAt = (usize, usize);
+
+#[cfg(test)]
+mod cov_a_tests;

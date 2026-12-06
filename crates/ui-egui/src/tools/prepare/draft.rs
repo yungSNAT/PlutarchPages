@@ -332,3 +332,6 @@ const OPTION_FLAGS: [u32; 10] = {
         ff::COMMIT_ON_SEL_CHANGE,
     ]
 };
+
+#[cfg(test)]
+mod cov_b_tests;

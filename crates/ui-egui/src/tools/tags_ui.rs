@@ -356,3 +356,6 @@ fn visible_tags<'a>(tags: &'a [TagInfo], query: &str, collapsed: &BTreeSet<ObjRe
     }
     tags.iter().filter(|tag| show.contains(&tag.object)).collect()
 }
+
+#[cfg(test)]
+mod cov_b_tests;

@@ -278,3 +278,6 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod cov_a_tests;

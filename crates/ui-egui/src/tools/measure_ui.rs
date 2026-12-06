@@ -1007,6 +1007,23 @@ mod tests {
     }
 
     #[test]
+    fn a_big_file_without_a_read_queue_reports_the_missing_queue() {
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open_new("big.pdf", Arc::new(padded_lined_pdf(10, SNAP_SMALL_FILE))).unwrap();
+        let mut state = MeasureView::default();
+        assert!(start_read(&mut state, session.get(id).unwrap(), 0, 7), "nothing to wait for");
+        assert!(state.pending_read.is_none());
+        assert!(matches!(&state.paths, Some((0, 7, Err(e))) if e == "the snapping read has no queue"));
+    }
+
+    #[test]
+    fn every_page_unit_is_its_unit_select_entry_and_back() {
+        for unit in PageUnit::ALL {
+            assert_eq!(page_unit_of_kind(unit_kind(unit)), Some(unit));
+        }
+    }
+
+    #[test]
     fn clicks_wait_for_the_drawing_only_with_snapping_on() {
         let mut state = MeasureView { pending_read: Some((0, 0)), ..MeasureView::default() };
         assert!(!takes_clicks(&state));

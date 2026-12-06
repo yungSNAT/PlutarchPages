@@ -1184,3 +1184,6 @@ mod tests {
         assert_eq!(reordered(&order, &[o(1)], 99), [o(2), o(3), o(4), o(5), o(1)]);
     }
 }
+
+#[cfg(test)]
+mod cov_a_tests;

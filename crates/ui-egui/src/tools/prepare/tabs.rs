@@ -21,6 +21,9 @@ use super::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, for
 #[cfg(port_pending)] // PORT-LIST F7: tab colours from palette::ON_PAGE_*
 mod fork_tests;
 
+#[cfg(test)]
+mod cov_b_tests;
+
 /// The categories of the Format tab.
 #[derive(Clone, Copy, PartialEq)]
 enum Category {
