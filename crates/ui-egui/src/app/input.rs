@@ -140,3 +140,6 @@ impl PdfCraftApp {
 
 /// A dropped file read: its name and bytes, or its name and why it couldn't be read.
 type DroppedRead = Result<(String, Vec<u8>), (String, String)>;
+
+#[cfg(test)]
+mod cov_f_tests;

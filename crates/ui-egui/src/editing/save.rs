@@ -584,3 +584,6 @@ pub(crate) fn unredacted_file_name(name: &str) -> String {
 fn short_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
+
+#[cfg(test)]
+mod cov_f_tests;

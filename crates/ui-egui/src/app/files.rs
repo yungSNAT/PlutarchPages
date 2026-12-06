@@ -1214,3 +1214,6 @@ impl PdfCraftApp {
 fn looks_like_pdf(bytes: &[u8]) -> bool {
     bytes.get(..1024).unwrap_or(bytes).windows(5).any(|w| w == b"%PDF-")
 }
+
+#[cfg(test)]
+mod cov_f_tests;

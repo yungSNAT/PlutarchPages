@@ -572,6 +572,8 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
 }
 
 #[cfg(test)]
+mod cov_e_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

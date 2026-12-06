@@ -298,3 +298,6 @@ pub(crate) fn finish_reveal(view: &mut DocView, ctx: &egui::Context) {
         view.grid_reveal = None;
     }
 }
+
+#[cfg(test)]
+mod cov_e_tests;

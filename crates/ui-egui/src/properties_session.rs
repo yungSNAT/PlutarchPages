@@ -316,6 +316,8 @@ impl PdfCraftApp {
 }
 
 #[cfg(test)]
+mod cov_e_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::dialogs::properties::properties_id;

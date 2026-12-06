@@ -540,3 +540,6 @@ mod sidecar_tests {
         assert!(h.state_mut().save_active(ctx, SaveTarget::InPlace));
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

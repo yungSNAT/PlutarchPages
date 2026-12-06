@@ -704,3 +704,6 @@ fn session_text(value: &Value) -> Option<String> {
     };
     serde_json::to_string(&session).ok()
 }
+
+#[cfg(test)]
+mod cov_f_tests;

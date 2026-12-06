@@ -100,3 +100,6 @@ mod tests {
         assert_eq!(serde_json::to_value(Unit::Millimetres).unwrap(), "millimetres");
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

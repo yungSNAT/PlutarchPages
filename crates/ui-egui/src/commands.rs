@@ -1067,6 +1067,8 @@ fn tab_after(current: Option<usize>, count: usize, forward: bool) -> Option<usiz
 }
 
 #[cfg(test)]
+mod cov_e_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 

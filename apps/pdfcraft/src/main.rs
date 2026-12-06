@@ -48,6 +48,9 @@ mod startup;
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
 
+#[cfg(test)]
+mod cov_f_tests;
+
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
 const APP_ID: &str = "ai.storyteller.pdfcraft";
 

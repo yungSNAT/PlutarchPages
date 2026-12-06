@@ -591,3 +591,6 @@ fn side_name<'a>(value: &'a str, key: &str) -> Result<&'a str, String> {
         _ => Err(format!("{key} must be left or right")),
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

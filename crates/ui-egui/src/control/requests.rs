@@ -99,3 +99,6 @@ fn only_params(p: &Value, method: &str, allowed: &[&str]) -> Result<(), String> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cov_f_tests;

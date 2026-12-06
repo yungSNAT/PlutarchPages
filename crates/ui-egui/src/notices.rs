@@ -188,6 +188,8 @@ fn route(app: &mut PdfCraftApp, end: &NoticeEnd) {
 }
 
 #[cfg(test)]
+mod cov_e_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::JobCount;

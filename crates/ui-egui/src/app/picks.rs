@@ -93,3 +93,6 @@ impl PdfCraftApp {
         !self.picks.waiting.is_empty() || self.host.files().pick_pending()
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

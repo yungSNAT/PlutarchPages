@@ -1424,6 +1424,8 @@ fn step_typing(
 }
 
 #[cfg(test)]
+mod cov_e_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

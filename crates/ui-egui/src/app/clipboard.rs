@@ -558,3 +558,6 @@ mod review_tests {
         assert!(writes.lock().unwrap().is_empty(), "no comment payload reached the clipboard");
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

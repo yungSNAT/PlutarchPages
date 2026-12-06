@@ -410,3 +410,6 @@ mod tests {
         assert_eq!(app.views.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;

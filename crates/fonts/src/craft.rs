@@ -368,3 +368,6 @@ mod tests {
         assert_eq!(document_japanese_font().map(|f| f.family), Some("Shippori Mincho"));
     }
 }
+
+#[cfg(test)]
+mod cov_f_tests;
