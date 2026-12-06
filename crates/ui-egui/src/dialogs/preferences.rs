@@ -936,4 +936,215 @@ mod reset_tests {
         Prefs::new(&mut app, draft, selection, host, answers, &ctx).reset_page("documents");
         assert_eq!(draft.external_converters, default);
     }
+
+    /// A context whose first pass installed the fonts, and an app with Preferences taken out of it.
+    fn open_session() -> (egui::Context, PdfCraftApp, PreferencesSession) {
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_preferences();
+        let session = app.preferences.take().expect("Preferences is open");
+        (ctx, app, session)
+    }
+
+    #[test]
+    fn opening_preferences_again_keeps_the_open_window() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_preferences_at("javascript");
+        app.open_preferences();
+        assert_eq!(app.preferences.as_ref().map(|s| s.state.selected.as_str()), Some("javascript"));
+    }
+
+    #[test]
+    fn the_preferences_command_with_a_tab_opens_on_that_page() {
+        use craft::keymap::CommandRef;
+        use craft::ui::runtime::commands::{FireSource, fire};
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app
+        });
+        h.run_steps(3);
+        fire(&h.ctx, CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" })), FireSource::Menu);
+        h.step();
+        assert_eq!(h.state().preferences.as_ref().map(|s| s.state.selected.as_str()), Some("appearance"));
+    }
+
+    #[test]
+    fn each_row_writes_its_setting_into_the_draft() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        let choice = |id: &str| PrefValue::Choice(id.to_string());
+        p.set("general.scale", choice("125"));
+        p.set("general.tools_side", choice("right"));
+        p.set("general.rail_side", choice("left"));
+        p.set("general.animation", choice("off"));
+        for key in ["general.reopen", "general.title_bar", "view.always", "fill.flatten", "view.invert_middle", "javascript.enable"] {
+            p.set(key, PrefValue::Bool(true));
+        }
+        for key in [
+            "general.restore_view",
+            "general.reload",
+            "general.updates",
+            "general.secured_notice",
+            "appearance.edge_shadows",
+            "appearance.highlight_fields",
+            "view.continuous",
+            "view.gaps",
+            "view.full_screen_fill",
+            "view.full_screen_escape",
+            "view.text_links",
+            "comment.hide_hover",
+            "fill.ask_lock",
+            "view.external_converters",
+        ] {
+            p.set(key, PrefValue::Bool(false));
+        }
+        p.set("general.recent", PrefValue::Int(i64::MAX));
+        p.set("view.mode", choice("edit"));
+        p.set("view.layout", choice("two-up"));
+        p.set("view.fit", choice("page"));
+        p.set("view.units", choice("mm"));
+        p.set("view.scroll_speed", choice("fast"));
+        p.set("comment.author", PrefValue::Text("x".repeat(crate::MAX_AUTHOR_CHARS + 5)));
+        p.set("fill.date_preset", choice("custom"));
+        p.set("fill.date_language", choice("de"));
+        p.set("no.such.row", PrefValue::Bool(true));
+        let d = &*p.draft;
+        assert_eq!(d.ui_scale, Some(1.25));
+        assert!(d.tools_right && !d.rail_right);
+        assert_eq!(d.animation, MotionChoice::Off);
+        assert!(d.reopen_last_session && d.system_title_bar && d.always_default_view && d.flatten_fill_sign_on_save);
+        assert!(d.invert_middle_drag && d.javascript);
+        assert!(!d.restore_last_view && !d.reload_changed_files && !d.update_check_at_start && !d.show_secured_notice);
+        assert!(!d.show_page_edge_shadows && !d.highlight_fields && !d.view_defaults.continuous && !d.view_defaults.page_gaps);
+        assert!(!d.full_screen_fill && !d.full_screen_escape_exits && !d.text_links && !d.hide_empty_highlight_hover);
+        assert!(!d.ask_to_lock_signatures && !d.external_converters);
+        assert_eq!(d.recent_limit, crate::RECENT_FILES_MAX);
+        assert_eq!(d.default_mode, Mode::Edit);
+        assert_eq!(d.view_defaults.display, PageDisplay::TwoUp);
+        assert_eq!(d.view_defaults.fit, Fit::Page);
+        assert_eq!(d.units, Unit::Millimetres);
+        assert_eq!(d.scroll_speed, ScrollSpeed::Fast);
+        assert_eq!(d.author.chars().count(), crate::MAX_AUTHOR_CHARS);
+        assert_eq!(d.date_format, pdfcraft_engine::Session::new().date_format(), "the custom preset keeps the pattern");
+        assert_eq!(d.date_language.as_deref(), Some("de"));
+        p.set("fill.date_language", choice(FOLLOW_ID));
+        p.set("fill.date_preset", choice("dd.mm.yyyy"));
+        assert_eq!(p.draft.date_language, None);
+        assert_eq!(p.draft.date_format, "dd.mm.yyyy");
+    }
+
+    #[test]
+    fn reading_colours_take_a_preset_or_custom_values() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        // Without custom colours the colour and switch rows have nothing to change.
+        p.set("appearance.reading.mode", PrefValue::Choice("off".into()));
+        p.set("appearance.reading.text", PrefValue::Color(Rgba([1, 2, 3, 255])));
+        p.set("appearance.reading.only_black", PrefValue::Bool(true));
+        assert!(p.draft.reading_colors.params.is_none());
+        p.set("appearance.reading.mode", PrefValue::Choice("custom".into()));
+        assert_eq!(p.draft.reading_colors, pdfcraft_render::ReadingColors::BLACK_ON_WHITE);
+        p.set("appearance.reading.text", PrefValue::Color(Rgba([1, 2, 3, 255])));
+        p.set("appearance.reading.background", PrefValue::Color(Rgba([4, 5, 6, 255])));
+        p.set("appearance.reading.only_black", PrefValue::Bool(true));
+        p.set("appearance.reading.line_art", PrefValue::Bool(true));
+        // Custom again keeps the colours already chosen.
+        p.set("appearance.reading.mode", PrefValue::Choice("custom".into()));
+        let params = p.draft.reading_colors.params.expect("custom colours");
+        assert_eq!((params.text, params.background, params.only_black, params.line_art), ([1, 2, 3], [4, 5, 6], true, true));
+        p.set("appearance.reading.mode", PrefValue::Choice("white-on-black".into()));
+        assert_eq!(p.draft.reading_colors, pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+        p.set("appearance.reading.mode", PrefValue::Choice("unknown".into()));
+        assert_eq!(p.draft.reading_colors, pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+    }
+
+    #[test]
+    fn a_picked_colour_reaches_the_draft_in_the_next_pass() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        draft.reading_colors = pdfcraft_render::ReadingColors::BLACK_ON_WHITE;
+        answers.lock().unwrap().push(("appearance.reading.text".to_string(), Srgba::from_hex("#336699").unwrap()));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            Prefs::new(&mut app, draft, selection, host, answers, &ctx).nested(ui);
+        });
+        assert_eq!(draft.reading_colors.params.map(|p| p.text), Some([0x33, 0x66, 0x99]));
+        assert!(answers.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn each_page_resets_to_a_fresh_install() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let fresh = PrefsDraft::defaults();
+        draft.language = "de".into();
+        draft.recent_limit = 1;
+        draft.system_title_bar = !fresh.system_title_bar;
+        draft.highlight_fields = !fresh.highlight_fields;
+        draft.author = "Wendell Quill".into();
+        draft.ask_to_lock_signatures = !fresh.ask_to_lock_signatures;
+        draft.date_format = "yy".into();
+        draft.javascript = !fresh.javascript;
+        let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        for page in ["general", "appearance", "documents", "comment", "fill", "javascript", "no-such-page"] {
+            p.reset_page(page);
+        }
+        assert!(*p.draft == fresh, "every page is back to its fresh value");
+        assert_eq!(i18n::current().code(), Lang::from_pref(i18n::AUTO).code());
+    }
+
+    #[test]
+    fn only_the_date_pattern_and_appearance_are_drawn_by_the_app() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let mut drawn = (true, true);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+            drawn = (p.custom_row(ui, "general.language"), p.custom_page(ui, "general"));
+        });
+        assert_eq!(drawn, (false, false));
+    }
+
+    #[test]
+    fn cancel_puts_back_the_saved_language() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        p.set("general.language", PrefValue::Choice("de".into()));
+        assert_eq!(i18n::current().code(), "de");
+        p.cancel();
+        assert_eq!(i18n::current().code(), Lang::from_pref(&app.language).code());
+    }
+
+    #[test]
+    fn the_size_row_shows_the_chosen_preset() {
+        let (ctx, mut app, mut session) = open_session();
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        draft.ui_scale = Some(1.25);
+        let p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        let page = p.general_page();
+        let row = page.groups.iter().flat_map(|g| g.rows.iter()).find(|r| r.key == "general.scale").expect("size row");
+        assert!(matches!(row.kind, RowKind::Choice { value: "125", .. }));
+    }
+
+    #[test]
+    fn applying_a_title_bar_and_zoom_change_reaches_the_app_and_the_open_view() {
+        let (ctx, mut app, mut session) = open_session();
+        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
+        app.open_bytes(&ctx, "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        assert_eq!(app.views.len(), 1);
+        let PreferencesSession { draft, selection, host, answers, .. } = &mut session;
+        let system = app.title_bar_choice != TitleBarPref::System;
+        draft.system_title_bar = system;
+        let mut p = Prefs::new(&mut app, draft, selection, host, answers, &ctx);
+        p.set("view.zoom", PrefValue::Int(150));
+        p.apply().expect("the draft applies");
+        assert_eq!(app.title_bar_choice == TitleBarPref::System, system);
+        let shown = &app.views[0].view;
+        assert_eq!((shown.fit, shown.zoom), (Fit::None, 1.5));
+    }
 }

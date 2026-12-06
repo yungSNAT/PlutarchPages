@@ -1038,6 +1038,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_left_panel_is_the_tools_panel() {
+        for panel in [LeftPanel::AllTools, LeftPanel::Tool("ocr"), LeftPanel::CalculationOrder] {
+            assert_eq!(PanelId::from(panel), PanelId::Tools);
+        }
+    }
+
+    #[test]
+    fn the_rail_side_command_toggles_sets_and_refuses() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let start = app.rail_side;
+        command(&mut app, false, &json!({"rail_side": "toggle"})).unwrap();
+        assert_ne!(app.rail_side, start);
+        command(&mut app, false, &json!({"rail_side": "toggle"})).unwrap();
+        assert_eq!(app.rail_side, start);
+        let answer = command(&mut app, false, &json!({"rail_side": "left"})).unwrap();
+        assert_eq!(app.rail_side, DockSide::Start);
+        assert_eq!(answer["side_panels"]["rail_side"], "left");
+        command(&mut app, false, &json!({"rail_side": "right"})).unwrap();
+        assert_eq!(app.rail_side, DockSide::End);
+        assert_eq!(command(&mut app, false, &json!({"rail_side": "up"})).unwrap_err(), "rail_side must be left or right");
+        assert_eq!(command(&mut app, false, &json!({"rail_side": 3})).unwrap_err(), "rail_side must be left or right");
+        assert_eq!(app.rail_side, DockSide::End, "a refused request changes nothing");
+        assert_eq!(command(&mut app, false, &json!({"panel": "tools", "edge": "up"})).unwrap_err(), "edge must be left or right");
+    }
+
+    #[test]
+    fn a_closed_panel_cannot_move_and_hiding_a_closed_side_panel_is_a_no_op() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        command(&mut app, false, &json!({"panel": "tools", "open": false})).unwrap();
+        assert!(!app.dock.layout().contains(&PanelId::Tools));
+        let refused = command(&mut app, false, &json!({"panel": "tools", "edge": "right"})).unwrap_err();
+        assert_eq!(refused, format!("open the {} panel first", PanelId::Tools.name()));
+        let search = PanelId::parse("search").expect("a side panel");
+        assert_ne!(app.dock.layout().panel_state(&search), PanelState::Front);
+        let before = app.dock.layout().clone();
+        assert!(set_shown(Arc::make_mut(&mut app.dock), search, false).is_ok());
+        assert!(*app.dock.layout() == before, "hiding a panel not in front changes nothing");
+    }
+
+    #[test]
+    fn a_narrow_window_narrows_the_tools_panel_only_when_it_changes() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let narrow = app.window_narrow;
+        fit_tools_to_window(&mut app, f32::NAN);
+        assert_eq!(app.window_narrow, narrow, "an unknown width changes nothing");
+        // With the Tools panel closed only the flag follows the window.
+        command(&mut app, false, &json!({"panel": "tools", "open": false})).unwrap();
+        fit_tools_to_window(&mut app, 100.0);
+        assert!(app.window_narrow);
+        fit_tools_to_window(&mut app, 10_000.0);
+        assert!(!app.window_narrow);
+        command(&mut app, false, &json!({"panel": "tools", "open": true})).unwrap();
+        app.toolbar_tools_open = false;
+        fit_tools_to_window(&mut app, 100.0);
+        assert!(app.window_narrow);
+        assert!(app.dock.layout().contains(&PanelId::Tools));
+    }
+
+    #[test]
     fn new_workspace_floats_the_toolbar() {
         for side in [DockSide::Start, DockSide::End] {
             let workspace = default_workspace(side);

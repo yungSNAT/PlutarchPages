@@ -344,3 +344,29 @@ mod field_rows_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    fn field(name: &str) -> FieldRow {
+        FieldRow::Field { name: name.into(), page: Some(0), dup: 0 }
+    }
+
+    #[test]
+    fn a_toggle_adds_or_removes_one_row_and_clear_empties() {
+        let start = vec![field("a"), field("b")];
+        assert_eq!(changed(start.clone(), &SelectionChange::Toggle(field("a"))), vec![field("b")]);
+        assert_eq!(changed(start.clone(), &SelectionChange::Toggle(field("c"))), vec![field("a"), field("b"), field("c")]);
+        assert_eq!(changed(start.clone(), &SelectionChange::Set(vec![field("c")])), vec![field("c")]);
+        assert!(changed(start, &SelectionChange::Clear).is_empty());
+    }
+
+    #[test]
+    fn each_field_kind_has_its_icon() {
+        assert_eq!(kind_icon(&FieldKind::Radio), "circle");
+        assert_eq!(kind_icon(&FieldKind::PushButton), "square");
+        assert_eq!(kind_icon(&FieldKind::Unknown), "square");
+        assert_eq!(kind_icon(&FieldKind::List), "list");
+    }
+}

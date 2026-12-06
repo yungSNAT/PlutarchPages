@@ -263,4 +263,57 @@ mod tests {
         assert!(!h.state().modal_open());
         assert!(h.state().dialogs.get::<WordCountDialog>().is_none(), "closing drops the dialog and its queue");
     }
+
+    /// A harness whose app ran Word count after `setup`.
+    fn counting(jobs: Arc<ManualJobs>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
+        Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(move |cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = app_on(jobs);
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            setup(&mut app);
+            app.open_word_count();
+            app
+        })
+    }
+
+    #[test]
+    fn word_count_without_a_document_closes() {
+        let mut h = counting(Arc::new(ManualJobs::new()), |_| {});
+        h.run_steps(2);
+        assert!(h.state().dialogs.get::<WordCountDialog>().is_none(), "nothing to count");
+    }
+
+    #[test]
+    fn a_page_without_text_is_named_in_the_count() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut h = counting(jobs.clone(), |app| {
+            let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
+            app.open_bytes(&egui::Context::default(), "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        });
+        h.run_steps(1);
+        jobs.run_all();
+        h.run_steps(2);
+        assert_eq!(words_shown(&h), "0");
+        h.get_by_label("Some pages contain no countable text. Scanned images need OCR first.");
+    }
+
+    #[test]
+    fn a_refused_count_shows_why_in_place_of_the_figures() {
+        let mut h = counting(Arc::new(ManualJobs::new()), |app| {
+            let ctx = egui::Context::default();
+            let bytes = app.session.create_from_text("Words", "Hello world").unwrap();
+            app.open_bytes(&ctx, "plain.pdf", None, bytes.as_ref().clone()).unwrap();
+            let protect = pdfcraft_engine::Protection { permissions_password: Some("owner".into()), copy: false, ..Default::default() };
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::Protect(protect)));
+            let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+            app.open_bytes(&ctx, "restricted.pdf", None, bytes.as_ref().clone()).unwrap();
+        });
+        h.run_steps(3);
+        let dialog = h.state().dialogs.get::<WordCountDialog>().expect("still open");
+        let Some(Err(message)) = &dialog.shown else { panic!("the count was refused") };
+        let message = message.clone();
+        assert!(dialog.key.is_none(), "nothing is counting");
+        h.get_by_label(&message);
+        assert!(h.query_by_label("Current page only").is_none(), "only the reason shows");
+    }
 }

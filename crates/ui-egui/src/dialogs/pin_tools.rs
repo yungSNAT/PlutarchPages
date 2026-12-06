@@ -155,3 +155,19 @@ impl PdfCraftApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_finds_rows_by_place_and_reads_their_labels() {
+        let dialog = PinTools::new(Vec::new());
+        let listed = Listed(&dialog.rows);
+        let last = listed.len() - 1;
+        assert_eq!(listed.index_of(&last), Some(last));
+        assert_eq!(listed.index_of(&listed.len()), None);
+        assert_eq!(listed.text(0).as_deref(), Some(dialog.rows[0].label.as_str()));
+        assert_eq!(listed.text(listed.len()), None);
+    }
+}

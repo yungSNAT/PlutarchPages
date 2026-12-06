@@ -1218,4 +1218,74 @@ mod tests {
             other => panic!("expected AddWatermark, got {other:?}"),
         }
     }
+
+    /// Printer marks have a dialog of their own: this one refuses to open for them, and every
+    /// per-kind helper gives them nothing of the shared dialog's.
+    #[test]
+    fn printer_marks_get_nothing_of_the_shared_dialog() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        let before = app.marks_draft.clone();
+        app.open_marks(&ctx, MarkKind::PrinterMarks, true);
+        assert_eq!(app.marks_draft, before, "nothing opened");
+
+        let kind = MarkKind::PrinterMarks;
+        let units = MarginUnits::of(crate::persist::units::Unit::Millimetres);
+        assert_eq!(units.kind, UnitKind::Millimetres);
+        let g = Geometry { count: 2, current: 0, units };
+        let mut d = MarksDraft { replace: true, ..MarksDraft::default() };
+        assert_eq!(dialog_key(kind), "marks.printer_marks");
+        assert_eq!(title(kind, false), "Add printer marks");
+        assert!(matches!(edit(&d, kind, 2, 0, &[]), Edit::AddPrinterMarks { replace: true, .. }));
+        let fields = opening_fields(&d, kind, &units);
+        assert!(fields.get("source").is_none() && fields.get("font").is_none());
+        let before = d.clone();
+        read_fields(&mut d, &DialogFields::new(), kind, &units);
+        assert_eq!(d, before);
+        let notes = notes_of(kind, &d, false, &g, &[]);
+        assert!(notes.ready && notes.reason.is_none());
+        assert!(rows(kind, &g).len() < rows(MarkKind::Background, &g).len());
+    }
+
+    #[test]
+    fn fields_the_dialog_lacks_leave_the_draft_as_it_was() {
+        let units = MarginUnits::of(crate::persist::units::Unit::Points);
+        for kind in [MarkKind::HeaderFooter, MarkKind::Watermark] {
+            let mut d = MarksDraft::default();
+            let before = d.clone();
+            read_fields(&mut d, &DialogFields::new(), kind, &units);
+            assert_eq!(d, before, "{kind:?}");
+        }
+        let mut d = MarksDraft::default();
+        read_fields(&mut d, &DialogFields::from_pairs([("wm.offset.1", FieldValue::Number(9.0))]), MarkKind::Watermark, &units);
+        assert_eq!(d.wm.offset[1], 9.0);
+        assert_eq!(d.wm.offset[0], MarksDraft::default().wm.offset[0]);
+    }
+
+    #[test]
+    fn a_watermark_keeps_its_size_unless_fitted_and_names_its_file_source() {
+        let mut d = MarksDraft { fit: false, ..MarksDraft::default() };
+        d.wm.font_size = 30.0;
+        assert!(matches!(edit(&d, MarkKind::Watermark, 1, 0, &[]), Edit::AddWatermark { settings, .. } if settings.font_size == 30.0));
+        d.fit = true;
+        assert!(matches!(edit(&d, MarkKind::Watermark, 1, 0, &[]), Edit::AddWatermark { settings, .. } if settings.font_size == 0.0));
+        assert_eq!(source_id(MarkKind::Watermark, true), "file");
+        assert_eq!(source_id(MarkKind::Background, false), "colour");
+        assert_eq!(source_id(MarkKind::Watermark, false), "text");
+    }
+
+    #[test]
+    fn the_backdrop_check_hands_out_one_frame_of_pages_at_a_time() {
+        let mut check = BackdropCheck::default();
+        let pages: Vec<usize> = (0..BACKDROP_PAGES_PER_FRAME + 6).collect();
+        let (count, next) = check.update((DocId(1), 0), pages.len(), &pages, Vec::new());
+        assert_eq!(next, pages[..BACKDROP_PAGES_PER_FRAME].to_vec());
+        assert_eq!(count.pending, pages.len());
+        let found = vec![(next.clone(), vec![None; next.len()])];
+        let (count, next) = check.update((DocId(1), 0), pages.len(), &pages, found);
+        assert_eq!(next, pages[BACKDROP_PAGES_PER_FRAME..].to_vec());
+        assert_eq!(count.pending, 6);
+    }
 }

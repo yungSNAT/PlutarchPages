@@ -888,4 +888,163 @@ mod tests {
         apply(&egui::Context::default(), &mut app, 0, Target::Draft(Box::new(draft)), &pick);
         assert_eq!(item(&app).align, TextAlign::Center);
     }
+
+    #[test]
+    fn each_font_pick_survives_its_key() {
+        for pick in [FontPick::KeepSource, FontPick::Load, FontPick::Reload, FontPick::Resource("F1".into()), FontPick::Family(FontFamily::Courier)] {
+            assert_eq!(FontPick::from_key(&pick.key()), Some(pick.clone()), "{pick:?}");
+        }
+        assert_eq!(FontPick::from_key("std:Comic"), None);
+        assert_eq!(FontPick::from_key("other"), None);
+    }
+
+    #[test]
+    fn alignments_map_between_the_panel_and_the_engine() {
+        for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right, TextAlign::Justify] {
+            assert_eq!(engine_align(panel_align(align)), align);
+        }
+        assert_eq!(panel_align(TextAlign::Justify), PanelAlign::JustifyLeft);
+        assert_eq!(engine_align(PanelAlign::JustifyCenter), TextAlign::Justify);
+    }
+
+    #[test]
+    fn a_picked_colour_goes_to_the_target_it_was_asked_for() {
+        let red = craft::theme::Srgba::rgb(1.0, 0.0, 0.0);
+        let ctx = egui::Context::default();
+        let mut app = app_with_text();
+        let text = item(&app);
+        assert_eq!(Target::Added { page: 0, index: 0, text: text.clone() }.recolour(), Recolour::Added(0, 0));
+        assert_eq!(Target::Armed(text.clone()).recolour(), Recolour::Armed);
+        let depth = undo_depth(&app);
+        recolour(&ctx, &mut app, 0, Recolour::Added(0, 0), red);
+        assert_eq!(item(&app).color, [1.0, 0.0, 0.0]);
+        assert_eq!(app.text_style.color, [1.0, 0.0, 0.0], "the next text takes the colour too");
+        assert_eq!(undo_depth(&app), depth + 1);
+        // An item that is gone, or a paragraph with no editor open, changes nothing.
+        recolour(&ctx, &mut app, 0, Recolour::Added(0, 5), craft::theme::Srgba::rgb(0.0, 1.0, 0.0));
+        recolour(&ctx, &mut app, 0, Recolour::Paragraph, craft::theme::Srgba::rgb(0.0, 1.0, 0.0));
+        assert_eq!(undo_depth(&app), depth + 1);
+
+        let draft = open_draft(&mut app);
+        assert_eq!(Target::Draft(Box::new(draft)).recolour(), Recolour::Draft);
+        recolour(&ctx, &mut app, 0, Recolour::Draft, craft::theme::Srgba::rgb(0.0, 0.0, 1.0));
+        assert_eq!(item(&app).color, [0.0, 0.0, 1.0]);
+
+        recolour(&ctx, &mut app, 0, Recolour::Armed, craft::theme::Srgba::rgb(0.0, 1.0, 1.0));
+        assert_eq!(app.text_style.color, [0.0, 1.0, 1.0]);
+        assert_eq!(item(&app).color, [0.0, 0.0, 1.0], "the page keeps its text's colour");
+    }
+
+    #[test]
+    fn a_family_pick_reaches_each_target() {
+        let family = || vec![set(FormatTextChange::Character(CharacterChange::Family("Courier".into())))];
+        let mut app = app_with_text();
+        let text = item(&app);
+        apply(&egui::Context::default(), &mut app, 0, Target::Added { page: 0, index: 0, text }, &family());
+        assert_eq!(item(&app).family, FontFamily::Courier, "added text");
+
+        let mut app = app_with_text();
+        let draft = open_draft(&mut app);
+        apply(&egui::Context::default(), &mut app, 0, Target::Draft(Box::new(draft)), &family());
+        assert_eq!(item(&app).family, FontFamily::Courier, "the draft");
+
+        let mut app = app_with_text();
+        let armed = app.text_style.clone();
+        apply(&egui::Context::default(), &mut app, 0, Target::Armed(armed), &family());
+        assert_eq!(app.text_style.family, FontFamily::Courier, "the armed style");
+    }
+
+    #[test]
+    fn superscript_on_a_draft_selection_rewrites_its_text() {
+        let mut app = app_with_text();
+        let mut draft = open_draft(&mut app);
+        draft.selection = Some(craft::text::ui::editor::TextSelection::new(0, 5));
+        let pick = vec![set(FormatTextChange::Character(CharacterChange::Position(BaselinePosition::Superscript)))];
+        apply(&egui::Context::default(), &mut app, 0, Target::Draft(Box::new(draft)), &pick);
+        let typed = app.views[0].session.content.draft.as_ref().expect("still typing");
+        assert_ne!(typed.text, "Proof", "the selected characters became superscript");
+    }
+
+    #[test]
+    fn each_step_sets_its_value_in_range_or_leaves_it() {
+        let mut look = AddedText::default();
+        let mut extras = Extras::default();
+        let character = |c: CharacterChange| FormatTextChange::Character(c);
+        let plain = Paragraphs { text: "plain", selection: None, tidy: false };
+
+        assert!(step(&mut look, None, None, &character(CharacterChange::FauxItalic(true))).is_none());
+        assert!(look.italic);
+        // Underline needs a paragraph's spacing to land in.
+        assert!(step(&mut look, None, None, &character(CharacterChange::Underline(true))).is_none());
+        assert!(step(&mut look, Some(&mut extras), None, &character(CharacterChange::Underline(true))).is_none());
+        assert!(extras.underline);
+        // Normal on plain characters has nothing to undo; without paragraphs nothing at all.
+        assert!(step(&mut look, None, Some(&plain), &character(CharacterChange::Position(BaselinePosition::Normal))).is_none());
+        assert!(step(&mut look, None, None, &character(CharacterChange::Position(BaselinePosition::Subscript))).is_none());
+        assert!(matches!(
+            step(&mut look, None, Some(&plain), &character(CharacterChange::Position(BaselinePosition::Subscript))),
+            Some(Special::Script(Script::Sub))
+        ));
+        assert!(step(&mut look, None, None, &character(CharacterChange::CharSpacing(f32::NAN))).is_none());
+        assert_eq!(look.char_spacing, 0.0);
+        assert!(step(&mut look, None, None, &character(CharacterChange::CharSpacing(2.0))).is_none());
+        assert_eq!(look.char_spacing, 2.0);
+        assert!(
+            matches!(step(&mut look, None, None, &character(CharacterChange::Family("Futura".into()))), Some(Special::Family(f)) if f == "Futura")
+        );
+        assert!(matches!(step(&mut look, None, None, &character(CharacterChange::Style("Bold".into()))), Some(Special::Style(s)) if s == "Bold"));
+        assert!(step(&mut look, None, None, &character(CharacterChange::Strikethrough(true))).is_none());
+    }
+
+    #[test]
+    fn each_spacing_step_sets_its_value_in_range_or_leaves_it() {
+        let mut look = AddedText::default();
+        let mut extras = Extras::default();
+        assert!(step(&mut look, Some(&mut extras), None, &FormatTextChange::Paragraph(ParagraphChange::SpaceAfter(500.0))).is_none());
+        assert_eq!(extras.paragraph_spacing, 72.0, "clamped to what the engine takes");
+        assert!(step(&mut look, Some(&mut extras), None, &FormatTextChange::LineSpacing(LineSpacing::Multiple(1.5))).is_none());
+        assert_eq!(extras.line_spacing, 1.5);
+        for refused in [LineSpacing::Multiple(-1.0), LineSpacing::Exactly(12.0)] {
+            assert!(step(&mut look, Some(&mut extras), None, &FormatTextChange::LineSpacing(refused)).is_none());
+            assert_eq!(extras.line_spacing, 1.5);
+        }
+        assert!(step(&mut look, Some(&mut extras), None, &FormatTextChange::LineSpacing(LineSpacing::Auto)).is_none());
+        assert_eq!(extras.line_spacing, 0.0);
+        assert!(step(&mut look, None, None, &FormatTextChange::LineSpacing(LineSpacing::Multiple(2.0))).is_none());
+    }
+
+    #[test]
+    fn the_font_row_groups_follow_what_is_known() {
+        assert_eq!(font_groups(None, None).len(), 1, "added text lists only the standard families");
+        let sources = [("F1".to_string(), "Garamond".to_string()), ("PCApproved1".to_string(), "Hidden".to_string())];
+        let groups = font_groups(Some(&sources), None);
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 3, 3], "keep, one page font; the standard 3; load, reload, finding");
+        let groups = font_groups(Some(&[][..]), Some(&[][..]));
+        assert_eq!(groups[2].len(), 3, "load, reload and the none-found notice");
+        let file = |family: &str, face: &str| pdfcraft_engine::text_fonts::FontFile {
+            path: format!("{face}.ttf").into(),
+            family: family.into(),
+            face: face.into(),
+        };
+        let groups = font_groups(Some(&[][..]), Some(&[file("Inter", "Inter")][..]));
+        assert_eq!(groups[2].len(), 2, "no notice once fonts are found");
+    }
+
+    #[test]
+    fn an_installed_family_picks_the_style_then_regular_then_its_first_face() {
+        let file = |family: &str, face: &str| pdfcraft_engine::text_fonts::FontFile {
+            path: format!("{face}.ttf").into(),
+            family: family.into(),
+            face: face.into(),
+        };
+        let files = [file("Inter", "Inter Bold"), file("Inter", "Inter Regular"), file("Lora", "Lora Italic"), file("Plex", "Plex")];
+        let face = |family: &str, style: Option<&str>| pick_installed(&files, family, style).map(|f| f.face.as_str());
+        assert_eq!(face("Inter", Some("Bold")), Some("Inter Bold"));
+        assert_eq!(face("Inter", Some("Inter Bold")), Some("Inter Bold"), "the whole face name works too");
+        assert_eq!(face("Inter", Some("Black")), Some("Inter Regular"));
+        assert_eq!(face("Inter", None), Some("Inter Regular"));
+        assert_eq!(face("Lora", None), Some("Lora Italic"));
+        assert_eq!(face("Plex", Some("Plex")), Some("Plex"), "a face named as its family is its own style");
+        assert_eq!(face("Absent", None), None);
+    }
 }
