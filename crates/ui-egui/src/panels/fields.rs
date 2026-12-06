@@ -370,3 +370,5 @@ mod cov_tests {
         assert_eq!(kind_icon(&FieldKind::List), "list");
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

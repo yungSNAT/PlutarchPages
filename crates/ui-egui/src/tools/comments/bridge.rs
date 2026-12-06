@@ -735,3 +735,5 @@ fn zone_seconds(zone: &str) -> Option<i64> {
     let (hours, minutes) = (part(0)?, part(2)?);
     (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
 }
+#[cfg(test)]
+mod cov2_b_tests;

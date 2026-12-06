@@ -1466,11 +1466,6 @@ impl crate::PdfCraftApp {
         self.paste_image_internal(ctx, page, rect, None)
     }
 
-    /// Paste an image centered at context menu point `at: [f64; 2]` on `page`.
-    pub fn paste_image_at(&mut self, ctx: &egui::Context, page: usize, at: [f64; 2]) -> bool {
-        self.paste_image_internal(ctx, page, None, Some(at))
-    }
-
     fn paste_image_internal(&mut self, ctx: &egui::Context, page: usize, rect: Option<[f64; 4]>, at: Option<[f64; 2]>) -> bool {
         // Text on the clipboard beats an image copied in the app before it.
         let system = if self.clipboard.has(&[TEXT]) {
@@ -1923,3 +1918,5 @@ mod tests {
         assert_eq!(rows(width + 10.0), 1, "and keeps the line when the spacing fits");
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

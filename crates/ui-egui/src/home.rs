@@ -292,3 +292,5 @@ mod tests {
         assert_eq!(tiles, 1, "one tile for the tool");
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

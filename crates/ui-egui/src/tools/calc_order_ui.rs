@@ -1186,4 +1186,6 @@ mod tests {
 }
 
 #[cfg(test)]
+mod cov2_b_tests;
+#[cfg(test)]
 mod cov_a_tests;

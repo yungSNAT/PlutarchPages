@@ -425,3 +425,5 @@ mod tests {
         assert!(l.files.is_empty());
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

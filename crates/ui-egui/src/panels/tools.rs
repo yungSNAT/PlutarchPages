@@ -283,3 +283,5 @@ pub(crate) fn footer(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.run_command(ui.ctx(), cmd);
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

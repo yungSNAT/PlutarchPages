@@ -702,3 +702,5 @@ mod link_script_tests {
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

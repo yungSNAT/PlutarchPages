@@ -138,3 +138,5 @@ pub(crate) fn menu_rows(app: &PdfCraftApp) -> Vec<PanelRow> {
     let has_layers = app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|d| !d.info.layers.is_empty());
     if has_layers { vec![PanelRow::Command(CommandRef::new("layers.reset_visibility"))] } else { Vec::new() }
 }
+#[cfg(test)]
+mod cov2_b_tests;

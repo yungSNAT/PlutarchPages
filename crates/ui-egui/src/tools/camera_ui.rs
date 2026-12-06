@@ -246,3 +246,5 @@ impl CanvasTool for CameraTool<'_> {
         if over_page && !self.allowed { CursorIcon::NotAllowed.into() } else { CursorIcon::Default.into() }
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;

@@ -445,3 +445,5 @@ pub(crate) fn header(
     comments_filter_menu(ui, &filter, &list, &mut view.session.comments.panel);
     command
 }
+#[cfg(test)]
+mod cov2_b_tests;

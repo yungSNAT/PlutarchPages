@@ -150,3 +150,5 @@ impl CanvasTool for EditTextTool<'_> {
         if object_ui::marquee_rect(&self.press.phase).is_some() { Cursor::System(CursorIcon::Crosshair) } else { Cursor::System(CursorIcon::Default) }
     }
 }
+#[cfg(test)]
+mod cov2_b_tests;
