@@ -421,3 +421,6 @@ pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
         .map(|a| a.iter().filter_map(|x| serde_json::from_value::<CustomStamp>(x.clone()).ok()).filter(|s| s.data.len() <= MAX_STAMP_BYTES).collect())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

@@ -595,4 +595,6 @@ mod tests {
         assert_eq!(files.requests().len(), 1, "no second question");
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
     }
+
+    mod cov2_c_tests;
 }

@@ -569,3 +569,6 @@ pub(crate) fn marquee_fill(draw: &Draw<'_>, cx: &ToolContext<'_>, r: Rect) {
     draw.faded(0.3, |draw| draw.fill(&shape, accent));
     draw.stroke(&shape, StrokeWidth::Thin, accent);
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

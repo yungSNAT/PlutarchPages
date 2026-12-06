@@ -345,3 +345,6 @@ pub(crate) fn preview(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.combine_tab.preview = None;
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

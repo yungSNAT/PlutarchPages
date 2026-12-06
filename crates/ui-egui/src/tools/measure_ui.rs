@@ -1118,3 +1118,6 @@ mod tests {
         assert_eq!(state.ratio_text, "");
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

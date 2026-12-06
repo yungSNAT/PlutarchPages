@@ -422,3 +422,6 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
         c.views = pair;
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

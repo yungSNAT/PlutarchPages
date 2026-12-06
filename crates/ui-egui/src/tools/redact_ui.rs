@@ -391,3 +391,6 @@ pub(crate) fn identification_note(id: &pdfcraft_engine::RedactionIdentification)
     let head = tl!("The document's XMP metadata held the redacted text and was removed.").to_string();
     Some([Some(head), kept, lost].into_iter().flatten().collect::<Vec<_>>().join(" "))
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

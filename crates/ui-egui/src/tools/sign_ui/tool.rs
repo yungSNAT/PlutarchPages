@@ -91,3 +91,6 @@ impl CanvasTool for SignAreaTool<'_> {
         ToolPath::Command(if self.certify { "the Certify command" } else { "the Digitally Sign command" })
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

@@ -645,3 +645,6 @@ mod tests {
         assert_eq!(zoom_label(LinkZoom::Percent(0.001)), "1.0e-3%");
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

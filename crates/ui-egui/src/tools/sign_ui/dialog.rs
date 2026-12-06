@@ -548,3 +548,6 @@ fn sign_as(
     }
     error(ui, &d.error);
 }
+
+#[cfg(test)]
+mod cov2_c_tests;

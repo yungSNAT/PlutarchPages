@@ -196,3 +196,6 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.cert_viewer = None;
     }
 }
+
+#[cfg(test)]
+mod cov2_c_tests;
