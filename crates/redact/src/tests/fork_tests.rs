@@ -674,19 +674,7 @@ fn pdf_with_outline_title(title: &str) -> Vec<u8> {
         "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>".to_string(),
         format!("<< /Title ({title}) /Parent 4 0 R >>"),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for off in offsets {
-        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    pdf
+    Pdf::new().objs(&objs).build()
 }
 
 /// A one-page document with `catalog` and `page` entries added, `extra` objects numbered from 4
@@ -698,19 +686,7 @@ fn doc_with(catalog: &str, page: &str, extra: &[&str], trailer: &str) -> Documen
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {page} >>"),
     ];
     objs.extend(extra.iter().map(ToString::to_string));
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for off in offsets {
-        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(pdf)).unwrap()
+    Document::open(Arc::new(Pdf::new().objs(&objs).trailer_entry(trailer).build())).unwrap()
 }
 
 /// Whether a save of `doc` refuses after `removed` was redacted.
@@ -875,19 +851,7 @@ fn a_saves_search_of_a_large_file_takes() {
         "<< >>".to_string(),
     ];
     objs.extend(extra);
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for off in offsets {
-        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    let doc = Document::open(Arc::new(pdf)).unwrap();
+    let doc = Document::open(Arc::new(Pdf::new().objs(&objs).build())).unwrap();
     let removed: Vec<String> = (0..200).map(|i| format!("Removed sentence number {i} of the redacted page")).collect();
     let started = std::time::Instant::now();
     let left = crate::survivors(&doc, &crate::Removed::new(removed, true));
