@@ -206,6 +206,26 @@ fn hmac(alg: DigestAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, SignError> {
     }
 }
 
+fn verify_hmac(alg: DigestAlg, key: &[u8], data: &[u8], expected: &[u8]) -> Result<(), SignError> {
+    fn run<D: hmac::EagerHash>(key: &[u8], data: &[u8], expected: &[u8]) -> Result<(), SignError>
+    where
+        hmac::Hmac<D>: hmac::KeyInit + Mac,
+    {
+        // HMAC takes any key length, so this never fails in practice.
+        let mut m = <hmac::Hmac<D> as hmac::KeyInit>::new_from_slice(key).map_err(|_| bad("MAC key"))?;
+        m.update(data);
+        m.verify_slice(expected).map_err(|_| SignError::WrongPassword)
+    }
+    match alg {
+        DigestAlg::Sha1 => run::<sha1::Sha1>(key, data, expected),
+        DigestAlg::Sha224 => run::<sha2::Sha224>(key, data, expected),
+        DigestAlg::Sha256 => run::<sha2::Sha256>(key, data, expected),
+        DigestAlg::Sha384 => run::<sha2::Sha384>(key, data, expected),
+        DigestAlg::Sha512 => run::<sha2::Sha512>(key, data, expected),
+        other => Err(SignError::Unsupported(format!("{} in a PKCS #12 MAC", other.name()))),
+    }
+}
+
 fn pbkdf2(prf: DigestAlg, password: &[u8], salt: &[u8], rounds: u32, len: usize) -> Result<Zeroizing<Vec<u8>>, SignError> {
     let mut out = Zeroizing::new(vec![0u8; len]);
     match prf {
@@ -413,9 +433,7 @@ pub fn open(bytes: &[u8], password: &str) -> Result<DigitalId, SignError> {
         let key_len = alg.digest(&[]).len();
         let iterations = budget.spend(alg, iterations, key_len)?;
         let key = pkcs12_kdf(alg, &bmp(password), &salt, 3, iterations, key_len);
-        if hmac(alg, &key, &content)? != *expected {
-            return Err(SignError::WrongPassword);
-        }
+        verify_hmac(alg, &key, &content, &expected)?;
     }
     let mut all = Vec::new();
     for ci in Tlv::parse_all_ber(&content)?.children()? {
@@ -560,5 +578,22 @@ mod tests {
         assert_eq!(kdf.len(), 32);
         let derived: Zeroizing<Vec<u8>> = pbkdf2(DigestAlg::Sha256, b"secret12", &[1, 2, 3, 4], 1, 32).unwrap();
         assert_eq!(derived.len(), 32);
+    }
+
+    #[test]
+    fn verify_hmac_checks_mac_in_constant_time() {
+        let key = b"test-pkcs12-mac-key";
+        let data = b"authenticated-safe-bytes";
+        for alg in [DigestAlg::Sha1, DigestAlg::Sha224, DigestAlg::Sha256, DigestAlg::Sha384, DigestAlg::Sha512] {
+            let mac = hmac(alg, key, data).unwrap();
+            assert!(verify_hmac(alg, key, data, &mac).is_ok());
+
+            let mut flipped = mac.clone();
+            flipped[0] ^= 1;
+            assert!(matches!(verify_hmac(alg, key, data, &flipped), Err(SignError::WrongPassword)));
+
+            assert!(matches!(verify_hmac(alg, key, data, &mac[..mac.len() - 1]), Err(SignError::WrongPassword)));
+        }
+        assert!(matches!(verify_hmac(DigestAlg::Sha3_256, key, data, &[]), Err(SignError::Unsupported(_))));
     }
 }
