@@ -786,11 +786,11 @@ impl Automation {
                 lowered.push(json!({ "page": p + 1, "dpi": used.floor() }));
             }
         }
-        if lowered.is_empty() {
-            Ok(json!({ "count": files.len(), "files": files }))
-        } else {
-            Ok(json!({ "count": files.len(), "files": files, "lower_dpi": lowered }))
+        let mut out = json!({ "count": files.len(), "files": files });
+        if !lowered.is_empty() {
+            out["lower_dpi"] = json!(lowered);
         }
+        Ok(out)
     }
 
     pub(crate) fn doc_protect(&mut self, a: &Args) -> Result<Value> {

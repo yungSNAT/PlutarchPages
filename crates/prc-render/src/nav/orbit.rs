@@ -184,21 +184,10 @@ impl Orbit {
         self.pan
     }
 
-    /// Whether the projection is perspective rather than orthographic.
-    #[must_use]
-    pub fn perspective(&self) -> bool {
-        self.perspective
-    }
-
     /// The point turned about, once [`Orbit::anchor_at`] has picked one.
     #[must_use]
     pub fn anchor(&self) -> Option<[f64; 3]> {
         self.anchor.map(|a| a.point)
-    }
-
-    /// Switch projection; an anchored view keeps its scale.
-    pub fn set_perspective(&mut self, perspective: bool) {
-        self.perspective = perspective;
     }
 
     /// The unit direction the camera looks along.

@@ -24,6 +24,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 use std::collections::{HashMap, HashSet};
 
 use crate::colour::{Space, rgb, space_of};
+use crate::hairlines::{appearance_streams, stream_of};
 use crate::page_streams::PageStreams;
 use crate::{EditError, check, page_list};
 
@@ -252,13 +253,6 @@ fn needs_converting(doc: &Document, s: &Stream, target: ColourTarget) -> bool {
     !stencil && !s.dict.get(b"ColorSpace").is_some_and(|cs| in_target(&space_of(doc, cs, &Dict::default(), 0), target))
 }
 
-fn stream_of(doc: &Document, r: ObjRef) -> Option<Stream> {
-    match &*doc.get(r) {
-        Object::Stream(s) => Some(s.clone()),
-        _ => None,
-    }
-}
-
 fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
     resources.and_then(|r| r.get(b"ColorSpace")).map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default()
 }
@@ -292,13 +286,8 @@ fn drawn_elsewhere(doc: &Document, pages: &[usize]) -> HashSet<ObjRef> {
         xobjects_of(page.dict.get(b"Resources"), &mut todo);
         let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         for a in annots {
-            let Some(ap) = doc.resolve(&a).as_dict().and_then(|d| d.get(b"AP").cloned()) else { continue };
-            let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { continue };
-            for (_, v) in ap.iter() {
-                match &*doc.resolve(v) {
-                    Object::Dict(states) => todo.extend(states.iter().map(|(_, s)| s.clone())),
-                    _ => todo.push(v.clone()),
-                }
+            if let Some(annot) = doc.resolve(&a).as_dict() {
+                todo.extend(appearance_streams(doc, annot).into_iter().map(Object::Ref));
             }
         }
     }
@@ -459,20 +448,8 @@ pub fn convert_colours(
                 .filter_map(|a| a.as_ref())
                 .collect();
             for a in annots {
-                let Some(ap) =
-                    doc.get(a).as_dict().and_then(|d| d.get(b"AP").cloned()).map(|ap| doc.resolve(&ap)).and_then(|ap| ap.as_dict().cloned())
-                else {
-                    continue;
-                };
                 // Every appearance stream (and the states of a /N dictionary) as a form.
-                let mut streams: Vec<ObjRef> = Vec::new();
-                for (_, v) in ap.iter() {
-                    match &*doc.resolve(v) {
-                        Object::Stream(_) => streams.extend(v.as_ref()),
-                        Object::Dict(states) => streams.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
-                        _ => {}
-                    }
-                }
+                let streams = doc.get(a).as_dict().map(|d| appearance_streams(doc, d)).unwrap_or_default();
                 let mut fake = Dict::new();
                 let mut xo = Dict::new();
                 for (k, r) in streams.iter().enumerate() {

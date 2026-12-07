@@ -821,10 +821,7 @@ fn an_exported_appearance_always_fits_what_import_reads() {
     let mut src = pages(1);
     content_stamp(&mut src, "big", vec![0u8; (appearance::MAX_APPEARANCE_BYTES / 2) - 4096]);
     let d = named(&src, "big");
-    if let Some(text) = appearance::encode(&src, &d, &mut appearance::MAX_IMPORT_APPEARANCE_BYTES.clone()) {
-        let mut budget = appearance::MAX_IMPORT_APPEARANCE_BYTES;
-        appearance::decode(&text, &mut budget).expect("what export writes, import reads");
-    }
+    assert!(appearance::encode(&src, &d, &mut appearance::MAX_IMPORT_APPEARANCE_BYTES.clone()).is_none(), "over the limit once written");
     // Just under the limit once the line breaks are counted (one per 80 hexadecimal digits): it
     // is written, and read back.
     let mut src = pages(1);

@@ -234,17 +234,9 @@ impl Session {
         let Some(doc) = self.get(id) else { return Default::default() };
         let Some(editor) = doc.editor.as_ref() else { return Default::default() };
         let mut cos = editor.cos.clone();
-        let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {
-            let target = match t {
-                pdfcraft_edit::ColourTarget::Gray => pdfcraft_optimize::ImageTarget::Gray,
-                pdfcraft_edit::ColourTarget::Rgb => pdfcraft_optimize::ImageTarget::Rgb,
-                pdfcraft_edit::ColourTarget::Cmyk => pdfcraft_optimize::ImageTarget::Cmyk,
-            };
-            pdfcraft_optimize::recolour_image(doc, s, target)
-        };
         // The preview runs the image decoders over the document's own bytes; a panic in one is
         // a count of nothing, not a crash.
-        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
+        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut crate::edit::recolour).unwrap_or_default()).unwrap_or_default()
     }
 
     /// How many hairlines [`Edit::FixHairlines`] would change on `pages` of `id`, and on how many

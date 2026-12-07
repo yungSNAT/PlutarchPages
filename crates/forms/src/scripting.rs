@@ -355,13 +355,11 @@ pub(crate) fn apply_changes(
             style: c
                 .border_style
                 .as_deref()
-                .map(|style| match style {
-                    "solid" => Ok(crate::BorderStyle::Solid),
-                    "dashed" => Ok(crate::BorderStyle::Dashed),
-                    "beveled" => Ok(crate::BorderStyle::Beveled),
-                    "inset" => Ok(crate::BorderStyle::Inset),
-                    "underline" => Ok(crate::BorderStyle::Underline),
-                    _ => Err(FormError::Invalid("unsupported borderStyle".into())),
+                .map(|style| {
+                    crate::BorderStyle::ALL
+                        .into_iter()
+                        .find(|s| s.label().to_lowercase() == style)
+                        .ok_or_else(|| FormError::Invalid("unsupported borderStyle".into()))
                 })
                 .transpose()?,
             ..Default::default()

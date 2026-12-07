@@ -75,6 +75,19 @@ pub(crate) struct Ungrouped {
     pub(crate) shows_text: Option<bool>,
 }
 
+/// Add each of [`Ungrouped::patterns`] to `doc` and to the `/Pattern` dictionary of `resources`
+/// (its merged resources); nothing when there are none.
+pub(crate) fn add_patterns(doc: &mut Document, resources: &mut Dict, patterns: Vec<(Vec<u8>, Object)>) {
+    if patterns.is_empty() {
+        return;
+    }
+    let mut table = resources.get(b"Pattern").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    for (name, copy) in patterns {
+        table.set(name, Object::Ref(doc.add(copy)));
+    }
+    resources.set(b"Pattern".to_vec(), Object::Dict(table));
+}
+
 /// Why [`ungroup_ops`] left a placement grouped.
 pub(crate) struct Refusal {
     pub(crate) error: EditError,
@@ -232,9 +245,6 @@ pub(crate) fn ungroup_ops(
                     let candidate = format!("PCUg{n}").into_bytes();
                     if mine.get(&candidate).is_none() && theirs.get(&candidate).is_none() {
                         break candidate;
-                    }
-                    if n == u32::MAX {
-                        return Err(refuse("too many resources"));
                     }
                 };
                 mine.set(fresh.clone(), value.clone());

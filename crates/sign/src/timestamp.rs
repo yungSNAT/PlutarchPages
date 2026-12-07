@@ -285,11 +285,8 @@ mod request_parity {
     }
 
     fn compare(bytes: &[u8]) {
-        match (legacy_request(bytes), parse_request(bytes)) {
-            (Ok(a), Ok(b)) => assert_eq!(a, b),
-            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
-            other => panic!("request parity mismatch: {other:?}"),
-        }
+        let (a, b) = (legacy_request(bytes), parse_request(bytes));
+        assert_eq!(a.map_err(|e| format!("{e:?}")), b.map_err(|e| format!("{e:?}")));
     }
     #[test]
     fn shared_request_preserves_algorithms_fields_errors_and_limits() {

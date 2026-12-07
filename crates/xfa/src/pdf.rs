@@ -840,15 +840,13 @@ impl Emitter<'_> {
                     xobjects.set(name.clone().into_bytes(), Object::Ref(r));
                     content.extend(format!("q {} 0 0 {} {} {} cm /{name} Do Q\n", n(rect.w), n(rect.h), n(rect.x), n(h - rect.bottom())).bytes());
                 }
-                // Opened out by `steps`.
-                Item::Turned(_) => {}
                 Item::Widget(w) => {
                     if let Some(r) = self.widget(w, page, page_ref)? {
                         annots.push(Object::Ref(r));
                     }
                 }
-                // Taken apart above: an item is never wrapped twice.
-                Item::Only { .. } => {}
+                // Opened out by `steps`, or taken apart above: an item is never wrapped twice.
+                Item::Turned(_) | Item::Only { .. } => {}
             }
         }
         if open.is_some() {

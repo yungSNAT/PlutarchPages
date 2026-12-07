@@ -200,13 +200,6 @@ pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    if PDFJS_COMMIT.chars().all(|c| c == '0') {
-        bail!(
-            "the corpus pin has not been recorded yet.\n\
-             Run `cargo xtask corpus --update-pin`, then paste the printed constants into xtask/src/corpus.rs."
-        );
-    }
-
     match state()? {
         State::Verified { files } => {
             println!("corpus/pdfjs already present and verified: {files} files at {PDFJS_COMMIT}");
@@ -333,6 +326,21 @@ mod tests {
         assert_eq!(checkout(), root().join("corpus").join("pdfjs"));
         assert_eq!(pdfs(), checkout().join("test").join("pdfs"));
         let _ = state().expect("state check succeeds");
+
+        // A file count other than the pin's is a mismatch, whether the rest of the corpus is there
+        // or not. Checked here, not in a test of its own, so no other `state` call races it. The
+        // extra file and any directory made for it go again; it is not a `.pdf`, so fuzz seeds
+        // never pick it up.
+        std::fs::create_dir_all(pdfs()).expect("corpus dir");
+        let extra = pdfs().join(format!("pdfcraft-corpus-test-{}.txt", std::process::id()));
+        std::fs::write(&extra, b"not the pin").expect("extra file");
+        let found = state();
+        std::fs::remove_file(&extra).expect("remove the extra file");
+        for made in [pdfs(), checkout().join("test"), checkout(), root().join("corpus")] {
+            let _ = std::fs::remove_dir(made);
+        }
+        let wanted = format!("files on disk, the pin records {PDFJS_FILES}");
+        assert!(matches!(&found, Ok(State::Mismatch { detail }) if detail.ends_with(&wanted)), "{found:?}");
 
         let dir = crate::gates::PrivateDir::new("corpus-git-init").unwrap();
         run(git(dir.path()).args(["--version"]), "git version").unwrap();

@@ -131,11 +131,12 @@ impl Automation {
         let mut staged = Vec::with_capacity(plans.len());
         let mut results = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
+        let error_row = |plan: &FilePlan, error: &str| json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error});
         for plan in &plans {
             let source_bytes = match read_input(&plan.source) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
+                    results.push(error_row(plan, &error.to_string()));
                     continue;
                 }
             };
@@ -144,13 +145,13 @@ impl Automation {
             {
                 Ok(id) => id,
                 Err(error) => {
-                    results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
+                    results.push(error_row(plan, &error.to_string()));
                     continue;
                 }
             };
             if self.session.get(id).is_none_or(|doc| doc.info.pages.len() != plan.pages) {
                 self.session.close(id);
-                results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":"input changed after preflight; page count differs"}));
+                results.push(error_row(plan, "input changed after preflight; page count differs"));
                 continue;
             }
             let template = format!("<<Bates Number#{digits}#{}#{prefix}#{suffix}>>", plan.first);
@@ -161,34 +162,26 @@ impl Automation {
             let result = applied.and_then(|()| self.session.save_full_bytes(id));
             match result {
                 Ok(bytes) => {
-                    let candidate = output_bytes
-                        .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-                        .filter(|total| *total <= MAX_BATES_BYTES);
+                    let candidate =
+                        output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= MAX_BATES_BYTES);
                     if let Some(total) = candidate {
                         output_bytes = total;
-                        staged.push((plan.output.clone(), bytes));
+                        staged.push((plan, bytes));
                     } else {
-                        results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":"combined Bates output exceeds the 512 MiB safety limit"}));
+                        results.push(error_row(plan, "combined Bates output exceeds the 512 MiB safety limit"));
                     }
                 }
-                Err(error) => results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()})),
+                Err(error) => results.push(error_row(plan, &error.to_string())),
             }
             self.session.close(id);
         }
-        for (path, bytes) in staged {
-            match publish_new(&path, &bytes) {
+        for (plan, bytes) in staged {
+            match publish_new(&plan.output, &bytes) {
                 Ok(()) => {
-                    let plan = plans.iter().find(|p| p.output == path);
-                    if let Some(plan) = plan {
-                        results.push(json!({"input":plan.input,"output":path,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}));
-                    }
+                    results
+                        .push(json!({"input":plan.input,"output":plan.output,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}));
                 }
-                Err(error) => {
-                    let plan = plans.iter().find(|p| p.output == path);
-                    if let Some(plan) = plan {
-                        results.push(json!({"input":plan.input,"output":path,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
-                    }
-                }
+                Err(error) => results.push(error_row(plan, &error.to_string())),
             }
         }
         results.sort_by_key(|result| plans.iter().position(|plan| result["output"] == json!(plan.output)).unwrap_or(usize::MAX));

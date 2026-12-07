@@ -65,11 +65,7 @@ impl<'a> Inspector<'a> {
                 t.direction = match tr.get(b"Di").map(|o| self.resolve(o)) {
                     Ok(Object::Name(n)) if n.as_slice() == b"None" => None,
                     Ok(o) => match o.as_i64().ok() {
-                        Some(0) => Some(0),
-                        Some(90) => Some(90),
-                        Some(180) => Some(180),
-                        Some(270) => Some(270),
-                        Some(315) => Some(315),
+                        Some(d @ (90 | 180 | 270 | 315)) => Some(d as _),
                         _ => Some(0),
                     },
                     Err(_) => Some(0),

@@ -98,6 +98,14 @@ pub(crate) fn rect_to_view(p: &PageInfo, r: [f32; 4]) -> [f32; 4] {
     [round(a[0].min(b[0])), round(a[1].min(b[1])), round(a[0].max(b[0])), round(a[1].max(b[1]))]
 }
 
+/// An `[x, y]` point: an array of exactly 2 numbers.
+fn point(v: &Value) -> Option<[f64; 2]> {
+    match v.as_array()?.as_slice() {
+        [x, y] => Some([x.as_f64()?, y.as_f64()?]),
+        _ => None,
+    }
+}
+
 impl Args<'_> {
     pub(crate) fn nums<const N: usize>(&self, key: &str) -> Result<Option<[f64; N]>> {
         let Some(v) = self.get(key) else { return Ok(None) };
@@ -394,10 +402,7 @@ impl Automation {
                             s.as_array()
                                 .ok_or_else(wrong)?
                                 .iter()
-                                .map(|p| match p.as_array().map(|p| p.iter().map(|v| v.as_f64()).collect::<Vec<_>>()).as_deref() {
-                                    Some([Some(x), Some(y)]) => Ok(to_user(&info, *x, *y)),
-                                    _ => Err(wrong()),
-                                })
+                                .map(|p| point(p).map(|[x, y]| to_user(&info, x, y)).ok_or_else(wrong))
                                 .collect::<Result<Vec<_>>>()
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -409,13 +414,11 @@ impl Automation {
                     let mut last = None;
                     let vertices = pts
                         .iter()
-                        .map(|p| match p.as_array().map(|p| p.iter().map(|v| v.as_f64()).collect::<Vec<_>>()).as_deref() {
-                            Some([Some(x), Some(y)]) => {
-                                let p = last.map_or([*x, *y], |l| held(l, [*x, *y]));
-                                last = Some(p);
-                                Ok(to_user(&info, p[0], p[1]))
-                            }
-                            _ => Err(wrong()),
+                        .map(|p| {
+                            let p = point(p).ok_or_else(wrong)?;
+                            let p = last.map_or(p, |l| held(l, p));
+                            last = Some(p);
+                            Ok(to_user(&info, p[0], p[1]))
                         })
                         .collect::<Result<Vec<_>>>()?;
                     match kind {
@@ -806,10 +809,7 @@ impl Automation {
                 .as_array()
                 .ok_or_else(wrong)?
                 .iter()
-                .map(|p| match p.as_array().map(|p| p.iter().map(|v| v.as_f64()).collect::<Vec<_>>()).as_deref() {
-                    Some([Some(x), Some(y)]) => Ok(to_user(&info, *x, *y)),
-                    _ => Err(wrong()),
-                })
+                .map(|p| point(p).map(|[x, y]| to_user(&info, x, y)).ok_or_else(wrong))
                 .collect::<Result<Vec<_>>>()?;
             edits.push(Edit::ReshapeAnnotation { page, index, points });
         }

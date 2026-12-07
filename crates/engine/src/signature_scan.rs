@@ -159,11 +159,6 @@ impl SignaturePhoto {
         [self.rgb.width(), self.rgb.height()]
     }
 
-    /// The photo as RGB pixels, for showing it.
-    pub fn rgb(&self) -> &RgbImage {
-        &self.rgb
-    }
-
     /// The photo downscaled so that its longest side is at most `max_side`, as RGBA for display.
     pub fn thumbnail(&self, max_side: u32) -> image::RgbaImage {
         let [w, h] = self.size();

@@ -702,14 +702,6 @@ pub(crate) fn list_rows_of(doc: &Document, f_da: &str, field: Option<&Dict>, wd:
     ListRows { top: top_index(doc, wd, field), inset: 2.0 + border_width(doc, wd), row: size * 1.15, size }
 }
 
-/// The rows of list box `f` as drawn in widget `w`.
-pub fn list_rows(doc: &Document, f: &Field, w: &Widget) -> ListRows {
-    let wobj = doc.get(w.obj);
-    let wd = wobj.as_dict().cloned().unwrap_or_default();
-    let fobj = doc.get(f.obj);
-    list_rows_of(doc, &f.da, fobj.as_dict(), &wd)
-}
-
 /// The appearance of a text or choice field's widget showing `values`. Latin, Greek and Cyrillic
 /// characters that neither its font nor Helvetica holds are drawn from the bundled Inter face
 /// (Type 3 glyphs beside its font); characters no font here holds come out as `?`, and

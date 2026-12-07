@@ -58,14 +58,12 @@ pub fn link_quads(values: &[Option<f32>], rect: [f32; 4]) -> Vec<[f32; 8]> {
 fn encloses_area(q: &[f32; 8]) -> bool {
     let p = [[q[0], q[1]], [q[2], q[3]], [q[4], q[5]], [q[6], q[7]]].map(|[x, y]| [f64::from(x), f64::from(y)]);
     let len = |u: [f64; 2], v: [f64; 2]| (v[0] - u[0]).hypot(v[1] - u[1]);
-    [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]].iter().any(|&[a, b, c]| match (p.get(a), p.get(b), p.get(c)) {
-        (Some(&a), Some(&b), Some(&c)) => {
-            // Twice the triangle's area is its longest side times its height over that side.
-            let twice_area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
-            let longest = len(a, b).max(len(b, c)).max(len(c, a));
-            twice_area > f64::from(RECT_SLACK) * longest
-        }
-        _ => false,
+    [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]].iter().any(|&[a, b, c]| {
+        let (a, b, c) = (p[a], p[b], p[c]);
+        // Twice the triangle's area is its longest side times its height over that side.
+        let twice_area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+        let longest = len(a, b).max(len(b, c)).max(len(c, a));
+        twice_area > f64::from(RECT_SLACK) * longest
     })
 }
 
@@ -78,10 +76,7 @@ pub fn quad_contains(q: &[f32; 8], x: f32, y: f32) -> bool {
         return false;
     }
     let p = [[q[0], q[1]], [q[2], q[3]], [q[4], q[5]], [q[6], q[7]]];
-    [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]].iter().any(|&[a, b, c]| match (p.get(a), p.get(b), p.get(c)) {
-        (Some(a), Some(b), Some(c)) => triangle_contains(*a, *b, *c, [x, y]),
-        _ => false,
-    })
+    [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]].iter().any(|&[a, b, c]| triangle_contains(p[a], p[b], p[c], [x, y]))
 }
 
 /// Worked in `f64`, like [`encloses_area`]: in `f32` the cross products of far-apart finite

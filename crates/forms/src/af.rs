@@ -131,11 +131,6 @@ pub struct Scripts {
 }
 
 impl Actions {
-    /// Whether the field has no format, validation or calculation PdfCraft recognises.
-    pub fn is_empty(&self) -> bool {
-        self.format == Format::None && self.validate == Validate::None && self.calculate == Calculate::None
-    }
-
     /// The Keystroke event on commit ([`keystroke`]); an XFA date field keeps text its format
     /// doesn't read, as typed.
     pub fn keystroke(&self, field: &str, value: &str) -> Result<String, String> {

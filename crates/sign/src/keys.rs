@@ -161,17 +161,6 @@ impl DigestAlg {
         }
     }
 
-    /// The digest length in bytes.
-    pub fn output_len(self) -> usize {
-        match self {
-            DigestAlg::Sha1 | DigestAlg::Ripemd160 => 20,
-            DigestAlg::Sha224 | DigestAlg::Sha512_224 | DigestAlg::Sha3_224 => 28,
-            DigestAlg::Sha256 | DigestAlg::Sha512_256 | DigestAlg::Sha3_256 => 32,
-            DigestAlg::Sha384 | DigestAlg::Sha3_384 => 48,
-            DigestAlg::Sha512 | DigestAlg::Sha3_512 => 64,
-        }
-    }
-
     /// The `AlgorithmIdentifier` (no parameters, as RFC 5754 recommends).
     pub fn algorithm(self) -> Vec<u8> {
         der::algorithm(self.oid(), None)

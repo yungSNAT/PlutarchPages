@@ -182,47 +182,39 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     let Some(aa) = aa else { return out };
     let mut js = |k: &[u8]| aa.get(k).and_then(|a| script(doc, a, scripts));
     if let Some(f) = js(b"F") {
-        match af::parse_format(&f) {
-            Some(fm) => out.format = fm,
-            None if !f.trim().is_empty() => {
-                out.unsupported.push("format");
-                out.scripts.format = Some(f);
-            }
-            None => {}
+        if let Some(fm) = af::parse_format(&f) {
+            out.format = fm;
+        } else if !f.trim().is_empty() {
+            out.unsupported.push("format");
+            out.scripts.format = Some(f);
         }
     }
     if let Some(k) = js(b"K")
         && out.format == af::Format::None
     {
         // A mask has only a keystroke script.
-        match af::parse_format(&k) {
-            Some(fm @ af::Format::Mask(_)) => out.format = fm,
-            Some(_) => {}
-            None if !k.trim().is_empty() => {
-                out.unsupported.push("keystroke");
-                out.scripts.keystroke = Some(k);
-            }
-            None => {}
+        let parsed = af::parse_format(&k);
+        if let Some(fm @ af::Format::Mask(_)) = parsed {
+            out.format = fm;
+        } else if parsed.is_none() && !k.trim().is_empty() {
+            out.unsupported.push("keystroke");
+            out.scripts.keystroke = Some(k);
         }
     }
     if let Some(v) = js(b"V") {
-        match af::parse_validate(&v) {
-            Some(vv) => out.validate = vv,
-            None if !v.trim().is_empty() => {
-                out.unsupported.push("validate");
-                out.scripts.validate = Some(v);
-            }
-            None => {}
+        if let Some(vv) = af::parse_validate(&v) {
+            out.validate = vv;
+        } else if !v.trim().is_empty() {
+            out.unsupported.push("validate");
+            out.scripts.validate = Some(v);
         }
     }
     if let Some(c) = js(b"C") {
-        match af::parse_calculate(&c) {
-            Some(cc) => out.calculate = cc,
-            None if !c.trim().is_empty() => {
-                out.unsupported.push("calculate");
-                out.scripts.calculate = Some(c);
-            }
-            None => {}
+        if let Some(cc) = af::parse_calculate(&c) {
+            out.calculate = cc;
+        } else if !c.trim().is_empty() {
+            out.unsupported.push("calculate");
+            out.scripts.calculate = Some(c);
         }
     }
     out

@@ -673,11 +673,8 @@ mod tests {
     #[test]
     fn eval_notation_supports_unary_plus() {
         let c = Calculate::Notation("+a + (+b)".to_owned());
-        let out = calculate(&c, &|name| match name {
-            "a" => vec!["3".to_owned()],
-            "b" => vec!["4".to_owned()],
-            _ => Vec::new(),
-        });
+        let values = std::collections::HashMap::from([("a", vec!["3".to_owned()]), ("b", vec!["4".to_owned()])]);
+        let out = calculate(&c, &|name| values.get(name).cloned().unwrap_or_default());
         assert_eq!(out.as_deref(), Some("7"));
     }
 }

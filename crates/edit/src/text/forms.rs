@@ -135,13 +135,7 @@ pub fn prepare(doc: &mut Document, page: usize) -> Result<Preparation, EditError
                     bytes_left = bytes_left.checked_sub(data_len).ok_or_else(|| {
                         EditError::Invalid("grouped page content exceeds the 16 MiB editing budget; the page was left unchanged".into())
                     })?;
-                    if !patterns.is_empty() {
-                        let mut table = res.get(b"Pattern").map(|r| next.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-                        for (name, value) in patterns {
-                            table.set(name, Object::Ref(next.add(value)));
-                        }
-                        res.set(b"Pattern".to_vec(), Object::Dict(table));
-                    }
+                    ungroup::add_patterns(&mut next, &mut res, patterns);
                     merged = res;
                     replacements.insert(at, inline);
                     result.expanded += 1;

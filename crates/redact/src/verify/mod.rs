@@ -185,10 +185,6 @@ impl Proof {
         self.surfaces.iter().filter(|s| s.verdict == Verdict::Unswept || !s.problems.is_empty()).count()
     }
 
-    pub fn unverifiable(&self) -> usize {
-        self.entries.iter().filter(|e| e.status == Status::Unverifiable).count()
-    }
-
     /// Pass only when nothing failed, nothing is unverifiable and no surface went unswept.
     pub fn passed(&self) -> bool {
         self.failures.is_empty()

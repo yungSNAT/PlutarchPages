@@ -930,10 +930,7 @@ pub(crate) fn extract_scope_state(ops: &[Op], start: usize, target: usize, initi
 
     let scan_start = if ops.get(start).is_some_and(|o| o.is("q")) { start.saturating_add(1) } else { start };
 
-    for i in scan_start..target {
-        let Some(op) = ops.get(i) else {
-            return Ok(None);
-        };
+    for op in ops.iter().take(target).skip(scan_start) {
         match op.op.as_slice() {
             b"q" => {
                 if depth >= 4096 {
@@ -1682,13 +1679,7 @@ pub fn change_image(doc: &mut Document, page: usize, index: usize, change: &Imag
             let mut budget = pdfcraft_cos::DecodeBudget::new(crate::ungroup::MAX_FORM_BYTES, 0);
             let crate::ungroup::Ungrouped { ops: inline, resources: mut merged, patterns, .. } =
                 crate::ungroup::ungroup_ops(doc, &res, &ops, img.op, space.as_ref(), Matrix(img.matrix), &mut budget).map_err(|r| r.error)?;
-            if !patterns.is_empty() {
-                let mut table = merged.get(b"Pattern").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
-                for (name, copy) in patterns {
-                    table.set(name, Object::Ref(doc.add(copy)));
-                }
-                merged.set(b"Pattern".to_vec(), Object::Dict(table));
-            }
+            crate::ungroup::add_patterns(doc, &mut merged, patterns);
             resources = Some(merged);
             inline
         }

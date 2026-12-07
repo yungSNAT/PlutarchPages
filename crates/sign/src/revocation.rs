@@ -150,18 +150,6 @@ pub struct CertId {
     pub serial: Vec<u8>,
 }
 
-impl CertId {
-    /// The `CertID` naming `cert` as issued by `issuer`, using `hash_alg`.
-    pub fn build(cert: &Certificate, issuer: &Certificate, hash_alg: DigestAlg) -> CertId {
-        CertId {
-            hash_alg,
-            issuer_name_hash: hash_alg.digest(&[&cert.issuer.raw]),
-            issuer_key_hash: hash_alg.digest(&[&issuer.public_key.key_bits()]),
-            serial: cert.serial.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CertStatus {
     Good,
@@ -178,6 +166,7 @@ pub struct SingleResponse {
     pub next_update: Option<Time>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 enum ResponderId {
     ByName(Vec<u8>),
     ByKey(Vec<u8>),
@@ -379,20 +368,9 @@ mod shared_ocsp_tests {
     use crate::der;
 
     fn compare(bytes: &[u8]) {
-        match (OcspResponse::parse(bytes), OcspResponse::parse_legacy(bytes)) {
-            (Ok(a), Ok(b)) => {
-                assert_eq!(
-                    (a.tbs, a.sig_alg, a.signature, a.responses, a.responder_cert),
-                    (b.tbs, b.sig_alg, b.signature, b.responses, b.responder_cert)
-                );
-                match (a.responder_id, b.responder_id) {
-                    (ResponderId::ByName(a), ResponderId::ByName(b)) | (ResponderId::ByKey(a), ResponderId::ByKey(b)) => assert_eq!(a, b),
-                    _ => panic!("responder identifier changed"),
-                }
-            }
-            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
-            _ => panic!("shared and retained OCSP parsers disagree"),
-        }
+        let fields = |r: OcspResponse| (r.tbs, r.sig_alg, r.signature, r.responses, r.responder_cert, r.responder_id);
+        let (a, b) = (OcspResponse::parse(bytes).map(fields), OcspResponse::parse_legacy(bytes).map(fields));
+        assert_eq!(a.map_err(|e| format!("{e:?}")), b.map_err(|e| format!("{e:?}")));
     }
 
     #[test]
@@ -476,15 +454,10 @@ mod shared_crl_tests {
             &der::seq(&[&der::seq(&[&der::uint(&[0x80]), &date.encode()])]),
         ]);
         let valid = der::seq(&[&tbs, &algorithm, &der::bit_string(&[1, 2, 3])]);
-        let compare = |bytes: &[u8]| match (CertificateList::parse(bytes), CertificateList::parse_legacy(bytes)) {
-            (Ok(a), Ok(b)) => {
-                assert_eq!(
-                    (a.tbs, a.sig_alg, a.signature, a.issuer_raw, a.this_update, a.next_update, a.revoked),
-                    (b.tbs, b.sig_alg, b.signature, b.issuer_raw, b.this_update, b.next_update, b.revoked)
-                );
-            }
-            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
-            _ => panic!("shared and retained CRL parsers disagree"),
+        let fields = |l: CertificateList| (l.tbs, l.sig_alg, l.signature, l.issuer_raw, l.this_update, l.next_update, l.revoked);
+        let compare = |bytes: &[u8]| {
+            let (a, b) = (CertificateList::parse(bytes).map(fields), CertificateList::parse_legacy(bytes).map(fields));
+            assert_eq!(a.map_err(|e| format!("{e:?}")), b.map_err(|e| format!("{e:?}")));
         };
         for end in 0..=valid.len() {
             compare(&valid[..end]);

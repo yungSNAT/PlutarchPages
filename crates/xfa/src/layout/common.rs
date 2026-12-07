@@ -244,12 +244,9 @@ pub(super) fn widget_box(rect: Rect, border: &WidgetBorder) -> Vec<Item> {
     items
 }
 
-/// `item` moved by (`dx`, `dy`).
-pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
-    if let Item::Only { views, item: inner } = item {
-        return Item::Only { views, item: Box::new(moved(*inner, dx, dy)) };
-    }
-    match &mut item {
+/// Move `item` by (`dx`, `dy`).
+pub(super) fn move_by(item: &mut Item, dx: f64, dy: f64) {
+    match item {
         Item::Fill { rect, .. } | Item::Image { rect, .. } => {
             rect.x += dx;
             rect.y += dy;
@@ -273,12 +270,10 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
         Item::Turned(t) => {
             t.about = (t.about.0 + dx, t.about.1 + dy);
             t.extent = (t.extent.0 + dy, t.extent.1 + dy);
-            t.items = std::mem::take(&mut t.items).into_iter().map(|i| moved(i, dx, dy)).collect();
+            t.items.iter_mut().for_each(|i| move_by(i, dx, dy));
         }
-        // Taken apart above.
-        Item::Only { .. } => {}
+        Item::Only { item, .. } => move_by(item, dx, dy),
     }
-    item
 }
 
 pub(super) fn is_row(node: &Node) -> bool {

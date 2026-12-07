@@ -840,8 +840,7 @@ impl Automation {
                         {
                             Some(attachment_key.clone())
                         }
-                        pdfcraft_render::AttachmentSource::Document { .. } => None,
-                        pdfcraft_render::AttachmentSource::Annotation { .. } => None,
+                        _ => None,
                     })
                     .collect();
                 let key = match keys.as_slice() {

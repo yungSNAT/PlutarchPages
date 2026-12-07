@@ -43,7 +43,6 @@ pub(crate) use signing::fmt;
 pub use signing::{Appearance, AppearanceLabels, SignOptions, display_date, has_signatures, sign, sign_with_timestamp, timestamp_document};
 pub use types::{Detail, Fill, Modification, Status, TrustStore, WORDINGS, Words, in_english, kind};
 pub(crate) use validate::signature_contents;
-pub use validate::validate;
 #[cfg(test)]
 use validate::{DssEvidence, MAX_DSS_BYTES, MAX_DSS_ENTRIES};
 

@@ -219,7 +219,7 @@ pub(crate) fn clean_within(
                     Some(p) => Some(p),
                     None => inherited_page(doc, &d, &mut pages)?,
                 };
-                let kids = kids_of(doc, &d);
+                let (_, kids) = kids_of(doc, &d);
                 if kids.iter().any(|x| touches(doc, x, pg)) {
                     return Err(RedactError::Tags);
                 }
@@ -249,7 +249,7 @@ pub(crate) fn clean_within(
                     Some(p) => Some(p),
                     None => inherited_page(doc, &d, &mut pages)?,
                 };
-                let kids = kids_of(doc, &d);
+                let (_, kids) = kids_of(doc, &d);
                 let sensitive = kids.iter().any(|x| mcid_of(doc, x, pg, page, stream).is_some_and(|m| changed.contains(&m)));
                 let remap = stream.is_some() && kids.iter().any(|x| mcid_of(doc, x, pg, page, stream).is_some());
                 if sensitive || remap {
@@ -263,13 +263,7 @@ pub(crate) fn clean_within(
     let sensitive: Vec<ObjRef> = hits.iter().filter(|h| h.3).map(|h| h.0).collect();
     let mut n = 0;
     for (r, d, pg, sensitive) in hits {
-        let kids = d.get(b"K").map(|k| doc.resolve(k));
-        let array = kids.as_ref().is_some_and(|k| matches!(&**k, Object::Array(_)));
-        let list = match kids.as_deref() {
-            Some(Object::Array(a)) => a.clone(),
-            Some(_) => d.get(b"K").cloned().into_iter().collect(),
-            None => Vec::new(),
-        };
+        let (array, list) = kids_of(doc, &d);
         let mut keep = Vec::new();
         for mut kid in list {
             let mcid = mcid_of(doc, &kid, pg, page, stream);
@@ -277,18 +271,16 @@ pub(crate) fn clean_within(
                 continue;
             }
             if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
-                if let Some(reference) = kid.as_ref() {
-                    doc.update_dict(reference, |m| {
-                        m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                        if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
-                            m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
-                        }
-                    })?;
-                } else if let Object::Dict(m) = &mut kid {
+                let retarget = |m: &mut Dict| {
                     m.set(b"Stm".to_vec(), Object::Ref(replacement));
                     if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
                         m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                     }
+                };
+                if let Some(reference) = kid.as_ref() {
+                    doc.update_dict(reference, retarget)?;
+                } else if let Object::Dict(m) = &mut kid {
+                    retarget(m);
                 }
             }
             keep.push(kid);
@@ -299,13 +291,7 @@ pub(crate) fn clean_within(
                     e.remove(key);
                 }
             }
-            if array {
-                e.set(b"K".to_vec(), Object::Array(keep));
-            } else if let Some(k) = keep.into_iter().next() {
-                e.set(b"K".to_vec(), k);
-            } else {
-                e.remove(b"K");
-            }
+            set_kids(e, array, keep);
         })?;
         n += usize::from(sensitive && doc.get(r).as_dict() != Some(&d));
     }
@@ -422,14 +408,25 @@ fn inherited_page(doc: &Document, d: &Dict, pages: &mut HashMap<ObjRef, Option<O
     Ok(found)
 }
 
-/// An element's kids: its `/K` array, or the one kid it has.
-fn kids_of(doc: &Document, d: &Dict) -> Vec<Object> {
+/// An element's kids: its `/K` array, or the one kid it has; and whether `/K` is an array.
+fn kids_of(doc: &Document, d: &Dict) -> (bool, Vec<Object>) {
     match d.get(b"K").map(|k| doc.resolve(k)) {
         Some(o) => match &*o {
-            Object::Array(a) => a.clone(),
-            _ => d.get(b"K").cloned().into_iter().collect(),
+            Object::Array(a) => (true, a.clone()),
+            _ => (false, d.get(b"K").cloned().into_iter().collect()),
         },
-        None => Vec::new(),
+        None => (false, Vec::new()),
+    }
+}
+
+/// Writes `keep` back as an element's `/K`: an array if it was one, else its one kid or nothing.
+fn set_kids(e: &mut Dict, array: bool, keep: Vec<Object>) {
+    if array {
+        e.set(b"K".to_vec(), Object::Array(keep));
+    } else if let Some(k) = keep.into_iter().next() {
+        e.set(b"K".to_vec(), k);
+    } else {
+        e.remove(b"K");
     }
 }
 
@@ -494,7 +491,7 @@ pub(crate) fn drop_object_refs_within(doc: &mut Document, gone: &HashSet<ObjRef>
             // A structure element written in place: its kids are followed; one that tags a
             // removed annotation can't be changed here (see above).
             Object::Dict(d) if d.contains(b"S") => {
-                let kids = kids_of(doc, &d);
+                let (_, kids) = kids_of(doc, &d);
                 if kids.iter().any(|x| refers_to(doc, x, gone)) {
                     return Err(RedactError::Tags);
                 }
@@ -522,7 +519,7 @@ pub(crate) fn drop_object_refs_within(doc: &mut Document, gone: &HashSet<ObjRef>
                     todo.extend(tree_node_entries(d).into_iter().map(|x| (x, above)));
                     continue;
                 }
-                let kids = kids_of(doc, d);
+                let (_, kids) = kids_of(doc, d);
                 if kids.iter().any(|x| refers_to(doc, x, gone)) {
                     hits.push(r);
                 }
@@ -534,24 +531,12 @@ pub(crate) fn drop_object_refs_within(doc: &mut Document, gone: &HashSet<ObjRef>
     let mut n = 0;
     for &r in &hits {
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
-        let kids = d.get(b"K").map(|k| doc.resolve(k));
-        let array = kids.as_ref().is_some_and(|k| matches!(&**k, Object::Array(_)));
-        let list: Vec<Object> = match kids.as_deref() {
-            Some(Object::Array(a)) => a.clone(),
-            Some(_) => d.get(b"K").cloned().into_iter().collect(),
-            None => Vec::new(),
-        };
+        let (array, list) = kids_of(doc, &d);
         let before = list.len();
         let keep: Vec<Object> = list.into_iter().filter(|x| !refers_to(doc, x, gone)).collect();
         n += before - keep.len();
         doc.update_dict(r, |e| {
-            if array {
-                e.set(b"K".to_vec(), Object::Array(keep.clone()));
-            } else if let Some(k) = keep.first().cloned() {
-                e.set(b"K".to_vec(), k);
-            } else {
-                e.remove(b"K");
-            }
+            set_kids(e, array, keep);
             // An element that lost an annotation keeps no text describing it, even with other
             // kids left: a link's alternate text often repeats the URL, an annotation's its
             // comment. Elements above it may describe it too.

@@ -369,23 +369,8 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
         Space::Gray => {
             let gray = match dec.components {
                 1 => px,
-                3 => px
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b]| ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8)
-                    .collect(),
-                4 => px
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&[c, m, y, k]| {
-                        let r = 255 - c.saturating_add(k);
-                        let g = 255 - m.saturating_add(k);
-                        let b = 255 - y.saturating_add(k);
-                        ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8
-                    })
-                    .collect(),
+                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
+                4 => px.as_chunks::<4>().0.iter().map(|&p| luma(cmyk_subtractive(p))).collect(),
                 _ => return None,
             };
             (gray, Space::Gray)
@@ -394,12 +379,7 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
             let rgb = match dec.components {
                 3 => px,
                 1 => px.into_iter().flat_map(|g| [g, g, g]).collect(),
-                4 => px
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&[c, m, y, k]| [255 - c.saturating_add(k), 255 - m.saturating_add(k), 255 - y.saturating_add(k)])
-                    .collect(),
+                4 => px.as_chunks::<4>().0.iter().copied().flat_map(cmyk_subtractive).collect(),
                 _ => return None,
             };
             (rgb, Space::Rgb)
@@ -622,6 +602,16 @@ fn cmyk(c: u8, m: u8, y: u8, k: u8) -> [u8; 3] {
     [f(c), f(m), f(y)]
 }
 
+/// A JPEG's CMYK sample as RGB by subtraction; unlike `cmyk`, which multiplies.
+fn cmyk_subtractive([c, m, y, k]: [u8; 4]) -> [u8; 3] {
+    [255 - c.saturating_add(k), 255 - m.saturating_add(k), 255 - y.saturating_add(k)]
+}
+
+/// Rec. 709 luma, rounded.
+fn luma([r, g, b]: [u8; 3]) -> u8 {
+    ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8
+}
+
 /// The soft mask (`/SMask`) as 8-bit alpha, scaled to the image's size when it has another.
 fn soft_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
     let r = s.dict.get(b"SMask")?.as_ref()?;
@@ -657,12 +647,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
             };
             match dec.components {
                 1 => px,
-                3 => px
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b]| ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8)
-                    .collect(),
+                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
                 _ => return None,
             }
         }

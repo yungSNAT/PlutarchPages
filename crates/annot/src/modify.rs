@@ -1211,12 +1211,10 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             }
         }
         if let Some(ends) = endings {
-            if ends.len() == 1 {
-                if let Some(ending) = ends.first() {
-                    d.set(b"LE".to_vec(), Object::name(ending.name()));
-                }
-            } else if let (Some(start), Some(end)) = (ends.first(), ends.get(1)) {
-                d.set(b"LE".to_vec(), ending_pair(*start, *end));
+            match ends.as_slice() {
+                [ending] => d.set(b"LE".to_vec(), Object::name(ending.name())),
+                [start, end] => d.set(b"LE".to_vec(), ending_pair(*start, *end)),
+                _ => {}
             }
         }
         ensure_ending_room(d);

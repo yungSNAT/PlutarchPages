@@ -258,7 +258,6 @@ mod rooted {
         for part in folder.components() {
             dir = open_dir(&dir, part.as_os_str())?;
         }
-        let kept = |e: Errno| -> Error { e.into() };
         match renameat_with(&dir, from, &dir, to, RenameFlags::NOREPLACE) {
             Ok(()) => Ok(()),
             Err(Errno::EXIST) => {
@@ -269,7 +268,7 @@ mod rooted {
                         if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
                             && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase() =>
                     {
-                        renameat(&dir, from, &dir, to).map_err(kept)
+                        renameat(&dir, from, &dir, to).map_err(Error::from)
                     }
                     _ => Err(ErrorKind::AlreadyExists.into()),
                 }
@@ -279,14 +278,14 @@ mod rooted {
             Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => match linkat(&dir, from, &dir, to, AtFlags::empty()) {
                 Ok(()) => unlinkat(&dir, from, AtFlags::empty()).map_err(|e| {
                     let _ = unlinkat(&dir, to, AtFlags::empty());
-                    kept(e)
+                    Error::from(e)
                 }),
                 Err(e @ (Errno::EXIST | Errno::NOENT)) => Err(e.into()),
                 Err(_) => {
                     if statat(&dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
                         return Err(ErrorKind::AlreadyExists.into());
                     }
-                    renameat(&dir, from, &dir, to).map_err(kept)
+                    renameat(&dir, from, &dir, to).map_err(Error::from)
                 }
             },
             Err(e) => Err(e.into()),

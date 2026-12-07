@@ -63,11 +63,6 @@ impl PrinterProfile {
         &self.name
     }
 
-    /// The ICC bytes, as read.
-    pub fn bytes(&self) -> Arc<Vec<u8>> {
-        self.profile.to_bytes()
-    }
-
     /// Whether the printer's device space is grey.
     pub fn is_gray(&self) -> bool {
         self.profile.color_space == ColorSpace::Gray
