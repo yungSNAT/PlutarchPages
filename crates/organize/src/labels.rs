@@ -252,11 +252,6 @@ impl PageLabels {
         Ok(Self { ranges: checked_ranges(doc)?, pages: page_count(doc)? })
     }
 
-    /// The number of pages the labels cover.
-    pub fn pages(&self) -> usize {
-        self.pages
-    }
-
     /// The label of page `page` (0-based), as a viewer shows it: a page with no range, or with an
     /// empty range label, shows its physical number. Errors when the range's label cannot be
     /// formatted (over 1,024 UTF-8 bytes, or a number past 32 bits).

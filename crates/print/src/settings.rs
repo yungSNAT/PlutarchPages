@@ -121,10 +121,7 @@ impl Layout {
     pub fn multiple(per_sheet: usize) -> Layout {
         let (cols, rows) = match per_sheet {
             2 => (1, 2),
-            4 => (2, 2),
             6 => (2, 3),
-            9 => (3, 3),
-            16 => (4, 4),
             n => {
                 let c = (n as f64).sqrt().ceil().max(1.0) as usize;
                 (c, n.div_ceil(c).max(1))

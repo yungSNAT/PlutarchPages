@@ -3,69 +3,18 @@
 //! Each test reads the saved bytes back (full and incremental, with and without object
 //! streams) and searches every decoded stream.
 
+mod common;
+
 use std::sync::Arc;
 
-use pdfcraft_annot::{Meta, NewAnnotation, Shape, Style, add_annotation, rect_quad};
-use pdfcraft_cos::{Document, Object, SaveOptions, write_full, write_incremental};
-use pdfcraft_redact::{PatternProblem, RedactError, apply, marks};
-use pdfcraft_testkit::{Pdf, stream_obj};
-
-const SECRET: &[u8] = b"ADV2CELLSECRET";
-const TEXT_CELL: &[u8] = b"BT /F1 20 Tf 40 120 Td (ADV2CELLSECRET) Tj ET\n";
-const PATTERN: &str =
-    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 500 300] /XStep 500 /YStep 300 /Resources << /Font << /F1 4 0 R >> >>";
-const FONT: &[u8] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
-const RES: &str = "<< /Font << /F1 4 0 R >> /Pattern << /P0 6 0 R >> >>";
-const AREA: [f64; 4] = [30.0, 105.0, 215.0, 150.0];
-/// Public text outside the mark, and a pattern fill wholly under it.
-const CONTENT: &[u8] = b"BT /F1 20 Tf 40 250 Td (PUBLIC) Tj ET\n/Pattern cs /P0 scn 35 110 170 35 re f\n";
-
-fn open(objs: Vec<Vec<u8>>) -> Document {
-    Document::open(Arc::new(Pdf::new().objs(objs).build())).unwrap()
-}
-
-fn mark(doc: &mut Document, page: usize) {
-    let shape = Shape::Redact { quads: vec![rect_quad(AREA)], overlay: String::new(), look: Default::default() };
-    let style = Style::default_for(&shape);
-    add_annotation(doc, &NewAnnotation { page, shape, style, contents: String::new(), author: "Synthetic test".into() }, &Meta::default()).unwrap();
-}
-
-fn decoded_streams_contain(bytes: Vec<u8>, needle: &[u8]) -> bool {
-    let doc = Document::open(Arc::new(bytes)).unwrap();
-    doc.object_numbers().into_iter().any(|num| {
-        let object = doc.try_get(num).unwrap();
-        matches!(&*object, Object::Stream(s) if s.decoded().unwrap_or_default().windows(needle.len()).any(|w| w == needle))
-    })
-}
-
-/// The needle in any decoded stream, with and without object streams, and in an incremental save.
-fn saved_contains(doc: &Document, needle: &[u8]) -> bool {
-    [true, false].into_iter().any(|object_streams| {
-        let opts = SaveOptions { object_streams, ..SaveOptions::default() };
-        decoded_streams_contain(write_full(doc, &opts).unwrap(), needle) || decoded_streams_contain(write_incremental(doc, &opts).unwrap(), needle)
-    })
-}
+use common::*;
+use pdfcraft_cos::{Document, SaveOptions, write_full};
+use pdfcraft_redact::{PatternProblem, RedactError, apply};
+use pdfcraft_testkit::stream_obj;
 
 /// A successful apply must leave no trace of the cell; a refusal must leave the document as it was.
-fn assert_confidential_or_refused(mut doc: Document) {
-    mark(&mut doc, 0);
-    assert!(saved_contains(&doc, SECRET), "the fixture must carry the secret");
-    let before = write_full(&doc, &SaveOptions::default()).unwrap();
-    match apply(&mut doc, None) {
-        Ok(report) => {
-            assert_eq!(report.paths_removed, 1, "{report:?}");
-            assert!(!saved_contains(&doc, SECRET), "Apply succeeded but the saved file still holds the pattern cell's text ({report:?})");
-        }
-        Err(error) => {
-            assert!(matches!(error, RedactError::Pattern { .. }), "{error}");
-            assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
-            assert_eq!(marks(&doc).len(), 1);
-        }
-    }
-}
-
-fn catalog() -> Vec<u8> {
-    b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()
+fn assert_confidential_or_refused(doc: Document) {
+    confidential_or_refused(doc, 0);
 }
 
 /// The page inherits its resources, but its `/Parent` does not lead back to the node it inherits

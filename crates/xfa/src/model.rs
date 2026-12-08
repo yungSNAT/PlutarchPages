@@ -350,13 +350,6 @@ impl Views {
     }
 }
 
-impl Default for Views {
-    /// On screen and in print.
-    fn default() -> Self {
-        Views::ALL
-    }
-}
-
 /// What every container and leaf shares: name, box, presence, margins, border, text defaults.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Common {

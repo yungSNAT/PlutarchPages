@@ -76,7 +76,7 @@ impl UnmarkedPages {
 }
 
 /// `page` of `bytes` at `scale`, on this thread.
-fn render_one(bytes: &Arc<Vec<u8>>, config: &RenderConfig, page: usize, scale: f32) -> Result<RenderedPage, String> {
+pub(crate) fn render_one(bytes: &Arc<Vec<u8>>, config: &RenderConfig, page: usize, scale: f32) -> Result<RenderedPage, String> {
     if !scale.is_finite() || scale <= 0.0 {
         return Err("preview scale must be finite and positive".into());
     }

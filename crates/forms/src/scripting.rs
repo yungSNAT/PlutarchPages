@@ -355,13 +355,11 @@ pub(crate) fn apply_changes(
             style: c
                 .border_style
                 .as_deref()
-                .map(|style| match style {
-                    "solid" => Ok(crate::BorderStyle::Solid),
-                    "dashed" => Ok(crate::BorderStyle::Dashed),
-                    "beveled" => Ok(crate::BorderStyle::Beveled),
-                    "inset" => Ok(crate::BorderStyle::Inset),
-                    "underline" => Ok(crate::BorderStyle::Underline),
-                    _ => Err(FormError::Invalid("unsupported borderStyle".into())),
+                .map(|style| {
+                    crate::BorderStyle::ALL
+                        .into_iter()
+                        .find(|s| s.label().to_lowercase() == style)
+                        .ok_or_else(|| FormError::Invalid("unsupported borderStyle".into()))
                 })
                 .transpose()?,
             ..Default::default()
@@ -788,4 +786,31 @@ fn set_script_of(doc: &mut Document, f: &Field, event: &str, js: Option<&str>) -
         crate::calc_order::keep_listed(doc, f.obj, js.is_some())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_cos::Dict;
+
+    #[test]
+    fn unsupported_border_style_returns_invalid() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        crate::author::add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &crate::NewField::Text { multiline: false }, Some("a")).unwrap();
+        let change = FieldChange { name: "a".into(), border_style: Some("zigzag".into()), ..Default::default() };
+        let err = apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(msg) if msg.contains("unsupported borderStyle")));
+    }
 }

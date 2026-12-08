@@ -1,5 +1,5 @@
 use super::changes::classify_changes;
-use super::listing::{DigestCache, list, nums, sig_fields, text};
+use super::listing::{DigestCache, nums, sig_fields, text};
 use super::locks::{Locked, locked_fields};
 use super::types::{Detail, Fill, Modification, Status, TrustStore, kind};
 use super::{
@@ -27,9 +27,17 @@ struct VerifiedSignature<'a> {
 /// the form, and a real revision ends with one signature.
 const MAX_UNBOUND_CANDIDATES: usize = 4;
 
-/// Validate one signature dictionary.
-pub fn validate(doc: &Document, bytes: &[u8], trust: &TrustStore, field: &str) -> Option<SignatureInfo> {
-    list(doc, bytes, trust).into_iter().find(|s| s.field == field)
+fn invalid(info: &mut SignatureInfo, why: Detail) {
+    info.status = Status::Invalid;
+    info.details.push(why);
+}
+
+// What can't be checked is unknown, not invalid: only data that is wrong or fails its check
+// is "invalid".
+fn unsupported(info: &mut SignatureInfo, why: &str) {
+    info.status = Status::Unknown;
+    // What is not supported yet is named by the reader, in its own words.
+    info.details.push(Detail::of("PlutarchPages can't check this signature yet: {}.", Fill::Reason(why.to_owned())));
 }
 
 pub(super) fn unhex(s: &[u8]) -> Option<Vec<u8>> {
@@ -100,10 +108,6 @@ pub(super) fn validate_into(doc: &Document, bytes: &[u8], trust: &TrustStore, v:
     info.sub_filter = v.name(b"SubFilter").map(|s| String::from_utf8_lossy(s).into_owned());
     info.signer = text(doc, v, b"Name");
     set_certification(doc, v, info);
-    let invalid = |info: &mut SignatureInfo, why: Detail| {
-        info.status = Status::Invalid;
-        info.details.push(why);
-    };
     // Byte ranges: [0 a b c] with the gap holding exactly the hex /Contents.
     let Some(br) = nums(doc, v, b"ByteRange").filter(|b| b.len() == 4 && b.iter().all(|x| *x >= 0.0)) else {
         return invalid(info, Detail::plain("The signature has no valid byte range."));
@@ -121,13 +125,6 @@ pub(super) fn validate_into(doc: &Document, bytes: &[u8], trust: &TrustStore, v:
     info.signed_len = covered;
     // The signed revision's number: its cross-reference sections (1 for a reconstructed file).
     info.revision = cache.revision(doc, bytes, covered).map_or(1, |d| d.revisions().len().max(1));
-    // What can't be checked is unknown, not invalid: only data that is wrong or fails its check
-    // is "invalid".
-    let unsupported = |info: &mut SignatureInfo, why: &str| {
-        info.status = Status::Unknown;
-        // What is not supported yet is named by the reader, in its own words.
-        info.details.push(Detail::of("PlutarchPages can't check this signature yet: {}.", Fill::Reason(why.to_owned())));
-    };
     if info.sub_filter.as_deref() == Some("adbe.x509.rsa_sha1") {
         return validate_x509_rsa_sha1(SignatureValidation { doc, bytes, trust, info, cache }, v, (l0, o1, covered), &contents);
     }
@@ -569,10 +566,6 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
 /// cryptographically valid and its message imprint must cover the file's signed bytes.
 pub(super) fn validate_doc_timestamp(doc: &Document, bytes: &[u8], v: &Dict, info: &mut SignatureInfo, cache: &DigestCache, trust: &TrustStore) {
     info.date = text(doc, v, b"M");
-    let invalid = |info: &mut SignatureInfo, why: Detail| {
-        info.status = Status::Invalid;
-        info.details.push(why);
-    };
     let Some(br) = nums(doc, v, b"ByteRange").filter(|b| b.len() == 4 && b.iter().all(|x| *x >= 0.0)) else {
         return invalid(info, Detail::plain("The timestamp has no valid byte range."));
     };
@@ -696,10 +689,6 @@ pub(crate) fn signature_contents(doc: &Document) -> Vec<Vec<u8>> {
 /// signer's certificate (then any others) as DER byte strings.
 fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, covered): (usize, usize, usize), contents: &[u8]) {
     let SignatureValidation { doc, bytes, trust, info, cache } = context;
-    let fail = |info: &mut SignatureInfo, why: Detail| {
-        info.status = Status::Invalid;
-        info.details.push(why);
-    };
     let certs: Vec<Certificate> = match v.get(b"Cert").map(|c| doc.resolve(c)).as_deref() {
         Some(Object::Array(a)) => a.iter().filter_map(|c| doc.resolve(c).as_string().map(|s| s.bytes.clone())).collect::<Vec<_>>(),
         Some(Object::String(s)) => vec![s.bytes.clone()],
@@ -708,11 +697,11 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
     .iter()
     .filter_map(|raw| Certificate::parse(raw).ok())
     .collect();
-    let Some(cert) = certs.first().cloned() else { return fail(info, Detail::plain("The signer's certificate is not in the signature.")) };
+    let Some(cert) = certs.first().cloned() else { return invalid(info, Detail::plain("The signer's certificate is not in the signature.")) };
     let signature = match crate::der::Tlv::parse_ber(contents).and_then(|(t, _)| t.octets("signature").map(|o| o.into_owned())) {
         Ok(sig) => sig,
         // What the reader made of it goes in as it stands: it is a developer's detail, not a sentence.
-        Err(e) => return fail(info, Detail::of("The signature could not be read ({}).", Fill::Reason(e.to_string()))),
+        Err(e) => return invalid(info, Detail::of("The signature could not be read ({}).", Fill::Reason(e.to_string()))),
     };
     info.digest = Some(DigestAlg::Sha1);
     info.algorithm = Some(format!("{} with SHA-1", cert.public_key.describe()));
@@ -724,20 +713,17 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
         Ok(true) => info.details.extend(notes.into_iter().map(Detail::plain)),
         Ok(false) => {
             info.certificate = Some(cert);
-            return fail(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
+            return invalid(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
         }
         // Only what PdfCraft doesn't support yet is "can't check"; a key or value that is
         // malformed is a signature that doesn't verify (as on the CMS path).
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            info.status = Status::Unknown;
-            // What is not supported yet is named by the reader, in its own words.
-            info.details.push(Detail::of("PlutarchPages can't check this signature yet: {}.", Fill::Reason(e.to_string())));
-            return;
+            return unsupported(info, &e);
         }
         Err(e) => {
             info.certificate = Some(cert);
-            return fail(info, Detail::of("The signature could not be verified ({}).", Fill::Reason(e.to_string())));
+            return invalid(info, Detail::of("The signature could not be verified ({}).", Fill::Reason(e.to_string())));
         }
     }
     info.details.push(Detail::plain("The signature uses the legacy adbe.x509.rsa_sha1 format."));
@@ -746,4 +732,80 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
         SignatureValidation { doc, bytes, trust, info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None },
     );
+}
+
+#[cfg(test)]
+mod x509_rsa_sha1_tests {
+    use super::*;
+    use crate::{Name, PrivateKey, TrustStore};
+
+    fn test_cert_der_with_unsupported_key() -> Vec<u8> {
+        let key = PrivateKey::generate_p256().unwrap();
+        let name = Name::build("Test", "", "", "", "");
+        let from = Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+        let mut der = Certificate::self_signed(&name, &key, from, 1, &[1]).unwrap().raw;
+        // Replace id-ecPublicKey (1.2.840.10045.2.1) with an unknown OID so parsing yields PublicKey::Unsupported.
+        let ec_oid = [0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+        let pos = der.windows(ec_oid.len()).position(|w| w == ec_oid).expect("ec OID");
+        der[pos + ec_oid.len() - 1] = 0x7F;
+        der
+    }
+
+    fn blank_info() -> SignatureInfo {
+        SignatureInfo {
+            field: "Sig1".into(),
+            signed: true,
+            page: None,
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: Some("adbe.x509.rsa_sha1".into()),
+            doc_timestamp: false,
+            certify: None,
+            revision: 1,
+            signed_len: 3,
+            digest: None,
+            algorithm: None,
+            timestamp: false,
+            timestamp_time: None,
+            status: Status::Unknown,
+            modification: Modification::None,
+            verdict_shown: false,
+            details: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validate_x509_rsa_sha1_reports_unreadable_der_and_unsupported_key() {
+        let doc = Document::new_empty();
+        let trust = TrustStore::default();
+        let mut cache = DigestCache::default();
+        let mut sig_dict = Dict::new();
+        sig_dict.set(b"Cert".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(test_cert_der_with_unsupported_key())));
+
+        let mut bad_der = blank_info();
+        validate_x509_rsa_sha1(
+            SignatureValidation { doc: &doc, bytes: b"pdf", trust: &trust, info: &mut bad_der, cache: &mut cache },
+            &sig_dict,
+            (1, 2, 3),
+            b"\xff",
+        );
+        assert_eq!(bad_der.status, Status::Invalid);
+
+        let mut wrong_key = blank_info();
+        validate_x509_rsa_sha1(
+            SignatureValidation { doc: &doc, bytes: b"pdf", trust: &trust, info: &mut wrong_key, cache: &mut cache },
+            &sig_dict,
+            (1, 2, 3),
+            b"\x04\x04test",
+        );
+        assert_eq!(wrong_key.status, Status::Unknown);
+    }
 }

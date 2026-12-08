@@ -34,14 +34,6 @@ impl TextSession {
         &self.source
     }
 
-    pub fn page(&self) -> usize {
-        self.page
-    }
-
-    pub fn block(&self) -> usize {
-        self.block
-    }
-
     /// Whether `doc` is still the document the session was opened on (nothing applied since).
     pub fn is_current(&self, doc: &Document) -> bool {
         self.base_state.matches(doc)

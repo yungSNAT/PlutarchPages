@@ -182,47 +182,39 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     let Some(aa) = aa else { return out };
     let mut js = |k: &[u8]| aa.get(k).and_then(|a| script(doc, a, scripts));
     if let Some(f) = js(b"F") {
-        match af::parse_format(&f) {
-            Some(fm) => out.format = fm,
-            None if !f.trim().is_empty() => {
-                out.unsupported.push("format");
-                out.scripts.format = Some(f);
-            }
-            None => {}
+        if let Some(fm) = af::parse_format(&f) {
+            out.format = fm;
+        } else if !f.trim().is_empty() {
+            out.unsupported.push("format");
+            out.scripts.format = Some(f);
         }
     }
     if let Some(k) = js(b"K")
         && out.format == af::Format::None
     {
         // A mask has only a keystroke script.
-        match af::parse_format(&k) {
-            Some(fm @ af::Format::Mask(_)) => out.format = fm,
-            Some(_) => {}
-            None if !k.trim().is_empty() => {
-                out.unsupported.push("keystroke");
-                out.scripts.keystroke = Some(k);
-            }
-            None => {}
+        let parsed = af::parse_format(&k);
+        if let Some(fm @ af::Format::Mask(_)) = parsed {
+            out.format = fm;
+        } else if parsed.is_none() && !k.trim().is_empty() {
+            out.unsupported.push("keystroke");
+            out.scripts.keystroke = Some(k);
         }
     }
     if let Some(v) = js(b"V") {
-        match af::parse_validate(&v) {
-            Some(vv) => out.validate = vv,
-            None if !v.trim().is_empty() => {
-                out.unsupported.push("validate");
-                out.scripts.validate = Some(v);
-            }
-            None => {}
+        if let Some(vv) = af::parse_validate(&v) {
+            out.validate = vv;
+        } else if !v.trim().is_empty() {
+            out.unsupported.push("validate");
+            out.scripts.validate = Some(v);
         }
     }
     if let Some(c) = js(b"C") {
-        match af::parse_calculate(&c) {
-            Some(cc) => out.calculate = cc,
-            None if !c.trim().is_empty() => {
-                out.unsupported.push("calculate");
-                out.scripts.calculate = Some(c);
-            }
-            None => {}
+        if let Some(cc) = af::parse_calculate(&c) {
+            out.calculate = cc;
+        } else if !c.trim().is_empty() {
+            out.unsupported.push("calculate");
+            out.scripts.calculate = Some(c);
         }
     }
     out
@@ -813,4 +805,25 @@ fn walk(
 
 pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {
     dict.get(b"Ff").and_then(|value| doc.resolve(value).as_int()).and_then(|value| u32::try_from(value).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keystroke_only_mask_script_sets_mask_format() {
+        let mut doc = Document::new_empty();
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::name("JavaScript"));
+        action.set(b"JS".to_vec(), PdfString::text("AFSpecial_KeystrokeEx(\"AA-9999\");"));
+        let action_ref = doc.add(Object::Dict(action));
+        let mut aa = Dict::new();
+        aa.set(b"K".to_vec(), Object::Ref(action_ref));
+        let mut field = Dict::new();
+        field.set(b"AA".to_vec(), Object::Dict(aa));
+        let mut budget = DecodeBudget::new(64 * 1024, 16);
+        let actions = actions_of(&doc, &field, &[], &mut budget);
+        assert_eq!(actions.format, af::Format::Mask("AA-9999".into()));
+    }
 }

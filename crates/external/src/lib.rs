@@ -779,9 +779,6 @@ mod tests {
     fn converters_get_an_allowlisted_environment() {
         use std::os::unix::fs::PermissionsExt;
         // Cargo sets this for test runs; it stands in for any private variable of ours.
-        if std::env::var_os("CARGO_MANIFEST_DIR").is_none() {
-            return;
-        }
         let dir = tempfile::tempdir().unwrap();
         let seen = dir.path().join("env.txt");
         let p = dir.path().join("printenv");
@@ -864,5 +861,71 @@ mod tests {
                 "{write}: {r:?}"
             );
         }
+    }
+
+    /// Without a `version.ini`, LibreOffice is asked for its version; one older than
+    /// [`MIN_LIBREOFFICE`] is refused, and the answer is remembered for that program.
+    #[cfg(unix)]
+    #[test]
+    fn the_libreoffice_version_is_asked_for_and_an_old_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let old = fake("old", "echo 'LibreOffice 7.6.4.1 60(Build:1)'");
+        assert_eq!(office_version(&old).unwrap(), (7, 6, 4));
+        let refused = "LibreOffice 7.6.4 has known security problems; update to 26.2.5 or later";
+        let r = check_office_version(&old);
+        assert!(matches!(&r, Err(ExternalError::Unavailable(m)) if m == refused), "{r:?}");
+        std::fs::remove_file(&old).unwrap();
+        let r = check_office_version(&old);
+        assert!(matches!(&r, Err(ExternalError::Unavailable(m)) if m == refused), "remembered without a second run: {r:?}");
+        let r = office_version(&fake("silent", "exit 0"));
+        assert!(matches!(&r, Err(ExternalError::Unavailable(m)) if m.contains("couldn't tell")), "{r:?}");
+        assert!(check_office_version(&fake("current", "echo 'LibreOffice 26.2.5.2'")).is_ok());
+    }
+
+    /// An Office conversion that fails, writes nothing, runs past its time or is cancelled ends in
+    /// the matching error; one that writes a complete PDF returns it.
+    #[cfg(unix)]
+    #[test]
+    fn an_office_conversion_reports_failure_no_result_timeout_and_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // Read as the version, so no `--version` run is needed.
+        std::fs::write(dir.path().join("version.ini"), "MsiProductVersion=26.2.5.2\n").unwrap();
+        let pdf = dir.path().join("good.pdf");
+        std::fs::write(&pdf, "%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n").unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            let args = "prev=; for a in \"$@\"; do [ \"$prev\" = --outdir ] && outdir=\"$a\"; prev=\"$a\"; done";
+            std::fs::write(&p, format!("#!/bin/sh\n{args}\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let limits = Limits { timeout: Duration::from_secs(20), max_input: 1 << 20, max_output: 4096 };
+        let (idle, cancelled) = (AtomicBool::new(false), AtomicBool::new(true));
+        let fine = fake("fine", &format!("cat '{}' > \"$outdir/input.pdf\"; exit 0", pdf.display()));
+        assert_eq!(office_to_pdf(&fine, "letter.docx", b"PK", &limits, &idle).unwrap(), std::fs::read(&pdf).unwrap());
+        let r = office_to_pdf(&fake("failed", "exit 3"), "letter.docx", b"PK", &limits, &idle);
+        assert!(matches!(r, Err(ExternalError::ProcessFailed(_))), "{r:?}");
+        let r = office_to_pdf(&fake("nothing", "exit 0"), "letter.docx", b"PK", &limits, &idle);
+        assert!(matches!(r, Err(ExternalError::InvalidOutput(_))), "{r:?}");
+        let hang = fake("hang", "sleep 30");
+        let started = Instant::now();
+        let r = office_to_pdf(&hang, "letter.docx", b"PK", &Limits { timeout: Duration::from_secs(1), ..limits }, &idle);
+        assert!(matches!(r, Err(ExternalError::TimedOut(..))) && started.elapsed() < Duration::from_secs(10), "{r:?}");
+        let r = office_to_pdf(&hang, "letter.docx", b"PK", &limits, &cancelled);
+        assert!(matches!(r, Err(ExternalError::Cancelled)) && started.elapsed() < Duration::from_secs(20), "{r:?}");
+        let r = html_to_pdf(&hang, "p.html", b"<p>x</p>", &limits, &cancelled);
+        assert!(matches!(r, Err(ExternalError::Cancelled)) && started.elapsed() < Duration::from_secs(30), "{r:?}");
+        let r = office_to_pdf(&fake("folder", "mkdir \"$outdir/input.pdf\"; exit 0"), "letter.docx", b"PK", &limits, &idle);
+        assert!(matches!(&r, Err(ExternalError::InvalidOutput(m)) if m.contains("not a regular file")), "{r:?}");
+        let r = office_to_pdf(&fine, "letter.docx", b"PK", &Limits { max_input: 1, ..limits }, &idle);
+        assert!(matches!(r, Err(ExternalError::InvalidInput(_))), "{r:?}");
     }
 }

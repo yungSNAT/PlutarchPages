@@ -30,14 +30,6 @@ impl<'a> Gray<'a> {
         (width.checked_mul(height)? == pixels.len()).then_some(Self { width, height, pixels })
     }
 
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    pub fn height(&self) -> usize {
-        self.height
-    }
-
     /// The pixel at `(x, y)`, or `None` outside the image.
     pub fn get(&self, x: usize, y: usize) -> Option<u8> {
         if x >= self.width || y >= self.height {

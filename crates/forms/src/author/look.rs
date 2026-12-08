@@ -253,7 +253,11 @@ pub fn check_style(doc: &Document, f: &Field) -> CheckStyle {
 }
 
 fn rgb_of(doc: &Document, o: Option<&Object>) -> Option<[f64; 3]> {
-    let v: Vec<f64> = doc.resolve(o?).as_array()?.iter().filter_map(Object::as_f64).collect();
+    to_rgb(&doc.resolve(o?).as_array()?.iter().filter_map(Object::as_f64).collect::<Vec<_>>())
+}
+
+/// A gray, RGB or CMYK colour's RGB.
+fn to_rgb(v: &[f64]) -> Option<[f64; 3]> {
     match v.len() {
         1 => Some([v[0]; 3]),
         3 => Some([v[0], v[1], v[2]]),
@@ -270,12 +274,7 @@ pub fn look(doc: &Document, f: &Field) -> Look {
     let da = wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).unwrap_or_else(|| f.da.clone());
     let parsed = appearance::parse_da(&da);
     let nums: Vec<f64> = parsed.color.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-    let text = match nums.len() {
-        1 => [nums[0]; 3],
-        3 => [nums[0], nums[1], nums[2]],
-        4 => [(1.0 - nums[0]) * (1.0 - nums[3]), (1.0 - nums[1]) * (1.0 - nums[3]), (1.0 - nums[2]) * (1.0 - nums[3])],
-        _ => [0.0; 3],
-    };
+    let text = to_rgb(&nums).unwrap_or([0.0; 3]);
     Look {
         border: rgb_of(doc, mk.get(b"BC")),
         fill: rgb_of(doc, mk.get(b"BG")),

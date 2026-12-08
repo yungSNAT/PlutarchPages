@@ -19,11 +19,34 @@ use crate::page_streams::PageStreams;
 use crate::{EditError, check, n, page_list};
 
 /// The stream `r` holds, if it is one.
-fn stream_of(doc: &Document, r: ObjRef) -> Option<Stream> {
+pub(crate) fn stream_of(doc: &Document, r: ObjRef) -> Option<Stream> {
     match &*doc.get(r) {
         Object::Stream(s) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// The appearance streams of annotation `annot`: each stream in its `/AP`, and each state of a
+/// dictionary there.
+pub(crate) fn appearance_streams(doc: &Document, annot: &Dict) -> Vec<ObjRef> {
+    let Some(ap) = annot.get(b"AP").map(|ap| doc.resolve(ap)) else { return Vec::new() };
+    let Some(ap) = ap.as_dict() else { return Vec::new() };
+    let mut streams = Vec::new();
+    for (_, v) in ap.iter() {
+        match &*doc.resolve(v) {
+            Object::Stream(_) => streams.extend(v.as_ref()),
+            Object::Dict(states) => streams.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
+            _ => {}
+        }
+    }
+    streams
+}
+
+/// The 6-number matrix at `key` in `dict`, if it is one.
+fn matrix_of(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; 6]> {
+    let a = dict.get(key).map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned())?;
+    let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
+    <[f64; 6]>::try_from(v).ok()
 }
 
 /// What counts as a hairline and what it becomes, in points on the page.
@@ -297,13 +320,8 @@ fn drawn_elsewhere(doc: &Document, pages: &[usize]) -> HashSet<ObjRef> {
         }
         let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         for a in annots {
-            let Some(ap) = doc.resolve(&a).as_dict().and_then(|d| d.get(b"AP").cloned()) else { continue };
-            let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { continue };
-            for (_, v) in ap.iter() {
-                match &*doc.resolve(v) {
-                    Object::Dict(states) => todo.extend(states.iter().map(|(_, s)| s.clone())),
-                    _ => todo.push(v.clone()),
-                }
+            if let Some(annot) = doc.resolve(&a).as_dict() {
+                todo.extend(appearance_streams(doc, annot).into_iter().map(Object::Ref));
             }
         }
     }
@@ -436,10 +454,7 @@ fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f
         }
     };
     let Ok(data) = s.decoded() else { return (r, 0) };
-    let matrix = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-        let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-        <[f64; 6]>::try_from(v).ok()
-    });
+    let matrix = matrix_of(doc, &s.dict, b"Matrix");
     let base = match matrix {
         Some(m) => mul(m, ctm),
         None => ctm,
@@ -582,10 +597,7 @@ fn fix_in_resources(
             if fd.name(b"Subtype") != Some(b"Type3") {
                 continue;
             }
-            let fm = fd.get(b"FontMatrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-                let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-                <[f64; 6]>::try_from(v).ok()
-            });
+            let fm = matrix_of(doc, fd, b"FontMatrix");
             // Glyph space → text space at a nominal 10 pt.
             let base = fm.map(|m| mul(m, [10.0, 0.0, 0.0, 10.0, 0.0, 0.0])).unwrap_or([0.01, 0.0, 0.0, 0.01, 0.0, 0.0]);
             if let Some(procs) = fd.get(b"CharProcs").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
@@ -606,10 +618,7 @@ fn fix_in_resources(
             if s.dict.int(b"PatternType") != Some(1) {
                 continue;
             }
-            let pm = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().cloned()).and_then(|a| {
-                let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
-                <[f64; 6]>::try_from(v).ok()
-            });
+            let pm = matrix_of(doc, &s.dict, b"Matrix");
             targets.push((r, pm.unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])));
         }
     }
@@ -635,4 +644,46 @@ fn fix_in_resources(
     }
     let _ = n;
     Ok(fixed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_streams_collects_state_dicts_and_skips_other_entries() {
+        let mut doc = Document::new_empty();
+        let s_ref = doc.add(Object::Stream(Stream::from_raw(Dict::new(), Vec::new())));
+        let mut states = Dict::new();
+        states.set(b"On".to_vec(), Object::Ref(s_ref));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Dict(states));
+        ap.set(b"R".to_vec(), Object::Int(7));
+        let mut annot = Dict::new();
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        assert_eq!(appearance_streams(&doc, &annot), vec![s_ref]);
+    }
+
+    #[test]
+    fn fix_in_resources_reads_type3_font_matrix() {
+        let mut doc = Document::new_empty();
+        let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"0 w 0 0 m 10 0 l S".to_vec())));
+        let mut char_procs = Dict::new();
+        char_procs.set(b"a".to_vec(), Object::Ref(glyph));
+        let mut font = Dict::new();
+        font.set(b"Subtype".to_vec(), Object::name("Type3"));
+        font.set(b"FontMatrix".to_vec(), Object::Array([0.001, 0.0, 0.0, 0.001, 0.0, 0.0].into_iter().map(Object::Real).collect()));
+        font.set(b"CharProcs".to_vec(), Object::Dict(char_procs));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(font));
+        let mut res = Dict::new();
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+
+        let mut done = HashSet::new();
+        let shared = HashSet::new();
+        let mut elsewhere = 0;
+        let h = Hairlines { type3: true, ..Default::default() };
+        let fixed = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere).unwrap();
+        assert_eq!(fixed, 1);
+    }
 }

@@ -208,10 +208,6 @@ fn run_args(args: &[&str]) -> anyhow::Result<()> {
     run(c, &format!("cargo {}", args.join(" ")))
 }
 
-pub fn corpus(args: &[String]) -> anyhow::Result<()> {
-    crate::corpus::run_cmd(args)
-}
-
 pub fn check(args: &[String]) -> anyhow::Result<()> {
     let update = args.iter().any(|a| a == "--update-baseline");
     let corpus = crate::corpus::pdfs();

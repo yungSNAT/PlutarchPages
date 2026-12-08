@@ -83,10 +83,6 @@ impl McpServer {
         self
     }
 
-    pub fn automation(&self) -> &Automation {
-        &self.automation
-    }
-
     /// Serve until `input` reaches end of file.
     pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         while let Some(incoming) = read_message(&mut input, MAX_LINE_BYTES)? {

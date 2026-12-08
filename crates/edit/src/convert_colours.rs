@@ -24,6 +24,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 use std::collections::{HashMap, HashSet};
 
 use crate::colour::{Space, rgb, space_of};
+use crate::hairlines::{appearance_streams, stream_of};
 use crate::page_streams::PageStreams;
 use crate::{EditError, check, page_list};
 
@@ -252,13 +253,6 @@ fn needs_converting(doc: &Document, s: &Stream, target: ColourTarget) -> bool {
     !stencil && !s.dict.get(b"ColorSpace").is_some_and(|cs| in_target(&space_of(doc, cs, &Dict::default(), 0), target))
 }
 
-fn stream_of(doc: &Document, r: ObjRef) -> Option<Stream> {
-    match &*doc.get(r) {
-        Object::Stream(s) => Some(s.clone()),
-        _ => None,
-    }
-}
-
 fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
     resources.and_then(|r| r.get(b"ColorSpace")).map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default()
 }
@@ -292,13 +286,8 @@ fn drawn_elsewhere(doc: &Document, pages: &[usize]) -> HashSet<ObjRef> {
         xobjects_of(page.dict.get(b"Resources"), &mut todo);
         let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         for a in annots {
-            let Some(ap) = doc.resolve(&a).as_dict().and_then(|d| d.get(b"AP").cloned()) else { continue };
-            let Some(ap) = doc.resolve(&ap).as_dict().cloned() else { continue };
-            for (_, v) in ap.iter() {
-                match &*doc.resolve(v) {
-                    Object::Dict(states) => todo.extend(states.iter().map(|(_, s)| s.clone())),
-                    _ => todo.push(v.clone()),
-                }
+            if let Some(annot) = doc.resolve(&a).as_dict() {
+                todo.extend(appearance_streams(doc, annot).into_iter().map(Object::Ref));
             }
         }
     }
@@ -459,20 +448,8 @@ pub fn convert_colours(
                 .filter_map(|a| a.as_ref())
                 .collect();
             for a in annots {
-                let Some(ap) =
-                    doc.get(a).as_dict().and_then(|d| d.get(b"AP").cloned()).map(|ap| doc.resolve(&ap)).and_then(|ap| ap.as_dict().cloned())
-                else {
-                    continue;
-                };
                 // Every appearance stream (and the states of a /N dictionary) as a form.
-                let mut streams: Vec<ObjRef> = Vec::new();
-                for (_, v) in ap.iter() {
-                    match &*doc.resolve(v) {
-                        Object::Stream(_) => streams.extend(v.as_ref()),
-                        Object::Dict(states) => streams.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
-                        _ => {}
-                    }
-                }
+                let streams = doc.get(a).as_dict().map(|d| appearance_streams(doc, d)).unwrap_or_default();
                 let mut fake = Dict::new();
                 let mut xo = Dict::new();
                 for (k, r) in streams.iter().enumerate() {
@@ -489,4 +466,50 @@ pub fn convert_colours(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_colours_handles_page_and_other_page_annotations() {
+        let mut doc = Document::new_empty();
+        let make_annot = |doc: &mut Document| {
+            let mut ap_dict = Dict::new();
+            ap_dict.set(b"Type".to_vec(), Object::name("XObject"));
+            ap_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+            let ap_stream = doc.add(Object::Stream(Stream::from_raw(ap_dict, b"1 0 0 rg 0 0 10 10 re f".to_vec())));
+            let mut ap = Dict::new();
+            ap.set(b"N".to_vec(), Object::Ref(ap_stream));
+            let mut annot = Dict::new();
+            annot.set(b"AP".to_vec(), Object::Dict(ap));
+            doc.add(Object::Dict(annot))
+        };
+        let a0 = make_annot(&mut doc);
+        let a1 = make_annot(&mut doc);
+        let p0 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(a0)])),
+        ])));
+        let p1 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(a1)])),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)])),
+            (b"Count".to_vec(), Object::Int(2)),
+        ])));
+        doc.update_dict(p0, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        doc.update_dict(p1, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        let settings = ConvertColours { target: ColourTarget::Gray, annotations: true, ..Default::default() };
+        let res = convert_colours(&mut doc, &[0], &settings, &mut |_, _, _| None).unwrap();
+        assert_eq!(res.pages, 1);
+    }
 }

@@ -921,34 +921,32 @@ mod tests {
         // Spaced and compact IBANs match, a wrong check digit is rejected ("DE89
         // 3704 0044 0532 0130 00" and "DE89370400440532013000" match, "...01"
         // does not).
-        if let Some(iban_pattern) = Pattern::from_id("iban") {
-            // Spaced IBAN (valid German IBAN: DE89 3704 0044 0532 0130 00)
-            assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00"), vec!["DE89 3704 0044 0532 0130 00"]);
-            // Compact IBAN (same number, no spaces)
-            assert_eq!(found(iban_pattern, "DE89370400440532013000"), vec!["DE89370400440532013000"]);
-            // Wrong check digit should not match (DE89...01 instead of DE89...00)
-            assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 01"), Vec::<String>::new());
-            // Near match: IBAN followed by extra digits should match only the IBAN
-            assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00 123"), vec!["DE89 3704 0044 0532 0130 00"]);
-        }
+        let iban_pattern = Pattern::from_id("iban").expect("iban");
+        // Spaced IBAN (valid German IBAN: DE89 3704 0044 0532 0130 00)
+        assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00"), vec!["DE89 3704 0044 0532 0130 00"]);
+        // Compact IBAN (same number, no spaces)
+        assert_eq!(found(iban_pattern, "DE89370400440532013000"), vec!["DE89370400440532013000"]);
+        // Wrong check digit should not match (DE89...01 instead of DE89...00)
+        assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 01"), Vec::<String>::new());
+        // Near match: IBAN followed by extra digits should match only the IBAN
+        assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00 123"), vec!["DE89 3704 0044 0532 0130 00"]);
     }
 
     #[test]
     fn iban_rejects_unknown_country_code_wrong_length_and_glued_tail() {
-        if let Some(iban_pattern) = Pattern::from_id("iban") {
-            // Unknown country code: the check digits pass mod-97, but ISO 13616 defines no length for XX.
-            assert_eq!(found(iban_pattern, "XX65000000000000000000"), Vec::<String>::new());
-            // DE is 22 characters long. This 15-character number passes mod-97 but has
-            // the wrong national length, so it must be rejected.
-            assert_eq!(found(iban_pattern, "DE8300000000000"), Vec::<String>::new());
-            // A valid IBAN glued directly to trailing alphanumerics is not an IBAN.
-            assert_eq!(found(iban_pattern, "DE89370400440532013000ABC"), Vec::<String>::new());
-            assert_eq!(found(iban_pattern, "ABCDE89370400440532013000"), Vec::<String>::new());
-            // Letters in place of the two check digits.
-            assert_eq!(found(iban_pattern, "DEAB 3704 0044 0532 0130 00"), Vec::<String>::new());
-            // A space-separated suffix does not glue to the IBAN.
-            assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00 123"), vec!["DE89 3704 0044 0532 0130 00"]);
-        }
+        let iban_pattern = Pattern::from_id("iban").expect("iban");
+        // Unknown country code: the check digits pass mod-97, but ISO 13616 defines no length for XX.
+        assert_eq!(found(iban_pattern, "XX65000000000000000000"), Vec::<String>::new());
+        // DE is 22 characters long. This 15-character number passes mod-97 but has
+        // the wrong national length, so it must be rejected.
+        assert_eq!(found(iban_pattern, "DE8300000000000"), Vec::<String>::new());
+        // A valid IBAN glued directly to trailing alphanumerics is not an IBAN.
+        assert_eq!(found(iban_pattern, "DE89370400440532013000ABC"), Vec::<String>::new());
+        assert_eq!(found(iban_pattern, "ABCDE89370400440532013000"), Vec::<String>::new());
+        // Letters in place of the two check digits.
+        assert_eq!(found(iban_pattern, "DEAB 3704 0044 0532 0130 00"), Vec::<String>::new());
+        // A space-separated suffix does not glue to the IBAN.
+        assert_eq!(found(iban_pattern, "DE89 3704 0044 0532 0130 00 123"), vec!["DE89 3704 0044 0532 0130 00"]);
     }
 
     #[test]

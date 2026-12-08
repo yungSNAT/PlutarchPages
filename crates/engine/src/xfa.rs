@@ -1289,10 +1289,7 @@ fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: O
             let n = String::from_utf8_lossy(n);
             one(&|old| old == n)
         }
-        Some(v) => match v.as_string() {
-            Some(s) => one(&|old| s.text_eq(old)),
-            None => none,
-        },
+        Some(v) => v.as_string().map_or(none, |s| one(&|old| s.text_eq(old))),
         None => none,
     }
 }

@@ -263,13 +263,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
         x.remove(&name);
         merged.set(b"XObject".to_vec(), Object::Dict(x));
     }
-    if !patterns.is_empty() {
-        let mut table = merged.get(b"Pattern").map(|x| work.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
-        for (key, pattern) in patterns {
-            table.set(key, Object::Ref(work.add(pattern)));
-        }
-        merged.set(b"Pattern".to_vec(), Object::Dict(table));
-    }
+    crate::ungroup::add_patterns(&mut work, &mut merged, patterns);
     work.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(merged)))?;
     crate::place_tagged(&mut work, &p, "Pasted", serialize_ops(&ops), false)?;
     // Keep the page's objects selectable together, as a move does.

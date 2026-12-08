@@ -128,73 +128,64 @@ impl Automation {
             return Ok(json!({"dry_run":true,"files":intervals}));
         }
 
+        Ok(self.execute_bates_plans(&plans, digits, prefix, suffix, MAX_BATES_BYTES))
+    }
+
+    fn stage_bates_plan(&mut self, plan: &FilePlan, digits: u8, prefix: &str, suffix: &str) -> std::result::Result<Arc<Vec<u8>>, String> {
+        // plan.source was resolved by doc_bates_multi via self.resolve.
+        let source_bytes = read_input(&plan.source).map_err(|error| error.to_string())?;
+        let name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = self
+            .session
+            .open(name, Some(plan.source.to_string_lossy().into_owned()), Arc::new(source_bytes), plan.password.as_deref())
+            .map_err(|error| error.to_string())?;
+        let result = if self.session.get(id).is_none_or(|doc| doc.info.pages.len() != plan.pages) {
+            Err("input changed after preflight; page count differs".into())
+        } else {
+            let mut settings = HeaderFooter::default();
+            settings.text[4] = format!("<<Bates Number#{digits}#{}#{prefix}#{suffix}>>", plan.first);
+            let pages: Vec<usize> = (0..plan.pages).collect();
+            self.session
+                .apply(id, Edit::AddHeaderFooter { pages, settings, replace: false })
+                .and_then(|()| self.session.save_full_bytes(id))
+                .map_err(|error| error.to_string())
+        };
+        self.session.close(id);
+        result
+    }
+
+    fn execute_bates_plans(&mut self, plans: &[FilePlan], digits: u8, prefix: &str, suffix: &str, max_bytes: u64) -> Value {
         let mut staged = Vec::with_capacity(plans.len());
         let mut results = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
-        for plan in &plans {
-            let source_bytes = match read_input(&plan.source) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
-                    continue;
-                }
-            };
-            let name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = match self.session.open(name, Some(plan.source.to_string_lossy().into_owned()), Arc::new(source_bytes), plan.password.as_deref())
-            {
-                Ok(id) => id,
-                Err(error) => {
-                    results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
-                    continue;
-                }
-            };
-            if self.session.get(id).is_none_or(|doc| doc.info.pages.len() != plan.pages) {
-                self.session.close(id);
-                results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":"input changed after preflight; page count differs"}));
-                continue;
-            }
-            let template = format!("<<Bates Number#{digits}#{}#{prefix}#{suffix}>>", plan.first);
-            let mut settings = HeaderFooter::default();
-            settings.text[4] = template;
-            let pages: Vec<usize> = (0..plan.pages).collect();
-            let applied = self.session.apply(id, Edit::AddHeaderFooter { pages, settings, replace: false });
-            let result = applied.and_then(|()| self.session.save_full_bytes(id));
-            match result {
+        let error_row = |plan: &FilePlan, error: &str| json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error});
+        for plan in plans {
+            match self.stage_bates_plan(plan, digits, prefix, suffix) {
                 Ok(bytes) => {
-                    let candidate = output_bytes
-                        .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
-                        .filter(|total| *total <= MAX_BATES_BYTES);
+                    let candidate = output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= max_bytes);
                     if let Some(total) = candidate {
                         output_bytes = total;
-                        staged.push((plan.output.clone(), bytes));
+                        staged.push((plan, bytes));
                     } else {
-                        results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":"combined Bates output exceeds the 512 MiB safety limit"}));
+                        results.push(error_row(plan, "combined Bates output exceeds the 512 MiB safety limit"));
                     }
                 }
-                Err(error) => results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()})),
+                Err(error) => results.push(error_row(plan, &error)),
             }
-            self.session.close(id);
         }
-        for (path, bytes) in staged {
-            match publish_new(&path, &bytes) {
+        for (plan, bytes) in staged {
+            match publish_new(&plan.output, &bytes) {
                 Ok(()) => {
-                    let plan = plans.iter().find(|p| p.output == path);
-                    if let Some(plan) = plan {
-                        results.push(json!({"input":plan.input,"output":path,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}));
-                    }
+                    results
+                        .push(json!({"input":plan.input,"output":plan.output,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}));
                 }
-                Err(error) => {
-                    let plan = plans.iter().find(|p| p.output == path);
-                    if let Some(plan) = plan {
-                        results.push(json!({"input":plan.input,"output":path,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));
-                    }
-                }
+                Err(error) => results.push(error_row(plan, &error.to_string())),
             }
         }
         results.sort_by_key(|result| plans.iter().position(|plan| result["output"] == json!(plan.output)).unwrap_or(usize::MAX));
         let completed = results.iter().filter(|r| r["status"] == "ok").count();
         let failed_count = results.len().saturating_sub(completed);
-        Ok(json!({"dry_run":false,"completed":completed,"failed":failed_count,"files":results}))
+        json!({"dry_run":false,"completed":completed,"failed":failed_count,"files":results})
     }
 }
 
@@ -430,5 +421,64 @@ mod tests {
         let targets = vec![("first.pdf".into(), dir.path().join("first.pdf")), ("second.pdf".into(), dir.path().join("second.pdf"))];
         assert!(check_unique_outputs(&targets, false).is_ok());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn execute_bates_plans_reports_post_preflight_failures() {
+        use super::{Automation, FilePlan, MAX_BATES_BYTES};
+        use std::path::PathBuf;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = pdfcraft_cos::Document::new_empty();
+        let page = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Page")),
+            (b"MediaBox".to_vec(), pdfcraft_cos::Object::Array([0, 0, 200, 200].into_iter().map(pdfcraft_cos::Object::Int).collect())),
+        ])));
+        let pages = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Pages")),
+            (b"Kids".to_vec(), pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Ref(page)])),
+            (b"Count".to_vec(), pdfcraft_cos::Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), pdfcraft_cos::Object::Ref(pages))).unwrap();
+        let catalog = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Catalog")),
+            (b"Pages".to_vec(), pdfcraft_cos::Object::Ref(pages)),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), pdfcraft_cos::Object::Ref(catalog));
+        let good = dir.path().join("good.pdf");
+        std::fs::write(&good, pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+        let corrupt = dir.path().join("corrupt.pdf");
+        std::fs::write(&corrupt, b"not a pdf").unwrap();
+        let existing_out = dir.path().join("exists.pdf");
+        std::fs::write(&existing_out, b"taken").unwrap();
+
+        let plan = |input: &str, source: PathBuf, output: PathBuf, pages: usize| FilePlan {
+            input: input.into(),
+            source,
+            password: None,
+            output,
+            pages,
+            first: 1,
+            last: pages as u64,
+        };
+        let plans = vec![
+            plan("missing.pdf", dir.path().join("missing.pdf"), dir.path().join("o1.pdf"), 1),
+            plan("corrupt.pdf", corrupt, dir.path().join("o2.pdf"), 1),
+            plan("changed.pdf", good.clone(), dir.path().join("o3.pdf"), 2),
+            plan("exists.pdf", good.clone(), existing_out.clone(), 1),
+        ];
+        let mut auto = Automation::new();
+        let res = auto.execute_bates_plans(&plans, 4, "", "", MAX_BATES_BYTES);
+        assert_eq!(res["completed"], 0);
+        assert_eq!(res["failed"], 4);
+        let rows = res["files"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row["status"] == "error" && row["error"].as_str().is_some_and(|e| !e.is_empty())));
+        assert!(rows[2]["error"].as_str().unwrap().contains("page count differs"));
+        assert_eq!(std::fs::read(&existing_out).unwrap(), b"taken");
+
+        let over = vec![plan("over.pdf", good, dir.path().join("o5.pdf"), 1)];
+        let res = auto.execute_bates_plans(&over, 4, "", "", 1);
+        assert_eq!(res["failed"], 1);
+        assert!(res["files"][0]["error"].as_str().unwrap().contains("512 MiB safety limit"));
     }
 }

@@ -4,8 +4,9 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage};
+use pdfcraft_render::{RenderConfig, RenderPool, RenderedPage};
 
+use crate::text_preview::render_one;
 use crate::{Document, guard};
 
 /// Read-only layers for interactive movement and resizing: the page without the stamp, and the
@@ -33,29 +34,16 @@ impl StampPreview {
 
     /// The page beneath the stamp, rendered synchronously with the renderer's normal pixel limits.
     pub fn render_background(&self, scale: f32) -> Result<RenderedPage, String> {
-        self.render(&self.background, self.config.clone(), scale)
+        render_one(&self.background, &self.config, self.page, scale)
     }
 
     /// The stamp alone on a transparent page, rendered like [`Self::render_background`].
     pub fn render_stamp(&self, scale: f32) -> Result<RenderedPage, String> {
-        self.render(&self.stamp, self.stamp_config(), scale)
+        render_one(&self.stamp, &self.stamp_config(), self.page, scale)
     }
 
     fn stamp_config(&self) -> RenderConfig {
         RenderConfig { transparent: true, ..self.config.clone() }
-    }
-
-    fn render(&self, bytes: &Arc<Vec<u8>>, config: RenderConfig, scale: f32) -> Result<RenderedPage, String> {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err("preview scale must be finite and positive".into());
-        }
-        guard(|| {
-            let out = PageRenderer::new(bytes.clone(), config).render(RenderRequest { page: self.page, scale, ..Default::default() });
-            if let Some(e) = &out.error {
-                return Err(e.clone());
-            }
-            Ok(out)
-        })?
     }
 }
 
@@ -101,17 +89,7 @@ impl CommentLayer {
 
     /// The comments alone, rendered synchronously with the renderer's normal pixel limits.
     pub fn render(&self, scale: f32) -> Result<RenderedPage, String> {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err("preview scale must be finite and positive".into());
-        }
-        guard(|| {
-            let out =
-                PageRenderer::new(self.bytes.clone(), self.transparent()).render(RenderRequest { page: self.page, scale, ..Default::default() });
-            if let Some(e) = &out.error {
-                return Err(e.clone());
-            }
-            Ok(out)
-        })?
+        render_one(&self.bytes, &self.transparent(), self.page, scale)
     }
 
     fn transparent(&self) -> RenderConfig {
