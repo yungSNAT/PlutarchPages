@@ -561,14 +561,13 @@ mod tests {
         let lower = root.join("case.pdf");
         let upper = root.join("CASE.pdf");
         std::fs::write(&lower, b"same").unwrap();
-        if std::fs::hard_link(&lower, &upper).is_ok() {
-            assert!(!rooted::single_case_entry(&dir, "case.pdf"));
-            let err = rooted::move_no_replace(&root, &lower, &upper).unwrap_err();
-            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-            assert!(lower.exists() && upper.exists());
-            rooted::move_no_replace(&root, &lower, &lower).unwrap();
-            assert!(lower.exists() && upper.exists());
-        }
+        std::fs::hard_link(&lower, &upper).unwrap();
+        assert!(!rooted::single_case_entry(&dir, "case.pdf"));
+        let err = rooted::move_no_replace(&root, &lower, &upper).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(lower.exists() && upper.exists());
+        rooted::move_no_replace(&root, &lower, &lower).unwrap();
+        assert!(lower.exists() && upper.exists());
 
         // Single directory entry with same inode and name hits the same-entry renameat arm.
         let single = root.join("only.pdf");
