@@ -272,8 +272,7 @@ mod rooted {
                 match (at(from), at(to)) {
                     (Ok(a), Ok(b))
                         if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-                            && from_lower == to.to_string_lossy().to_lowercase()
-                            && single_case_entry(dir, &from_lower) =>
+                            && (from == to || (from_lower == to.to_string_lossy().to_lowercase() && single_case_entry(dir, &from_lower))) =>
                     {
                         renameat(dir, from, dir, to).map_err(Error::from)
                     }
@@ -557,7 +556,8 @@ mod tests {
         std::fs::write(root.join("Mixed.pdf"), b"mix").unwrap();
         assert!(rooted::single_case_entry(&dir, "mixed.pdf"));
 
-        // Two distinct hard links differing only by case must be refused with AlreadyExists.
+        // Two distinct hard links differing only by case must be refused with AlreadyExists,
+        // while moving `lower` onto itself still succeeds even when `upper` coexists.
         let lower = root.join("case.pdf");
         let upper = root.join("CASE.pdf");
         std::fs::write(&lower, b"same").unwrap();
@@ -565,6 +565,8 @@ mod tests {
             assert!(!rooted::single_case_entry(&dir, "case.pdf"));
             let err = rooted::move_no_replace(&root, &lower, &upper).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(lower.exists() && upper.exists());
+            rooted::move_no_replace(&root, &lower, &lower).unwrap();
             assert!(lower.exists() && upper.exists());
         }
 
