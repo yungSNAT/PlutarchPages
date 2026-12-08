@@ -117,8 +117,14 @@ fn clipboard_drain_text_copies_and_malformed_image_paste() {
         },
     ));
     // Malformed RGBA8 payload (0x0 dimensions) triggers notify_error (clipboard.rs:220).
-    app.clipboard.offer_paste(vec![Flavor::new(RGBA8, vec![0u8; 8])]);
+    let mut bad_rgba = Vec::new();
+    bad_rgba.extend_from_slice(&0u32.to_le_bytes());
+    bad_rgba.extend_from_slice(&0u32.to_le_bytes());
+    app.clipboard.offer_paste(vec![Flavor::new(RGBA8, bad_rgba)]);
     app.paste_from_clipboard_with(&ctx, 0, None);
+    // Switch from EditText into Read mode puts down edit text (commands.rs:162).
+    app.quick_tool = crate::QuickTool::EditText;
+    app.switch_mode(&ctx, crate::Mode::Read, false);
     // Drain text copies with an open document (clipboard.rs:119-123).
     app.drain_text_copies(&ctx);
 }

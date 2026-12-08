@@ -69,3 +69,25 @@ fn words_outside_image_bounds_are_skipped() {
     let line = words(&glyphs, 0.1, region, &image, &Ink::new(vec![255; 48 * 30], 30));
     assert!(line.words.is_empty());
 }
+
+#[test]
+fn paddle_recognize_with_installed_models_when_available() {
+    use crate::paddle::PaddleOcr;
+    use crate::{RecognizeOptions, Recognizer};
+    let Ok(paddle) = PaddleOcr::find() else { return };
+    // White page with high-contrast dark block strokes so detector produces regions when models exist.
+    let (w, h) = (320u32, 96u32);
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    for y in 28..64 {
+        for x in (20..280).step_by(18) {
+            for dx in 0..8 {
+                let idx = ((y * w + x + dx) * 4) as usize;
+                rgba[idx] = 0;
+                rgba[idx + 1] = 0;
+                rgba[idx + 2] = 0;
+            }
+        }
+    }
+    let image = OcrImage::new(w, h, rgba).unwrap();
+    let _ = paddle.recognize(&image, &RecognizeOptions::default());
+}

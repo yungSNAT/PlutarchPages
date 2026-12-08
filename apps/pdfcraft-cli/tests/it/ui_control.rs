@@ -41,6 +41,10 @@ struct Spy {
 }
 
 fn spy() -> Spy {
+    spy_with(serde_json::json!({}))
+}
+
+fn spy_with(result: serde_json::Value) -> Spy {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = std::thread::spawn(move || {
@@ -53,7 +57,7 @@ fn spy() -> Spy {
             let id = serde_json::from_str::<serde_json::Value>(&line).ok().and_then(|v| v.get("id").cloned()).unwrap_or_default();
             seen.push_str(&line);
             seen.push('\n');
-            if writeln!(write, "{}", serde_json::json!({ "id": id, "ok": true, "result": {} })).is_err() {
+            if writeln!(write, "{}", serde_json::json!({ "id": id, "ok": true, "result": result })).is_err() {
                 break;
             }
         }
@@ -101,4 +105,27 @@ fn a_token_file_of_your_own_reaches_the_app() {
     let received = spy.received();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(received.contains(TOKEN) && received.contains("ui.state"), "{received}");
+}
+
+#[test]
+fn ui_out_writes_decoded_base64_and_replaces_field() {
+    let dir = scratch("out");
+    let spy = spy_with(serde_json::json!({ "base64": "AQID" }));
+    let out_file = dir.join("shot.png");
+    let o = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
+        .arg("ui")
+        .arg("--control")
+        .arg(spy.port.to_string())
+        .arg("--control-token")
+        .arg(TOKEN)
+        .arg("screenshot")
+        .arg("--out")
+        .arg(&out_file)
+        .output()
+        .unwrap();
+    let _ = spy.received();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read(&out_file).unwrap(), [1, 2, 3]);
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.contains("written to"), "{stdout}");
 }
