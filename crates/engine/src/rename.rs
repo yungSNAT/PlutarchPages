@@ -268,11 +268,12 @@ mod rooted {
                 // The same file under another letter case (case-insensitive folders) is renamed;
                 // two distinct hard links differing only in case are still a taken name.
                 let at = |n: &std::ffi::OsStr| statat(dir, n, AtFlags::SYMLINK_NOFOLLOW);
+                let from_lower = from.to_string_lossy().to_lowercase();
                 match (at(from), at(to)) {
                     (Ok(a), Ok(b))
                         if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
-                            && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
-                            && single_case_entry(dir, from, to) =>
+                            && from_lower == to.to_string_lossy().to_lowercase()
+                            && single_case_entry(dir, &from_lower) =>
                     {
                         renameat(dir, from, dir, to).map_err(Error::from)
                     }
@@ -286,20 +287,21 @@ mod rooted {
         }
     }
 
-    /// True when `from` and `to` do not appear as two distinct entries in `dir` (distinguishing
-    /// a case-insensitive alias of one entry from two case-differing hard links).
-    fn single_case_entry(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr) -> bool {
-        let count = openat(dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok().map(|fd| {
+    /// True when `dir` holds exactly one entry matching `target_lower` case-insensitively
+    /// (distinguishing a case-insensitive alias of one entry from two case-differing hard links).
+    /// Directory read errors fail closed as `false`.
+    pub(super) fn single_case_entry(dir: &OwnedFd, target_lower: &str) -> bool {
+        let count = openat(dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).and_then(|fd| {
             let mut buf = [std::mem::MaybeUninit::uninit(); 4096];
             let mut raw = rustix::fs::RawDir::new(&fd, &mut buf);
             let mut count = 0usize;
-            while let Some(Ok(entry)) = raw.next() {
-                let name = entry.file_name().to_bytes();
-                count += usize::from(name == from.as_encoded_bytes() || name == to.as_encoded_bytes());
+            while let Some(entry) = raw.next() {
+                let name = entry?.file_name().to_string_lossy().to_lowercase();
+                count += usize::from(name == target_lower);
             }
-            count
+            Ok(count)
         });
-        count == Some(1)
+        matches!(count, Ok(1))
     }
 
     pub(super) fn unlink_or_rollback(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr) -> Result<()> {
@@ -313,6 +315,8 @@ mod rooted {
         finish_fallback_link(dir, from, to, linkat(dir, from, dir, to, AtFlags::empty()))
     }
 
+    /// Finish a fallback move after `linkat`: matches [`super::move_no_replace`], falling back to
+    /// `statat` + `renameat` only on filesystems lacking both `RENAME_NOREPLACE` and hard links.
     pub(super) fn finish_fallback_link(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr, linked: rustix::io::Result<()>) -> Result<()> {
         match linked {
             Ok(()) => unlink_or_rollback(dir, from, to),
@@ -548,22 +552,27 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let root = base.canonicalize().unwrap();
 
+        let dir = openat(rustix::fs::CWD, &root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        // A single mixed-case entry matches case-insensitively (`Case.pdf` for `case.pdf -> CASE.pdf`).
+        std::fs::write(root.join("Mixed.pdf"), b"mix").unwrap();
+        assert!(rooted::single_case_entry(&dir, "mixed.pdf"));
+
         // Two distinct hard links differing only by case must be refused with AlreadyExists.
         let lower = root.join("case.pdf");
         let upper = root.join("CASE.pdf");
         std::fs::write(&lower, b"same").unwrap();
-        std::fs::hard_link(&lower, &upper).unwrap();
-        let err = rooted::move_no_replace(&root, &lower, &upper).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(lower.exists() && upper.exists());
+        if std::fs::hard_link(&lower, &upper).is_ok() {
+            assert!(!rooted::single_case_entry(&dir, "case.pdf"));
+            let err = rooted::move_no_replace(&root, &lower, &upper).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(lower.exists() && upper.exists());
+        }
 
         // Single directory entry with same inode and name hits the same-entry renameat arm.
         let single = root.join("only.pdf");
         std::fs::write(&single, b"one").unwrap();
         rooted::move_no_replace(&root, &single, &single).unwrap();
         assert!(single.exists());
-
-        let dir = openat(rustix::fs::CWD, &root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).unwrap();
         // OPNOTSUPP dispatches to fallback_move, which links a regular file and unlinks the old name.
         std::fs::write(root.join("fb_src.pdf"), b"fb").unwrap();
         rooted::finish_move_no_replace(&dir, OsStr::new("fb_src.pdf"), OsStr::new("fb_dst.pdf"), Err(rustix::io::Errno::OPNOTSUPP)).unwrap();

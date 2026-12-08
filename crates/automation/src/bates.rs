@@ -465,14 +465,20 @@ mod tests {
             plan("missing.pdf", dir.path().join("missing.pdf"), dir.path().join("o1.pdf"), 1),
             plan("corrupt.pdf", corrupt, dir.path().join("o2.pdf"), 1),
             plan("changed.pdf", good.clone(), dir.path().join("o3.pdf"), 2),
-            plan("exists.pdf", good.clone(), existing_out, 1),
+            plan("exists.pdf", good.clone(), existing_out.clone(), 1),
         ];
         let mut auto = Automation::new();
         let res = auto.execute_bates_plans(&plans, 4, "", "", MAX_BATES_BYTES);
+        assert_eq!(res["completed"], 0);
         assert_eq!(res["failed"], 4);
+        let rows = res["files"].as_array().unwrap();
+        assert!(rows.iter().all(|row| row["status"] == "error" && row["error"].as_str().is_some_and(|e| !e.is_empty())));
+        assert!(rows[2]["error"].as_str().unwrap().contains("page count differs"));
+        assert_eq!(std::fs::read(&existing_out).unwrap(), b"taken");
 
         let over = vec![plan("over.pdf", good, dir.path().join("o5.pdf"), 1)];
         let res = auto.execute_bates_plans(&over, 4, "", "", 1);
         assert_eq!(res["failed"], 1);
+        assert!(res["files"][0]["error"].as_str().unwrap().contains("512 MiB safety limit"));
     }
 }
