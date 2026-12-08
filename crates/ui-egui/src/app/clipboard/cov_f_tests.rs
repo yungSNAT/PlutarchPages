@@ -104,7 +104,7 @@ fn files_picked_contents_and_attach_and_eframe_lifecycle() {
 
 #[test]
 fn clipboard_drain_text_copies_and_malformed_image_paste() {
-    use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor, RGBA8};
+    use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
     let ctx = egui::Context::default();
     let mut app = blank();
     let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<Flavor>>::new()));
@@ -116,15 +116,43 @@ fn clipboard_drain_text_copies_and_malformed_image_paste() {
             Ok(0)
         },
     ));
-    // Malformed RGBA8 payload (0x0 dimensions) triggers notify_error (clipboard.rs:220).
-    let mut bad_rgba = Vec::new();
-    bad_rgba.extend_from_slice(&0u32.to_le_bytes());
-    bad_rgba.extend_from_slice(&0u32.to_le_bytes());
-    app.clipboard.offer_paste(vec![Flavor::new(RGBA8, bad_rgba)]);
-    app.paste_from_clipboard_with(&ctx, 0, None);
-    // Switch from EditText into Read mode puts down edit text (commands.rs:162).
+    // Malformed image (0x0 dimensions) triggers notify_error (clipboard.rs:220).
+    let empty_img = egui::ColorImage { size: [0, 0], source_size: egui::Vec2::ZERO, pixels: Vec::new() };
+    let mut pasted = craft::ui::runtime::commands::ClipContent::default();
+    pasted.image = Some(empty_img.into());
+    app.paste_from_clipboard_with(&ctx, 0, Some(&pasted));
+
+    // Switch from Edit mode with EditText active into Read mode puts down edit text (commands.rs:162).
+    app.mode = crate::Mode::Edit;
     app.quick_tool = crate::QuickTool::EditText;
     app.switch_mode(&ctx, crate::Mode::Read, false);
-    // Drain text copies with an open document (clipboard.rs:119-123).
-    app.drain_text_copies(&ctx);
+
+    // Drain a completed background text copy for an open document (clipboard.rs:119-123).
+    let doc_id = app.views[0].id;
+    app.text_copies.submit(doc_id, craft::host::queue::Priority::BACKGROUND, |_| "copied page text".to_owned());
+    for _ in 0..50 {
+        app.drain_text_copies(&ctx);
+        if !written.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!written.lock().unwrap().is_empty(), "drain_text_copies should write to clipboard");
+
+    // Poll async pending opens including conversion + `then` command (files.rs:220, 291, 293, 298-300).
+    let tmp_txt = std::env::temp_dir().join(format!("pp-cov-open-{}.txt", std::process::id()));
+    std::fs::write(&tmp_txt, "plain text to convert").unwrap();
+    let _ = app.open_path_then(&ctx, &tmp_txt.to_string_lossy(), Some("view.zoom_in"));
+    let tmp_bad_png = std::env::temp_dir().join(format!("pp-cov-bad-{}.png", std::process::id()));
+    std::fs::write(&tmp_bad_png, b"not a valid png").unwrap();
+    let _ = app.open_path_then(&ctx, &tmp_bad_png.to_string_lossy(), Some("view.zoom_in"));
+    for _ in 0..200 {
+        app.poll_pending_opens(&ctx);
+        if app.pending_opens.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_file(&tmp_txt);
+    let _ = std::fs::remove_file(&tmp_bad_png);
 }
