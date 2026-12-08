@@ -453,21 +453,36 @@ mod tests {
     #[test]
     fn a_booklet_decides_two_sided_itself() {
         let booklet = |subset| Layout::Booklet { subset, binding: Binding::Left, creep: 0.0 };
-        let read = std::cell::Cell::new(false);
-        let unread = || -> Option<bool> {
-            read.set(true);
-            None
+        let reads = std::cell::Cell::new(0usize);
+        let probe = |ans: Option<bool>| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                ans
+            }
         };
         for asked in ["printer", "off", "long-edge", "short-edge"] {
-            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), || Some(true)).ok(), Some(Some(spool::Duplex::ShortEdge)), "{asked}");
-            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), || None).ok(), Some(Some(spool::Duplex::ShortEdge)), "{asked}");
-            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), || Some(false)).ok(), Some(None), "{asked}");
-            assert_eq!(job_duplex(asked, &booklet(BookletSubset::FrontOnly), unread).ok(), Some(Some(spool::Duplex::Off)), "{asked}");
-            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BackOnly), unread).ok(), Some(Some(spool::Duplex::Off)), "{asked}");
+            let before = reads.get();
+            assert_eq!(
+                job_duplex(asked, &booklet(BookletSubset::BothSides), probe(Some(true))).ok(),
+                Some(Some(spool::Duplex::ShortEdge)),
+                "{asked}"
+            );
+            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), probe(None)).ok(), Some(Some(spool::Duplex::ShortEdge)), "{asked}");
+            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BothSides), probe(Some(false))).ok(), Some(None), "{asked}");
+            assert_eq!(reads.get(), before + 3);
+            assert_eq!(job_duplex(asked, &booklet(BookletSubset::FrontOnly), probe(None)).ok(), Some(Some(spool::Duplex::Off)), "{asked}");
+            assert_eq!(job_duplex(asked, &booklet(BookletSubset::BackOnly), probe(None)).ok(), Some(Some(spool::Duplex::Off)), "{asked}");
+            assert_eq!(reads.get(), before + 3, "the printer's two-sided support is read for nothing");
         }
-        assert!(job_duplex("sideways", &booklet(BookletSubset::BothSides), || None).is_err());
-        assert_eq!(job_duplex("long-edge", &Layout::Size(SizeMode::Fit), unread).ok(), Some(Some(spool::Duplex::LongEdge)), "other layouts keep it");
-        assert!(!read.get(), "the printer's two-sided support is read for nothing");
+        assert!(job_duplex("sideways", &booklet(BookletSubset::BothSides), probe(None)).is_err());
+        let before = reads.get();
+        assert_eq!(
+            job_duplex("long-edge", &Layout::Size(SizeMode::Fit), probe(None)).ok(),
+            Some(Some(spool::Duplex::LongEdge)),
+            "other layouts keep it"
+        );
+        assert_eq!(reads.get(), before, "the printer's two-sided support is read for nothing");
     }
 
     /// #5772: a booklet's printer is found by name, or as the default for "default", and only

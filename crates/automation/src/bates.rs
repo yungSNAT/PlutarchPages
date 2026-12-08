@@ -128,12 +128,24 @@ impl Automation {
             return Ok(json!({"dry_run":true,"files":intervals}));
         }
 
+        Ok(self.execute_bates_plans(&plans, digits, prefix, suffix, MAX_BATES_BYTES, read_input))
+    }
+
+    fn execute_bates_plans(
+        &mut self,
+        plans: &[FilePlan],
+        digits: u8,
+        prefix: &str,
+        suffix: &str,
+        max_bytes: u64,
+        read: impl Fn(&Path) -> Result<Vec<u8>>,
+    ) -> Value {
         let mut staged = Vec::with_capacity(plans.len());
         let mut results = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
         let error_row = |plan: &FilePlan, error: &str| json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error});
-        for plan in &plans {
-            let source_bytes = match read_input(&plan.source) {
+        for plan in plans {
+            let source_bytes = match read(&plan.source) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     results.push(error_row(plan, &error.to_string()));
@@ -162,8 +174,7 @@ impl Automation {
             let result = applied.and_then(|()| self.session.save_full_bytes(id));
             match result {
                 Ok(bytes) => {
-                    let candidate =
-                        output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= MAX_BATES_BYTES);
+                    let candidate = output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= max_bytes);
                     if let Some(total) = candidate {
                         output_bytes = total;
                         staged.push((plan, bytes));
@@ -187,7 +198,7 @@ impl Automation {
         results.sort_by_key(|result| plans.iter().position(|plan| result["output"] == json!(plan.output)).unwrap_or(usize::MAX));
         let completed = results.iter().filter(|r| r["status"] == "ok").count();
         let failed_count = results.len().saturating_sub(completed);
-        Ok(json!({"dry_run":false,"completed":completed,"failed":failed_count,"files":results}))
+        json!({"dry_run":false,"completed":completed,"failed":failed_count,"files":results})
     }
 }
 
@@ -423,5 +434,58 @@ mod tests {
         let targets = vec![("first.pdf".into(), dir.path().join("first.pdf")), ("second.pdf".into(), dir.path().join("second.pdf"))];
         assert!(check_unique_outputs(&targets, false).is_ok());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn execute_bates_plans_reports_post_preflight_failures() {
+        use super::{Automation, FilePlan, MAX_BATES_BYTES};
+        use std::path::PathBuf;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = pdfcraft_cos::Document::new_empty();
+        let page = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Page")),
+            (b"MediaBox".to_vec(), pdfcraft_cos::Object::Array([0, 0, 200, 200].into_iter().map(pdfcraft_cos::Object::Int).collect())),
+        ])));
+        let pages = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Pages")),
+            (b"Kids".to_vec(), pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Ref(page)])),
+            (b"Count".to_vec(), pdfcraft_cos::Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), pdfcraft_cos::Object::Ref(pages))).unwrap();
+        let catalog = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Catalog")),
+            (b"Pages".to_vec(), pdfcraft_cos::Object::Ref(pages)),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), pdfcraft_cos::Object::Ref(catalog));
+        let good = dir.path().join("good.pdf");
+        std::fs::write(&good, pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+        let corrupt = dir.path().join("corrupt.pdf");
+        std::fs::write(&corrupt, b"not a pdf").unwrap();
+        let existing_out = dir.path().join("exists.pdf");
+        std::fs::write(&existing_out, b"taken").unwrap();
+
+        let plan = |input: &str, source: PathBuf, output: PathBuf, pages: usize| FilePlan {
+            input: input.into(),
+            source,
+            password: None,
+            output,
+            pages,
+            first: 1,
+            last: pages as u64,
+        };
+        let plans = vec![
+            plan("missing.pdf", dir.path().join("missing.pdf"), dir.path().join("o1.pdf"), 1),
+            plan("corrupt.pdf", corrupt, dir.path().join("o2.pdf"), 1),
+            plan("changed.pdf", good.clone(), dir.path().join("o3.pdf"), 2),
+            plan("exists.pdf", good.clone(), existing_out, 1),
+        ];
+        let mut auto = Automation::new();
+        let res = auto.execute_bates_plans(&plans, 4, "", "", MAX_BATES_BYTES, super::read_input);
+        assert_eq!(res["failed"], 4);
+
+        let over = vec![plan("over.pdf", good, dir.path().join("o5.pdf"), 1)];
+        let res = auto.execute_bates_plans(&over, 4, "", "", 1, super::read_input);
+        assert_eq!(res["failed"], 1);
     }
 }

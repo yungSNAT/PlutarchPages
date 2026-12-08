@@ -1473,7 +1473,7 @@ fn lossless_decode_falls_back_to_the_default_mapping_when_malformed() {
 
 /// An 8×8 baseline JPEG of one flat colour with four components, stored as `samples`, and an
 /// Adobe APP14 segment with `transform` (0: CMYK, 2: YCCK).
-fn flat_four_component_jpeg(samples: [u8; 4], transform: u8) -> Vec<u8> {
+pub(crate) fn flat_four_component_jpeg(samples: [u8; 4], transform: u8) -> Vec<u8> {
     fn put(bits: &mut Vec<bool>, value: u32, n: u32) {
         bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
     }

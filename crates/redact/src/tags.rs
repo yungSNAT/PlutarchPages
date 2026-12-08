@@ -555,3 +555,36 @@ pub(crate) fn retained_for_comparison(doc: &Document, resources: &Dict, data: &[
     let marked = by_mcid(doc, resources, data);
     marked.ops.len() + marked.ids.values().map(|(ranges, _)| ranges.len() * std::mem::size_of::<Range<usize>>()).sum::<usize>()
 }
+
+#[cfg(test)]
+mod inline_mcr_tests {
+    use super::*;
+
+    #[test]
+    fn clean_within_retargets_inline_mcr_dict() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        let orig = ObjRef::new(50, 0);
+        let repl = ObjRef::new(51, 0);
+        let mut mcr = Dict::new();
+        mcr.set(b"Type".to_vec(), Object::name("MCR"));
+        mcr.set(b"MCID".to_vec(), Object::Int(1));
+        mcr.set(b"Stm".to_vec(), Object::Ref(orig));
+        mcr.set(b"StmOwn".to_vec(), Object::Ref(orig));
+        let elem = doc.add(Object::Dict(Dict::from_iter([
+            (b"S".to_vec(), Object::name("P")),
+            (b"Pg".to_vec(), Object::Ref(page)),
+            (b"K".to_vec(), Object::Dict(mcr)),
+        ])));
+        let root = doc.add(Object::Dict(Dict::from_iter([(b"K".to_vec(), Object::Ref(elem))])));
+        let catalog =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"StructTreeRoot".to_vec(), Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        clean_within(&mut doc, page, Some((orig, repl)), &HashSet::new(), &HashSet::new(), 100).unwrap();
+        let updated = doc.get(elem);
+        let k = updated.as_dict().unwrap().get(b"K").unwrap().as_dict().unwrap();
+        assert_eq!(k.get(b"Stm").and_then(Object::as_ref), Some(repl));
+        assert_eq!(k.get(b"StmOwn").and_then(Object::as_ref), Some(repl));
+    }
+}

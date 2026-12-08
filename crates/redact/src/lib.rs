@@ -1682,3 +1682,34 @@ pub fn redacted_file_name(name: &str) -> String {
     };
     if stem.ends_with("_Redacted") { format!("{stem}.pdf") } else { format!("{stem}_Redacted.pdf") }
 }
+
+#[cfg(test)]
+mod appearance_limit_tests {
+    use super::*;
+
+    #[test]
+    fn remember_appearances_enforces_limit_paths() {
+        let doc = Document::new_empty();
+        let mut removed = HashSet::new();
+        let mut limit = true;
+        remember_appearances(&doc, &Dict::new(), &mut removed, &mut limit);
+        assert!(limit && removed.is_empty());
+
+        let mut states = Dict::new();
+        for i in 1..=16_386u32 {
+            states.set(format!("S{i}").into_bytes(), Object::Ref(ObjRef::new(i, 0)));
+        }
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Dict(states));
+        let mut annot = Dict::new();
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        limit = false;
+        remember_appearances(&doc, &annot, &mut removed, &mut limit);
+        assert!(limit);
+
+        let mut big: HashSet<ObjRef> = (1..=16_385u32).map(|n| ObjRef::new(n, 0)).collect();
+        limit = false;
+        remember_appearances(&doc, &Dict::new(), &mut big, &mut limit);
+        assert!(limit && big.is_empty());
+    }
+}

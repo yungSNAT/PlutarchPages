@@ -806,3 +806,24 @@ fn walk(
 pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {
     dict.get(b"Ff").and_then(|value| doc.resolve(value).as_int()).and_then(|value| u32::try_from(value).ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keystroke_only_mask_script_sets_mask_format() {
+        let mut doc = Document::new_empty();
+        let mut action = Dict::new();
+        action.set(b"S".to_vec(), Object::name("JavaScript"));
+        action.set(b"JS".to_vec(), PdfString::text("AFSpecial_KeystrokeEx(\"AA-9999\");"));
+        let action_ref = doc.add(Object::Dict(action));
+        let mut aa = Dict::new();
+        aa.set(b"K".to_vec(), Object::Ref(action_ref));
+        let mut field = Dict::new();
+        field.set(b"AA".to_vec(), Object::Dict(aa));
+        let mut budget = DecodeBudget::new(64 * 1024, 16);
+        let actions = actions_of(&doc, &field, &[], &mut budget);
+        assert_eq!(actions.format, af::Format::Mask("AA-9999".into()));
+    }
+}

@@ -940,5 +940,7 @@ mod tests {
         assert_eq!(parse_color("black").unwrap(), [0.0, 0.0, 0.0]);
         assert!(parse_color("#12").is_err() && parse_color("chartreuse").is_err());
         assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
+        assert_eq!(point(&json!([1.0, 2.0])), Some([1.0, 2.0]));
+        assert_eq!(point(&json!([1.0])), None);
     }
 }

@@ -1155,13 +1155,17 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !o.is_finite()) || width.is_some_and(|w| !w.is_finite()) {
         return Err(AnnotError::Invalid("invalid style".into()));
     }
-    if let Some(ends) = &endings {
+    let le = if let Some(ends) = &endings {
         let callout = subtype == "FreeText" && d.contains(b"CL");
         let pair = matches!(subtype.as_str(), "Line" | "PolyLine");
-        if (callout && ends.len() != 1) || (pair && ends.len() != 2) || (!callout && !pair) {
-            return Err(AnnotError::Invalid("this comment has no line endings to change".into()));
+        match (callout, pair, ends.as_slice()) {
+            (true, _, [ending]) => Some(Object::name(ending.name())),
+            (_, true, [start, end]) => Some(ending_pair(*start, *end)),
+            _ => return Err(AnnotError::Invalid("this comment has no line endings to change".into())),
         }
-    }
+    } else {
+        None
+    };
     refuse_foreign_text(doc, &d)?;
     let free_text = subtype == "FreeText";
     // The face and size the text is drawn in, which the new colour keeps.
@@ -1210,12 +1214,8 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
                 d.set(b"Rect".to_vec(), num_array(&rect));
             }
         }
-        if let Some(ends) = endings {
-            match ends.as_slice() {
-                [ending] => d.set(b"LE".to_vec(), Object::name(ending.name())),
-                [start, end] => d.set(b"LE".to_vec(), ending_pair(*start, *end)),
-                _ => {}
-            }
+        if let Some(le) = le {
+            d.set(b"LE".to_vec(), le);
         }
         ensure_ending_room(d);
         touch(d, meta);
@@ -1569,4 +1569,48 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     })?;
     set_appearance(doc, r)?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LineEnding, NewAnnotation, Shape, Style, StyleChange, add_annotation};
+
+    #[test]
+    fn set_style_updates_callout_line_ending() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        let index = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::Callout {
+                    rect: [80.0, 80.0, 160.0, 120.0],
+                    knee: [60.0, 100.0],
+                    point: [20.0, 100.0],
+                    ending: LineEnding::OpenArrow,
+                    font_size: 12.0,
+                },
+                contents: "note".into(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &Meta::default(),
+        )
+        .unwrap();
+        set_style(&mut doc, 0, index, StyleChange::new(None, None, None, Some(vec![LineEnding::ClosedArrow])), &Meta::default()).unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, index).unwrap();
+        assert_eq!(annot_dict(&doc, r).name(b"LE"), Some(&b"ClosedArrow"[..]));
+    }
 }

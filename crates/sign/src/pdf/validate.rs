@@ -733,3 +733,79 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
         VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None },
     );
 }
+
+#[cfg(test)]
+mod x509_rsa_sha1_tests {
+    use super::*;
+    use crate::{Name, PrivateKey, TrustStore};
+
+    fn test_cert_der_with_unsupported_key() -> Vec<u8> {
+        let key = PrivateKey::generate_p256().unwrap();
+        let name = Name::build("Test", "", "", "", "");
+        let from = Time { year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+        let mut der = Certificate::self_signed(&name, &key, from, 1, &[1]).unwrap().raw;
+        // Replace id-ecPublicKey (1.2.840.10045.2.1) with an unknown OID so parsing yields PublicKey::Unsupported.
+        let ec_oid = [0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01];
+        let pos = der.windows(ec_oid.len()).position(|w| w == ec_oid).expect("ec OID");
+        der[pos + ec_oid.len() - 1] = 0x7F;
+        der
+    }
+
+    fn blank_info() -> SignatureInfo {
+        SignatureInfo {
+            field: "Sig1".into(),
+            signed: true,
+            page: None,
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: Some("adbe.x509.rsa_sha1".into()),
+            doc_timestamp: false,
+            certify: None,
+            revision: 1,
+            signed_len: 3,
+            digest: None,
+            algorithm: None,
+            timestamp: false,
+            timestamp_time: None,
+            status: Status::Unknown,
+            modification: Modification::None,
+            verdict_shown: false,
+            details: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn validate_x509_rsa_sha1_reports_unreadable_der_and_unsupported_key() {
+        let doc = Document::new_empty();
+        let trust = TrustStore::default();
+        let mut cache = DigestCache::default();
+        let mut sig_dict = Dict::new();
+        sig_dict.set(b"Cert".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(test_cert_der_with_unsupported_key())));
+
+        let mut bad_der = blank_info();
+        validate_x509_rsa_sha1(
+            SignatureValidation { doc: &doc, bytes: b"pdf", trust: &trust, info: &mut bad_der, cache: &mut cache },
+            &sig_dict,
+            (1, 2, 3),
+            b"\xff",
+        );
+        assert_eq!(bad_der.status, Status::Invalid);
+
+        let mut wrong_key = blank_info();
+        validate_x509_rsa_sha1(
+            SignatureValidation { doc: &doc, bytes: b"pdf", trust: &trust, info: &mut wrong_key, cache: &mut cache },
+            &sig_dict,
+            (1, 2, 3),
+            b"\x04\x04test",
+        );
+        assert_eq!(wrong_key.status, Status::Unknown);
+    }
+}

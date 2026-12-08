@@ -275,20 +275,28 @@ mod rooted {
             }
             // No renameat2 / NOREPLACE here: a hard link refuses a taken name atomically, then the
             // old name goes (and the new one is taken away again if it can't).
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => match linkat(&dir, from, &dir, to, AtFlags::empty()) {
-                Ok(()) => unlinkat(&dir, from, AtFlags::empty()).map_err(|e| {
-                    let _ = unlinkat(&dir, to, AtFlags::empty());
-                    Error::from(e)
-                }),
-                Err(e @ (Errno::EXIST | Errno::NOENT)) => Err(e.into()),
-                Err(_) => {
-                    if statat(&dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
-                        return Err(ErrorKind::AlreadyExists.into());
-                    }
-                    renameat(&dir, from, &dir, to).map_err(Error::from)
-                }
-            },
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => fallback_move(&dir, from, to),
             Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(super) fn unlink_or_rollback(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr) -> Result<()> {
+        unlinkat(dir, from, AtFlags::empty()).map_err(|e| {
+            let _ = unlinkat(dir, to, AtFlags::empty());
+            Error::from(e)
+        })
+    }
+
+    pub(super) fn fallback_move(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr) -> Result<()> {
+        match linkat(dir, from, dir, to, AtFlags::empty()) {
+            Ok(()) => unlink_or_rollback(dir, from, to),
+            Err(e @ (Errno::EXIST | Errno::NOENT)) => Err(e.into()),
+            Err(_) => {
+                if statat(dir, to, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+                    return Err(ErrorKind::AlreadyExists.into());
+                }
+                renameat(dir, from, dir, to).map_err(Error::from)
+            }
         }
     }
 }
@@ -500,6 +508,39 @@ mod tests {
         assert!(outside_file.exists() && !outside.join("z.pdf").exists(), "nothing moved outside");
         // A file outside the root is refused too.
         assert!(rooted::move_no_replace(&root, &outside_file, &outside.join("y.pdf")).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rooted_move_handles_same_inode_case_rename_and_fallback_paths() {
+        use rustix::fs::{Mode, OFlags, openat};
+        use std::ffi::OsStr;
+
+        let base = std::env::temp_dir().join(format!("pdfcraft-rename-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let root = base.canonicalize().unwrap();
+
+        // Hard link shares inode and differs only by case: hits the case-rename arm.
+        let lower = root.join("case.pdf");
+        let upper = root.join("CASE.pdf");
+        std::fs::write(&lower, b"same").unwrap();
+        std::fs::hard_link(&lower, &upper).unwrap();
+        rooted::move_no_replace(&root, &lower, &upper).unwrap();
+        assert!(upper.exists() && !lower.exists());
+
+        let dir = openat(rustix::fs::CWD, &root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        // Rollback removes `to` when unlinking `from` fails.
+        let rollback_to = root.join("rollback.pdf");
+        std::fs::write(&rollback_to, b"tmp").unwrap();
+        assert!(rooted::unlink_or_rollback(&dir, OsStr::new("missing.pdf"), OsStr::new("rollback.pdf")).is_err());
+        assert!(!rollback_to.exists());
+
+        // `linkat` on a directory fails with EPERM and falls back to `renameat`.
+        std::fs::create_dir(root.join("d1")).unwrap();
+        rooted::fallback_move(&dir, OsStr::new("d1"), OsStr::new("d2")).unwrap();
+        assert!(root.join("d2").is_dir() && !root.join("d1").exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

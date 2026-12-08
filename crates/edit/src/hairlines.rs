@@ -645,3 +645,45 @@ fn fix_in_resources(
     let _ = n;
     Ok(fixed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_streams_collects_state_dicts_and_skips_other_entries() {
+        let mut doc = Document::new_empty();
+        let s_ref = doc.add(Object::Stream(Stream::from_raw(Dict::new(), Vec::new())));
+        let mut states = Dict::new();
+        states.set(b"On".to_vec(), Object::Ref(s_ref));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Dict(states));
+        ap.set(b"R".to_vec(), Object::Int(7));
+        let mut annot = Dict::new();
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        assert_eq!(appearance_streams(&doc, &annot), vec![s_ref]);
+    }
+
+    #[test]
+    fn fix_in_resources_reads_type3_font_matrix() {
+        let mut doc = Document::new_empty();
+        let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"0 w 0 0 m 10 0 l S".to_vec())));
+        let mut char_procs = Dict::new();
+        char_procs.set(b"a".to_vec(), Object::Ref(glyph));
+        let mut font = Dict::new();
+        font.set(b"Subtype".to_vec(), Object::name("Type3"));
+        font.set(b"FontMatrix".to_vec(), Object::Array([0.001, 0.0, 0.0, 0.001, 0.0, 0.0].into_iter().map(Object::Real).collect()));
+        font.set(b"CharProcs".to_vec(), Object::Dict(char_procs));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(font));
+        let mut res = Dict::new();
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+
+        let mut done = HashSet::new();
+        let shared = HashSet::new();
+        let mut elsewhere = 0;
+        let h = Hairlines { type3: true, ..Default::default() };
+        let fixed = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere).unwrap();
+        assert_eq!(fixed, 1);
+    }
+}

@@ -840,3 +840,40 @@ impl Automation {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod export_dpi_tests {
+    use super::*;
+
+    #[test]
+    fn export_images_reports_lower_dpi_for_oversized_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = pdfcraft_cos::Document::new_empty();
+        let page = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Page")),
+            (b"MediaBox".to_vec(), pdfcraft_cos::Object::Array([0, 0, 14_400, 14_400].into_iter().map(pdfcraft_cos::Object::Int).collect())),
+        ])));
+        let pages = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Pages")),
+            (b"Kids".to_vec(), pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Ref(page)])),
+            (b"Count".to_vec(), pdfcraft_cos::Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), pdfcraft_cos::Object::Ref(pages))).unwrap();
+        let catalog = doc.add(pdfcraft_cos::Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), pdfcraft_cos::Object::name("Catalog")),
+            (b"Pages".to_vec(), pdfcraft_cos::Object::Ref(pages)),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), pdfcraft_cos::Object::Ref(catalog));
+        let pdf_path = dir.path().join("huge.pdf");
+        std::fs::write(&pdf_path, pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+
+        let mut auto = Automation::new().with_root(dir.path()).unwrap();
+        let open_args = json!({ "path": pdf_path.to_string_lossy() });
+        let opened = auto.doc_open(&Args(&open_args)).unwrap();
+        let doc_id = opened["doc"].as_u64().unwrap();
+        let out_dir = dir.path().join("out");
+        let export_args = json!({ "doc": doc_id, "folder": out_dir.to_string_lossy(), "dpi": 300, "format": "png" });
+        let res = auto.export("doc_export_images", &Args(&export_args)).unwrap();
+        assert!(res["lower_dpi"].as_array().is_some_and(|a| !a.is_empty()), "{res}");
+    }
+}

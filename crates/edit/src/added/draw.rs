@@ -305,3 +305,18 @@ pub(crate) fn outline_glyph_resources(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_glyph_resources_handles_hebrew_and_latin_scripts() {
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        let empty = pdfcraft_fonts::source_shaping::ShapedRun { glyphs: Vec::new(), advance: 0.0 };
+        for script in [ShapedScript::Hebrew, ShapedScript::Latin] {
+            assert!(outline_glyph_resources(&mut doc, &mut fonts, &empty, script).unwrap().is_empty());
+        }
+    }
+}

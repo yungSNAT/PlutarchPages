@@ -351,3 +351,21 @@ pub(super) fn clean_name(name: &str) -> String {
     let s = s.trim().to_string();
     if s.is_empty() { "field".into() } else { s }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Views;
+
+    #[test]
+    fn move_by_shifts_only_item() {
+        let mut item = Item::Only {
+            views: Views { screen: true, print: false },
+            item: Box::new(Item::Fill { rect: Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }, color: [0.0; 3] }),
+        };
+        move_by(&mut item, 5.0, 6.0);
+        let Item::Only { item, .. } = item else { panic!("expected Only") };
+        let Item::Fill { rect, .. } = *item else { panic!("expected Fill") };
+        assert_eq!((rect.x, rect.y), (6.0, 8.0));
+    }
+}

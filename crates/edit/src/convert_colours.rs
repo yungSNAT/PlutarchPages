@@ -467,3 +467,49 @@ pub fn convert_colours(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_colours_handles_page_and_other_page_annotations() {
+        let mut doc = Document::new_empty();
+        let make_annot = |doc: &mut Document| {
+            let mut ap_dict = Dict::new();
+            ap_dict.set(b"Type".to_vec(), Object::name("XObject"));
+            ap_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+            let ap_stream = doc.add(Object::Stream(Stream::from_raw(ap_dict, b"1 0 0 rg 0 0 10 10 re f".to_vec())));
+            let mut ap = Dict::new();
+            ap.set(b"N".to_vec(), Object::Ref(ap_stream));
+            let mut annot = Dict::new();
+            annot.set(b"AP".to_vec(), Object::Dict(ap));
+            doc.add(Object::Dict(annot))
+        };
+        let a0 = make_annot(&mut doc);
+        let a1 = make_annot(&mut doc);
+        let p0 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(a0)])),
+        ])));
+        let p1 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(a1)])),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)])),
+            (b"Count".to_vec(), Object::Int(2)),
+        ])));
+        doc.update_dict(p0, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        doc.update_dict(p1, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        let settings = ConvertColours { target: ColourTarget::Gray, annotations: true, ..Default::default() };
+        let res = convert_colours(&mut doc, &[0], &settings, &mut |_, _, _| None).unwrap();
+        assert_eq!(res.pages, 1);
+    }
+}

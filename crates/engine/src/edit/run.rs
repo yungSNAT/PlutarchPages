@@ -1228,3 +1228,17 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod recolour_tests {
+    use super::recolour;
+
+    #[test]
+    fn recolour_maps_all_colour_targets() {
+        let doc = pdfcraft_cos::Document::new_empty();
+        let stream = pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), Vec::new());
+        for target in [pdfcraft_edit::ColourTarget::Gray, pdfcraft_edit::ColourTarget::Rgb, pdfcraft_edit::ColourTarget::Cmyk] {
+            assert!(recolour(&doc, &stream, target).is_none());
+        }
+    }
+}

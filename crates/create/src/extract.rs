@@ -707,3 +707,37 @@ fn png(w: u32, h: u32, rgb: &[u8], alpha: Option<&[u8]>) -> Result<Vec<u8>, Stri
     let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_samples_converts_mismatched_components_and_rgb_mask() {
+        let rgb_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgb, [120, 200, 40].repeat(64)).unwrap();
+        let rgb_jpeg = craft_image_codecs::encode(&rgb_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        let cmyk_jpeg = crate::tests::flat_four_component_jpeg([0, 100, 200, 20], 0);
+
+        let (gray_from_rgb, space) = jpeg_samples(&rgb_jpeg, &Space::Gray, 8, 8).unwrap();
+        assert!(matches!(space, Space::Gray));
+        assert_eq!(gray_from_rgb.len(), 64);
+
+        let (gray_from_cmyk, space) = jpeg_samples(&cmyk_jpeg, &Space::Gray, 8, 8).unwrap();
+        assert!(matches!(space, Space::Gray));
+        assert_eq!(gray_from_cmyk.len(), 64);
+
+        let (rgb_from_cmyk, space) = jpeg_samples(&cmyk_jpeg, &Space::Rgb, 8, 8).unwrap();
+        assert!(matches!(space, Space::Rgb));
+        assert_eq!(rgb_from_cmyk.len(), 64 * 3);
+
+        let doc = Document::new_empty();
+        let mut dict = Dict::new();
+        dict.set(b"Width".to_vec(), Object::Int(8));
+        dict.set(b"Height".to_vec(), Object::Int(8));
+        dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let stream = Stream::from_raw(dict, rgb_jpeg);
+        let mut budget = ImageBudget::new(&doc);
+        let plane = gray_plane(&doc, &stream, 8, 8, &mut budget).unwrap();
+        assert_eq!(plane.len(), 64);
+    }
+}
