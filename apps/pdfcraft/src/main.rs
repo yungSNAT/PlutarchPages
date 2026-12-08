@@ -289,7 +289,7 @@ fn main() -> eframe::Result {
             ),
         )
     };
-    run_with_fallbacks(launch, started, options, choice, dx12_alone, dx12_failed.as_deref(), &displays, run)
+    run_with_fallbacks(FallbackRun { launch, started, options, choice, dx12_alone, dx12_failed: dx12_failed.as_deref(), displays: &displays }, run)
 }
 
 fn title_bar_pref(saved: Option<bool>) -> craft::window::policy::TitleBarPref {
@@ -300,17 +300,21 @@ fn title_bar_pref(saved: Option<bool>) -> craft::window::policy::TitleBarPref {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_with_fallbacks(
+struct FallbackRun<'a> {
     launch: Launch,
     started: Rc<Cell<bool>>,
     options: eframe::NativeOptions,
     choice: RendererChoice,
     dx12_alone: bool,
-    dx12_failed: Option<&std::path::Path>,
-    displays: &[DisplayGpu],
+    dx12_failed: Option<&'a std::path::Path>,
+    displays: &'a [DisplayGpu],
+}
+
+fn run_with_fallbacks(
+    cfg: FallbackRun<'_>,
     mut run: impl FnMut(eframe::NativeOptions, Launch, Rc<Cell<bool>>) -> eframe::Result<()>,
 ) -> eframe::Result<()> {
+    let FallbackRun { launch, started, options, choice, dx12_alone, dx12_failed, displays } = cfg;
     let mut result = run(options, launch.clone(), Rc::clone(&started));
     if let Err(e @ eframe::Error::Wgpu(_)) = &result
         && dx12_alone

@@ -229,13 +229,15 @@ fn title_bar_pref_and_renderer_fallbacks_work() {
     let displays = [panel(NVIDIA)];
     let mut seen_renderers = Vec::new();
     let res = super::super::run_with_fallbacks(
-        launch,
-        std::rc::Rc::new(std::cell::Cell::new(false)),
-        super::super::native_options(false, eframe::Renderer::Wgpu),
-        super::super::RendererChoice::Auto,
-        true,
-        Some(&dx12_file),
-        &displays,
+        super::super::FallbackRun {
+            launch,
+            started: std::rc::Rc::new(std::cell::Cell::new(false)),
+            options: super::super::native_options(false, eframe::Renderer::Wgpu),
+            choice: super::super::RendererChoice::Auto,
+            dx12_alone: true,
+            dx12_failed: Some(&dx12_file),
+            displays: &displays,
+        },
         |opts, _, _| {
             seen_renderers.push(opts.renderer);
             if seen_renderers.len() <= 2 { Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)) } else { Ok(()) }
