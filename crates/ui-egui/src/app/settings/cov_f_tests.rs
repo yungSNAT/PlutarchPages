@@ -71,4 +71,11 @@ fn saved_sessions_in_either_form_are_read() {
     assert_eq!(documents(&by_path), (vec![json!("/books/q1.pdf")], json!("/books/q1.pdf")));
     let none = json!({ "files": [{ "path": "/books/q1.pdf" }], "active": true });
     assert_eq!(documents(&none), (vec![json!("/books/q1.pdf")], Value::Null));
+
+    // Legacy side_panels migrates into Dock when dock key is absent (settings.rs:659-660).
+    let legacy_dock = json!({
+        "side_panels": { "version": 1, "tools_side": "left", "rail_side": "left", "tools_open": true }
+    });
+    let (migrated, _) = import_json(&legacy_dock.to_string());
+    assert!(migrated.dock.dock.is_some());
 }

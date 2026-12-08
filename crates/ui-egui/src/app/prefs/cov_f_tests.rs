@@ -23,4 +23,12 @@ fn save_settings_hands_the_attached_store_the_preferences() {
     app.set_option(&ctx, "author", "Bo Tally").unwrap();
     app.save_settings();
     assert_eq!(app.settings.as_ref().unwrap().get().view.author.as_deref(), Some("Bo Tally"));
+
+    // apply_selection with motion sets animation_effects (prefs.rs:96).
+    app.apply_selection(craft::theme_store::SelectionChange {
+        mode: Some(craft::theme::ModeChoice::Dark),
+        motion: Some(craft::theme::MotionChoice::Reduced),
+        ..Default::default()
+    });
+    assert_eq!(app.animation_effects, craft::theme::MotionChoice::Reduced);
 }

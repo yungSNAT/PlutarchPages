@@ -499,9 +499,17 @@ mod review_tests {
 
     #[test]
     fn delivered_image_is_authoritative_and_not_duplicated_by_keys() {
-        let (mut app, _) = app_with_clipboard();
-        assert_eq!(paste(&mut app, vec![egui::Event::Paste("newer OS contents".into()), green()]), 1);
+        let (mut app, writes) = app_with_clipboard();
+        assert_eq!(
+            paste(
+                &mut app,
+                vec![egui::Event::Copy, egui::Event::Paste("newer OS contents".into()), green()]
+            ),
+            1
+        );
         assert_eq!(app.last_copied_image.as_ref().unwrap().2, vec![0, 255, 0, 255]);
+        assert!(app.put_text("copied-text"));
+        assert!(!writes.lock().unwrap().is_empty());
     }
 
     /// The clipboard holds one paste at a time: an image offered with text pastes, with the

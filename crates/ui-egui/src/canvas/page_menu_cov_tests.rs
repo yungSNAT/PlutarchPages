@@ -77,10 +77,23 @@ fn page_menu_field_rows_link_rows_and_show_rows_render_and_dispatch() {
         );
     });
     h.run_steps(2);
-    for label in ["Left", "Rotate right", "Properties…", "Delete"] {
+    for label in ["Align", "Distribute", "Set Fields to Same Size"] {
+        if let Some(node) = h.query_all_by_label(label).next() {
+            node.hover();
+        }
+        h.run_steps(2);
         if let Some(node) = h.query_all_by_label(label).next() {
             node.click();
         }
-        h.run_steps(1);
+        h.run_steps(2);
+    }
+    for label in ["Left", "Rotate right", "Properties…", "Delete", "Remove all links"] {
+        let count = h.query_all_by_label(label).count();
+        for idx in 0..count {
+            if let Some(node) = h.query_all_by_label(label).nth(idx) {
+                node.click();
+            }
+            h.run_steps(1);
+        }
     }
 }
