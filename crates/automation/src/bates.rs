@@ -128,51 +128,39 @@ impl Automation {
             return Ok(json!({"dry_run":true,"files":intervals}));
         }
 
-        Ok(self.execute_bates_plans(&plans, digits, prefix, suffix, MAX_BATES_BYTES, read_input))
+        Ok(self.execute_bates_plans(&plans, digits, prefix, suffix, MAX_BATES_BYTES))
     }
 
-    fn execute_bates_plans(
-        &mut self,
-        plans: &[FilePlan],
-        digits: u8,
-        prefix: &str,
-        suffix: &str,
-        max_bytes: u64,
-        read: impl Fn(&Path) -> Result<Vec<u8>>,
-    ) -> Value {
+    fn stage_bates_plan(&mut self, plan: &FilePlan, digits: u8, prefix: &str, suffix: &str) -> std::result::Result<Arc<Vec<u8>>, String> {
+        // plan.source was resolved by doc_bates_multi via self.resolve.
+        let source_bytes = read_input(&plan.source).map_err(|error| error.to_string())?;
+        let name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = self
+            .session
+            .open(name, Some(plan.source.to_string_lossy().into_owned()), Arc::new(source_bytes), plan.password.as_deref())
+            .map_err(|error| error.to_string())?;
+        let result = if self.session.get(id).is_none_or(|doc| doc.info.pages.len() != plan.pages) {
+            Err("input changed after preflight; page count differs".into())
+        } else {
+            let mut settings = HeaderFooter::default();
+            settings.text[4] = format!("<<Bates Number#{digits}#{}#{prefix}#{suffix}>>", plan.first);
+            let pages: Vec<usize> = (0..plan.pages).collect();
+            self.session
+                .apply(id, Edit::AddHeaderFooter { pages, settings, replace: false })
+                .and_then(|()| self.session.save_full_bytes(id))
+                .map_err(|error| error.to_string())
+        };
+        self.session.close(id);
+        result
+    }
+
+    fn execute_bates_plans(&mut self, plans: &[FilePlan], digits: u8, prefix: &str, suffix: &str, max_bytes: u64) -> Value {
         let mut staged = Vec::with_capacity(plans.len());
         let mut results = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
         let error_row = |plan: &FilePlan, error: &str| json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error});
         for plan in plans {
-            let source_bytes = match read(&plan.source) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    results.push(error_row(plan, &error.to_string()));
-                    continue;
-                }
-            };
-            let name = plan.source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = match self.session.open(name, Some(plan.source.to_string_lossy().into_owned()), Arc::new(source_bytes), plan.password.as_deref())
-            {
-                Ok(id) => id,
-                Err(error) => {
-                    results.push(error_row(plan, &error.to_string()));
-                    continue;
-                }
-            };
-            if self.session.get(id).is_none_or(|doc| doc.info.pages.len() != plan.pages) {
-                self.session.close(id);
-                results.push(error_row(plan, "input changed after preflight; page count differs"));
-                continue;
-            }
-            let template = format!("<<Bates Number#{digits}#{}#{prefix}#{suffix}>>", plan.first);
-            let mut settings = HeaderFooter::default();
-            settings.text[4] = template;
-            let pages: Vec<usize> = (0..plan.pages).collect();
-            let applied = self.session.apply(id, Edit::AddHeaderFooter { pages, settings, replace: false });
-            let result = applied.and_then(|()| self.session.save_full_bytes(id));
-            match result {
+            match self.stage_bates_plan(plan, digits, prefix, suffix) {
                 Ok(bytes) => {
                     let candidate = output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= max_bytes);
                     if let Some(total) = candidate {
@@ -182,9 +170,8 @@ impl Automation {
                         results.push(error_row(plan, "combined Bates output exceeds the 512 MiB safety limit"));
                     }
                 }
-                Err(error) => results.push(error_row(plan, &error.to_string())),
+                Err(error) => results.push(error_row(plan, &error)),
             }
-            self.session.close(id);
         }
         for (plan, bytes) in staged {
             match publish_new(&plan.output, &bytes) {
@@ -481,11 +468,11 @@ mod tests {
             plan("exists.pdf", good.clone(), existing_out, 1),
         ];
         let mut auto = Automation::new();
-        let res = auto.execute_bates_plans(&plans, 4, "", "", MAX_BATES_BYTES, super::read_input);
+        let res = auto.execute_bates_plans(&plans, 4, "", "", MAX_BATES_BYTES);
         assert_eq!(res["failed"], 4);
 
         let over = vec![plan("over.pdf", good, dir.path().join("o5.pdf"), 1)];
-        let res = auto.execute_bates_plans(&over, 4, "", "", 1, super::read_input);
+        let res = auto.execute_bates_plans(&over, 4, "", "", 1);
         assert_eq!(res["failed"], 1);
     }
 }
