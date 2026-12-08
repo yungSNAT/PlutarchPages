@@ -498,11 +498,14 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
     if integrated {
         // macOS keeps its traffic lights over the app's bar; elsewhere the app's bar is the whole
         // title bar, with its own caption buttons.
-        viewport = if cfg!(target_os = "macos") {
-            viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false)
-        } else {
-            viewport.with_decorations(false)
-        };
+        #[cfg(target_os = "macos")]
+        {
+            viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            viewport = viewport.with_decorations(false);
+        }
     }
     let persistence_path = settings_dir().map(|d| d.join("app.ron"));
     // Set explicitly, so the renderer never depends on which one eframe defaults to.

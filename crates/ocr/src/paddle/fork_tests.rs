@@ -26,6 +26,7 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
     }
     let engine = PaddleOcr::find().unwrap();
     assert!(engine.available());
+    assert!(!engine.languages().is_empty());
     let (w, h, rgba) = crate::tests::test_image::hello();
     let image = OcrImage::new(w, h, rgba).unwrap();
     let lines = engine.recognize(&image, &Default::default()).unwrap();
@@ -36,6 +37,8 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
     assert!(words.iter().all(|word| word.source == "pp-ocrv6" && word.confidence.is_some() && word.rect[2] <= w as f32 && word.rect[3] <= h as f32));
     let blank = OcrImage::new(160, 96, vec![255; 160 * 96 * 4]).unwrap();
     assert!(engine.recognize(&blank, &Default::default()).unwrap().is_empty());
+    let tiny = OcrImage::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
+    assert!(engine.recognize(&tiny, &Default::default()).unwrap().is_empty());
 }
 
 #[test]

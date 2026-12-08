@@ -158,3 +158,39 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
     pdfcraft_edit::stamp(doc, page, "OCR", content.into_bytes())?;
     Ok(())
 }
+
+#[cfg(test)]
+mod layer_cov_tests {
+    use super::*;
+
+    #[test]
+    fn add_text_skips_degenerate_unicode_words() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .build();
+        let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+        let words = vec![
+            PlacedWord {
+                text: "漢".into(),
+                origin: [10.0, 10.0],
+                across: [0.0, 0.0],
+                up: [0.0, 10.0],
+                joined: false,
+                confidence: None,
+                source: "test".into(),
+            },
+            PlacedWord {
+                text: "字".into(),
+                origin: [20.0, 10.0],
+                across: [10.0, 0.0],
+                up: [0.0, 10.0],
+                joined: false,
+                confidence: None,
+                source: "test".into(),
+            },
+        ];
+        assert!(add_text(&mut doc, 0, &words).is_ok());
+    }
+}

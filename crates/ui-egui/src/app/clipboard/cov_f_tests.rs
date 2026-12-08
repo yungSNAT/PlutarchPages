@@ -30,3 +30,53 @@ fn cut_with_nothing_selected_does_nothing() {
     // A view that does not exist cuts nothing either.
     assert!(!app.cut_from_canvas(&ctx, 7));
 }
+
+#[test]
+fn pastes_objects_and_empty_comment_paste_branches() {
+    use super::{ClipboardImage, ObjectClipMark};
+    let ctx = egui::Context::default();
+    let mut app = blank();
+    let img = ClipboardImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] };
+    app.object_clip_mark = ObjectClipMark::None;
+    assert!(app.pastes_objects(Some("plain"), Some(&img)));
+    app.object_clip_mark = ObjectClipMark::Picture(0);
+    assert!(!app.pastes_objects(Some("plain"), None));
+    let _ = app.pastes_objects(None, Some(&img));
+    app.comment_clipboard = None;
+    assert!(!app.paste_comment_text(&ctx, 0, "   ".into()));
+}
+
+#[test]
+fn put_text_error_and_switch_mode_and_comment_props_dialog() {
+    use craft::platform::clipboard::{Clipboard, ClipboardError, EventClipboard};
+    let ctx = egui::Context::default();
+    let mut app = blank();
+    app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Err(ClipboardError::NoFormat)));
+    assert!(!app.put_text("hello"));
+
+    // Entering Read mode while EditText is active puts EditText down (commands.rs:162).
+    app.quick_tool = crate::QuickTool::EditText;
+    app.switch_mode(&ctx, crate::Mode::Read, false);
+    assert_eq!(app.mode, crate::Mode::Read);
+
+    // `dialog comment-props` with a selected comment opens comment properties (control.rs:561).
+    let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
+    let style = pdfcraft_engine::Style::default_for(&shape);
+    let note = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: "note".into(), author: "a".into() };
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(note)));
+    app.views[0].session.comments.select_only((0, 0));
+    assert!(app.set_option(&ctx, "dialog", "comment-props").is_ok());
+}
+
+#[test]
+fn files_picked_contents_and_attach_and_eframe_lifecycle() {
+    use craft::host::Picked;
+    use eframe::App as _;
+    let ctx = egui::Context::default();
+    let mut app = blank();
+    let pdf_bytes = app.session.get(app.views[0].id).unwrap().bytes.to_vec();
+    app.open_picked_then(&ctx, Picked::Contents(vec![("ok.pdf".into(), pdf_bytes)]), "view.zoom_in");
+    app.open_picked_then(&ctx, Picked::Contents(vec![("bad.pdf".into(), b"not a pdf".to_vec())]), "view.zoom_in");
+    app.attach_file_dialog();
+    app.on_exit(None);
+}
