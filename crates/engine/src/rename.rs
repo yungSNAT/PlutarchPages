@@ -258,26 +258,30 @@ mod rooted {
         for part in folder.components() {
             dir = open_dir(&dir, part.as_os_str())?;
         }
-        match renameat_with(&dir, from, &dir, to, RenameFlags::NOREPLACE) {
+        finish_move_no_replace(&dir, from, to, renameat_with(&dir, from, &dir, to, RenameFlags::NOREPLACE))
+    }
+
+    pub(super) fn finish_move_no_replace(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr, outcome: rustix::io::Result<()>) -> Result<()> {
+        match outcome {
             Ok(()) => Ok(()),
             Err(Errno::EXIST) => {
                 // The same file under another letter case (case-insensitive folders) is renamed;
                 // two distinct hard links differing only in case are still a taken name.
-                let at = |n: &std::ffi::OsStr| statat(&dir, n, AtFlags::SYMLINK_NOFOLLOW);
+                let at = |n: &std::ffi::OsStr| statat(dir, n, AtFlags::SYMLINK_NOFOLLOW);
                 match (at(from), at(to)) {
                     (Ok(a), Ok(b))
                         if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
                             && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
-                            && single_case_entry(&dir, from, to) =>
+                            && single_case_entry(dir, from, to) =>
                     {
-                        renameat(&dir, from, &dir, to).map_err(Error::from)
+                        renameat(dir, from, dir, to).map_err(Error::from)
                     }
                     _ => Err(ErrorKind::AlreadyExists.into()),
                 }
             }
             // No renameat2 / NOREPLACE here: a hard link refuses a taken name atomically, then the
             // old name goes (and the new one is taken away again if it can't).
-            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => fallback_move(&dir, from, to),
+            Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => fallback_move(dir, from, to),
             Err(e) => Err(e.into()),
         }
     }
@@ -306,7 +310,11 @@ mod rooted {
     }
 
     pub(super) fn fallback_move(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr) -> Result<()> {
-        match linkat(dir, from, dir, to, AtFlags::empty()) {
+        finish_fallback_link(dir, from, to, linkat(dir, from, dir, to, AtFlags::empty()))
+    }
+
+    pub(super) fn finish_fallback_link(dir: &OwnedFd, from: &std::ffi::OsStr, to: &std::ffi::OsStr, linked: rustix::io::Result<()>) -> Result<()> {
+        match linked {
             Ok(()) => unlink_or_rollback(dir, from, to),
             Err(e @ (Errno::EXIST | Errno::NOENT)) => Err(e.into()),
             Err(_) => {
@@ -556,6 +564,18 @@ mod tests {
         assert!(single.exists());
 
         let dir = openat(rustix::fs::CWD, &root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        // OPNOTSUPP dispatches to fallback_move, which links a regular file and unlinks the old name.
+        std::fs::write(root.join("fb_src.pdf"), b"fb").unwrap();
+        rooted::finish_move_no_replace(&dir, OsStr::new("fb_src.pdf"), OsStr::new("fb_dst.pdf"), Err(rustix::io::Errno::OPNOTSUPP)).unwrap();
+        assert!(root.join("fb_dst.pdf").exists() && !root.join("fb_src.pdf").exists());
+        assert!(rooted::finish_move_no_replace(&dir, OsStr::new("x"), OsStr::new("y"), Err(rustix::io::Errno::NOENT)).is_err());
+
+        // Fallback refuses a taken name via linkat EEXIST and via statat when linkat fails with EPERM.
+        let err = rooted::fallback_move(&dir, OsStr::new("fb_dst.pdf"), OsStr::new("only.pdf")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        let err = rooted::finish_fallback_link(&dir, OsStr::new("fb_dst.pdf"), OsStr::new("only.pdf"), Err(rustix::io::Errno::PERM)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+
         // Rollback removes `to` when unlinking `from` fails.
         let rollback_to = root.join("rollback.pdf");
         std::fs::write(&rollback_to, b"tmp").unwrap();
