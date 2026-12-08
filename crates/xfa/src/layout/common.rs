@@ -244,12 +244,9 @@ pub(super) fn widget_box(rect: Rect, border: &WidgetBorder) -> Vec<Item> {
     items
 }
 
-/// `item` moved by (`dx`, `dy`).
-pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
-    if let Item::Only { views, item: inner } = item {
-        return Item::Only { views, item: Box::new(moved(*inner, dx, dy)) };
-    }
-    match &mut item {
+/// Move `item` by (`dx`, `dy`).
+pub(super) fn move_by(item: &mut Item, dx: f64, dy: f64) {
+    match item {
         Item::Fill { rect, .. } | Item::Image { rect, .. } => {
             rect.x += dx;
             rect.y += dy;
@@ -273,12 +270,10 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
         Item::Turned(t) => {
             t.about = (t.about.0 + dx, t.about.1 + dy);
             t.extent = (t.extent.0 + dy, t.extent.1 + dy);
-            t.items = std::mem::take(&mut t.items).into_iter().map(|i| moved(i, dx, dy)).collect();
+            t.items.iter_mut().for_each(|i| move_by(i, dx, dy));
         }
-        // Taken apart above.
-        Item::Only { .. } => {}
+        Item::Only { item, .. } => move_by(item, dx, dy),
     }
-    item
 }
 
 pub(super) fn is_row(node: &Node) -> bool {
@@ -355,4 +350,22 @@ pub(super) fn clean_name(name: &str) -> String {
     let s: String = name.chars().filter(|c| !c.is_control()).map(|c| if c == '.' { '_' } else { c }).collect();
     let s = s.trim().to_string();
     if s.is_empty() { "field".into() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Views;
+
+    #[test]
+    fn move_by_shifts_only_item() {
+        let mut item = Item::Only {
+            views: Views { screen: true, print: false },
+            item: Box::new(Item::Fill { rect: Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }, color: [0.0; 3] }),
+        };
+        move_by(&mut item, 5.0, 6.0);
+        let Item::Only { item, .. } = item else { panic!("expected Only") };
+        let Item::Fill { rect, .. } = *item else { panic!("expected Fill") };
+        assert_eq!((rect.x, rect.y), (6.0, 8.0));
+    }
 }

@@ -1623,6 +1623,181 @@ fn a_tag_beside_a_stream_that_does_not_decode_is_marked() {
     assert_eq!(list.first(), Some(&Object::Ref(other)), "kept as stored");
 }
 
+/// Figure bounds take a curve's end point but not its control points, a form's box through its
+/// matrix, an inline image's unit square and what a nested `BMC` draws. Operators short of
+/// operands, a form with a malformed box, an unknown XObject and an unnumbered `BDC` add nothing,
+/// and a sequence still open at the end of the page counts. A type the role map doesn't know is
+/// not a figure, and only integers and MCRs with an id are a figure's marked content.
+#[test]
+fn figure_bounds_cover_paths_forms_inline_images_and_sequences_left_open() {
+    let form = |bbox: &str| format!("<< /Subtype /Form /BBox {bbox} /Matrix [2 0 0 2 0 0] /Length 3 >>\nstream\n0 g\nendstream");
+    let figure = |k: &str| format!("<< /S /Figure /P 5 0 R /Pg 3 0 R {k} >>");
+    let doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Fm 6 0 R /Flat 7 0 R >> >> >>".into(),
+            stream(
+                "/Figure << /MCID 0 >> BDC 10 10 m 20 30 l 0 0 5 5 40 50 c S EMC \
+                 /Figure << /MCID 1 >> BDC q 1 0 0 1 100 100 cm /Fm Do Q /Flat Do /Gone Do EMC \
+                 /Figure << /MCID 2 >> BDC q 1 cm 1 re 3 0 0 4 60 70 cm BI /W 1 /H 1 /CS /G /BPC 8 ID a EI Q EMC \
+                 /Figure 7 BDC 190 190 5 5 re f EMC \
+                 /Figure << /MCID 3 >> BDC /Span BMC 150 150 10 10 re f EMC EMC \
+                 /Figure << /MCID 4 >> BDC 5 5 m 6 6 l S",
+            ),
+            "<< /Type /StructTreeRoot /K [8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R] >>".into(),
+            form("[0 0 10 10]"),
+            form("[0 0 10]"),
+            figure("/K 0"),
+            figure("/K 1"),
+            figure("/K 2"),
+            figure("/K 3"),
+            figure("/K 4"),
+            figure("/K [<< /Type /MCR >> << /Type /OBJR /Obj 6 0 R >> 0]"),
+            figure(""),
+            "<< /S /Custom /P 5 0 R /Pg 3 0 R /K 0 >>".into(),
+        ],
+        "",
+    );
+    let place: Vec<_> = figures(&doc).into_iter().map(|f| (f.obj.num, f.page, f.bbox)).collect();
+    assert_eq!(
+        place,
+        [
+            (8, Some(0), Some([10.0, 10.0, 40.0, 50.0])),
+            (9, Some(0), Some([100.0, 100.0, 120.0, 120.0])),
+            (10, Some(0), Some([60.0, 70.0, 63.0, 74.0])),
+            (11, Some(0), Some([150.0, 150.0, 160.0, 160.0])),
+            (12, Some(0), Some([5.0, 5.0, 6.0, 6.0])),
+            (13, Some(0), Some([10.0, 10.0, 40.0, 50.0])),
+            (14, Some(0), None),
+        ]
+    );
+}
+
+/// Marking decorative on a page without `/StructParents`, a figure without marked content, and a
+/// figure whose parent's `/K` is the figure alone or neither an array nor a reference: the figure
+/// leaves what it can, and the rest stays as it was.
+#[test]
+fn marking_decorative_handles_missing_keys_and_content_and_odd_parent_kids() {
+    use pdfcraft_cos::{ObjRef, Object};
+    let contents = |doc: &Document| doc.get(ObjRef::new(3, 0)).as_dict().unwrap().get(b"Contents").cloned();
+    let kids = |doc: &Document| doc.get(ObjRef::new(6, 0)).as_dict().unwrap().get(b"K").cloned();
+    let only_the_bar = Some(Object::Array(vec![Object::Ref(ObjRef::new(8, 0))]));
+
+    let mut doc = figures_doc();
+    doc.update_dict(ObjRef::new(3, 0), |p| {
+        p.remove(b"StructParents");
+    })
+    .unwrap();
+    let (before, tree) = (contents(&doc), doc.get(ObjRef::new(9, 0)));
+    mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    assert_ne!(contents(&doc), before, "the content becomes an artifact");
+    assert_eq!(doc.get(ObjRef::new(9, 0)), tree, "no key, so the parent tree is left alone");
+    assert_eq!(kids(&doc), only_the_bar);
+
+    let mut doc = figures_doc();
+    doc.update_dict(ObjRef::new(7, 0), |d| {
+        d.remove(b"K");
+    })
+    .unwrap();
+    let before = contents(&doc);
+    mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    assert_eq!(contents(&doc), before, "no marked content, so the page is not touched");
+    assert_eq!(kids(&doc), only_the_bar);
+
+    for (k, left) in [(Object::Ref(ObjRef::new(7, 0)), Object::Array(Vec::new())), (Object::Int(5), Object::Int(5))] {
+        let mut doc = figures_doc();
+        doc.update_dict(ObjRef::new(6, 0), |d| d.set(b"K".to_vec(), k.clone())).unwrap();
+        mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+        assert_eq!(kids(&doc), Some(left), "{k:?}");
+    }
+}
+
+/// A tag without marked content, one with a direct child element, and one whose `/P` names an
+/// element that doesn't list it are refused; a tag that is its parent's only kid, on a page
+/// without `/StructParents`, leaves the parent with none and the parent tree as it was.
+#[test]
+fn marking_a_tag_artifact_checks_its_content_children_and_parent_kids() {
+    use pdfcraft_cos::{Dict, ObjRef, Object};
+    let tag = ObjRef::new(7, 0);
+    let with = |obj: u32, key: &[u8], value: Option<Object>| {
+        let mut doc = figures_doc();
+        doc.update_dict(ObjRef::new(obj, 0), |d| match value {
+            Some(v) => d.set(key.to_vec(), v),
+            None => {
+                d.remove(key);
+            }
+        })
+        .unwrap();
+        doc
+    };
+    assert_eq!(mark_tag_artifact(&mut with(7, b"K", None), tag), Err(ArtifactError::NoMarkedContent));
+    let span = Object::Dict([(b"S".to_vec(), Object::name("Span")), (b"K".to_vec(), Object::Int(0))].into_iter().collect::<Dict>());
+    assert_eq!(mark_tag_artifact(&mut with(7, b"K", Some(span)), tag), Err(ArtifactError::HasChildren));
+    assert_eq!(mark_tag_artifact(&mut with(7, b"P", Some(Object::Ref(ObjRef::new(8, 0)))), tag), Err(ArtifactError::NoParent));
+
+    let mut doc = with(6, b"K", Some(Object::Ref(tag)));
+    doc.update_dict(ObjRef::new(3, 0), |p| {
+        p.remove(b"StructParents");
+    })
+    .unwrap();
+    let tree = doc.get(ObjRef::new(9, 0));
+    mark_tag_artifact(&mut doc, tag).unwrap();
+    assert_eq!(doc.get(ObjRef::new(6, 0)).as_dict().unwrap().get(b"K").cloned(), Some(Object::Array(Vec::new())));
+    assert_eq!(doc.get(ObjRef::new(9, 0)), tree);
+}
+
+/// A page whose `/Contents` is neither a stream nor an array holds no marked content to find; an
+/// entry of a contents array that is not a stream stays in place whilst the tag's stream is
+/// rewritten.
+#[test]
+fn contents_that_are_not_streams_are_kept_and_hold_no_marked_content() {
+    use pdfcraft_cos::{ObjRef, Object};
+    let page = ObjRef::new(3, 0);
+    let contents = |doc: &Document| doc.get(page).as_dict().unwrap().get(b"Contents").cloned();
+    let mut doc = figures_doc();
+    doc.update_dict(page, |p| p.set(b"Contents".to_vec(), Object::Int(5))).unwrap();
+    assert_eq!(mark_tag_artifact(&mut doc, ObjRef::new(7, 0)), Err(ArtifactError::ContentNotFound));
+    mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    assert_eq!(contents(&doc), Some(Object::Int(5)));
+
+    let mut doc = figures_doc();
+    doc.update_dict(page, |p| p.set(b"Contents".to_vec(), Object::Array(vec![Object::Null, Object::Ref(ObjRef::new(4, 0))]))).unwrap();
+    mark_tag_artifact(&mut doc, ObjRef::new(7, 0)).unwrap();
+    let list = contents(&doc).and_then(|c| c.as_array().cloned()).expect("a contents array");
+    assert_eq!(list.first(), Some(&Object::Null), "kept in place");
+    assert_ne!(list.get(1), Some(&Object::Ref(ObjRef::new(4, 0))), "the tag's stream is rewritten");
+}
+
+/// The page's parent-tree entry may be an array held by reference, which is cleared where it is
+/// stored. An entry that is neither an array nor a reference to one, and the entries of other
+/// keys, stay as they were.
+#[test]
+fn marking_decorative_clears_a_parent_tree_array_held_by_reference() {
+    use pdfcraft_cos::{Dict, ObjRef, Object};
+    let r = |n: u32| Object::Ref(ObjRef::new(n, 0));
+    let pt = ObjRef::new(9, 0);
+    let nums = |items: Vec<Object>| Object::Dict([(b"Nums".to_vec(), Object::Array(items))].into_iter().collect::<Dict>());
+
+    let mut doc = figures_doc();
+    let held = doc.add(Object::Array(vec![r(7), r(8)]));
+    let tree = nums(vec![Object::Int(1), Object::Array(vec![r(7)]), Object::Int(0), Object::Ref(held)]);
+    doc.set(pt, tree.clone());
+    mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    assert_eq!(*doc.get(held), Object::Array(vec![Object::Null, r(8)]));
+    assert_eq!(*doc.get(pt), tree, "the key 1 entry and the reference stay");
+
+    for target in [None, Some(Object::Int(3))] {
+        let mut doc = figures_doc();
+        let value = target.map_or(Object::Null, |t| Object::Ref(doc.add(t)));
+        let tree = nums(vec![Object::Int(0), value]);
+        doc.set(pt, tree.clone());
+        mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+        assert_eq!(*doc.get(pt), tree);
+        assert_eq!(figures(&doc).len(), 1, "the figure still leaves the tree");
+    }
+}
+
 fn ref_(n: u32) -> Option<pdfcraft_cos::ObjRef> {
     Some(pdfcraft_cos::ObjRef::new(n, 0))
 }

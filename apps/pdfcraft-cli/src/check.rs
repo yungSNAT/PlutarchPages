@@ -264,3 +264,93 @@ fn run_child(exe: &Path, file: &Path, dpi: &str, timeout: Duration) -> serde_jso
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-page PDF with a content stream, its cross-reference table at the right offsets.
+    fn tiny_pdf() -> Vec<u8> {
+        let content = "0 0 10 10 re f";
+        let bodies = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Contents 4 0 R >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in bodies.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
+        out
+    }
+
+    /// `--edit` runs the object layer end to end on a file that opens and on one that doesn't,
+    /// and leaves the file itself as it was.
+    #[test]
+    fn check_one_with_edit_round_trips_without_changing_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("tiny.pdf", tiny_pdf()), ("junk.pdf", b"not a pdf".to_vec())] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            let path_s = path.to_string_lossy().into_owned();
+            check_one(&[path_s, "--edit".to_string()]).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+        }
+    }
+
+    /// Only `.pdf` files, in any case, are collected from a folder tree, and a tree with none is
+    /// refused before any child runs.
+    #[test]
+    fn collect_takes_only_pdfs_and_check_refuses_a_tree_without_any() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        for name in ["a.PDF", "notes.txt", "sub/c.pdf"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let root = dir.path().to_string_lossy().into_owned();
+        assert_eq!(collect(&[root.as_str()]), [dir.path().join("a.PDF"), dir.path().join("sub").join("c.pdf")]);
+        let empty = tempfile::tempdir().unwrap();
+        let err = check(&[empty.path().to_string_lossy().into_owned()]).expect_err("no PDFs");
+        assert_eq!(err.to_string(), "check: no PDF files found");
+    }
+
+    #[test]
+    fn a_child_that_cannot_start_is_a_harness_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = run_child(&dir.path().join("missing"), Path::new("a.pdf"), "36", Duration::from_secs(5));
+        assert_eq!((r["file"].as_str(), r["status"].as_str()), (Some("a.pdf"), Some("harness-error")));
+    }
+
+    /// A child that exits without a record is a crash, one that runs past the timeout is ended,
+    /// and the record a child prints is passed on as it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_without_a_record_is_a_crash_and_one_that_hangs_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let file = Path::new("a.pdf");
+        let r = run_child(&fake("crash", "echo not a record; exit 3"), file, "36", Duration::from_secs(20));
+        assert_eq!((r["status"].as_str(), r["detail"].as_str()), (Some("crash"), Some("child exited with exit status: 3")));
+        let started = Instant::now();
+        let r = run_child(&fake("hang", "sleep 30"), file, "36", Duration::from_secs(1));
+        assert_eq!((r["status"].as_str(), r["detail"].as_str()), (Some("timeout"), Some("exceeded 1s")));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let r = run_child(&fake("record", r#"echo '{"file": "a.pdf", "status": "ok"}'"#), file, "36", Duration::from_secs(20));
+        assert_eq!(r, serde_json::json!({ "file": "a.pdf", "status": "ok" }));
+    }
+}

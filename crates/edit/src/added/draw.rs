@@ -1,6 +1,4 @@
-use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
-};
+use super::layout::{Piece, is_arabic, is_hebrew, is_thai, latin_width, norm, script_error, shaped_layout, text_rect, wrapped};
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
     Content, Dict, Document, EditError, GlyphError, GlyphOutline, Object, PdfString, ShapedScript, align_code, literal, matrix_number, n,
@@ -65,12 +63,7 @@ pub(super) fn draw_laid_shaped(
         ShapedFonts::new(shaped_text::clusters(laid.iter().map(|(_, _, _, pieces, _)| pieces.as_slice())), outline, taken, fonts, "PCAr", &mut |o| {
             Object::Ref(doc.add(o))
         })
-        .map_err(|(e, c)| match c.script {
-            ShapedScript::Arabic => arabic_error(e, &c.text),
-            ShapedScript::Hebrew => hebrew_error(e, &c.text),
-            ShapedScript::Thai => thai_error(e, &c.text),
-            ShapedScript::Latin => EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &c.text)),
-        })?;
+        .map_err(|(e, c)| script_error(c.script, e, &c.text))?;
     out.extend(format!("BT {}\n", t.fill_op()).bytes());
     if t.char_spacing != 0.0 {
         out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
@@ -265,11 +258,11 @@ pub(crate) fn outline_glyph_resources(
     if shaped.glyphs.len() > 65_534 {
         return Err(EditError::Invalid("shaped row exceeds its geometry budget".into()));
     }
-    let (prefix, error): (&str, fn(GlyphError, &str) -> EditError) = match script {
-        ShapedScript::Arabic => ("PCArabic", arabic_error),
-        ShapedScript::Hebrew => ("PCHebrewShaped", hebrew_error),
-        ShapedScript::Thai => ("PCThai", thai_error),
-        ShapedScript::Latin => ("PCLatinShaped", |e, s| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, s))),
+    let prefix = match script {
+        ShapedScript::Arabic => "PCArabic",
+        ShapedScript::Hebrew => "PCHebrewShaped",
+        ShapedScript::Thai => "PCThai",
+        ShapedScript::Latin => "PCLatinShaped",
     };
     let mut outlines = std::collections::HashMap::new();
     let mut clusters = Vec::new();
@@ -279,7 +272,7 @@ pub(crate) fn outline_glyph_resources(
         let id = glyph.id.to_u32();
         let key = (script, id);
         if let std::collections::hash_map::Entry::Vacant(entry) = outlines.entry(key) {
-            entry.insert(shaped_glyph(script, id).map_err(|e| error(e, &glyph.text))?);
+            entry.insert(shaped_glyph(script, id).map_err(|e| script_error(script, e, &glyph.text))?);
         }
         let at = *index.entry((id, glyph.text.as_str())).or_insert_with(|| {
             let at = clusters.len();
@@ -311,4 +304,19 @@ pub(crate) fn outline_glyph_resources(
             Ok((name.clone(), vec![code]))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outline_glyph_resources_handles_hebrew_and_latin_scripts() {
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        let empty = pdfcraft_fonts::source_shaping::ShapedRun { glyphs: Vec::new(), advance: 0.0 };
+        for script in [ShapedScript::Hebrew, ShapedScript::Latin] {
+            assert!(outline_glyph_resources(&mut doc, &mut fonts, &empty, script).unwrap().is_empty());
+        }
+    }
 }

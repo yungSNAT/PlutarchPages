@@ -1311,10 +1311,8 @@ mod tests {
         doc.update_dict(ObjRef { num: 3, generation: 0 }, |p| p.set(b"DocMDP".to_vec(), Object::Ref(other))).unwrap();
         let edited = pdfcraft_cos::write_incremental(&doc, &pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() }).unwrap();
         let doc = Document::open(Arc::new(edited)).unwrap();
-        match classify_changes(&doc, Some(old), Some(1)) {
-            Modification::Disallowed(kinds) => assert!(kinds.contains(&kind::STRUCTURE), "{kinds:?}"),
-            other => panic!("the certification's /Perms changed in place under P=1: {other:?}"),
-        }
+        let m = classify_changes(&doc, Some(old), Some(1));
+        assert!(matches!(&m, Modification::Disallowed(k) if k.contains(&kind::STRUCTURE)), "{m:?}");
     }
 
     /// `signed` with a revision appended that writes `before` and then object 3, listed where its

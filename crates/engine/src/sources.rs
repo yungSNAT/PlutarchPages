@@ -48,12 +48,7 @@ pub(crate) fn import_pdf_comments(doc: &mut pdfcraft_cos::Document, src: &pdfcra
 
 /// Parse another PDF to import comments from, whatever its permissions allow.
 pub(crate) fn comment_source(bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Document, SourceProblem> {
-    match std::panic::catch_unwind(|| pdfcraft_cos::Document::open(bytes.clone())) {
-        Ok(Ok(d)) => Ok(d),
-        Ok(Err(pdfcraft_cos::CosError::NeedsPassword)) => Err(SourceProblem::Password),
-        Ok(Err(e)) => Err(SourceProblem::Unreadable(e.to_string())),
-        Err(_) => Err(SourceProblem::Unreadable("the file could not be read".into())),
-    }
+    source_document_if(bytes, None, |_| true)
 }
 
 fn source_document(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<pdfcraft_cos::Document, SourceProblem> {

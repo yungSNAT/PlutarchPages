@@ -486,15 +486,12 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         let view = Matrix(page_model.view_matrix(doc));
         let to_display = view.invert().ok_or_else(|| EditError::Edit(pdfcraft_edit::EditError::Invalid("invalid page transform".into())))?;
 
-        match change {
-            ImageEdit::Move(to) => {
+        match (change, c) {
+            (ImageEdit::Move(to), _) => {
                 ai.rect = to_display.bbox(*to);
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Transform(_) | ImageEdit::Flip { .. } => {
-                let pdfcraft_edit::ImageChange::Transform(t) = c else {
-                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("expected transform".into())));
-                };
+            (ImageEdit::Transform(_) | ImageEdit::Flip { .. }, pdfcraft_edit::ImageChange::Transform(t)) => {
                 let t_display = view.then(&Matrix(t)).then(&to_display);
                 let [ta, tb, tc, td, _, _] = t_display.0;
                 let is_parallel = tb.abs() < 1e-5 && tc.abs() < 1e-5;
@@ -521,7 +518,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 ai.rect = t_display.bbox(ai.rect);
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Rotate(q) => {
+            (ImageEdit::Rotate(q), _) => {
                 let k = ((4 - q.rem_euclid(4)) % 4) as u8;
                 ai.rotation = (ai.rotation + k) % 4;
                 let r = ai.rect;
@@ -532,14 +529,13 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 }
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Replace { .. } => {
-                let pdfcraft_edit::ImageChange::Replace(new_image) = c else {
-                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("expected replace".into())));
-                };
+            (ImageEdit::Replace { .. }, pdfcraft_edit::ImageChange::Replace(new_image)) => {
                 ai.image = new_image;
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete | ImageEdit::Ungroup => {
+            // Crop, RemoveCrop, RotateBy, Arrange, Delete and Ungroup: `c` was built from `change`,
+            // so the arms above take every Transform, Flip and Replace.
+            (_, c) => {
                 pdfcraft_edit::change_image(doc, page, index, &c)?;
             }
         }
@@ -547,6 +543,16 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         pdfcraft_edit::change_image(doc, page, index, &c)?;
     }
     Ok(())
+}
+
+/// Convert colours' image step: `s` recoloured to `t`, or `None` to leave it.
+pub(crate) fn recolour(doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget) -> Option<pdfcraft_cos::Stream> {
+    let target = match t {
+        pdfcraft_edit::ColourTarget::Gray => pdfcraft_optimize::ImageTarget::Gray,
+        pdfcraft_edit::ColourTarget::Rgb => pdfcraft_optimize::ImageTarget::Rgb,
+        pdfcraft_edit::ColourTarget::Cmyk => pdfcraft_optimize::ImageTarget::Cmyk,
+    };
+    pdfcraft_optimize::recolour_image(doc, s, target)
 }
 
 /// Forget cached calculation order and field metadata after changing the form structure.
@@ -714,14 +720,6 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::DeleteAttachment { key } => pdfcraft_organize::delete_attachment(doc, key)?,
         Edit::ConvertColours { pages, settings } => {
-            let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, t: pdfcraft_edit::ColourTarget| {
-                let target = match t {
-                    pdfcraft_edit::ColourTarget::Gray => pdfcraft_optimize::ImageTarget::Gray,
-                    pdfcraft_edit::ColourTarget::Rgb => pdfcraft_optimize::ImageTarget::Rgb,
-                    pdfcraft_edit::ColourTarget::Cmyk => pdfcraft_optimize::ImageTarget::Cmyk,
-                };
-                pdfcraft_optimize::recolour_image(doc, s, target)
-            };
             let done = pdfcraft_edit::convert_colours(doc, pages, settings, &mut recolour)?;
             if done.colours == 0 && done.images == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on those pages needed converting".into())));
@@ -1229,4 +1227,18 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod recolour_tests {
+    use super::recolour;
+
+    #[test]
+    fn recolour_maps_all_colour_targets() {
+        let doc = pdfcraft_cos::Document::new_empty();
+        let stream = pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), Vec::new());
+        for target in [pdfcraft_edit::ColourTarget::Gray, pdfcraft_edit::ColourTarget::Rgb, pdfcraft_edit::ColourTarget::Cmyk] {
+            assert!(recolour(&doc, &stream, target).is_none());
+        }
+    }
 }

@@ -46,16 +46,8 @@ impl Name {
         self.get(O)
     }
 
-    pub fn unit(&self) -> Option<&str> {
-        self.get(OU)
-    }
-
     pub fn email(&self) -> Option<&str> {
         self.get(EMAIL)
-    }
-
-    pub fn country(&self) -> Option<&str> {
-        self.get(C)
     }
 
     /// The name Acrobat shows: the common name, else the organization, else the DN.
@@ -750,10 +742,9 @@ mod shared_certificate_tests {
 
     #[test]
     fn shared_certificate_matches_retained_parser_and_error_policy() {
-        let compare = |bytes: &[u8]| match (Certificate::parse(bytes), Certificate::parse_legacy(bytes)) {
-            (Ok(a), Ok(b)) => assert_eq!(a, b),
-            (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
-            _ => panic!("shared and retained certificate parsers disagree"),
+        let compare = |bytes: &[u8]| {
+            let (a, b) = (Certificate::parse(bytes), Certificate::parse_legacy(bytes));
+            assert_eq!(a.map_err(|e| format!("{e:?}")), b.map_err(|e| format!("{e:?}")));
         };
         for fixture in [
             include_bytes!("../tests/data/ec-p256.p12").as_slice(),

@@ -369,23 +369,8 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
         Space::Gray => {
             let gray = match dec.components {
                 1 => px,
-                3 => px
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b]| ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8)
-                    .collect(),
-                4 => px
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&[c, m, y, k]| {
-                        let r = 255 - c.saturating_add(k);
-                        let g = 255 - m.saturating_add(k);
-                        let b = 255 - y.saturating_add(k);
-                        ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8
-                    })
-                    .collect(),
+                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
+                4 => px.as_chunks::<4>().0.iter().map(|&p| luma(cmyk_subtractive(p))).collect(),
                 _ => return None,
             };
             (gray, Space::Gray)
@@ -394,12 +379,7 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
             let rgb = match dec.components {
                 3 => px,
                 1 => px.into_iter().flat_map(|g| [g, g, g]).collect(),
-                4 => px
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&[c, m, y, k]| [255 - c.saturating_add(k), 255 - m.saturating_add(k), 255 - y.saturating_add(k)])
-                    .collect(),
+                4 => px.as_chunks::<4>().0.iter().copied().flat_map(cmyk_subtractive).collect(),
                 _ => return None,
             };
             (rgb, Space::Rgb)
@@ -622,6 +602,16 @@ fn cmyk(c: u8, m: u8, y: u8, k: u8) -> [u8; 3] {
     [f(c), f(m), f(y)]
 }
 
+/// A JPEG's CMYK sample as RGB by subtraction; unlike `cmyk`, which multiplies.
+fn cmyk_subtractive([c, m, y, k]: [u8; 4]) -> [u8; 3] {
+    [255 - c.saturating_add(k), 255 - m.saturating_add(k), 255 - y.saturating_add(k)]
+}
+
+/// Rec. 709 luma, rounded.
+fn luma([r, g, b]: [u8; 3]) -> u8 {
+    ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8
+}
+
 /// The soft mask (`/SMask`) as 8-bit alpha, scaled to the image's size when it has another.
 fn soft_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut ImageBudget) -> Option<Vec<u8>> {
     let r = s.dict.get(b"SMask")?.as_ref()?;
@@ -657,12 +647,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
             };
             match dec.components {
                 1 => px,
-                3 => px
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b]| ((2126 * u32::from(r) + 7152 * u32::from(g) + 722 * u32::from(b) + 5000) / 10_000) as u8)
-                    .collect(),
+                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
                 _ => return None,
             }
         }
@@ -721,4 +706,38 @@ fn png(w: u32, h: u32, rgb: &[u8], alpha: Option<&[u8]>) -> Result<Vec<u8>, Stri
     let img = craft_image_codecs::Image::from_u8(w, h, layout, data).map_err(|e| e.to_string())?;
     let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_samples_converts_mismatched_components_and_rgb_mask() {
+        let rgb_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgb, [120, 200, 40].repeat(64)).unwrap();
+        let rgb_jpeg = craft_image_codecs::encode(&rgb_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        let cmyk_jpeg = crate::tests::flat_four_component_jpeg([0, 100, 200, 20], 0);
+
+        let (gray_from_rgb, space) = jpeg_samples(&rgb_jpeg, &Space::Gray, 8, 8).unwrap();
+        assert!(matches!(space, Space::Gray));
+        assert_eq!(gray_from_rgb.len(), 64);
+
+        let (gray_from_cmyk, space) = jpeg_samples(&cmyk_jpeg, &Space::Gray, 8, 8).unwrap();
+        assert!(matches!(space, Space::Gray));
+        assert_eq!(gray_from_cmyk.len(), 64);
+
+        let (rgb_from_cmyk, space) = jpeg_samples(&cmyk_jpeg, &Space::Rgb, 8, 8).unwrap();
+        assert!(matches!(space, Space::Rgb));
+        assert_eq!(rgb_from_cmyk.len(), 64 * 3);
+
+        let doc = Document::new_empty();
+        let mut dict = Dict::new();
+        dict.set(b"Width".to_vec(), Object::Int(8));
+        dict.set(b"Height".to_vec(), Object::Int(8));
+        dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let stream = Stream::from_raw(dict, rgb_jpeg);
+        let mut budget = ImageBudget::new(&doc);
+        let plane = gray_plane(&doc, &stream, 8, 8, &mut budget).unwrap();
+        assert_eq!(plane.len(), 64);
+    }
 }

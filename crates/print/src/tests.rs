@@ -1592,6 +1592,19 @@ mod bounded_commands {
             assert!(started.elapsed() < LINGER / 2, "{mode}: returned after {:?}, when the lingering process let go", started.elapsed());
         }
     }
+
+    /// The same with a command that starts at once, so it has surely exited, leaving its child on
+    /// the pipe, well before the deadline: the wait for the output still ends at the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn output_held_after_a_quick_exit_still_ends_at_the_deadline() {
+        let started = std::time::Instant::now();
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", "sleep 8 & echo started"]);
+        let err = crate::spool::output_within(&mut c, std::time::Duration::from_secs(3)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < LINGER / 2 + std::time::Duration::from_secs(2), "returned after {:?}", started.elapsed());
+    }
 }
 
 #[test]

@@ -2,6 +2,7 @@ use super::types::{AddedImage, AddedText};
 use super::{
     Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
 };
+use crate::bidi::{is_bidi_control, mirrored};
 
 pub(super) fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(Object::as_f64).collect())).unwrap_or_default()
@@ -234,27 +235,6 @@ pub(super) fn shaped_arabic(c: char) -> bool {
     is_arabic(c) && !is_bidi_control(c)
 }
 
-/// Direction marks, embeddings, overrides and isolates: they steer the order and are not drawn.
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-fn mirrored(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '«' => '»',
-        '»' => '«',
-        other => other,
-    }
-}
-
 /// A line of a shaped-text item in drawing order (the Unicode bidirectional algorithm, UAX #9), and
 /// its width at the item's size. `rtl` is its paragraph's direction.
 pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec<Piece>, f64), EditError> {
@@ -273,15 +253,21 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         // Arabic and Hebrew letters take their face; so do spaces and punctuation between them
         // (Hebrew's when they follow Hebrew), which the shaper then mirrors. Latin text (and what
         // the faces lack) keeps the item's font.
-        let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum RunScript {
+            Arabic,
+            Hebrew,
+            Thai,
+        }
+        let mut segments: Vec<(Option<RunScript>, String)> = Vec::new();
         for c in text.chars().filter(|c| !is_bidi_control(*c)) {
-            let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(ShapedScript::Hebrew));
+            let after_hebrew = segments.last().is_some_and(|(kind, _)| *kind == Some(RunScript::Hebrew));
             let script = if is_thai(c) {
-                Some(ShapedScript::Thai)
+                Some(RunScript::Thai)
             } else if is_hebrew(c) || (run_rtl && after_hebrew && !c.is_alphanumeric() && pdfcraft_fonts::hebrew_has(c)) {
-                Some(ShapedScript::Hebrew)
+                Some(RunScript::Hebrew)
             } else if is_arabic(c) || (run_rtl && !c.is_alphanumeric() && pdfcraft_fonts::arabic_has(c)) {
-                Some(ShapedScript::Arabic)
+                Some(RunScript::Arabic)
             } else {
                 None
             };
@@ -295,16 +281,12 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
         }
         for (script, s) in segments {
             pieces.push(if let Some(script) = script {
-                let shaped = match script {
-                    ShapedScript::Arabic => shape_arabic(&s, run_rtl).map_err(|e| arabic_error(e, &s))?,
-                    ShapedScript::Hebrew => shape_hebrew(&s, run_rtl).map_err(|e| hebrew_error(e, &s))?,
-                    ShapedScript::Thai => shape_thai(&s).map_err(|e| thai_error(e, &s))?,
-                    // Not a script this layout splits out; shaped as such all the same.
-                    ShapedScript::Latin => {
-                        pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
-                    }
+                let (shaped, script) = match script {
+                    RunScript::Arabic => (shape_arabic(&s, run_rtl), ShapedScript::Arabic),
+                    RunScript::Hebrew => (shape_hebrew(&s, run_rtl), ShapedScript::Hebrew),
+                    RunScript::Thai => (shape_thai(&s), ShapedScript::Thai),
                 };
-                Piece::Shaped(shaped)
+                Piece::Shaped(shaped.map_err(|e| script_error(script, e, &s))?)
             } else if run_rtl {
                 Piece::Latin(s.chars().rev().map(mirrored).collect())
             } else {
@@ -322,23 +304,21 @@ pub(crate) fn shaped_width(t: &AddedText, s: &str, rtl: bool) -> f64 {
     shaped_layout(t, s, rtl).map(|(_, w)| w).unwrap_or_else(|_| latin_width(t, s))
 }
 
-pub(super) fn arabic_error(e: GlyphError, text: &str) -> EditError {
+/// Why the `script` face can't draw `text`.
+pub(super) fn script_error(script: ShapedScript, e: GlyphError, text: &str) -> EditError {
+    let (name, face) = match script {
+        ShapedScript::Arabic => ("Arabic", "an Arab"),
+        ShapedScript::Hebrew => ("Hebrew", "a Hebr"),
+        ShapedScript::Thai => return thai_error(e, text),
+        ShapedScript::Latin => return EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, text)),
+    };
     EditError::Invalid(match e {
-        GlyphError::NoFont => "Arabic text needs PdfCraft's Arabic font, which this build doesn't include \
-                               (to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout that has an Arab face)"
-            .into(),
-        GlyphError::Missing => format!("the Arabic font can't show \"{text}\""),
-        GlyphError::TooComplex => format!("the Arabic font's glyphs for \"{text}\" are too complex"),
-    })
-}
-
-pub(super) fn hebrew_error(e: GlyphError, text: &str) -> EditError {
-    EditError::Invalid(match e {
-        GlyphError::NoFont => "Hebrew text needs PdfCraft's Hebrew font, which this build doesn't include \
-                               (to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout that has a Hebr face)"
-            .into(),
-        GlyphError::Missing => format!("the Hebrew font can't show \"{text}\""),
-        GlyphError::TooComplex => format!("the Hebrew font's glyphs for \"{text}\" are too complex"),
+        GlyphError::NoFont => format!(
+            "{name} text needs PdfCraft's {name} font, which this build doesn't include \
+             (to build it in, set CRAFT_FONTS_DIR to a craft-fonts checkout that has {face} face)"
+        ),
+        GlyphError::Missing => format!("the {name} font can't show \"{text}\""),
+        GlyphError::TooComplex => format!("the {name} font's glyphs for \"{text}\" are too complex"),
     })
 }
 
@@ -447,5 +427,19 @@ mod thai_wrap_tests {
         let opening = vec![vec![(" ".into(), 1.0)], vec![("a".into(), 2.0), ("b".into(), 2.0)]];
         assert_eq!(wrap_words(opening, 3.0), [" a", "b"]);
         assert_eq!(wrap_words(Vec::new(), 3.0), [""]);
+    }
+
+    #[test]
+    fn script_error_formats_all_scripts_and_glyph_errors() {
+        use super::{AddedText, GlyphError, ShapedScript, script_error, shaped_layout};
+        for script in [ShapedScript::Arabic, ShapedScript::Hebrew, ShapedScript::Thai, ShapedScript::Latin] {
+            for err in [GlyphError::NoFont, GlyphError::Missing, GlyphError::TooComplex] {
+                let msg = script_error(script, err, "x").to_string();
+                assert!(!msg.is_empty());
+            }
+        }
+        // Unassigned Thai block codepoint triggers shaping failure in shaped_layout.
+        let t = AddedText { text: "\u{0E3B}".into(), ..Default::default() };
+        assert!(shaped_layout(&t, &t.text, false).is_err());
     }
 }

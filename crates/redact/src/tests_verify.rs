@@ -157,10 +157,6 @@ pub(super) fn surface(p: &Proof, s: Surface) -> &SurfaceReport {
     p.surfaces.iter().find(|r| r.surface == s).unwrap()
 }
 
-fn residue(r: &Result<Report, RedactError>) -> bool {
-    matches!(r, Err(RedactError::Residue(n)) if *n > 0)
-}
-
 #[test]
 fn the_proof_reads_a_pages_streams_as_the_one_stream_they_are() {
     // The TJ array of the secret ends the first piece and its operator starts the second
@@ -521,7 +517,7 @@ fn unsweepable_attachments_fail_closed() {
     for payload in [&b"PK\x03\x04 zipped"[..], b"%PDF-1.7 not really a pdf", b"\x1f\x8b gzip"] {
         let mut doc = marked(attachment_spec(payload));
         let (r, proof) = run(&mut doc);
-        assert!(r.is_ok() || residue(&r), "only a residue refusal may stop the apply itself: {r:?}");
+        assert!(matches!(r, Ok(_) | Err(RedactError::Residue(1..))), "only a residue refusal may stop the apply itself: {r:?}");
         assert_eq!(surface(&proof, Surface::EmbeddedFiles).verdict, Verdict::Unswept, "{}", String::from_utf8_lossy(payload));
         assert!(!proof.passed(), "a proof that could not sweep must not pass");
     }
@@ -624,7 +620,7 @@ fn text_that_cannot_be_decoded_makes_a_region_unverifiable() {
     let mut doc = open(build_with(b"BT /F2 10 Tf 10 200 Td <00410042> Tj ET", opaque_spec()));
     mark(&mut doc, &[[150.0, 20.0, 200.0, 40.0]]);
     let (r, proof) = run(&mut doc);
-    assert!(r.is_ok() || residue(&r), "only a residue refusal may stop the apply itself: {r:?}");
+    assert!(matches!(r, Ok(_) | Err(RedactError::Residue(1..))), "only a residue refusal may stop the apply itself: {r:?}");
     assert_eq!(proof.entries[0].status, Status::Unverifiable);
     assert!(!proof.passed(), "no PASS while a region is unverifiable");
 }
@@ -1088,7 +1084,7 @@ fn removed_annotation_and_field_text_is_searched_for_too() {
     let mut snap = Snapshot::capture(&doc, None).unwrap();
     snap.add_removed_strings(&["  call back ANNOTWORDS ".to_string(), "x".to_string(), String::new()]);
     let result = applied(&mut doc, &mut snap);
-    assert!(result.is_ok() || residue(&result));
+    assert!(matches!(result, Ok(_) | Err(RedactError::Residue(1..))));
     let proof = snap.prove(&doc, None, &ProofOptions::default());
     assert!(!proof.passed());
     assert_eq!(surface(&proof, Surface::Info).verdict, Verdict::Survivor, "{}", proof.to_text());

@@ -42,6 +42,7 @@ pub const REQUIRED_VAR: &str = "PDFCRAFT_ORACLES_REQUIRED";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Oracle {
     program: &'static str,
+    /// The first line of its version output, shown in `Debug` test output; empty when unrecognisable.
     version: String,
 }
 
@@ -54,13 +55,6 @@ impl Oracle {
     /// The program name, as it is looked up on `PATH`.
     pub fn program(&self) -> &'static str {
         self.program
-    }
-
-    /// The first line the program printed when asked for its version, for test output. Empty when
-    /// it printed nothing recognisable; presence of the binary is what decides availability, not
-    /// whether its version could be parsed.
-    pub fn version(&self) -> &str {
-        &self.version
     }
 }
 
@@ -204,9 +198,7 @@ mod tests {
     /// reason names the program.
     #[test]
     fn a_program_that_does_not_exist_is_absent_with_a_reason() {
-        let Err(absent) = find("pdfcraft-no-such-oracle-binary", "--version") else {
-            panic!("a nonexistent program must not be reported as present");
-        };
+        let absent = find("pdfcraft-no-such-oracle-binary", "--version").expect_err("a nonexistent program must not be reported as present");
         assert_eq!(absent.program(), "pdfcraft-no-such-oracle-binary");
         let text = absent.to_string();
         assert!(text.contains("pdfcraft-no-such-oracle-binary"), "{text}");
@@ -220,10 +212,7 @@ mod tests {
             // `find` takes a 'static str; leak the generated ones, which is fine in a test.
             let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
             let found = find(name, "--version");
-            if let Ok(o) = found {
-                // Nothing by these names should run; if one somehow does, it must still be sane.
-                assert_eq!(o.program(), name);
-            }
+            assert!(found.is_err(), "{name:?} must not run: {found:?}");
         }
     }
 
@@ -240,11 +229,6 @@ mod tests {
     /// Probing is read-only and repeatable: asking twice gives the same answer.
     #[test]
     fn probing_is_stable() {
-        let a = qpdf().map(|o| o.program());
-        let b = qpdf().map(|o| o.program());
-        assert_eq!(a.is_ok(), b.is_ok());
-        if let (Ok(a), Ok(b)) = (a, b) {
-            assert_eq!(a, b);
-        }
+        assert_eq!(qpdf().map(|o| o.program()), qpdf().map(|o| o.program()));
     }
 }

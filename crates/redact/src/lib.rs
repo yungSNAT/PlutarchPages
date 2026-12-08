@@ -904,6 +904,22 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
     Some(references)
 }
 
+/// Adds `annotation`'s appearance references to `removed`, or sets `limit` (and forgets them all)
+/// once they cannot be collected or pass 16,384.
+fn remember_appearances(doc: &Document, annotation: &Dict, removed: &mut HashSet<ObjRef>, limit: &mut bool) {
+    if *limit {
+        return;
+    }
+    match appearance_refs(doc, annotation) {
+        Some(references) => removed.extend(references),
+        None => *limit = true,
+    }
+    if removed.len() > 16_384 {
+        *limit = true;
+        removed.clear();
+    }
+}
+
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
 fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
@@ -1057,16 +1073,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
                             report.annotations += 1;
                         }
                         // Its appearance can be shared with an annotation that stays elsewhere.
-                        if !appearance_scan_limit {
-                            match appearance_refs(doc, d) {
-                                Some(references) => removed_appearances.extend(references),
-                                None => appearance_scan_limit = true,
-                            }
-                            if removed_appearances.len() > 16_384 {
-                                appearance_scan_limit = true;
-                                removed_appearances.clear();
-                            }
-                        }
+                        remember_appearances(doc, d, &mut removed_appearances, &mut appearance_scan_limit);
                         // It has no reference to remove elsewhere; the pop-up it names has.
                         if let Some(p) = named_popup(doc, d) {
                             removed_everywhere.insert(p);
@@ -1080,16 +1087,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
                     // A reply or pop-up removed here can share its appearance with an annotation
                     // that stays on an unselected page, like one removed under a mark: the
                     // all-pages pattern check must see it.
-                    if !appearance_scan_limit {
-                        match appearance_refs(doc, d) {
-                            Some(references) => removed_appearances.extend(references),
-                            None => appearance_scan_limit = true,
-                        }
-                        if removed_appearances.len() > 16_384 {
-                            appearance_scan_limit = true;
-                            removed_appearances.clear();
-                        }
-                    }
+                    remember_appearances(doc, d, &mut removed_appearances, &mut appearance_scan_limit);
                     if removed_everywhere.insert(r) {
                         grew = true;
                         if is_reply {
@@ -1526,16 +1524,7 @@ fn remove_page_annotations(
             break;
         }
         if let Some(annotation) = doc.get(*reference).as_dict() {
-            match appearance_refs(doc, annotation) {
-                Some(references) => {
-                    removed_appearances.extend(references);
-                    if removed_appearances.len() > 16_384 {
-                        *appearance_scan_limit = true;
-                        removed_appearances.clear();
-                    }
-                }
-                None => *appearance_scan_limit = true,
-            }
+            remember_appearances(doc, annotation, removed_appearances, appearance_scan_limit);
         }
     }
     // An entry written in place that goes keeps no reference, but its appearances count as well.
@@ -1544,14 +1533,7 @@ fn remove_page_annotations(
             break;
         }
         if let (true, Some(annotation)) = (inline_gone[i], doc.resolve(a).as_dict()) {
-            match appearance_refs(doc, annotation) {
-                Some(references) => removed_appearances.extend(references),
-                None => *appearance_scan_limit = true,
-            }
-            if removed_appearances.len() > 16_384 {
-                *appearance_scan_limit = true;
-                removed_appearances.clear();
-            }
+            remember_appearances(doc, annotation, removed_appearances, appearance_scan_limit);
         }
     }
     // Pop-ups go with their annotation: those that name it (`/Parent`), and those it names
@@ -1699,4 +1681,35 @@ pub fn redacted_file_name(name: &str) -> String {
         _ => name,
     };
     if stem.ends_with("_Redacted") { format!("{stem}.pdf") } else { format!("{stem}_Redacted.pdf") }
+}
+
+#[cfg(test)]
+mod appearance_limit_tests {
+    use super::*;
+
+    #[test]
+    fn remember_appearances_enforces_limit_paths() {
+        let doc = Document::new_empty();
+        let mut removed = HashSet::new();
+        let mut limit = true;
+        remember_appearances(&doc, &Dict::new(), &mut removed, &mut limit);
+        assert!(limit && removed.is_empty());
+
+        let mut states = Dict::new();
+        for i in 1..=16_386u32 {
+            states.set(format!("S{i}").into_bytes(), Object::Ref(ObjRef::new(i, 0)));
+        }
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Dict(states));
+        let mut annot = Dict::new();
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        limit = false;
+        remember_appearances(&doc, &annot, &mut removed, &mut limit);
+        assert!(limit);
+
+        let mut big: HashSet<ObjRef> = (1..=16_385u32).map(|n| ObjRef::new(n, 0)).collect();
+        limit = false;
+        remember_appearances(&doc, &Dict::new(), &mut big, &mut limit);
+        assert!(limit && big.is_empty());
+    }
 }

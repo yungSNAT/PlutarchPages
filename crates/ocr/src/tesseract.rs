@@ -67,16 +67,6 @@ pub fn language_code(code: &str) -> &'static str {
     LANGUAGE_CODES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or("eng")
 }
 
-/// The user-configured program location, when valid: `$PDFCRAFT_TESSERACT` (a user
-/// preference, never taken from document data). An invalid value — relative, missing, a
-/// directory, not executable — means unavailable: an explicit setting is never silently
-/// replaced by a PATH search.
-pub fn configured_path() -> Option<PathBuf> {
-    let value = std::env::var_os("PDFCRAFT_TESSERACT")?;
-    let program = PathBuf::from(value);
-    program_is_executable(&program).then_some(program)
-}
-
 /// The program [`TesseractCli::find`] would run: a set `configured` location (the value of
 /// `PDFCRAFT_TESSERACT`) decides alone, so an invalid one yields `None` and `search` (the PATH)
 /// is not even consulted; only when nothing is configured does `search` decide.
@@ -264,11 +254,6 @@ impl TesseractCli {
         TesseractCli { program, timeout: TIMEOUT, max_output: MAX_OUTPUT, probed: AtomicU8::new(0), langs: Mutex::new(Vec::new()) }
     }
 
-    /// The program this engine runs (`ocr_status` names it).
-    pub fn program(&self) -> &std::path::Path {
-        &self.program
-    }
-
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
     /// to an existing, executable file is accepted (a directory, a missing file or a relative
     /// path is unavailable, never a panic), and it must answer `--list-langs`.
@@ -284,7 +269,7 @@ impl TesseractCli {
     }
 
     /// The program this machine offers, if it answers `--list-langs`: the user-configured
-    /// location ([`configured_path`] / `$PDFCRAFT_TESSERACT`) when valid, else the first
+    /// location (`$PDFCRAFT_TESSERACT`) when valid, else the first
     /// absolute PATH entry that holds an executable `tesseract`.
     ///
     /// # The PATH-lookup risk

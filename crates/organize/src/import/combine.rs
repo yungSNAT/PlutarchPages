@@ -171,11 +171,6 @@ impl Combiner {
         }
     }
 
-    /// What adding sources has renamed so far (old → new fully-qualified field name).
-    pub fn renamed_fields(&self) -> &[(String, String)] {
-        &self.renamed_fields
-    }
-
     /// Add `src`'s `pages` (0-based, in that order; `None` for all of them) after the pages added so far,
     /// under a bookmark titled `title`. `src` need not outlive the call.
     pub fn add(&mut self, title: &str, src: &Document, pages: Option<&[usize]>) -> Result<(), OrganizeError> {

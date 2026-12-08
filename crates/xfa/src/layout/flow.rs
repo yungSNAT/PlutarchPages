@@ -1,4 +1,4 @@
-use super::common::{WidgetRest, clamp_opt, divide, is_row, moved, solid_extent, split_line, split_widget, splittable, widget_box};
+use super::common::{WidgetRest, clamp_opt, divide, is_row, move_by, solid_extent, split_line, split_widget, splittable, widget_box};
 use super::items::Item;
 use super::{
     Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
@@ -256,7 +256,8 @@ impl Layouter<'_> {
                 }
             }
             if let Some(p) = self.pages.last_mut() {
-                p.items.extend(here.into_iter().map(|it| moved(it, dx, -shift)));
+                here.iter_mut().for_each(|it| move_by(it, dx, -shift));
+                p.items.extend(here);
             }
             // A field being split goes on to its own bottom, even when what is left of it draws
             // nothing (no fill, no border).

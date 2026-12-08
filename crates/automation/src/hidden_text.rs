@@ -802,7 +802,7 @@ mod tests {
 
     #[test]
     fn each_text_tool_names_every_reason() {
-        use pdfcraft_render::HiddenReason::{self, *};
+        use pdfcraft_render::HiddenReason::*;
         let all = [
             Invisible,
             InvisibleOcrLayer,
@@ -820,10 +820,12 @@ mod tests {
             SourceOrderDiffers,
         ];
         // Exhaustive, so a new reason does not build until this match names it; add it to `all` as well.
-        let _ = |r: HiddenReason| match r {
-            Invisible | InvisibleOcrLayer | Transparent | Clipped | Tiny | OutsideCropBox | HiddenLayer | ZeroWidth | BidiControl | PrivateUse
-            | NearBackground | ActualTextDiffers | FontMappingDiffers | SourceOrderDiffers => (),
-        };
+        for r in all {
+            match r {
+                Invisible | InvisibleOcrLayer | Transparent | Clipped | Tiny | OutsideCropBox | HiddenLayer | ZeroWidth | BidiControl
+                | PrivateUse | NearBackground | ActualTextDiffers | FontMappingDiffers | SourceOrderDiffers => (),
+            }
+        }
         let names = ["text_extract", "text_find", "text_lines", "text_paragraphs"];
         let tools: Vec<_> = crate::tools().into_iter().filter(|t| names.contains(&t.name)).collect();
         assert_eq!(tools.len(), names.len());

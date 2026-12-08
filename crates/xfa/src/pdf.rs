@@ -840,15 +840,13 @@ impl Emitter<'_> {
                     xobjects.set(name.clone().into_bytes(), Object::Ref(r));
                     content.extend(format!("q {} 0 0 {} {} {} cm /{name} Do Q\n", n(rect.w), n(rect.h), n(rect.x), n(h - rect.bottom())).bytes());
                 }
-                // Opened out by `steps`.
-                Item::Turned(_) => {}
                 Item::Widget(w) => {
                     if let Some(r) = self.widget(w, page, page_ref)? {
                         annots.push(Object::Ref(r));
                     }
                 }
-                // Taken apart above: an item is never wrapped twice.
-                Item::Only { .. } => {}
+                // Opened out by `steps`, or taken apart above: an item is never wrapped twice.
+                Item::Turned(_) | Item::Only { .. } => {}
             }
         }
         if open.is_some() {
@@ -1541,5 +1539,29 @@ mod tests {
         let again = em.image_xobject(&picture(last), "image/png").expect("decodes");
         assert_eq!(em.doc.object_numbers().len(), before, "no new object for a repeated picture");
         assert_eq!(em.image_xobject(&picture(last), "image/png"), Some(again));
+    }
+
+    #[test]
+    fn nested_only_wrapper_is_ignored_without_error() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.add(Object::Dict(Dict::new()));
+        let mut em = Emitter {
+            doc: &mut doc,
+            images: HashMap::new(),
+            fields: Vec::new(),
+            radio_groups: HashMap::new(),
+            radio_selected: HashMap::new(),
+            field_count: 0,
+            warnings: Vec::new(),
+            signed: Default::default(),
+            groups: [None; 2],
+            used: [false; 2],
+            taken: Default::default(),
+            nodes: HashMap::new(),
+        };
+        let views = crate::model::Views { screen: true, print: false };
+        let inner = Item::Only { views, item: Box::new(Item::Fill { rect: Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, color: [0.0; 3] }) };
+        let page = Page { width: 100.0, height: 100.0, items: vec![Item::Only { views, item: Box::new(inner) }], area: None };
+        assert!(em.page(&page, pages_ref).is_ok());
     }
 }
