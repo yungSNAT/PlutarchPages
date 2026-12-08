@@ -398,3 +398,7 @@ pub(crate) fn show(
     pick.closed = shown.output.closed.is_some();
     pick
 }
+
+#[cfg(test)]
+#[path = "page_menu_cov_tests.rs"]
+mod cov_tests;

@@ -2335,6 +2335,8 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
 
 #[cfg(test)]
 mod cov_e_tests;
+#[cfg(test)]
+mod cov_g_tests;
 pub(crate) mod page_box_drag;
 #[cfg(test)]
 mod sign_tab_tests;

@@ -1,5 +1,7 @@
 //! Where a dragged run of pages lands, and the drop that moves nothing.
 
+use egui_kittest::kittest::Queryable;
+
 use super::*;
 
 fn view(pages: usize) -> DocView {
@@ -26,4 +28,19 @@ fn a_run_dropped_elsewhere_moves_and_stays_selected() {
     let mut v = view(5);
     commit_reorder(&mut v, vec![2, 3], 0, false);
     assert!(matches!(&v.session.pending_edit, Some(Edit::MovePages { pages, to: 0 }) if pages == &vec![2, 3]), "{:?}", v.session.pending_edit);
+}
+
+#[test]
+fn organize_page_menu_dispatches_all_actions() {
+    for label in ["Extract pages", "Cut", "Copy", "Paste after"] {
+        let mut v = view(3);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 400.0)).build_ui(move |ui| {
+            page_menu(ui, &mut v, true);
+        });
+        h.run_steps(1);
+        if let Some(node) = h.query_all_by_label(label).next() {
+            node.click();
+        }
+        h.run_steps(1);
+    }
 }

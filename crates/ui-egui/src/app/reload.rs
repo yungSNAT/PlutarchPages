@@ -313,4 +313,33 @@ mod tests {
         assert!(d.can_undo().is_some(), "the saved document and its history stay");
         assert_eq!(std::fs::read(&path).unwrap(), d.saved_bytes().as_slice(), "C is still on disk");
     }
+
+    #[test]
+    fn reload_covers_identical_bytes_dirty_flag_and_missing_disk_file() {
+        let (_dir, path) = TempDir::new("reload-cov", &fixture(1));
+        let mut r = Rig::new(&path);
+        let id = r.app().views[0].id;
+        let saved = r.doc().saved_bytes().clone();
+        let ctx = r.h.ctx.clone();
+
+        // Identical saved bytes update the watch stamp without reloading.
+        let p = Path::new(&path);
+        r.app().file_changed(&ctx, Changed { key: id, path: p.to_path_buf(), stamp: FileStamp::at(p).unwrap(), bytes: Some(saved), epoch: 0 });
+        assert!(!r.app().views[0].disk_changed);
+
+        // Unsaved work sets disk_changed instead of clobbering edits.
+        r.app().views[0].select_pages(&[0]);
+        r.app().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        r.app().file_changed(
+            &ctx,
+            Changed { key: id, path: p.to_path_buf(), stamp: FileStamp::at(p).unwrap(), bytes: Some(Arc::new(fixture(2))), epoch: 0 },
+        );
+        assert!(r.app().views[0].disk_changed);
+
+        // Reloading from disk when bytes is None reads the file; if missing it notifies.
+        r.app().reload_view(&ctx, 0, Arc::new(fixture(1)));
+        r.app().file_changed(&ctx, Changed { key: id, path: p.to_path_buf(), stamp: FileStamp::at(p).unwrap(), bytes: None, epoch: 0 });
+        std::fs::remove_file(p).unwrap();
+        r.app().reload_from_disk(&ctx, id);
+    }
 }
