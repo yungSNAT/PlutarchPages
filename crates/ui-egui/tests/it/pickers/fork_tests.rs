@@ -79,3 +79,23 @@ fn export_xlsx_writes_a_workbook_where_the_picker_says() {
     let notice = crate::support::shown_notice(&h).expect("the export says where it wrote");
     assert!(notice.starts_with("Exported to ") && notice.contains(&path.display().to_string()), "{notice}");
 }
+
+#[test]
+fn attach_file_dialog_attaches_picked_file_and_invalid_picked_contents_notify() {
+    let dir = AttachmentDir::new();
+    let attachment = dir.0.join("note.txt");
+    std::fs::write(&attachment, b"hello attachment").unwrap();
+
+    let mut h = harness(&[1]);
+    h.state_mut().attach_file_dialog();
+    h.steps(2);
+    h.answer(Picked::Paths(vec![attachment]));
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().info.attachments.len(), 1);
+
+    assert!(h.execute("file.open"));
+    h.steps(2);
+    h.answer(Picked::Contents(vec![("broken.pdf".into(), b"not a pdf".to_vec())]));
+    let notice = crate::support::shown_notice(&h).expect("invalid PDF bytes show a notice");
+    assert!(notice.contains("Couldn't open broken.pdf"), "{notice}");
+}

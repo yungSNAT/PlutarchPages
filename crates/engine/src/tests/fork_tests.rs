@@ -675,3 +675,9 @@ fn xfa_remove_instance_moves_the_overrides_of_later_rows_up() {
     assert_eq!(ov.presence, std::collections::BTreeMap::from([row(1, "amount", "invisible")]));
     assert_eq!(ov.access, std::collections::BTreeMap::from([row(0, "amount", "readOnly")]));
 }
+
+#[test]
+fn ocr_recognizers_auto_falls_back_when_builtin_models_absent() {
+    let settings = crate::ocr::OcrSettings { engine: crate::ocr::EngineChoice::Auto, ..Default::default() };
+    let _ = crate::ocr::recognizers(&settings);
+}

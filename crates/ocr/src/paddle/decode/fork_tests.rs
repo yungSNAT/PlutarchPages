@@ -58,3 +58,14 @@ fn ink_bounds_follow_visible_glyphs_on_light_and_dark_pages() {
         assert_eq!(measured.extent(0.75, 1.), [0.75, 0., 1., 1.]);
     }
 }
+
+#[test]
+fn words_outside_image_bounds_are_skipped() {
+    let p = PointF::from_yx;
+    // Region placed entirely past the right edge of the 16x16 image.
+    let region = Region::from_corners([p(2., 30.), p(2., 60.), p(14., 60.), p(14., 30.)]);
+    let image = OcrImage::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
+    let glyphs = [Glyph { text: "A", position: 0.5, score: 0.9 }];
+    let line = words(&glyphs, 0.1, region, &image, &Ink::new(vec![255; 48 * 30], 30));
+    assert!(line.words.is_empty());
+}

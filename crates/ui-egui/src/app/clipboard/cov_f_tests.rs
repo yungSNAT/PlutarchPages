@@ -79,4 +79,46 @@ fn files_picked_contents_and_attach_and_eframe_lifecycle() {
     app.open_picked_then(&ctx, Picked::Contents(vec![("bad.pdf".into(), b"not a pdf".to_vec())]), "view.zoom_in");
     app.attach_file_dialog();
     app.on_exit(None);
+
+    struct DummyStorage;
+    impl eframe::Storage for DummyStorage {
+        fn get_string(&self, _key: &str) -> Option<String> {
+            None
+        }
+        fn set_string(&mut self, _key: &str, _value: String) {}
+        fn remove_string(&mut self, _key: &str) {}
+        fn flush(&mut self) {}
+    }
+    app.save(&mut DummyStorage);
+
+    // Already-open path hits Focused branches in open_path_then (files.rs:904) and reopen_path (files.rs:1007).
+    let tmp = std::env::temp_dir().join(format!("pp-cov-open-{}.pdf", std::process::id()));
+    let pdf_bytes = app.session.get(app.views[0].id).unwrap().bytes.to_vec();
+    std::fs::write(&tmp, &pdf_bytes).unwrap();
+    let path_str = tmp.to_string_lossy().into_owned();
+    app.open_bytes(&ctx, "pp-cov.pdf", Some(path_str.clone()), pdf_bytes).unwrap();
+    let _ = app.open_path_then(&ctx, &path_str, Some("view.read_mode"));
+    app.reopen_path(&path_str, pdfcraft_render::RemoteDestination::Named("top".into()), false);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn clipboard_drain_text_copies_and_malformed_image_paste() {
+    use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor, RGBA8};
+    let ctx = egui::Context::default();
+    let mut app = blank();
+    let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<Flavor>>::new()));
+    let rec = written.clone();
+    app.clipboard = Clipboard::new(EventClipboard::new(
+        || 0,
+        move |flavors| {
+            rec.lock().unwrap().push(flavors.to_vec());
+            Ok(0)
+        },
+    ));
+    // Malformed RGBA8 payload (0x0 dimensions) triggers notify_error (clipboard.rs:220).
+    app.clipboard.offer_paste(vec![Flavor::new(RGBA8, vec![0u8; 8])]);
+    app.paste_from_clipboard_with(&ctx, 0, None);
+    // Drain text copies with an open document (clipboard.rs:119-123).
+    app.drain_text_copies(&ctx);
 }
