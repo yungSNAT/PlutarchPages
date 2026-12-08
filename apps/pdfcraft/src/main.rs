@@ -252,9 +252,7 @@ fn main() -> eframe::Result {
     let (title_bar, saved_lang) = {
         let settings = pdfcraft_ui_egui::settings::open();
         let saved = settings.get();
-        let title_bar = saved.layout.system_title_bar.map_or(Default::default(), |on| {
-            if on { craft::window::policy::TitleBarPref::System } else { craft::window::policy::TitleBarPref::Integrated }
-        });
+        let title_bar = title_bar_pref(saved.layout.system_title_bar);
         (title_bar, saved.behavior.language.clone())
     };
     let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
@@ -278,38 +276,53 @@ fn main() -> eframe::Result {
     let dx12_alone =
         dx12_failed.as_deref().is_some_and(|f| !dx12_alone_failed_here(std::fs::read_to_string(f).ok().as_deref(), &displays) && can_remember(f))
             && hardware_dx12_only(&mut options, displays.clone());
-    let mut result = eframe::run_native(
-        "PdfCraft",
-        options,
-        app_creator(
-            launch.clone(),
-            Rc::clone(&started),
-            instance.as_ref(),
-            #[cfg(target_os = "macos")]
-            &apple_events,
-        ),
-    );
+    let run = |opts, launch: Launch, started: Rc<Cell<bool>>| {
+        eframe::run_native(
+            "PdfCraft",
+            opts,
+            app_creator(
+                launch,
+                started,
+                instance.as_ref(),
+                #[cfg(target_os = "macos")]
+                &apple_events,
+            ),
+        )
+    };
+    run_with_fallbacks(launch, started, options, choice, dx12_alone, dx12_failed.as_deref(), &displays, run)
+}
+
+fn title_bar_pref(saved: Option<bool>) -> craft::window::policy::TitleBarPref {
+    match saved {
+        Some(true) => craft::window::policy::TitleBarPref::System,
+        Some(false) => craft::window::policy::TitleBarPref::Integrated,
+        None => Default::default(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with_fallbacks(
+    launch: Launch,
+    started: Rc<Cell<bool>>,
+    options: eframe::NativeOptions,
+    choice: RendererChoice,
+    dx12_alone: bool,
+    dx12_failed: Option<&std::path::Path>,
+    displays: &[DisplayGpu],
+    mut run: impl FnMut(eframe::NativeOptions, Launch, Rc<Cell<bool>>) -> eframe::Result<()>,
+) -> eframe::Result<()> {
+    let mut result = run(options, launch.clone(), Rc::clone(&started));
     if let Err(e @ eframe::Error::Wgpu(_)) = &result
         && dx12_alone
         && !started.get()
     {
         log::info!("Direct3D 12 alone didn't start: {e}. Trying wgpu's Direct3D 12 and OpenGL together.");
-        if let Some(file) = &dx12_failed
-            && let Err(e) = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, displays_key(&displays)))
+        if let Some(file) = dx12_failed
+            && let Err(e) = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(file, displays_key(displays)))
         {
             log::debug!("couldn't remember that Direct3D 12 alone failed: {e}");
         }
-        result = eframe::run_native(
-            "PdfCraft",
-            native_options(launch.integrated(), eframe::Renderer::Wgpu),
-            app_creator(
-                launch.clone(),
-                Rc::clone(&started),
-                instance.as_ref(),
-                #[cfg(target_os = "macos")]
-                &apple_events,
-            ),
-        );
+        result = run(native_options(launch.integrated(), eframe::Renderer::Wgpu), launch.clone(), Rc::clone(&started));
     }
     match result {
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
@@ -318,17 +331,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
-            eframe::run_native(
-                "PdfCraft",
-                native_options(launch.integrated(), eframe::Renderer::Glow),
-                app_creator(
-                    launch,
-                    started,
-                    instance.as_ref(),
-                    #[cfg(target_os = "macos")]
-                    &apple_events,
-                ),
-            )
+            run(native_options(launch.integrated(), eframe::Renderer::Glow), launch, started)
         }
         other => other,
     }

@@ -200,3 +200,49 @@ fn app_creator_installs_runtime_and_handles_launch_modes() {
         assert!(started.get());
     }
 }
+
+#[test]
+fn title_bar_pref_and_renderer_fallbacks_work() {
+    use craft::window::policy::TitleBarPref;
+    assert_eq!(super::super::title_bar_pref(Some(true)), TitleBarPref::System);
+    assert_eq!(super::super::title_bar_pref(Some(false)), TitleBarPref::Integrated);
+    assert_eq!(super::super::title_bar_pref(None), TitleBarPref::default());
+
+    let frame = craft::window::policy::decide_for(
+        craft::window::Prefix::new("PDFCRAFT"),
+        craft::window::policy::Backend::from_env(),
+        TitleBarPref::default(),
+    );
+    let launch = super::super::Launch {
+        launched: std::time::Instant::now(),
+        files: Vec::new(),
+        options: Vec::new(),
+        control: None,
+        create_images: false,
+        combine: false,
+        frame,
+        lang: pdfcraft_ui_egui::i18n::Lang::EN,
+        two_paged: false,
+    };
+    let dir = scratch();
+    let dx12_file = dir.join(super::super::DX12_ALONE_FAILED);
+    let displays = [panel(NVIDIA)];
+    let mut seen_renderers = Vec::new();
+    let res = super::super::run_with_fallbacks(
+        launch,
+        std::rc::Rc::new(std::cell::Cell::new(false)),
+        super::super::native_options(false, eframe::Renderer::Wgpu),
+        super::super::RendererChoice::Auto,
+        true,
+        Some(&dx12_file),
+        &displays,
+        |opts, _, _| {
+            seen_renderers.push(opts.renderer);
+            if seen_renderers.len() <= 2 { Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)) } else { Ok(()) }
+        },
+    );
+    assert!(res.is_ok());
+    assert_eq!(seen_renderers, vec![eframe::Renderer::Wgpu, eframe::Renderer::Wgpu, eframe::Renderer::Glow]);
+    assert!(dx12_file.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
