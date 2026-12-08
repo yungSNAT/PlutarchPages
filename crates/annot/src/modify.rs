@@ -1612,5 +1612,14 @@ mod tests {
         set_style(&mut doc, 0, index, StyleChange::new(None, None, None, Some(vec![LineEnding::ClosedArrow])), &Meta::default()).unwrap();
         let (_, r) = annot_ref(&mut doc, 0, index).unwrap();
         assert_eq!(annot_dict(&doc, r).name(b"LE"), Some(&b"ClosedArrow"[..]));
+        let err = set_style(
+            &mut doc,
+            0,
+            index,
+            StyleChange::new(None, None, None, Some(vec![LineEnding::None, LineEnding::ClosedArrow])),
+            &Meta::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AnnotError::Invalid(_)));
     }
 }
