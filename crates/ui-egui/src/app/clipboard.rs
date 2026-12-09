@@ -52,11 +52,11 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     h.finish()
 }
 
-/// The pixels of a non-empty image with exactly `width × height × 4` bytes.
+/// The pixels of `image` for egui; `None` when its buffer isn't `width × height × 4` bytes.
 fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
     let size = [usize::try_from(image.width).ok()?, usize::try_from(image.height).ok()?];
     let bytes = size[0].checked_mul(size[1])?.checked_mul(4)?;
-    (bytes != 0 && bytes == image.rgba.len()).then(|| egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba))
+    (bytes == image.rgba.len()).then(|| egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba))
 }
 
 impl PdfCraftApp {
