@@ -138,6 +138,14 @@ fn clipboard_drain_text_copies_and_malformed_image_paste() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!written.lock().unwrap().is_empty(), "drain_text_copies should write to clipboard");
+    // Empty background text copy skips put_text cleanly.
+    let before = written.lock().unwrap().len();
+    app.text_copies.submit(doc_id, craft::host::queue::Priority::BACKGROUND, |_| String::new());
+    for _ in 0..20 {
+        app.drain_text_copies(&ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(written.lock().unwrap().len(), before);
 
     // Poll async pending opens including conversion + `then` command (files.rs:220, 291, 293, 298-300).
     let tmp_txt = std::env::temp_dir().join(format!("pp-cov-open-{}.txt", std::process::id()));

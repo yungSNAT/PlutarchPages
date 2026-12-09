@@ -128,7 +128,7 @@ pub fn test_app(host: Arc<Host>) -> PdfCraftApp {
 /// The colour PlutarchPages' light Mermaid theme draws canvas overlay lines in (selection frames and
 /// their handles' outlines): its accent, Crimson.
 pub fn overlay_line() -> [u8; 4] {
-    let theme = pdfcraft_ui_egui::palette::mermaid().expect("the bundled theme parses");
+    let theme = pdfcraft_ui_egui::palette::mermaid();
     let appearance = craft::theme::Appearance {
         mode: craft::theme::Mode::Light,
         contrast: craft::theme::Contrast::Standard,

@@ -196,6 +196,13 @@ impl PdfCraftApp {
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn for_unit_tests_with_recovery(recovery_dir: PathBuf) -> Self {
+        let mut services = Self::unit_test_services();
+        services.recovery_dir = Some(recovery_dir);
+        Self::with_localised_host(Self::host_builder(APP_INFO), services)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn unit_test_services() -> AppServices {
         AppServices::new(
             Wake::none(),
@@ -594,9 +601,7 @@ impl PdfCraftApp {
             .direction(direction)
             .scale(Scale::new(crate::ui_scale::zoom(self.ui_scale, system, native)));
         // Fork: the owner's Mermaid scheme instead of craft's Graphite (PATCHES.md).
-        if let Some(theme) = crate::palette::mermaid() {
-            root = root.library_theme(theme);
-        }
+        root = root.library_theme(crate::palette::mermaid());
         root.sizes = Arc::clone(sizes);
         // Every parameter dialog lays out as a document dialog: inline captions, shaded groups, buttons across the foot.
         root.values.set(craft::ui::patterns::form_dialogs::DialogLayout(craft::ui::patterns::form_dialogs::ParamLayout::Document));

@@ -2469,4 +2469,18 @@ mod tests {
         let errors = row[want.len()];
         assert!(errors * 100 <= want.len(), "{errors} word errors in {} words:\n{read}", want.len());
     }
+
+    #[test]
+    fn install_paddle_and_double_checked_lock_ocr() {
+        let Ok(engine) = PaddleOcr::find() else {
+            eprintln!("skipped: PP-OCRv6 models not installed");
+            return;
+        };
+        let guard = LOADING_MODELS.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::spawn(|| builtin(EngineChoice::Paddle));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        install_paddle(engine);
+        drop(guard);
+        assert!(handle.join().unwrap().is_ok());
+    }
 }

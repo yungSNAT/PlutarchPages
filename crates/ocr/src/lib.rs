@@ -1128,6 +1128,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn from_json_accepts_valid_oriented_and_null_corners() {
+        let json = r#"[
+            [["Hello", 0.0, 0.0, 20.0, 10.0, 95.0, [false, [[0.0, 10.0], [20.0, 10.0], [0.0, 0.0]]]]],
+            [["World", 22.0, 0.0, 42.0, 10.0, null, [true, null]]]
+        ]"#;
+        let lines = lines_from_json(json, "pp-ocrv6").unwrap();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].words[0].corners.is_some());
+        assert!(lines[1].words[0].joined && lines[1].words[0].corners.is_none());
+    }
+
     pub(super) mod test_image {
         /// "HELLO WORLD" drawn with blocky 5×7 letters, 4 pixels per dot, black on white.
         pub fn hello() -> (u32, u32, Vec<u8>) {

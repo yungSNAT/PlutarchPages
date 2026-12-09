@@ -6,7 +6,7 @@ use super::*;
 
 fn tokens(mode: Mode) -> craft::theme::Resolved {
     let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Comfortable, text_size: TextSize::Small, reduced_motion: false };
-    resolve(&mermaid().expect("the bundled theme parses"), appearance, None)
+    resolve(&mermaid(), appearance, None)
 }
 
 fn colour(resolved: &craft::theme::Resolved, path: &str) -> Rgba {

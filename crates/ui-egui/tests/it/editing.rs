@@ -3976,7 +3976,7 @@ fn a_paragraph_editor_opens_at_full_opacity() {
     h.run_steps(1);
     h.drop_at(top.center());
     // PlutarchPages draws with its own Mermaid theme, not craft's Graphite.
-    let theme = pdfcraft_ui_egui::palette::mermaid().expect("the bundled theme parses");
+    let theme = pdfcraft_ui_egui::palette::mermaid();
     let appearance = craft::theme::Appearance {
         mode: craft::theme::Mode::Light,
         contrast: craft::theme::Contrast::Standard,

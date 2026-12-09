@@ -138,3 +138,17 @@ pub(super) fn detect(model: &Model, image: &OcrImage) -> Result<Vec<Region>, Ocr
     }
     Ok(regions)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_score_handles_in_and_out_of_bounds_pixels() {
+        let map = NdTensor::from_data([8, 8], vec![0.9; 64]);
+        let pts = [PointF::from_yx(2., 2.), PointF::from_yx(2., 6.), PointF::from_yx(6., 6.), PointF::from_yx(6., 2.)];
+        assert!(passes_score(min_area_rect(&pts).unwrap(), &map));
+        let edge = [PointF::from_yx(6., 6.), PointF::from_yx(6., 10.), PointF::from_yx(10., 10.), PointF::from_yx(10., 6.)];
+        assert!(passes_score(min_area_rect(&edge).unwrap(), &map));
+    }
+}

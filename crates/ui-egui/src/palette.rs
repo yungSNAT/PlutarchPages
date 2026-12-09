@@ -35,11 +35,11 @@ pub const COMMENT_DEFAULT: Color32 = BRIGHT_GOLD;
 
 const MERMAID: &[u8] = include_bytes!("../themes/plutarch-mermaid.json");
 
-/// The Mermaid theme, parsed once. `None` only if the bundled file fails to parse, which the tests
-/// rule out; the app then keeps craft's default theme.
-pub fn mermaid() -> Option<Arc<ThemeDef>> {
-    static THEME: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
-    THEME.get_or_init(|| craft::theme::format::parse(MERMAID).ok().map(|file| Arc::new(file.theme))).clone()
+/// The Mermaid theme, parsed once from the bundled file.
+#[allow(clippy::expect_used)]
+pub fn mermaid() -> Arc<ThemeDef> {
+    static THEME: OnceLock<Arc<ThemeDef>> = OnceLock::new();
+    THEME.get_or_init(|| Arc::new(craft::theme::format::parse(MERMAID).expect("bundled plutarch-mermaid.json parses").theme)).clone()
 }
 
 #[cfg(test)]

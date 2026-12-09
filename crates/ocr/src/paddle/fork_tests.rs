@@ -39,6 +39,12 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
     assert!(engine.recognize(&blank, &Default::default()).unwrap().is_empty());
     let tiny = OcrImage::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
     assert!(engine.recognize(&tiny, &Default::default()).unwrap().is_empty());
+    // Wrong input rank/shape and swapped models hit the explicit shape-mismatch error guards.
+    assert!(matches!(run(&engine.detector, NdTensor::zeros([1, 1, 1, 1])), Err(OcrError::Recognize(_))));
+    let reg = boxes::Region::from_corners([PointF::from_yx(0., 0.), PointF::from_yx(0., 32.), PointF::from_yx(16., 32.), PointF::from_yx(16., 0.)]);
+    assert!(matches!(decode::read(&engine.detector, &engine.characters, &image, reg), Err(OcrError::Recognize(_))));
+    let img48 = OcrImage::new(48, 48, vec![255; 48 * 48 * 4]).unwrap();
+    assert!(matches!(boxes::detect(&engine.recognizer, &img48), Err(OcrError::Recognize(_))));
 }
 
 #[test]

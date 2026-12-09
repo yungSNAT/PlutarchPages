@@ -36,3 +36,17 @@ fn a_readable_file_is_attached_and_shown() {
     assert_eq!(attachments.len(), 1);
     assert_eq!(app.right(), Some(RightPanel::Attachments));
 }
+
+#[test]
+fn missing_comment_attachment_and_bad_recovery_dir_are_safe() {
+    let ctx = egui::Context::default();
+    let mut app = blank();
+    let doc = app.views[0].id;
+    // No annotation attachment at (0, 0): returns cleanly without panic.
+    app.comment_attachment_action(&ctx, doc, 0, 0, true);
+    // Pointing recovery_dir at a regular file fails RecoveryStore::open and disables autosave cleanly.
+    let file = std::env::temp_dir().join(format!("pdfcraft-cov-f-notadir-{}", std::process::id()));
+    std::fs::write(&file, b"not a directory").unwrap();
+    let _app_bad_recovery = PdfCraftApp::for_unit_tests_with_recovery(file.clone());
+    let _ = std::fs::remove_file(&file);
+}

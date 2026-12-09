@@ -1778,7 +1778,7 @@ fn required_fields_get_a_red_border_when_highlighting() {
     let img = h.render().expect("renders");
     let px = *img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32);
     // PlutarchPages draws with its own Mermaid theme, not craft's Graphite.
-    let theme = pdfcraft_ui_egui::palette::mermaid().expect("the bundled theme parses");
+    let theme = pdfcraft_ui_egui::palette::mermaid();
     let appearance = craft::theme::Appearance {
         mode: craft::theme::Mode::Light,
         contrast: craft::theme::Contrast::Standard,
