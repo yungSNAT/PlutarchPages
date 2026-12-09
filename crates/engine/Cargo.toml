@@ -72,3 +72,6 @@ craft-tiff = { workspace = true }
 pdfcraft-testkit = { workspace = true }
 # JBIG2 fixtures (`encode_jbig2_generic`).
 pdfcraft-filters = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+tempfile = "3.27"

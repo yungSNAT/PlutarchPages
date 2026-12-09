@@ -52,11 +52,11 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     h.finish()
 }
 
-/// The pixels of `image` for egui; `None` when its buffer isn't `width × height × 4` bytes.
+/// The pixels of a non-empty image with exactly `width × height × 4` bytes.
 fn color_image(image: &ClipboardImage) -> Option<egui::ColorImage> {
     let size = [usize::try_from(image.width).ok()?, usize::try_from(image.height).ok()?];
     let bytes = size[0].checked_mul(size[1])?.checked_mul(4)?;
-    (bytes == image.rgba.len()).then(|| egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba))
+    (bytes != 0 && bytes == image.rgba.len()).then(|| egui::ColorImage::from_rgba_unmultiplied(size, &image.rgba))
 }
 
 impl PdfCraftApp {
@@ -495,6 +495,51 @@ mod review_tests {
         app.offer_clip_content(&content);
         assert!(app.execute(&egui::Context::default(), "edit.paste"));
         app.session.get(app.views[0].id).unwrap().page_images(0).len()
+    }
+
+    #[test]
+    fn an_empty_offer_keeps_the_previous_clipboard_contents() {
+        let (mut app, _) = app_with_clipboard();
+        app.clipboard.offer_paste(vec![Flavor::text("retained")]);
+        app.offer_clip_content(&Default::default());
+        assert_eq!(app.clipboard.read_text().unwrap().as_deref(), Some("retained"));
+    }
+
+    #[test]
+    fn empty_or_truncated_images_report_the_error_without_editing_the_page() {
+        use craft::ui::notices::PostedNotice;
+        let (mut app, _) = app_with_clipboard();
+        let ctx = egui::Context::default();
+        let before = app.session.autosave_docs().next().unwrap();
+        for size in [[0, 0], [0, 1], [1, 1]] {
+            let image = egui::ColorImage { size, source_size: egui::Vec2::ZERO, pixels: Vec::new() };
+            let mut content = craft::ui::runtime::commands::ClipContent::default();
+            content.image = Some(image.into());
+            app.paste_from_clipboard_with(&ctx, 0, Some(&content));
+            assert_eq!(app.posted_notices.pop(), Some(PostedNotice::new("the clipboard image is empty, malformed or exceeds size limits")));
+            assert_eq!(app.session.autosave_docs().next(), Some(before));
+            assert!(app.session.get(app.views[0].id).unwrap().page_images(0).is_empty());
+        }
+    }
+
+    #[test]
+    fn copying_an_image_object_recognises_its_pixels_on_paste() {
+        let (mut app, writes) = app_with_clipboard();
+        let ctx = egui::Context::default();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        let pdf = app.session.create_from_images(&[("green.png".into(), png)]).unwrap();
+        app.open_bytes(&ctx, "image.pdf", None, pdf.to_vec()).unwrap();
+        let (i, id) = app.active_ids().unwrap();
+        let doc = app.session.get(id).unwrap();
+        let objects = &mut app.views[i].session.objects;
+        objects.select_pasted(0, &[], doc.editable_objects(0).unwrap());
+        objects.prepare(doc, true);
+        assert!(app.copy_objects(&ctx, i, false));
+        app.clipboard.offer_paste(writes.lock().unwrap().pop().unwrap());
+        let mut image = app.clipboard.read_image().unwrap().unwrap();
+        assert!(app.pastes_objects(None, Some(&image)));
+        image.rgba[0] ^= 1;
+        assert!(!app.pastes_objects(None, Some(&image)));
     }
 
     #[test]

@@ -10,6 +10,13 @@ fn rejects_truncated_models_before_inference() {
 }
 
 #[test]
+fn a_missing_model_names_the_file_that_could_not_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(PADDLE_DETECTION_MODEL), []).unwrap();
+    assert!(matches!(PaddleOcr::from_dir(dir.path()), Err(OcrError::Load(name, _)) if name == PADDLE_RECOGNITION_MODEL));
+}
+
+#[test]
 fn tall_and_slanted_crops_map_back_to_the_source() {
     let p = PointF::from_yx;
     let tall = boxes::Region::from_corners([p(12., 10.), p(72., 10.), p(72., 30.), p(12., 30.)]);
@@ -24,7 +31,7 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
         eprintln!("skipped: PP-OCRv6 models not installed");
         return;
     }
-    let engine = PaddleOcr::find().unwrap();
+    let mut engine = PaddleOcr::find().unwrap();
     assert!(engine.available());
     assert!(!engine.languages().is_empty());
     let (w, h, rgba) = crate::tests::test_image::hello();
@@ -39,12 +46,20 @@ fn the_packaged_engine_places_words_and_leaves_blank_pages_empty() {
     assert!(engine.recognize(&blank, &Default::default()).unwrap().is_empty());
     let tiny = OcrImage::new(16, 16, vec![255; 16 * 16 * 4]).unwrap();
     assert!(engine.recognize(&tiny, &Default::default()).unwrap().is_empty());
-    // Wrong input rank/shape and swapped models hit the explicit shape-mismatch error guards.
+    // Invalid input and swapped models must also fail recognition.
     assert!(matches!(run(&engine.detector, NdTensor::zeros([1, 1, 1, 1])), Err(OcrError::Recognize(_))));
     let reg = boxes::Region::from_corners([PointF::from_yx(0., 0.), PointF::from_yx(0., 32.), PointF::from_yx(16., 32.), PointF::from_yx(16., 0.)]);
     assert!(matches!(decode::read(&engine.detector, &engine.characters, &image, reg), Err(OcrError::Recognize(_))));
     let img48 = OcrImage::new(48, 48, vec![255; 48 * 48 * 4]).unwrap();
     assert!(matches!(boxes::detect(&engine.recognizer, &img48), Err(OcrError::Recognize(_))));
+
+    // A detected line can decode entirely to whitespace. It must not produce an empty line.
+    engine.characters.fill(" ".into());
+    assert!(engine.recognize(&image, &Default::default()).unwrap().is_empty());
+    engine.characters.pop();
+    assert!(
+        matches!(engine.recognize(&image, &Default::default()), Err(OcrError::Recognize(message)) if message.contains("class scores have shape"))
+    );
 }
 
 #[test]

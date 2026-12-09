@@ -1758,28 +1758,29 @@ mod tests {
     #[test]
     fn an_ocrs_only_choice_never_probes_tesseract() {
         use std::os::unix::fs::PermissionsExt;
-        let probe = |name: &str| {
-            let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-probe-{}-{name}", std::process::id()));
-            std::fs::create_dir_all(&dir).unwrap();
-            let program = dir.join("fake-tesseract");
-            std::fs::write(&program, "#!/bin/sh\ntouch \"$0.probed\"\nexit 1\n").unwrap();
-            let mut perms = std::fs::metadata(&program).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&program, perms).unwrap();
-            (dir.join("fake-tesseract.probed"), program.to_string_lossy().into_owned())
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("fake-tesseract");
+        let marker = dir.path().join("fake-tesseract.probed");
+        std::fs::write(&program, "#!/bin/sh\ntouch \"$0.probed\"\necho 'List of available languages (1):'\necho eng\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         // An ocrs-only job: the configured location stays untouched.
-        let (marker, program) = probe("ocrs-only");
-        let ocrs_only = OcrSettings { engine: EngineChoice::Ocrs, tesseract_path: Some(program), ..Default::default() };
+        let ocrs_only =
+            OcrSettings { engine: EngineChoice::Ocrs, tesseract_path: Some(program.to_string_lossy().into_owned()), ..Default::default() };
         let _ = recognizers(&ocrs_only);
         assert!(!marker.exists(), "an ocrs-only job must not start the tesseract probe");
-        std::fs::remove_file(marker.parent().unwrap().join("fake-tesseract")).ok();
 
         // A Tesseract job does validate its program (that is how it is found usable).
-        let (marker, program) = probe("tesseract");
-        let wants = OcrSettings { engine: EngineChoice::Tesseract, tesseract_path: Some(program), ..Default::default() };
-        let _ = recognizers(&wants);
+        let wants = OcrSettings { engine: EngineChoice::Tesseract, ..ocrs_only };
+        assert_eq!(recognizers(&wants).unwrap().primary.id(), "tesseract");
         assert!(marker.exists(), "a tesseract job probes its program");
+
+        // CI runs once without models, then again with them installed. With neither
+        // built-in available, automatic selection must use the external engine just once.
+        if !paddle_available() && !ocrs_available() {
+            let engines = recognizers(&OcrSettings { engine: EngineChoice::Auto, ..wants }).unwrap();
+            assert_eq!(engines.primary.id(), "tesseract");
+            assert!(engines.secondary.is_none());
+        }
     }
 
     /// A fake engine for the batch skip logic: reads one confident word from anything, counts

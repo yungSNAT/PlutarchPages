@@ -277,17 +277,15 @@ fn main() -> eframe::Result {
         dx12_failed.as_deref().is_some_and(|f| !dx12_alone_failed_here(std::fs::read_to_string(f).ok().as_deref(), &displays) && can_remember(f))
             && hardware_dx12_only(&mut options, displays.clone());
     let run = |opts, launch: Launch, started: Rc<Cell<bool>>| {
-        eframe::run_native(
-            "PdfCraft",
-            opts,
-            app_creator(
-                launch,
-                started,
-                instance.as_ref(),
-                #[cfg(target_os = "macos")]
-                &apple_events,
-            ),
-        )
+        let create = app_creator(
+            launch,
+            started,
+            instance.as_ref(),
+            pdfcraft_ui_egui::settings::resolution().warning.as_deref(),
+            #[cfg(target_os = "macos")]
+            &apple_events,
+        );
+        eframe::run_native("PdfCraft", opts, Box::new(move |cc| Ok(Box::new(create(cc)?))))
     };
     run_with_fallbacks(FallbackRun { launch, started, options, choice, dx12_alone, dx12_failed: dx12_failed.as_deref(), displays: &displays }, run)
 }
@@ -621,15 +619,16 @@ fn set_taskbar_icon(window: &winit::window::Window) {
     }
 }
 
-/// Build the [`eframe::AppCreator`] closure that initializes [`PdfCraftApp`] once the window and renderer are ready.
+/// Initialise [`PdfCraftApp`] once the window and renderer are ready.
 fn app_creator<'a>(
     launch: Launch,
     started: Rc<Cell<bool>>,
     instance: Option<&'a single_instance::Server>,
+    settings_warning: Option<&'a str>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
-) -> eframe::AppCreator<'a> {
+) -> impl FnOnce(&eframe::CreationContext<'_>) -> Result<PdfCraftApp, String> + 'a {
     let Launch { launched, files, options, control, create_images, combine, frame, lang, two_paged } = launch;
-    Box::new(move |cc| {
+    move |cc| {
         started.set(true);
         install_runtime(cc, frame, lang)?;
         let ctx = cc.egui_ctx.clone();
@@ -691,8 +690,8 @@ fn app_creator<'a>(
             log::info!("renderer: OpenGL (glow)");
         }
         // A portable marker whose data folder can't be written (#157): say where settings went.
-        if let Some(warning) = &pdfcraft_ui_egui::settings::resolution().warning {
-            app.notify(warning.clone());
+        if let Some(warning) = settings_warning {
+            app.notify(warning);
         }
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
@@ -709,8 +708,8 @@ fn app_creator<'a>(
             startup::open_files(&mut app, &files, two_paged);
         }
         app.apply_launch_options(&cc.egui_ctx, options, defer_layout);
-        Ok(Box::new(app))
-    })
+        Ok(app)
+    }
 }
 
 /// Tell the user when wgpu draws on the processor (WARP on Windows, llvmpipe on Linux) rather than

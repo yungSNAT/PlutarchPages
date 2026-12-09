@@ -618,10 +618,8 @@ impl PdfCraftApp {
         // Today is the session's day, the one its date formats and Fill & Sign's Date tool use: the calendars ring it
         // and pick it.
         let (year, month, day) = self.session.today();
-        match craft_i18n::CalendarDate::new(year, u8::try_from(month).unwrap_or(0), u8::try_from(day).unwrap_or(0)) {
-            Some(today) => root.today(today),
-            None => root,
-        }
+        root.today = craft_i18n::CalendarDate::new(year, u8::try_from(month).unwrap_or(0), u8::try_from(day).unwrap_or(0));
+        root
     }
 
     /// Read mode and full screen hide the hotbar (the quick tools), and its tools window with it.

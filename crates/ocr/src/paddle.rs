@@ -3,7 +3,7 @@
 
 //! PP-OCRv6 Small inference for desktop and web.
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rten::Model;
 use rten_tensor::prelude::*;
@@ -52,6 +52,10 @@ impl PaddleOcr {
 
     pub fn find() -> Result<Self, OcrError> {
         let dir = Self::model_dir().ok_or(OcrError::NoModels)?;
+        Self::from_dir(&dir)
+    }
+
+    fn from_dir(dir: &Path) -> Result<Self, OcrError> {
         let read = |(name, size, _): (&str, usize, &str)| {
             let mut bytes = Vec::new();
             std::fs::File::open(dir.join(name))

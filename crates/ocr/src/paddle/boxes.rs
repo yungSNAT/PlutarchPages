@@ -5,8 +5,8 @@ use super::run;
 use crate::{OcrError, OcrImage};
 use rten::Model;
 use rten_imageproc::{Point, PointF, Polygon, RetrievalMode, RotatedRect, find_contours, min_area_rect};
-use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
+use rten_tensor::{NdTensor, Tensor};
 
 /// Three corners suffice because independently scaling a rotated rectangle preserves its parallel edges.
 #[derive(Clone, Copy)]
@@ -96,7 +96,10 @@ pub(super) fn detect(model: &Model, image: &OcrImage) -> Result<Vec<Region>, Ocr
             input[[0, c, y as usize, x as usize]] = (f32::from(pixel[c]) / 255. - [0.485, 0.456, 0.406][c]) / [0.229, 0.224, 0.225][c];
         }
     }
-    let out = run(model, input)?;
+    regions(run(model, input)?, [h, w], [ph, pw])
+}
+
+fn regions(out: Tensor<f32>, [h, w]: [usize; 2], [ph, pw]: [u32; 2]) -> Result<Vec<Region>, OcrError> {
     if out.shape() != [1, 1, h, w] {
         return Err(OcrError::Recognize(format!("PP-OCRv6 detection map has shape {:?}", out.shape())));
     }
@@ -111,11 +114,9 @@ pub(super) fn detect(model: &Model, image: &OcrImage) -> Result<Vec<Region>, Ocr
         if rw.min(rh) < 3. || !passes_score(rect, &map) {
             continue;
         }
+        // The harmonic mean is at least the shorter side, so both expanded sides are at least 6.
         let grow = 2. * rw * rh / (rw + rh);
         let rect = rect.expanded(grow, grow);
-        if rect.width().min(rect.height()) < 5. {
-            continue;
-        }
         let points = rect.corners().map(|p| PointF::from_yx(p.y * ph as f32 / h as f32, p.x * pw as f32 / w as f32));
         regions.push(Region::from_corners(points));
     }
@@ -142,6 +143,25 @@ pub(super) fn detect(model: &Model, image: &OcrImage) -> Result<Vec<Region>, Ocr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detection_rejects_transposed_maps_even_with_the_right_number_of_pixels() {
+        let out = NdTensor::<f32, 4>::zeros([1, 1, 32, 64]);
+        assert!(matches!(regions(out.into(), [64, 32], [64, 32]), Err(OcrError::Recognize(_))));
+    }
+
+    #[test]
+    fn the_smallest_accepted_region_grows_before_mapping_back_to_the_page() {
+        let mut out = NdTensor::zeros([1, 1, 16, 16]);
+        for y in 6..=9 {
+            for x in 6..=9 {
+                out[[0, 0, y, x]] = 1.;
+            }
+        }
+        let found = regions(out.into(), [16, 16], [32, 32]).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].bounds(0., 1.), [9., 9., 21., 21.]);
+    }
 
     #[test]
     fn passes_score_handles_in_and_out_of_bounds_pixels() {

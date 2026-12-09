@@ -149,20 +149,10 @@ fn the_flatpak_desktop_entries_name_the_window_class() {
     }
 }
 
-struct BoxApp(Box<dyn eframe::App>);
-
-impl eframe::App for BoxApp {
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.0.logic(ctx, frame);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.0.ui(ui, frame);
-    }
-}
-
 #[test]
 fn app_creator_installs_runtime_and_handles_launch_modes() {
+    use egui_kittest::kittest::Queryable;
+
     let frame =
         craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), Default::default());
     let make_launch = |create_images: bool, combine: bool, files: Vec<String>, control: Option<(u16, String)>| super::super::Launch {
@@ -184,20 +174,30 @@ fn app_creator_installs_runtime_and_handles_launch_modes() {
     ] {
         let started = std::rc::Rc::new(std::cell::Cell::new(false));
         let started_ref = std::rc::Rc::clone(&started);
+        let instance = launch.combine.then(super::super::single_instance::Server::new);
+        let warning = launch.combine.then_some("Portable settings could not be saved");
         #[cfg(target_os = "macos")]
         let apple_events = super::super::apple_events::AppleEvents::install();
         let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
+            let frame = launch.frame.clone();
             let creator = super::super::app_creator(
                 launch,
                 std::rc::Rc::clone(&started_ref),
-                None,
+                instance.as_ref(),
+                warning,
                 #[cfg(target_os = "macos")]
                 &apple_events,
             );
-            BoxApp(creator(cc).expect("app_creator builds PdfCraftApp"))
+            let app = creator(cc).expect("app_creator builds PdfCraftApp");
+            let error = super::super::install_runtime(cc, frame, pdfcraft_ui_egui::i18n::Lang::EN).unwrap_err();
+            assert!(error.contains("the runtime could not be installed"), "{error}");
+            app
         });
-        h.run_steps(1);
+        h.run_steps(2);
         assert!(started.get());
+        if let Some(message) = warning {
+            assert!(h.query_by_label_contains(message).is_some());
+        }
     }
 }
 

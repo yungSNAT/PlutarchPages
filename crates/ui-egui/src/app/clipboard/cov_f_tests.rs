@@ -54,10 +54,13 @@ fn put_text_error_and_switch_mode_and_comment_props_dialog() {
     app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Err(ClipboardError::NoFormat)));
     assert!(!app.put_text("hello"));
 
-    // Entering Read mode while EditText is active puts EditText down (commands.rs:162).
+    app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Err(ClipboardError::Other("write failed".into()))));
+    assert!(!app.put_text("hello"));
+
     app.quick_tool = crate::QuickTool::EditText;
     app.switch_mode(&ctx, crate::Mode::Read, false);
     assert_eq!(app.mode, crate::Mode::Read);
+    assert_eq!(app.quick_tool, crate::QuickTool::Select);
 
     // `dialog comment-props` with a selected comment opens comment properties (control.rs:561).
     let shape = pdfcraft_engine::Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] };
@@ -103,7 +106,7 @@ fn files_picked_contents_and_attach_and_eframe_lifecycle() {
 }
 
 #[test]
-fn clipboard_drain_text_copies_and_malformed_image_paste() {
+fn clipboard_drain_text_copies_and_pending_opens() {
     use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
     let ctx = egui::Context::default();
     let mut app = blank();
@@ -116,13 +119,7 @@ fn clipboard_drain_text_copies_and_malformed_image_paste() {
             Ok(0)
         },
     ));
-    // Malformed image (0x0 dimensions) triggers notify_error (clipboard.rs:220).
-    let empty_img = egui::ColorImage { size: [0, 0], source_size: egui::Vec2::ZERO, pixels: Vec::new() };
-    let mut pasted = craft::ui::runtime::commands::ClipContent::default();
-    pasted.image = Some(empty_img.into());
-    app.paste_from_clipboard_with(&ctx, 0, Some(&pasted));
-
-    // Switch from Edit mode with EditText active into Read mode puts down edit text (commands.rs:162).
+    // The editing tool is put down when switching to Read.
     app.mode = crate::Mode::Edit;
     app.quick_tool = crate::QuickTool::EditText;
     app.switch_mode(&ctx, crate::Mode::Read, false);
