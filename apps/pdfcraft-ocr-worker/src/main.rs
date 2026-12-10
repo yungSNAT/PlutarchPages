@@ -6,7 +6,7 @@
 //! Messages are plain objects with a `type`:
 //!
 //! - `ready` (to the page): the worker is listening; send the models now.
-//! - `models` (from the page): `{ detection, recognition }`, each a `Uint8Array` holding a model
+//! - `models` (from the page): `{ engine, detection, recognition, dictionary? }`, each a `Uint8Array` holding a model
 //!   file. Answered with `loaded`, or `failed` with an `error`.
 //! - `page` (from the page): `{ id, width, height, pixels }`, the RGBA pixels of a rendered page
 //!   as a `Uint8Array`. Answered with `lines` `{ id, lines }`, the recognised lines as
@@ -39,13 +39,14 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 mod worker {
-    use pdfcraft_ocr::Ocr;
+    use pdfcraft_ocr::{
+        Ocr, OcrImage, OcrsRecognizer, Recognizer,
+        paddle::{PADDLE_ASSETS, PaddleOcr},
+    };
     use wasm_bindgen::{JsCast, JsValue};
 
-    /// The models are about 12 MB together.
+    /// Upper bound on each legacy model.
     const MAX_MODEL_BYTES: u32 = 64 << 20;
-    /// The renderer keeps pages far smaller; anything larger isn't a page.
-    const MAX_PIXEL_BYTES: u64 = 1 << 30;
 
     pub fn message(fields: &[(&str, JsValue)]) -> JsValue {
         let o = js_sys::Object::new();
@@ -56,17 +57,17 @@ mod worker {
     }
 
     /// Answer one message from the page.
-    pub fn handle(ocr: &mut Option<Ocr>, data: &JsValue) -> JsValue {
+    pub fn handle(ocr: &mut Option<Box<dyn Recognizer>>, data: &JsValue) -> JsValue {
         let get = |k: &str| js_sys::Reflect::get(data, &k.into()).unwrap_or(JsValue::UNDEFINED);
         let id = get("id");
         let reply = match get("type").as_string().as_deref() {
-            Some("models") => load(&get("detection"), &get("recognition")).map(|o| {
+            Some("models") => load(&get("engine"), &get("detection"), &get("recognition"), &get("dictionary")).map(|o| {
                 *ocr = Some(o);
                 message(&[("type", "loaded".into())])
             }),
             Some("page") => match ocr.as_ref() {
                 None => Err("the text recognition models aren't loaded".into()),
-                Some(o) => recognize(o, &get("width"), &get("height"), &get("pixels"))
+                Some(o) => recognize(o.as_ref(), &get("width"), &get("height"), &get("pixels"))
                     .map(|lines| message(&[("type", "lines".into()), ("id", id.clone()), ("lines", lines.into())])),
             },
             _ => Err("unknown message".into()),
@@ -82,20 +83,33 @@ mod worker {
         Ok(a.to_vec())
     }
 
-    fn load(detection: &JsValue, recognition: &JsValue) -> Result<Ocr, String> {
-        let max = u64::from(MAX_MODEL_BYTES);
-        Ocr::from_bytes(bytes(detection, max)?, bytes(recognition, max)?).map_err(|e| e.to_string())
+    fn load(engine: &JsValue, detection: &JsValue, recognition: &JsValue, dictionary: &JsValue) -> Result<Box<dyn Recognizer>, String> {
+        match engine.as_string().as_deref() {
+            Some("pp-ocrv6") => {
+                let [(_, d, _), (_, r, _), (_, c, _)] = PADDLE_ASSETS;
+                let model = PaddleOcr::from_bytes(bytes(detection, d as u64)?, bytes(recognition, r as u64)?, &bytes(dictionary, c as u64)?)
+                    .map_err(|e| e.to_string())?;
+                Ok(Box::new(model))
+            }
+            Some("ocrs") => {
+                let max = u64::from(MAX_MODEL_BYTES);
+                let model = Ocr::from_bytes(bytes(detection, max)?, bytes(recognition, max)?).map_err(|e| e.to_string())?;
+                Ok(Box::new(OcrsRecognizer::from_ocr(model)))
+            }
+            _ => Err("unknown OCR engine".into()),
+        }
     }
 
-    fn recognize(ocr: &Ocr, width: &JsValue, height: &JsValue, pixels: &JsValue) -> Result<String, String> {
+    fn recognize(ocr: &dyn Recognizer, width: &JsValue, height: &JsValue, pixels: &JsValue) -> Result<String, String> {
         let side = |v: &JsValue| v.as_f64().filter(|v| v.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(v)).map(|v| v as u32);
         let (Some(w), Some(h)) = (side(width), side(height)) else {
             return Err("the page size is not a positive whole number".into());
         };
-        let px = bytes(pixels, MAX_PIXEL_BYTES)?;
-        if u64::from(w).checked_mul(u64::from(h)).and_then(|n| n.checked_mul(4)) != Some(px.len() as u64) {
-            return Err("the pixels don't match the page size".into());
+        let area = u64::from(w) * u64::from(h);
+        if w.max(h) > pdfcraft_ocr::MAX_SIDE || area > u64::from(pdfcraft_ocr::MAX_PIXELS) {
+            return Err(pdfcraft_ocr::OcrError::ImageTooLarge.to_string());
         }
-        ocr.recognize(&px, w, h).map(|lines| pdfcraft_ocr::lines_to_json(&lines)).map_err(|e| e.to_string())
+        let image = OcrImage::new(w, h, bytes(pixels, area * 4)?).map_err(|e| e.to_string())?;
+        ocr.recognize(&image, &Default::default()).map(|lines| pdfcraft_ocr::lines_to_json(&lines)).map_err(|e| e.to_string())
     }
 }

@@ -18,14 +18,15 @@ fn redaction_search_reads_a_layer_off_as_the_file_opens() {
         .stream("", content)
         .obj("<< /Type /OCG /Name (Hidden) >>")
         .build();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("layers.pdf", None, bytes.clone()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "layers.pdf", None, bytes.clone()).unwrap();
         app
     });
     h.run_steps(4);
-    h.state_mut().execute("redact.search");
+    h.execute("redact.search");
     h.state_mut().redact_search.text = "Ada".into();
     h.run_steps(2);
     h.get_by_label("Mark all").click();

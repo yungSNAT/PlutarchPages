@@ -1,15 +1,17 @@
 //! Conversion jobs and Read Out Loud as the app sees them: what opens, what it says, what it stops.
 
 use super::*;
+use craft::ui::notices::PostedNotice;
 use std::time::{Duration, Instant};
 
 fn app() -> PdfCraftApp {
     crate::i18n::set_current(crate::i18n::Lang::EN);
-    PdfCraftApp::new()
+    PdfCraftApp::new(&egui::Context::default())
 }
 
-fn toast(app: &PdfCraftApp) -> &str {
-    app.toast.as_ref().map_or("", |(m, _)| m.as_str())
+/// The latest notice, as its debug text (PostedNotice has no title getter).
+fn toast(app: &PdfCraftApp) -> String {
+    format!("{:?}", app.posted_notices.last())
 }
 
 /// Poll until no conversion is running (each job's thread finishes at once here).
@@ -33,7 +35,7 @@ fn a_finished_conversion_opens_as_a_pdf_named_after_its_source() {
         Ok(PDF.to_vec())
     });
     assert_eq!(app.conversions_running(), 1);
-    assert_eq!(toast(&app), "Converting report.docx…");
+    assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Converting report.docx…")));
     app.poll_external();
     assert_eq!(app.conversions_running(), 1);
     assert!(app.views.is_empty());
@@ -49,15 +51,15 @@ fn a_failed_or_panicking_conversion_says_why_and_opens_nothing() {
     let mut app = app();
     app.spawn_external("sheet.xlsx", |_| Err("LibreOffice was not found".into()));
     finish(&mut app);
-    assert_eq!(toast(&app), "Couldn't convert sheet.xlsx: LibreOffice was not found");
+    assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Couldn't convert sheet.xlsx: LibreOffice was not found")));
 
     app.spawn_external("deck.pptx", |_| panic!("converter bug"));
     finish(&mut app);
-    assert_eq!(toast(&app), "Couldn't convert deck.pptx: the conversion stopped unexpectedly");
+    assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Couldn't convert deck.pptx: the conversion stopped unexpectedly")));
 
     app.spawn_external("notes.html", |_| Ok(b"not a pdf".to_vec()));
     finish(&mut app);
-    assert!(toast(&app).starts_with("Couldn't convert notes.html: "), "{}", toast(&app));
+    assert!(toast(&app).contains("title: \"Couldn't convert notes.html: "), "{}", toast(&app));
     assert!(app.views.is_empty());
 }
 
@@ -94,11 +96,5 @@ fn a_web_address_that_is_not_http_starts_no_conversion() {
 fn reading_aloud_without_a_document_asks_for_one() {
     let mut app = app();
     app.read_aloud(false);
-    assert_eq!(toast(&app), "Open a document to read it aloud");
-}
-
-#[test]
-fn stem_drops_only_the_last_extension() {
-    assert_eq!(stem("a.b.docx"), "a.b");
-    assert_eq!(stem("README"), "README");
+    assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Open a document to read it aloud")));
 }

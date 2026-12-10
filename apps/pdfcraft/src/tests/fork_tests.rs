@@ -6,6 +6,16 @@
 
 use super::*;
 
+/// A fresh folder of this test run's own under the temporary folder.
+fn scratch() -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("pdfcraft-fork-test-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
 #[test]
 fn direct3d_12_alone_is_tried_first_only_on_windows_when_nothing_was_chosen() {
     use super::super::{RendererChoice, dx12_first};
@@ -20,7 +30,7 @@ fn direct3d_12_alone_is_tried_first_only_on_windows_when_nothing_was_chosen() {
 fn the_direct3d_12_run_is_narrowed_only_where_displays_pick_the_adapter() {
     use eframe::wgpu;
     // Without a displays-based selector (no display information), nothing is narrowed.
-    let mut native = super::super::native_options(false, false, eframe::Renderer::Wgpu);
+    let mut native = super::super::native_options(false, eframe::Renderer::Wgpu);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else {
         panic!("default setup creates its own instance")
     };
@@ -30,7 +40,7 @@ fn the_direct3d_12_run_is_narrowed_only_where_displays_pick_the_adapter() {
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &native.wgpu_options.wgpu_setup else { panic!("default setup creates its own instance") };
     assert_eq!(setup.instance_descriptor.backends, before);
     // With one, the run lists Direct3D 12 alone.
-    let mut native = super::super::native_options(false, false, eframe::Renderer::Wgpu);
+    let mut native = super::super::native_options(false, eframe::Renderer::Wgpu);
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else {
         panic!("default setup creates its own instance")
     };
@@ -137,4 +147,104 @@ fn the_flatpak_desktop_entries_name_the_window_class() {
     ] {
         assert!(manifest.contains(&format!("s/^StartupWMClass=.*/StartupWMClass={}/", super::super::FLATPAK_APP_ID)));
     }
+}
+
+#[test]
+fn app_creator_installs_runtime_and_handles_launch_modes() {
+    use egui_kittest::kittest::Queryable;
+
+    let frame =
+        craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), Default::default());
+    let make_launch = |create_images: bool, combine: bool, files: Vec<String>, control: Option<(u16, String)>| super::super::Launch {
+        launched: std::time::Instant::now(),
+        files,
+        options: Vec::new(),
+        control,
+        create_images,
+        combine,
+        frame: frame.clone(),
+        lang: pdfcraft_ui_egui::i18n::Lang::EN,
+        two_paged: false,
+    };
+    let token = "0123456789abcdef".repeat(4);
+    for launch in [
+        make_launch(false, false, Vec::new(), Some((0, token))),
+        make_launch(true, false, vec!["/nonexistent-image-for-test.png".into()], None),
+        make_launch(false, true, Vec::new(), None),
+    ] {
+        let started = std::rc::Rc::new(std::cell::Cell::new(false));
+        let started_ref = std::rc::Rc::clone(&started);
+        let instance = launch.combine.then(super::super::single_instance::Server::new);
+        let warning = launch.combine.then_some("Portable settings could not be saved");
+        #[cfg(target_os = "macos")]
+        let apple_events = super::super::apple_events::AppleEvents::install();
+        let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
+            let frame = launch.frame.clone();
+            let creator = super::super::app_creator(
+                launch,
+                std::rc::Rc::clone(&started_ref),
+                instance.as_ref(),
+                warning,
+                #[cfg(target_os = "macos")]
+                &apple_events,
+            );
+            let app = creator(cc).expect("app_creator builds PdfCraftApp");
+            let error = super::super::install_runtime(cc, frame, pdfcraft_ui_egui::i18n::Lang::EN).unwrap_err();
+            assert!(error.contains("the runtime could not be installed"), "{error}");
+            app
+        });
+        h.run_steps(2);
+        assert!(started.get());
+        if let Some(message) = warning {
+            assert!(h.query_by_label_contains(message).is_some());
+        }
+    }
+}
+
+#[test]
+fn title_bar_pref_and_renderer_fallbacks_work() {
+    use craft::window::policy::TitleBarPref;
+    assert_eq!(super::super::title_bar_pref(Some(true)), TitleBarPref::System);
+    assert_eq!(super::super::title_bar_pref(Some(false)), TitleBarPref::Integrated);
+    assert_eq!(super::super::title_bar_pref(None), TitleBarPref::default());
+
+    let frame = craft::window::policy::decide_for(
+        craft::window::Prefix::new("PDFCRAFT"),
+        craft::window::policy::Backend::from_env(),
+        TitleBarPref::default(),
+    );
+    let launch = super::super::Launch {
+        launched: std::time::Instant::now(),
+        files: Vec::new(),
+        options: Vec::new(),
+        control: None,
+        create_images: false,
+        combine: false,
+        frame,
+        lang: pdfcraft_ui_egui::i18n::Lang::EN,
+        two_paged: false,
+    };
+    let dir = scratch();
+    let dx12_file = dir.join(super::super::DX12_ALONE_FAILED);
+    let displays = [panel(NVIDIA)];
+    let mut seen_renderers = Vec::new();
+    let res = super::super::run_with_fallbacks(
+        super::super::FallbackRun {
+            launch,
+            started: std::rc::Rc::new(std::cell::Cell::new(false)),
+            options: super::super::native_options(false, eframe::Renderer::Wgpu),
+            choice: super::super::RendererChoice::Auto,
+            dx12_alone: true,
+            dx12_failed: Some(&dx12_file),
+            displays: &displays,
+        },
+        |opts, _, _| {
+            seen_renderers.push(opts.renderer);
+            if seen_renderers.len() <= 2 { Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSurfaceFormatsAvailable)) } else { Ok(()) }
+        },
+    );
+    assert!(res.is_ok());
+    assert_eq!(seen_renderers, vec![eframe::Renderer::Wgpu, eframe::Renderer::Wgpu, eframe::Renderer::Glow]);
+    assert!(dx12_file.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
 }

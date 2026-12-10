@@ -303,7 +303,7 @@ fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
     }
 }
 
-/// The ocrs engine as a [`Recognizer`] (the default engine).
+/// The optional ocrs engine as a [`Recognizer`].
 pub struct OcrsRecognizer {
     engine: Ocr,
     /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays

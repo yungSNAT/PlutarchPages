@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex};
 
 use crate::ocr_route::{Inbox, Router};
 use pdfcraft_engine::ocr::{
-    DETECTION_MODEL, FileJob, Line, Ocr, OcrImage, OcrPage, OcrSettings, OcrShot, OcrSteps, Opened, RECOGNITION_MODEL, StrategyOutcome,
+    DETECTION_MODEL, EngineChoice, FileJob, Line, Ocr, OcrImage, OcrPage, OcrSettings, OcrShot, OcrSteps, Opened, PADDLE_ASSETS, PaddleOcr,
+    RECOGNITION_MODEL, StrategyOutcome,
 };
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 
-/// The models are about 12 MB together; a response far larger isn't one of them.
+/// Upper bound for a single downloaded model.
 const MAX_MODEL_BYTES: u32 = 64 << 20;
 /// Each worker holds the models and needs about 600 MB while it reads a page (wasm memory never
 /// shrinks), so a few at most.
@@ -45,52 +46,73 @@ pub enum State {
     Failed(String),
 }
 
-static STATE: Mutex<State> = Mutex::new(State::NotStarted);
+static STATE: Mutex<[State; 2]> = Mutex::new([State::NotStarted, State::NotStarted]);
+
+fn index(engine: EngineChoice) -> usize {
+    usize::from(engine == EngineChoice::Ocrs)
+}
+
+struct Files {
+    detection: js_sys::Uint8Array,
+    recognition: js_sys::Uint8Array,
+    dictionary: Option<js_sys::Uint8Array>,
+}
 
 thread_local! {
-    /// The downloaded model files, kept to hand to each worker.
-    static MODELS: RefCell<Option<[js_sys::Uint8Array; 2]>> = const { RefCell::new(None) };
+    static MODELS: RefCell<[Option<Files>;2]> = const { RefCell::new([None,None]) };
 }
 
-pub fn state() -> State {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+pub fn state(engine: EngineChoice) -> State {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())[index(engine)].clone()
 }
 
-/// Download and load the models unless that is already happening; repaint when it's done.
-pub fn start(ctx: egui::Context) {
+pub fn start(engine: EngineChoice, wake: craft::host::Wake) {
+    if engine == EngineChoice::Tesseract || pdfcraft_engine::ocr::engine_unavailable_reason(engine).is_none() {
+        return;
+    }
+    let idx = index(engine);
     {
-        let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if *s == State::Loading {
+        let mut states = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if states[idx] == State::Loading {
             return;
         }
-        *s = State::Loading;
+        states[idx] = State::Loading;
     }
     wasm_bindgen_futures::spawn_local(async move {
-        let next = match load().await {
-            Ok((ocr, files)) => {
-                pdfcraft_engine::ocr::install(ocr);
-                MODELS.with_borrow_mut(|m| *m = Some(files));
+        let next = match load(engine).await {
+            Ok(files) => {
+                MODELS.with_borrow_mut(|m| m[idx] = Some(files));
                 State::NotStarted
             }
             Err(e) => State::Failed(e),
         };
-        *STATE.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        ctx.request_repaint();
+        STATE.lock().unwrap_or_else(|e| e.into_inner())[idx] = next;
+        wake.wake();
     });
 }
 
-async fn load() -> Result<(Ocr, [js_sys::Uint8Array; 2]), String> {
-    let detection = fetch(DETECTION_MODEL).await?;
-    let recognition = fetch(RECOGNITION_MODEL).await?;
-    let ocr = Ocr::from_bytes(detection.to_vec(), recognition.to_vec()).map_err(|e| e.to_string())?;
-    Ok((ocr, [detection, recognition]))
+async fn load(engine: EngineChoice) -> Result<Files, String> {
+    if engine == EngineChoice::Ocrs {
+        let detection = fetch(DETECTION_MODEL, None).await?;
+        let recognition = fetch(RECOGNITION_MODEL, None).await?;
+        let ocr = Ocr::from_bytes(detection.to_vec(), recognition.to_vec()).map_err(|e| e.to_string())?;
+        pdfcraft_engine::ocr::install(ocr);
+        return Ok(Files { detection, recognition, dictionary: None });
+    }
+    let [(d, ds, _), (r, rs, _), (c, cs, _)] = PADDLE_ASSETS;
+    let detection = fetch(d, Some(ds)).await?;
+    let recognition = fetch(r, Some(rs)).await?;
+    let dictionary = fetch(c, Some(cs)).await?;
+    let engine = PaddleOcr::from_bytes(detection.to_vec(), recognition.to_vec(), &dictionary.to_vec()).map_err(|e| e.to_string())?;
+    pdfcraft_engine::ocr::install_paddle(engine);
+    Ok(Files { detection, recognition, dictionary: Some(dictionary) })
 }
 
 /// `models/<name>`, relative to the page, so the site works under any path. The names carry no
 /// content hash and `Ocr::from_bytes` refuses any file but the expected one, so the browser asks
 /// the server before using a cached copy (`no-cache`): after a model update a stale copy is
 /// replaced, not refused until the cache expires.
-async fn fetch(name: &str) -> Result<js_sys::Uint8Array, String> {
+async fn fetch(name: &str, expected: Option<usize>) -> Result<js_sys::Uint8Array, String> {
     use wasm_bindgen_futures::JsFuture;
     let url = format!("models/{name}");
     let failed = |e: JsValue| format!("{url}: {}", e.as_string().unwrap_or_else(|| format!("{e:?}")));
@@ -102,10 +124,37 @@ async fn fetch(name: &str) -> Result<js_sys::Uint8Array, String> {
     if !resp.ok() {
         return Err(format!("{url}: HTTP {}", resp.status()));
     }
-    let buf = JsFuture::from(resp.array_buffer().map_err(failed)?).await.map_err(failed)?;
-    let bytes = js_sys::Uint8Array::new(&buf);
-    if bytes.length() > MAX_MODEL_BYTES {
-        return Err(format!("{url}: {} bytes is too large for a model", bytes.length()));
+    let limit = expected.unwrap_or(MAX_MODEL_BYTES as usize);
+    if resp.headers().get("content-length").ok().flatten().and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > limit) {
+        return Err(format!("{url}: model response exceeds the size limit"));
+    }
+    let body = resp.body().ok_or_else(|| format!("{url}: empty response"))?;
+    let reader: web_sys::ReadableStreamDefaultReader = body.get_reader().dyn_into().map_err(|_| format!("{url}: could not read the model stream"))?;
+    let mut chunks = Vec::new();
+    let mut length = 0;
+    loop {
+        let next = JsFuture::from(reader.read()).await.map_err(failed)?;
+        if field(&next, "done").as_bool() == Some(true) {
+            break;
+        }
+        let chunk: js_sys::Uint8Array = field(&next, "value").dyn_into().map_err(failed)?;
+        if chunk.length() as usize > limit - length {
+            let _ = reader.cancel();
+            return Err(format!("{url}: model response exceeds the size limit"));
+        }
+        length += chunk.length() as usize;
+        if chunk.length() != 0 {
+            chunks.push(chunk);
+        }
+    }
+    if expected.is_some_and(|size| size != length) {
+        return Err(format!("{url}: incomplete or unexpected model file"));
+    }
+    let bytes = js_sys::Uint8Array::new_with_length(length as u32);
+    let mut at = 0;
+    for chunk in chunks {
+        bytes.set(&chunk, at);
+        at += chunk.length();
     }
     Ok(bytes)
 }
@@ -138,6 +187,8 @@ struct Member {
 }
 
 struct Pool {
+    between_runs: bool,
+    engine: EngineChoice,
     members: Vec<Member>,
     events: Rc<RefCell<Vec<(usize, Event)>>>,
     started: f64,
@@ -171,14 +222,14 @@ fn message(fields: &[(&str, &JsValue)]) -> JsValue {
 }
 
 impl Event {
-    fn parse(data: &JsValue) -> Event {
+    fn parse(data: &JsValue, engine: EngineChoice) -> Event {
         let id = field(data, "id").as_f64().filter(|v| v.fract() == 0.0 && *v >= 0.0).map(|v| v as u64);
         let text = |key: &str| field(data, key).as_string().unwrap_or_default();
         match field(data, "type").as_string().as_deref() {
             Some("ready") => Event::Ready,
             Some("loaded") => Event::Loaded,
             Some("lines") => match id {
-                Some(id) => Event::Lines(id, pdfcraft_engine::ocr::lines_from_json(&text("lines"), "ocrs").map_err(|e| e.to_string())),
+                Some(id) => Event::Lines(id, pdfcraft_engine::ocr::lines_from_json(&text("lines"), engine.name()).map_err(|e| e.to_string())),
                 None => Event::Failed(None, "a result without its page".into()),
             },
             Some("failed") => Event::Failed(id, text("error")),
@@ -190,9 +241,17 @@ impl Event {
 impl Pool {
     /// Start the workers. None start (and the page reads by itself) when the page doesn't name
     /// the worker script or the browser refuses it.
-    fn start(ctx: &egui::Context) -> Pool {
+    fn start(ctx: &egui::Context, engine: EngineChoice) -> Pool {
         let t = now();
-        let mut pool = Pool { members: Vec::new(), events: Rc::new(RefCell::new(Vec::new())), started: t, last_used: t, runs: Router::default() };
+        let mut pool = Pool {
+            between_runs: false,
+            engine,
+            members: Vec::new(),
+            events: Rc::new(RefCell::new(Vec::new())),
+            started: t,
+            last_used: t,
+            runs: Router::default(),
+        };
         let url = web_sys::window()
             .and_then(|w| w.document())
             .and_then(|d| d.query_selector(WORKER_META).ok().flatten())
@@ -204,7 +263,7 @@ impl Pool {
             let Ok(worker) = web_sys::Worker::new_with_options(&url, &options) else { break };
             let (events, ctx2) = (pool.events.clone(), ctx.clone());
             let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
-                events.borrow_mut().push((i, Event::parse(&e.data())));
+                events.borrow_mut().push((i, Event::parse(&e.data(), engine)));
                 ctx2.request_repaint();
             });
             let (events, ctx2) = (pool.events.clone(), ctx.clone());
@@ -250,8 +309,17 @@ impl Pool {
             match event {
                 Event::Ready if matches!(m.slot, Slot::Starting) => {
                     let sent = MODELS.with_borrow(|files| {
-                        let [d, r] = files.as_ref()?;
-                        m.worker.post_message(&message(&[("type", &"models".into()), ("detection", d), ("recognition", r)])).ok()
+                        let files = files[index(self.engine)].as_ref()?;
+                        let dictionary = files.dictionary.as_ref().map_or(&JsValue::UNDEFINED, |b| b.as_ref()).clone();
+                        m.worker
+                            .post_message(&message(&[
+                                ("type", &"models".into()),
+                                ("engine", &self.engine.name().into()),
+                                ("detection", &files.detection),
+                                ("recognition", &files.recognition),
+                                ("dictionary", &dictionary),
+                            ]))
+                            .ok()
                     });
                     if sent.is_some() {
                         m.slot = Slot::Loading;
@@ -335,7 +403,8 @@ pub fn close_idle_workers(ctx: &egui::Context) {
         if let Some(p) = pool.as_mut() {
             p.update();
         }
-        let Some(p) = pool.as_ref().filter(|p| !p.busy()) else { return };
+        let Some(p) = pool.as_mut().filter(|p| !p.busy()) else { return };
+        p.between_runs = true;
         let idle = now() - p.last_used;
         if idle > IDLE_CLOSE_MS {
             *pool = None;
@@ -380,8 +449,21 @@ impl Pages {
     /// (the pages read so far; answers still coming are ignored).
     pub fn pump(&mut self, cancel: bool, ctx: &egui::Context) -> Option<Vec<OcrPage>> {
         POOL.with_borrow_mut(|pool| {
-            let pool = pool.get_or_insert_with(|| Pool::start(ctx));
-            pool.update();
+            let engine = match self.steps.settings().engine {
+                EngineChoice::Auto if !pdfcraft_engine::ocr::paddle_available() && pdfcraft_engine::ocr::ocrs_available() => EngineChoice::Ocrs,
+                EngineChoice::Auto => EngineChoice::Paddle,
+                choice => choice,
+            };
+            if let Some(active) = pool {
+                active.update();
+            }
+            // Keep outstanding replies with their original pool. Concurrent runs using another
+            // engine can still read on the page until those workers finish.
+            if pool.as_ref().is_some_and(|p| p.engine != engine && p.between_runs && !p.busy()) {
+                *pool = None;
+            }
+            let pool = pool.get_or_insert_with(|| Pool::start(ctx, engine));
+            pool.between_runs = false;
             for (id, lines) in self.inbox.take() {
                 if let Some(k) = self.reading.iter().position(|r| r.0 == id) {
                     let (_, order, shot) = self.reading.swap_remove(k);
@@ -391,8 +473,9 @@ impl Pages {
             if cancel {
                 return Some(self.finish());
             }
-            let worker = pool.idle();
-            if !self.rendered_all && (worker.is_some() || !pool.usable()) {
+            let same_engine = pool.engine == engine;
+            let worker = pool.idle().filter(|_| same_engine);
+            if !self.rendered_all && (worker.is_some() || !same_engine || !pool.usable()) {
                 match self.steps.next_page() {
                     None => self.rendered_all = true,
                     Some(Err(skipped)) => {
@@ -436,7 +519,7 @@ impl Pages {
 }
 
 /// Place what a worker read: its one engine's reading (every strategy reads that way without a
-/// second engine, and the web build has only ocrs).
+/// second engine, and the worker uses the selected local model).
 fn place(shot: &OcrShot, lines: Result<Vec<Line>, String>) -> OcrPage {
     shot.place(lines.map(|lines| StrategyOutcome { lines, ..Default::default() }))
 }
@@ -485,7 +568,7 @@ impl Batch {
 
     /// Advance; `true` once every file is done. A cancel is honoured between files: the file
     /// in flight finishes, the rest are counted as not run.
-    pub fn pump(&mut self, cancel: bool, ctx: &egui::Context) -> bool {
+    pub fn pump(&mut self, cancel: bool, files: &dyn craft::host::Files, ctx: &egui::Context) -> bool {
         let Some((name, _, pages)) = self.current.as_mut() else {
             if cancel && !self.files.is_empty() {
                 self.not_run = Some(self.files.len());
@@ -506,7 +589,7 @@ impl Batch {
         let name = std::mem::take(name);
         let Some((_, file, _)) = self.current.take() else { return false };
         let saved = file.finish(found).and_then(|r| {
-            crate::editing::download(&name, &r.bytes)?;
+            files.write(std::path::Path::new(&name), &r.bytes, craft::host::WriteIntent::SaveAs).map_err(|e| e.to_string())?;
             Ok(r)
         });
         match saved {

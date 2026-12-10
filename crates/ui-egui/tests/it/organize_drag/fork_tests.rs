@@ -8,6 +8,7 @@ use super::*;
 
 /// Files dragged over the Organize grid draw a platinum "+" below and right of the pointer.
 #[test]
+#[ignore = "dropped at the 97d53c47 merge (PORT-LIST F8): the Organize grid is craft's tile grid, which marks the insert gap and draws no + by the pointer"]
 fn files_dragged_over_the_grid_show_a_plus_by_the_pointer() {
     let mut h = organize();
     let p = h.get_by_label("Page 2").rect().center();
@@ -15,7 +16,7 @@ fn files_dragged_over_the_grid_show_a_plus_by_the_pointer() {
     h.hover_at(p);
     h.run_steps(2);
     let at = p + egui::vec2(16.0, 16.0);
-    let platinum = pdfcraft_ui_egui::theme::PLATINUM;
+    let platinum = pdfcraft_ui_egui::palette::PLATINUM;
     let strokes = h
         .output()
         .shapes

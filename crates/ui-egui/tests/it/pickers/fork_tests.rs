@@ -37,30 +37,65 @@ fn office_export_reports_text_left_out_at_the_form_limit() {
     let dir = AttachmentDir::new();
     let original = office_form_limit_fixture();
     let mut h = harness(&[]);
-    h.state_mut().open_bytes("bounded.pdf", None, original.clone()).unwrap();
+    h.state_mut().open_bytes(&egui::Context::default(), "bounded.pdf", None, original.clone()).unwrap();
     let id = h.state().views[0].id;
     for (command, format) in [("export.html", OfficeFormat::Html), ("export.rtf", OfficeFormat::Rtf)] {
         let checked = h.state().session.get(id).unwrap().export_office_checked(format);
         assert_eq!(checked.truncated_pages, [1], "only page 2 loses nested text");
         let path = dir.0.join(format!("bounded.{}", format.extension()));
-        h.state_mut().save_override = Some(path.to_string_lossy().into_owned());
-        h.state_mut().toast = None;
-        assert!(h.state_mut().execute(command));
-        let output = std::fs::read(&path).unwrap();
+        assert!(h.execute(command));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![path.clone()]));
+        let output = h.files.file(&path).unwrap().to_vec();
         assert_eq!(output, checked.bytes);
         let text = String::from_utf8(output).unwrap();
         assert!(text.contains("Retained first page") && text.contains("Retained second page"), "{command}: {text}");
         assert!(!text.contains("Beyond depth limit"), "{command}: the reading bound must remain enforced");
         let expected =
             format!("Exported to {}. Text or images were left out on pages 2 because the document exceeds the export limits.", path.display());
-        assert_eq!(h.state().toast.as_ref().map(|t| t.0.as_str()), Some(expected.as_str()), "{command}");
+        assert_eq!(crate::support::shown_notice(&h).as_deref(), Some(expected.as_str()), "{command}");
         let doc = h.state().session.get(id).unwrap();
         assert_eq!(doc.bytes.as_ref(), &original);
         assert!(!doc.dirty);
     }
     let mut h = harness(&[1]);
     let path = dir.0.join("complete.html");
-    h.state_mut().save_override = Some(path.to_string_lossy().into_owned());
-    assert!(h.state_mut().execute("export.html"));
-    assert_eq!(h.state().toast.as_ref().map(|t| t.0.clone()), Some(format!("Exported to {}", path.display())));
+    assert!(h.execute("export.html"));
+    h.steps(2);
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert_eq!(crate::support::shown_notice(&h), Some(format!("Exported to {}", path.display())));
+}
+
+/// Export to Excel writes a workbook where the picker says and reports the path.
+#[test]
+fn export_xlsx_writes_a_workbook_where_the_picker_says() {
+    let dir = AttachmentDir::new();
+    let mut h = harness(&[1]);
+    let path = dir.0.join("complete.xlsx");
+    assert!(h.execute("export.xlsx"));
+    h.steps(2);
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert!(h.files.file(&path).unwrap().starts_with(b"PK"), "an xlsx file is a zip archive");
+    let notice = crate::support::shown_notice(&h).expect("the export says where it wrote");
+    assert!(notice.starts_with("Exported to ") && notice.contains(&path.display().to_string()), "{notice}");
+}
+
+#[test]
+fn attach_file_dialog_attaches_picked_file_and_invalid_picked_contents_notify() {
+    let dir = AttachmentDir::new();
+    let attachment = dir.0.join("note.txt");
+    std::fs::write(&attachment, b"hello attachment").unwrap();
+
+    let mut h = harness(&[1]);
+    h.state_mut().attach_file_dialog();
+    h.steps(2);
+    h.answer(Picked::Paths(vec![attachment]));
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().info.attachments.len(), 1);
+
+    assert!(h.execute("file.open"));
+    h.steps(2);
+    h.answer(Picked::Contents(vec![("broken.pdf".into(), b"not a pdf".to_vec())]));
+    let notice = crate::support::shown_notice(&h).expect("invalid PDF bytes show a notice");
+    assert!(notice.contains("Couldn't open broken.pdf"), "{notice}");
 }

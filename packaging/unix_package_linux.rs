@@ -166,6 +166,7 @@ fn emit_packages(env: &EnvCtx, opts: &LinuxOpts, spec: &LinuxArchSpec, work: &Pa
         let cli_dir = cli_stage.join(&cli_name);
         copy_file_checked(&stage.join("usr/bin/pdfcraft-cli"), &cli_dir.join("pdfcraft-cli"))?;
         set_unix_mode(&cli_dir.join("pdfcraft-cli"), 0o755)?;
+        copy_dir_no_symlinks(&stage.join("usr/share/pdfcraft/models"), &cli_dir.join("models"))?;
         env.copy_docs(&cli_dir)?;
         let out = env.dist.join(format!("{cli_name}.tar.gz"));
         run_status(Command::new("tar").arg("-C").arg(&cli_stage).arg("-czf").arg(&out).arg(&cli_name), "tar cli")?;

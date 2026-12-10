@@ -1,0 +1,82 @@
+{
+  "schema": "craft-design-theme",
+  "schema_version": 1,
+  "id": "plutarch.mermaid",
+  "name": "Mermaid",
+  "version": 1,
+  "variants": "both",
+  "contrast_intent": "standard",
+  "seeds": {
+    "accent": "#990024",
+    "neutral": "#e5e4e2",
+    "status": {
+      "bad": "#e7162f",
+      "good": "#0f4b32",
+      "info": "#23297a",
+      "warn": "#9b7735"
+    }
+  },
+  "shape": null,
+  "light": {
+    "surface.chrome": "#cecdcb",
+    "surface.background": "#e5e4e2",
+    "surface.panel": "#e5e4e2",
+    "surface.canvas": "#dad9d7",
+    "surface.raised": "#e5e4e2",
+    "surface.sunken": "#e5e4e2",
+    "line.border": "#c4b394",
+    "line.divider": "#d2c9b7",
+    "text.normal": "#000000",
+    "text.muted": "#454444",
+    "text.faint": "#5c5b5a",
+    "state.hover": "#dad9d7",
+    "state.pressed": "#cecdcb",
+    "state.selected": "#d3c4cb",
+    "accent.solid": "#990024",
+    "accent.text": "#990024",
+    "accent.soft": "#dbd2d5",
+    "line.focus": "#990024",
+    "text.on_accent": "#e5e4e2",
+    "status.good.fg": "#0f4b32",
+    "status.warn.fg": "#654d22",
+    "status.bad.fg": "#5c0913",
+    "status.info.fg": "#23297a"
+  },
+  "dark": {
+    "seeds": {
+      "neutral": "#000000",
+      "status": {
+        "good": "#859f93",
+        "warn": "#ffd32a",
+        "bad": "#e67d88",
+        "info": "#a194c5"
+      }
+    },
+    "surface.chrome": "#000000",
+    "surface.background": "#000000",
+    "surface.panel": "#000000",
+    "surface.canvas": "#000000",
+    "surface.raised": "#0a0a0a",
+    "surface.sunken": "#0f0c05",
+    "line.border": "#55411d",
+    "line.divider": "#2e2410",
+    "text.normal": "#e5e4e2",
+    "text.muted": "#c0c0be",
+    "text.faint": "#9c9b9a",
+    "state.hover": "#2a2727",
+    "state.pressed": "#47012a",
+    "state.selected": "#66023c",
+    "accent.solid": "#990024",
+    "accent.hover": "#66023c",
+    "accent.pressed": "#66023c",
+    "accent.border": "#e7162f",
+    "accent.text": "#ffd32a",
+    "accent.soft": "#66023c",
+    "line.focus": "#ffd32a",
+    "text.on_accent": "#e5e4e2",
+    "status.good.fg": "#859f93",
+    "status.warn.fg": "#ffd32a",
+    "status.bad.fg": "#e67d88",
+    "status.info.fg": "#a194c5"
+  }
+}

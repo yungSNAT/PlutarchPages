@@ -11,3 +11,18 @@ engines:
       - "**/tests/**"
       - "**/tests.rs"
       - "**/examples/**"
+  # Upstream's files above the size limits (PATCHES.md, 'Upstream files
+  # outside the fork's size limits'). Only Lizard skips them, so the fork
+  # does not split upstream's files; every other engine still runs there.
+  lizard:
+    exclude_paths:
+      - "crates/ui-egui/src/app/control.rs"
+      - "crates/ui-egui/src/app/prefs.rs"
+      - "crates/ui-egui/src/app/settings.rs"
+      - "crates/ui-egui/src/canvas.rs"
+      - "crates/ui-egui/src/canvas/page_menu.rs"
+      - "crates/ui-egui/src/canvas/page_overlays.rs"
+      - "crates/ui-egui/src/canvas/page_tools.rs"
+      - "crates/ui-egui/src/canvas/signature_drag.rs"
+      - "crates/ui-egui/src/canvas/tests.rs"
+      - "crates/ui-egui/src/dialogs/comment_props.rs"

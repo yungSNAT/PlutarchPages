@@ -13,6 +13,7 @@ const WORD: [u32; 4] = [40, 40, 100, 60];
 /// A 200 × 100 pt "scan" on tinted paper, with OCR text over its word.
 fn scanned() -> (Session, pdfcraft_engine::DocId) {
     scanned_with(vec![PlacedWord {
+        joined: false,
         text: "John".into(),
         origin: [40.0, 40.0],
         across: [60.0, 0.0],
@@ -94,6 +95,7 @@ fn an_explicit_colour_is_kept_for_the_new_text() {
 fn scanned_word(text: &str, x0: f64, x1: f64, baseline: f64, size: f64) -> PlacedWord {
     let low = if text.chars().any(|c| "gjpqy".contains(c)) { 0.21 * size } else { 0.0 };
     PlacedWord {
+        joined: false,
         text: text.into(),
         origin: [x0, baseline - low],
         across: [x1 - x0, 0.0],
@@ -104,7 +106,15 @@ fn scanned_word(text: &str, x0: f64, x1: f64, baseline: f64, size: f64) -> Place
 }
 
 fn word(text: &str, x0: f64, x1: f64, baseline: f64) -> PlacedWord {
-    PlacedWord { text: text.into(), origin: [x0, baseline], across: [x1 - x0, 0.0], up: [0.0, 10.0], confidence: None, source: "ocrs".into() }
+    PlacedWord {
+        joined: false,
+        text: text.into(),
+        origin: [x0, baseline],
+        across: [x1 - x0, 0.0],
+        up: [0.0, 10.0],
+        confidence: None,
+        source: "ocrs".into(),
+    }
 }
 
 /// OCR words keep the scan's layout: a phrase is one paragraph, a value in the next table cell and
@@ -817,4 +827,27 @@ fn a_soft_mask_selected_before_a_cm_stays_put_when_the_edit_is_lifted() {
         let ink = |s: &Session, id| word_pixels(s, id).iter().filter(|p| near(**p, INK)).count();
         assert_eq!(ink(&s, id), ink(&plain, plain_id), "{edit:?}: the mask does not hide the new text");
     }
+}
+
+#[test]
+fn joined_unicode_characters_share_their_pdf_replacement_text() {
+    let product = word("商", 40., 50., 40.);
+    let mut item = word("品", 50., 60., 40.);
+    item.joined = true;
+    let (s, id) = scanned_with(vec![product, item, word("円", 80., 90., 40.)]);
+    let doc = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap());
+    let text = contents
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| match &*doc.resolve(o) {
+            pdfcraft_cos::Object::Stream(s) => String::from_utf8(s.decoded().unwrap()).ok(),
+            _ => None,
+        })
+        .collect::<String>();
+    assert!(text.contains("/ActualText <FEFF554654C1>"));
+    assert_eq!(text.matches("/ActualText").count(), 1);
+    assert!(text.contains("3 Tr"), "the search layer leaves the scanned appearance intact");
 }

@@ -363,7 +363,7 @@ impl Document {
     }
 
     /// Follow a reference if `o` is one; otherwise return `o` itself. An object can be nothing but
-    /// a reference to another, which is followed too, up to [`MAX_REFERENCE_HOPS`] of them.
+    /// a reference to another, which is followed too, up to 32 of them.
     pub fn resolve(&self, o: &Object) -> Arc<Object> {
         self.try_resolve(o).unwrap_or_else(|_| Arc::new(Object::Null))
     }

@@ -22,10 +22,11 @@ impl Automation {
         }
         if let Some(e) = a.opt_str("engine")? {
             settings.engine = match e.trim().to_ascii_lowercase().as_str() {
+                "pp-ocrv6" => EngineChoice::Paddle,
                 "ocrs" => EngineChoice::Ocrs,
                 "tesseract" => EngineChoice::Tesseract,
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
-                other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
+                other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (pp-ocrv6, ocrs, tesseract or auto)"))),
             };
         }
         settings.strategy = match a.opt_str("strategy")? {
@@ -629,6 +630,7 @@ mod ocr_option_tests {
             OcrPage {
                 page: 2,
                 words: vec![PlacedWord {
+                    joined: false,
                     text: "receipt".into(),
                     origin: [0.0, 0.0],
                     across: [4.0, 0.0],
@@ -672,3 +674,6 @@ mod shared_output_name_tests {
         assert_eq!(dot.len(), if cfg!(windows) { 2 } else { 0 }, "{dot:?}");
     }
 }
+
+#[cfg(test)]
+mod cov2_a_tests;
