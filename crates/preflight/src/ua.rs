@@ -189,10 +189,8 @@ fn check_struct_tree(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
 
 fn walk_kids(doc: &Document, obj: &Object, depth: usize, state: &mut WalkState<'_>, out: &mut Vec<Issue>) {
     if depth >= MAX_STRUCT_DEPTH || state.nodes >= MAX_STRUCT_NODES {
-        if !state.truncated_reported {
-            state.truncated_reported = true;
-            out.push(ua_issue("7.1", "The structure tree exceeds the preflight traversal limit"));
-        }
+        state.truncated_reported = true;
+        out.push(ua_issue("7.1", "The structure tree exceeds the preflight traversal limit"));
         return;
     }
     state.nodes += 1;

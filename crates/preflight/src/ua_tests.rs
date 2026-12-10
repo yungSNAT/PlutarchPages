@@ -190,12 +190,13 @@ fn rolemap_empty_k_cycles_and_page_tab_order_are_checked() {
     let bare_issues = verify_ua1(&doc);
     assert!(bare_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
 
-    // Unmapped non-standard role (/S /Bogus) fails both standard-role and non-empty checks.
+    // Unmapped non-standard roles (/S /Bogus) report once and fail non-empty check.
     let mut bogus = Dict::new();
     bogus.set(b"S", Object::Name(b"Bogus".to_vec()));
-    let bogus_ref = doc.add(Object::Dict(bogus));
+    let bogus_ref = doc.add(Object::Dict(bogus.clone()));
+    let bogus_ref2 = doc.add(Object::Dict(bogus));
     let mut bogus_st = Dict::new();
-    bogus_st.set(b"K", Object::Array(vec![Object::Ref(bogus_ref)]));
+    bogus_st.set(b"K", Object::Array(vec![Object::Ref(bogus_ref), Object::Ref(bogus_ref2)]));
     let bogus_st_ref = doc.add(Object::Dict(bogus_st));
     if let Some(root_ref) = doc.root() {
         let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
@@ -297,4 +298,14 @@ fn xmp_part_mismatch_info_title_struct_root_errors_and_rolemap_cycle() {
     }
     let cyc_issues = verify_ua1(&doc);
     assert!(cyc_issues.iter().any(|i| i.pattern.contains("non-standard role")));
+
+    // Page with /Annots and /Tabs /S passes tab-order check without a 7.18.3 issue.
+    let annot_ref = doc.add(Object::Dict(Dict::new()));
+    let page_ref = pdfcraft_model::pages(&doc)[0].obj;
+    let mut page_dict = doc.get(page_ref).as_dict().cloned().unwrap_or_default();
+    page_dict.set(b"Annots", Object::Array(vec![Object::Ref(annot_ref)]));
+    page_dict.set(b"Tabs", Object::Name(b"S".to_vec()));
+    doc.set(page_ref, Object::Dict(page_dict));
+    let tab_ok_issues = verify_ua1(&doc);
+    assert!(!tab_ok_issues.iter().any(|i| i.clause == "7.18.3"));
 }
