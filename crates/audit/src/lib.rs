@@ -58,6 +58,9 @@ use pdfcraft_cos::{Dict, Document, Object};
 use pdfcraft_edit::{TextLine, text::GlyphAdvanceGap};
 
 mod cover;
+mod json_report;
+
+pub use json_report::AUDIT_JSON_SCHEMA_VERSION;
 
 #[cfg(test)]
 mod tests;
