@@ -31,9 +31,12 @@ mod part1;
 mod spot;
 mod trailer;
 mod transparency;
+pub mod ua;
 mod xmp;
 mod xmp_extension;
 mod xmp_types;
+
+pub use ua::verify_ua1;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
