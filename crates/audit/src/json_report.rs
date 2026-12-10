@@ -110,23 +110,25 @@ mod tests {
     fn dirty_report_omits_secret_text_and_handles_non_finite_coords() {
         let secret = "TOP-SECRET-TFN-123456789";
         let report = AuditReport {
-            page_findings: vec![AuditFinding {
-                page: 0,
-                kind: FindingKind::CoveredText,
-                rect: [10.0, 20.5, f64::NAN, 40.0],
-                covered_text: secret.to_owned(),
-            }],
-            document_findings: vec![DocumentFinding { kind: "earlier-revisions", count: 2 }],
+            page_findings: vec![
+                AuditFinding { page: 0, kind: FindingKind::CoveredText, rect: [10.0, 20.5, f64::NAN, 40.0], covered_text: secret.to_owned() },
+                AuditFinding { page: 1, kind: FindingKind::CoveredText, rect: [1.0, 2.0, 3.0, 4.0], covered_text: "x".to_owned() },
+            ],
+            document_findings: vec![DocumentFinding { kind: "earlier-revisions", count: 2 }, DocumentFinding { kind: "metadata-stream", count: 1 }],
         };
         assert!(!report.is_clean());
         let json = report.to_content_free_json();
         assert!(!json.contains(secret), "secret leaked into JSON: {json}");
         assert!(json.contains("\"clean\":false"), "{json}");
         assert!(json.contains("\"page\":1"), "{json}");
+        assert!(json.contains("\"page\":2"), "{json}");
         assert!(json.contains("\"kind\":\"covered-text\""), "{json}");
         assert!(json.contains("\"rect\":[10.00,20.50,null,40.00]"), "{json}");
         assert!(json.contains("\"covered_text_chars\":24"), "{json}");
-        assert!(json.contains("\"document_findings\":[{\"kind\":\"earlier-revisions\",\"count\":2}]"), "{json}");
+        assert!(
+            json.contains("\"document_findings\":[{\"kind\":\"earlier-revisions\",\"count\":2},{\"kind\":\"metadata-stream\",\"count\":1}]"),
+            "{json}"
+        );
     }
 
     #[test]

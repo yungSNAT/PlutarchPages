@@ -213,9 +213,9 @@ fn walk_kids(doc: &Document, obj: &Object, depth: usize, state: &mut WalkState<'
         }
         Object::Dict(dict) => {
             let valid_type = dict.get(b"Type").is_none_or(|v| doc.resolve(v).as_name() == Some(b"StructElem"));
-            let has_role = dict.get(b"S").is_some_and(|v| doc.resolve(v).as_name().is_some_and(|n| !n.is_empty()));
-            if valid_type && has_role {
-                inspect_struct_elem(doc, dict, state, out);
+            let raw_role = dict.get(b"S").and_then(|v| doc.resolve(v).as_name().filter(|n| !n.is_empty()).map(<[u8]>::to_vec));
+            if valid_type && let Some(raw_role) = raw_role {
+                inspect_struct_elem(doc, dict, &raw_role, state, out);
                 if let Some(k) = dict.get(b"K") {
                     walk_kids(doc, k, depth + 1, state, out);
                 }
@@ -243,11 +243,8 @@ fn resolve_role(doc: &Document, role_map: Option<&Dict>, raw: &[u8]) -> Vec<u8> 
     current
 }
 
-fn inspect_struct_elem(doc: &Document, dict: &Dict, state: &mut WalkState<'_>, out: &mut Vec<Issue>) {
-    let Some(raw_role) = dict.get(b"S").and_then(|v| doc.resolve(v).as_name().filter(|n| !n.is_empty()).map(<[u8]>::to_vec)) else {
-        return;
-    };
-    let role = resolve_role(doc, state.role_map, &raw_role);
+fn inspect_struct_elem(doc: &Document, dict: &Dict, raw_role: &[u8], state: &mut WalkState<'_>, out: &mut Vec<Issue>) {
+    let role = resolve_role(doc, state.role_map, raw_role);
     if !is_standard_role(&role) {
         if !state.unknown_role_reported {
             state.unknown_role_reported = true;

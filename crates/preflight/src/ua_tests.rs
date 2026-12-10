@@ -236,3 +236,65 @@ fn rolemap_empty_k_cycles_and_page_tab_order_are_checked() {
     let huge_issues = verify_ua1(&doc);
     assert!(huge_issues.iter().any(|i| i.pattern.contains("traversal limit")));
 }
+
+#[test]
+fn xmp_part_mismatch_info_title_struct_root_errors_and_rolemap_cycle() {
+    let mut doc = minimal_ua1_doc();
+    let bad_xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">
+   <pdfuaid:part>2</pdfuaid:part>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#;
+    let mut meta_dict = Dict::new();
+    meta_dict.set(b"Type", Object::Name(b"Metadata".to_vec()));
+    meta_dict.set(b"Subtype", Object::Name(b"XML".to_vec()));
+    let meta_ref = doc.add(Object::Stream(Stream::from_raw(meta_dict, bad_xmp.to_vec())));
+    if let Some(root_ref) = doc.root() {
+        let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+        cat.set(b"Metadata", Object::Ref(meta_ref));
+        cat.set(b"StructTreeRoot", Object::Int(42));
+        doc.set(root_ref, Object::Dict(cat));
+    }
+    let issues = verify_ua1(&doc);
+    assert!(issues.iter().any(|i| i.message.contains("PDF/UA-1")));
+    assert!(issues.iter().any(|i| i.pattern == "The PDF/UA document has no title"));
+    assert!(issues.iter().any(|i| i.pattern == "The document has no structure tree (/StructTreeRoot)"));
+
+    // /Info /Title satisfies title requirement when XMP dc:title is absent; /StructTreeRoot without /K reports missing children.
+    let mut info = Dict::new();
+    info.set(b"Title", Object::String(PdfString::literal(b"Fallback Info Title")));
+    let info_ref = doc.add(Object::Dict(info));
+    doc.trailer_mut().set(b"Info", Object::Ref(info_ref));
+    let no_k_ref = doc.add(Object::Dict(Dict::new()));
+    if let Some(root_ref) = doc.root() {
+        let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+        cat.set(b"StructTreeRoot", Object::Ref(no_k_ref));
+        doc.set(root_ref, Object::Dict(cat));
+    }
+    let issues2 = verify_ua1(&doc);
+    assert!(!issues2.iter().any(|i| i.pattern == "The PDF/UA document has no title"));
+    assert!(issues2.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
+
+    // Cyclic RoleMap (CycleA -> CycleB -> CycleA) terminates and reports non-standard role.
+    let mut cyc_map = Dict::new();
+    cyc_map.set(b"CycleA", Object::Name(b"CycleB".to_vec()));
+    cyc_map.set(b"CycleB", Object::Name(b"CycleA".to_vec()));
+    let mut cyc_elem = Dict::new();
+    cyc_elem.set(b"S", Object::Name(b"CycleA".to_vec()));
+    let cyc_elem_ref = doc.add(Object::Dict(cyc_elem));
+    let mut cyc_st = Dict::new();
+    cyc_st.set(b"RoleMap", Object::Dict(cyc_map));
+    cyc_st.set(b"K", Object::Array(vec![Object::Ref(cyc_elem_ref)]));
+    let cyc_st_ref = doc.add(Object::Dict(cyc_st));
+    if let Some(root_ref) = doc.root() {
+        let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+        cat.set(b"StructTreeRoot", Object::Ref(cyc_st_ref));
+        doc.set(root_ref, Object::Dict(cat));
+    }
+    let cyc_issues = verify_ua1(&doc);
+    assert!(cyc_issues.iter().any(|i| i.pattern.contains("non-standard role")));
+}
