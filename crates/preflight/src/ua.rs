@@ -89,6 +89,7 @@ fn check_catalog_ua1(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
 struct WalkState<'a> {
     visited: HashSet<ObjRef>,
     nodes: usize,
+    struct_elems: usize,
     last_heading: Option<u8>,
     missing_alt_reported: bool,
     heading_skip_reported: bool,
@@ -115,6 +116,7 @@ fn check_struct_tree(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
     let mut state = WalkState {
         visited: HashSet::new(),
         nodes: 0,
+        struct_elems: 0,
         last_heading: None,
         missing_alt_reported: false,
         heading_skip_reported: false,
@@ -122,7 +124,7 @@ fn check_struct_tree(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
         role_map,
     };
     walk_kids(doc, kids, 0, &mut state, out);
-    if state.nodes == 0 && !state.truncated_reported {
+    if state.struct_elems == 0 && !state.truncated_reported {
         out.push(ua_issue("7.1", "The structure tree (/StructTreeRoot) has no children"));
     }
 }
@@ -177,9 +179,10 @@ fn resolve_role(doc: &Document, role_map: Option<&Dict>, raw: &[u8]) -> Vec<u8> 
 }
 
 fn inspect_struct_elem(doc: &Document, dict: &Dict, state: &mut WalkState<'_>, out: &mut Vec<Issue>) {
-    let Some(raw_role) = dict.get(b"S").and_then(|v| doc.resolve(v).as_name().map(<[u8]>::to_vec)) else {
+    let Some(raw_role) = dict.get(b"S").and_then(|v| doc.resolve(v).as_name().filter(|n| !n.is_empty()).map(<[u8]>::to_vec)) else {
         return;
     };
+    state.struct_elems += 1;
     let role = resolve_role(doc, state.role_map, &raw_role);
     if role.as_slice() == b"Figure" && !state.missing_alt_reported {
         let has_alt = dict.get(b"Alt").and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).is_some_and(|s| !s.trim().is_empty());
@@ -401,5 +404,18 @@ mod tests {
         }
         let empty_issues = verify_ua1(&doc);
         assert!(empty_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
+
+        // Bare empty dictionary without /S does not count as a valid structure element.
+        let bare_ref = doc.add(Object::Dict(Dict::new()));
+        let mut bare_st = Dict::new();
+        bare_st.set(b"K", Object::Array(vec![Object::Ref(bare_ref)]));
+        let bare_st_ref = doc.add(Object::Dict(bare_st));
+        if let Some(root_ref) = doc.root() {
+            let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+            cat.set(b"StructTreeRoot", Object::Ref(bare_st_ref));
+            doc.set(root_ref, Object::Dict(cat));
+        }
+        let bare_issues = verify_ua1(&doc);
+        assert!(bare_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
     }
 }
