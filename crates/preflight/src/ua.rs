@@ -93,8 +93,65 @@ struct WalkState<'a> {
     last_heading: Option<u8>,
     missing_alt_reported: bool,
     heading_skip_reported: bool,
+    unknown_role_reported: bool,
     truncated_reported: bool,
     role_map: Option<&'a Dict>,
+}
+
+const STANDARD_ROLES: &[&[u8]] = &[
+    b"Document",
+    b"Part",
+    b"Art",
+    b"Sect",
+    b"Div",
+    b"BlockQuote",
+    b"Caption",
+    b"TOC",
+    b"TOCI",
+    b"Index",
+    b"NonStruct",
+    b"Private",
+    b"P",
+    b"H",
+    b"H1",
+    b"H2",
+    b"H3",
+    b"H4",
+    b"H5",
+    b"H6",
+    b"L",
+    b"LI",
+    b"Lbl",
+    b"LBody",
+    b"Table",
+    b"TR",
+    b"TH",
+    b"TD",
+    b"THead",
+    b"TBody",
+    b"TFoot",
+    b"Span",
+    b"Quote",
+    b"Note",
+    b"Reference",
+    b"BibEntry",
+    b"Code",
+    b"Link",
+    b"Annot",
+    b"Ruby",
+    b"RB",
+    b"RT",
+    b"RP",
+    b"Warichu",
+    b"WT",
+    b"WP",
+    b"Figure",
+    b"Formula",
+    b"Form",
+];
+
+fn is_standard_role(role: &[u8]) -> bool {
+    STANDARD_ROLES.contains(&role)
 }
 
 fn check_struct_tree(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
@@ -120,6 +177,7 @@ fn check_struct_tree(doc: &Document, cat: &Dict, out: &mut Vec<Issue>) {
         last_heading: None,
         missing_alt_reported: false,
         heading_skip_reported: false,
+        unknown_role_reported: false,
         truncated_reported: false,
         role_map,
     };
@@ -137,6 +195,7 @@ fn walk_kids(doc: &Document, obj: &Object, depth: usize, state: &mut WalkState<'
         }
         return;
     }
+    state.nodes += 1;
     if let Object::Ref(r) = obj
         && !state.visited.insert(*r)
     {
@@ -147,13 +206,19 @@ fn walk_kids(doc: &Document, obj: &Object, depth: usize, state: &mut WalkState<'
         Object::Array(arr) => {
             for item in arr {
                 walk_kids(doc, item, depth + 1, state, out);
+                if state.truncated_reported {
+                    break;
+                }
             }
         }
         Object::Dict(dict) => {
-            state.nodes += 1;
-            inspect_struct_elem(doc, dict, state, out);
-            if let Some(k) = dict.get(b"K") {
-                walk_kids(doc, k, depth + 1, state, out);
+            let valid_type = dict.get(b"Type").is_none_or(|v| doc.resolve(v).as_name() == Some(b"StructElem"));
+            let has_role = dict.get(b"S").is_some_and(|v| doc.resolve(v).as_name().is_some_and(|n| !n.is_empty()));
+            if valid_type && has_role {
+                inspect_struct_elem(doc, dict, state, out);
+                if let Some(k) = dict.get(b"K") {
+                    walk_kids(doc, k, depth + 1, state, out);
+                }
             }
         }
         _ => {}
@@ -182,8 +247,15 @@ fn inspect_struct_elem(doc: &Document, dict: &Dict, state: &mut WalkState<'_>, o
     let Some(raw_role) = dict.get(b"S").and_then(|v| doc.resolve(v).as_name().filter(|n| !n.is_empty()).map(<[u8]>::to_vec)) else {
         return;
     };
-    state.struct_elems += 1;
     let role = resolve_role(doc, state.role_map, &raw_role);
+    if !is_standard_role(&role) {
+        if !state.unknown_role_reported {
+            state.unknown_role_reported = true;
+            out.push(ua_issue("7.1", "A structure element uses a non-standard role not mapped through /RoleMap"));
+        }
+        return;
+    }
+    state.struct_elems += 1;
     if role.as_slice() == b"Figure" && !state.missing_alt_reported {
         let has_alt = dict.get(b"Alt").and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).is_some_and(|s| !s.trim().is_empty());
         let has_actual = dict.get(b"ActualText").and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())).is_some_and(|s| !s.trim().is_empty());
@@ -417,5 +489,51 @@ mod tests {
         }
         let bare_issues = verify_ua1(&doc);
         assert!(bare_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
+
+        // Unmapped non-standard role (/S /Bogus) fails both standard-role and non-empty checks.
+        let mut bogus = Dict::new();
+        bogus.set(b"S", Object::Name(b"Bogus".to_vec()));
+        let bogus_ref = doc.add(Object::Dict(bogus));
+        let mut bogus_st = Dict::new();
+        bogus_st.set(b"K", Object::Array(vec![Object::Ref(bogus_ref)]));
+        let bogus_st_ref = doc.add(Object::Dict(bogus_st));
+        if let Some(root_ref) = doc.root() {
+            let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+            cat.set(b"StructTreeRoot", Object::Ref(bogus_st_ref));
+            doc.set(root_ref, Object::Dict(cat));
+        }
+        let bogus_issues = verify_ua1(&doc);
+        assert!(bogus_issues.iter().any(|i| i.pattern.contains("non-standard role")));
+        assert!(bogus_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
+
+        // Malformed intermediate dict without /S does not recurse into nested /K.
+        let mut child_p = Dict::new();
+        child_p.set(b"S", Object::Name(b"P".to_vec()));
+        let child_p_ref = doc.add(Object::Dict(child_p));
+        let mut wrapper = Dict::new();
+        wrapper.set(b"K", Object::Array(vec![Object::Ref(child_p_ref)]));
+        let wrapper_ref = doc.add(Object::Dict(wrapper));
+        let mut wrap_st = Dict::new();
+        wrap_st.set(b"K", Object::Array(vec![Object::Ref(wrapper_ref)]));
+        let wrap_st_ref = doc.add(Object::Dict(wrap_st));
+        if let Some(root_ref) = doc.root() {
+            let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+            cat.set(b"StructTreeRoot", Object::Ref(wrap_st_ref));
+            doc.set(root_ref, Object::Dict(cat));
+        }
+        let wrap_issues = verify_ua1(&doc);
+        assert!(wrap_issues.iter().any(|i| i.pattern == "The structure tree (/StructTreeRoot) has no children"));
+
+        // Large array of primitives consumes MAX_STRUCT_NODES and triggers truncation.
+        let mut huge_st = Dict::new();
+        huge_st.set(b"K", Object::Array(vec![Object::Int(0); MAX_STRUCT_NODES + 2]));
+        let huge_st_ref = doc.add(Object::Dict(huge_st));
+        if let Some(root_ref) = doc.root() {
+            let mut cat = doc.get(root_ref).as_dict().cloned().unwrap_or_default();
+            cat.set(b"StructTreeRoot", Object::Ref(huge_st_ref));
+            doc.set(root_ref, Object::Dict(cat));
+        }
+        let huge_issues = verify_ua1(&doc);
+        assert!(huge_issues.iter().any(|i| i.pattern.contains("traversal limit")));
     }
 }
