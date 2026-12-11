@@ -967,8 +967,11 @@ mod tests {
                 if tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_err() {
                     return;
                 }
-                let _ = reply.recv_timeout(Duration::from_secs(1));
+                if reply.recv_timeout(Duration::from_secs(1)).is_err() {
+                    return;
+                }
             }
+            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
         });
         assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
         drop(rx);

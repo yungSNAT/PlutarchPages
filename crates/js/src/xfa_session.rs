@@ -99,11 +99,20 @@ mod native {
         dead: Option<String>,
         /// How long the engine has to be ready for a script ([`ENGINE_START_LIMIT`] by default).
         start_limit: Duration,
+        #[cfg(test)]
+        fail_start: Option<String>,
     }
 
     impl XfaSession {
         pub fn new(doc: XfaDoc) -> XfaSession {
-            XfaSession { doc, worker: None, dead: None, start_limit: ENGINE_START_LIMIT }
+            XfaSession {
+                doc,
+                worker: None,
+                dead: None,
+                start_limit: ENGINE_START_LIMIT,
+                #[cfg(test)]
+                fail_start: None,
+            }
         }
 
         /// Multiply the time the engine has to be ready for a script by `factor` (a script's
@@ -121,6 +130,10 @@ mod native {
         /// The thread, started now when there is none (the first script, or after one failed
         /// with a fault in the engine). `Err`: it could not start.
         fn worker(&mut self) -> Result<&mut Worker, String> {
+            #[cfg(test)]
+            if let Some(why) = self.fail_start.take() {
+                return Err(why);
+            }
             if self.worker.is_none() {
                 let (to, inbox) = channel::<Box<Script>>();
                 let (reply, from) = channel::<Reply>();
@@ -250,8 +263,12 @@ mod native {
 
             // worker() returning Err -> failed() (lines 161, 169)
             let mut s0 = XfaSession::new(XfaDoc::default());
-            s0.start_limit = Duration::ZERO;
-            let _ = s0.run(dummy_script(Duration::from_secs(1)));
+            s0.fail_start = Some("injected startup failure".into());
+            let o0 = s0.run(dummy_script(Duration::from_secs(1)));
+            assert_eq!(o0.error.as_deref(), Some("injected startup failure"));
+            assert!(!o0.abandoned);
+            assert!(s0.worker.is_none());
+            assert!(s0.dead().is_none());
 
             // worker.to.send failing -> dropped inbox (lines 173, 174)
             let (to, inbox) = mpsc::channel();

@@ -93,11 +93,16 @@ pub fn run_shared_calculations(
     #[cfg(not(target_arch = "wasm32"))]
     {
         let english = crate::format::printd_english();
+        let failed =
+            |why: String| Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), error: Some(why), ..Default::default() };
         std::thread::scope(|scope| {
-            let run =
-                || crate::format::with_english_printd(english, || run_shared_here(script, event, doc, fields, doc_scripts, calculations, limits));
-            let res = std::thread::Builder::new().name("pdfcraft-js".into()).stack_size(SCRIPT_STACK).spawn_scoped(scope, run);
-            res.ok().and_then(|t| t.join().ok()).unwrap_or_else(|| engine_error(event, "the script stopped with an internal error"))
+            let spawned = std::thread::Builder::new().name("pdfcraft-js".into()).stack_size(SCRIPT_STACK).spawn_scoped(scope, || {
+                crate::format::with_english_printd(english, || run_shared_here(script, event, doc, fields, doc_scripts, calculations, limits))
+            });
+            match spawned {
+                Ok(thread) => thread.join().unwrap_or_else(|_| failed("the script stopped with an internal error".into())),
+                Err(e) => failed(format!("the script engine could not start: {e}")),
+            }
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -202,15 +207,12 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) call: Option<JsObject>,
 }
 
-fn engine_error(event: &Event, why: impl Into<String>) -> Outcome {
-    Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), error: Some(why.into()), ..Default::default() }
-}
-
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
-    let built = Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build();
-    let Ok(mut ctx) = built else { return engine_error(event, "the script engine could not start") };
-    run_in_context(&mut ctx, script, event, doc, fields, setup, limits)
+    match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
+        Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
+        Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
+    }
 }
 
 /// Replace per-event host state, optionally initialize document scripts, and collect results within runtime limits.
@@ -348,12 +350,11 @@ pub(crate) fn run_in_context(
 
 #[cfg(test)]
 mod chain_budget_tests {
-    use super::{DocInfo, Event, FieldState, Limits, engine_error, refuse, run_shared};
+    use super::{DocInfo, Event, FieldState, Limits, refuse, run_shared};
     use crate::FieldType;
     #[test]
-    fn cov_engine_error_check_box_and_printx_skip() {
+    fn cov_check_box_and_printx_skip() {
         let ev = Event::doc("Open");
-        assert_eq!(engine_error(&ev, "boom").error.as_deref(), Some("boom"));
         // document.rs:273 — checkThisBox(0, false) when box 0 is not checked
         let mut cb = FieldState::new("cb", FieldType::CheckBox, vec![]);
         cb.options = vec![("Yes".into(), "Yes".into())];
