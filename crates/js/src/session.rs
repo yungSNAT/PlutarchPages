@@ -958,24 +958,29 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn synchronous_prompt_waits_share_one_deadline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
         let (tx, rx) = mpsc::channel();
+        let round_trips = Arc::new(AtomicUsize::new(0));
+        let producer_trips = Arc::clone(&round_trips);
         let producer = std::thread::spawn(move || {
             for _ in 0..3 {
                 std::thread::sleep(Duration::from_millis(50));
                 let (answer, reply) = mpsc::channel();
-                if tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_err() {
+                let ok = tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_ok()
+                    && reply.recv_timeout(Duration::from_secs(1)).is_ok();
+                if !ok {
                     return;
                 }
-                if reply.recv_timeout(Duration::from_secs(1)).is_err() {
-                    return;
-                }
+                producer_trips.fetch_add(1, Ordering::SeqCst);
             }
             let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
         });
         assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
         drop(rx);
         producer.join().unwrap();
+        let completed = round_trips.load(Ordering::SeqCst);
+        assert!((1..3).contains(&completed), "expected at least one prompt round trip before timeout, got {completed}");
     }
     /// A timed-out invocation cannot seed globals/custom Field properties in its replacement realm.
     #[cfg(not(target_arch = "wasm32"))]

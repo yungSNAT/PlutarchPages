@@ -365,7 +365,12 @@ mod tests {
         assert!(managed.convert(&mut [0, 0, 0, 255]).is_err());
 
         // `installed_profiles` and `profile_folders`.
-        let _ = installed_profiles();
+        let folders = profile_folders();
+        assert!(folders.iter().all(|d| d.is_dir()));
+        let system = installed_profiles();
+        assert_eq!(system, installed_profiles_in(&folders));
+        assert!(system.iter().all(|p| !p.name.is_empty() && p.path.is_file()));
+        assert!(system.windows(2).all(|w| (w[0].name.to_lowercase(), &w[0].path) <= (w[1].name.to_lowercase(), &w[1].path)));
 
         // `collect` stops immediately once `MAX_LISTED` is reached.
         let mut files = vec![PathBuf::new(); MAX_LISTED];

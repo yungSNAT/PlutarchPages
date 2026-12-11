@@ -2046,7 +2046,12 @@ fn print_imposition_sheets_settings_edge_cases() {
         },
     )
     .unwrap();
-    assert!(!bordered.is_empty());
+    let bordered_doc = Document::open(Arc::new(bordered)).unwrap();
+    let bordered_pages = pdfcraft_model::pages(&bordered_doc);
+    assert_eq!(bordered_pages.len(), 1);
+    let content =
+        String::from_utf8(imposition::decoded_contents(&bordered_doc, &bordered_pages[0].dict, &mut DecodeBudget::page()).unwrap()).unwrap();
+    assert!(content.contains("q 0 G 0.5 w\n") && content.contains(" re S\nQ\n"), "border stroke missing: {content}");
 
     // `page_form` returns Invalid when page content exceeds `DecodeBudget::page()`.
     let mut huge_doc = fixture(1);
@@ -2096,11 +2101,15 @@ fn print_imposition_sheets_settings_edge_cases() {
         )
         .unwrap();
         assert_eq!(s.len(), 1);
+        assert_eq!(sheet_pages(&s), [vec![0, 1]]);
+        assert!(s[0].placed[0].matrix.0[4] > s[0].placed[1].matrix.0[4], "{order:?} should place page 0 to the right of page 1");
     }
     let back =
         layout(&sizes, &Settings { layout: Layout::Booklet { subset: BookletSubset::BackOnly, binding: Binding::Left, creep: 0.0 }, ..base.clone() })
             .unwrap();
     assert_eq!(back.len(), 1);
+    assert_eq!(sheet_pages(&back), [vec![1]]);
+    assert!(back[0].placed[0].matrix.0[4] < back[0].size.0 / 2.0, "BackOnly left-bound page 2 lands on the left half");
     assert!(matches!(
         layout(&sizes, &Settings { layout: Layout::Poster { scale: 0.0, overlap: 0.0, cut_marks: false }, ..base }),
         Err(PrintError::Invalid(_))
@@ -2110,5 +2119,7 @@ fn print_imposition_sheets_settings_edge_cases() {
         &Settings { pages: vec![0], layout: Layout::Poster { scale: 200.0, overlap: 0.0, cut_marks: false }, ..Settings::default() },
     )
     .unwrap();
-    assert!(poster.iter().all(|s| s.lines.is_empty()));
+    assert_eq!(poster.len(), 9, "3 × 3 tiles for a 200% Letter page with 18 pt margins");
+    assert!(poster.iter().all(|s| s.size == (612.0, 792.0) && s.placed.len() == 1 && s.placed[0].page == 0 && s.lines.is_empty()));
+    assert_eq!(poster[0].placed[0].clip, [0.0, 414.0, 288.0, 792.0]);
 }
