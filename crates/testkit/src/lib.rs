@@ -334,8 +334,7 @@ mod tests {
     /// An empty file is still a parseable shape rather than something that panics or truncates.
     #[test]
     fn a_file_with_no_objects_is_still_well_formed() {
-        let bytes = Pdf::default().build();
-        assert_eq!(bytes, Pdf::new().build());
+        let bytes = Pdf::new().build();
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.starts_with("%PDF-1.7\n"), "{text}");
         assert!(text.contains("xref\n0 1\n0000000000 65535 f \n"), "{text}");

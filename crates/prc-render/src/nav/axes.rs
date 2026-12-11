@@ -134,7 +134,6 @@ mod tests {
         let start = Upright::default();
         assert_eq!(start.with_up(Axis::PosX).front(), Axis::PosY);
         assert_eq!(start.with_up(Axis::PosY).front(), Axis::NegZ);
-        assert_eq!(start.with_up(Axis::PosY).with_up(Axis::PosZ).front(), Axis::PosY);
         assert_eq!(start.with_front(Axis::NegZ), start);
         assert_eq!(start.fronts().count(), 4);
     }

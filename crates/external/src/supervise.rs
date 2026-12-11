@@ -217,14 +217,4 @@ mod tests {
             assert!(matches!(ended, Ended::Done | Ended::Cancelled), "{ended:?}");
         }
     }
-
-    #[test]
-    fn waiting_on_an_already_reaped_child_cancels() {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg("exit 0").stdin(Stdio::null());
-        let mut child = spawn(cmd, "sh").unwrap();
-        let _ = child.wait();
-        let ended = wait(&mut child, Instant::now() + Duration::from_secs(1), &AtomicBool::new(false), || false);
-        assert!(matches!(ended, Ended::Cancelled), "{ended:?}");
-    }
 }

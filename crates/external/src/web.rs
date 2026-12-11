@@ -42,14 +42,15 @@ pub fn checked_web_url(input: &str) -> Result<Url, ExternalError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(bad("addresses with a user name or password are not opened"));
     }
-    let public = url.host().is_some_and(|host| match host {
-        Host::Domain(d) => {
+    let public = match url.host() {
+        None => false,
+        Some(Host::Domain(d)) => {
             let d = d.trim_end_matches('.').to_ascii_lowercase();
             d.contains('.') && !["localhost", ".localhost", ".local", ".internal", ".lan", ".home.arpa"].iter().any(|s| d == *s || d.ends_with(*s))
         }
-        Host::Ipv4(ip) => public_v4(ip),
-        Host::Ipv6(ip) => public_v6(ip),
-    });
+        Some(Host::Ipv4(ip)) => public_v4(ip),
+        Some(Host::Ipv6(ip)) => public_v6(ip),
+    };
     if !public {
         return Err(bad("addresses on this computer or a private network are not opened"));
     }

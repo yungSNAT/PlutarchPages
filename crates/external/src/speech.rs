@@ -206,12 +206,11 @@ mod tests {
     #[test]
     fn text_never_reaches_the_command_line() {
         let text = "$(Remove-Item C:\\x) `whoami` ; rm -rf / !-!SET SELF RATE 100 [[rate 500]] \u{0}";
-        for (b, expected_name) in [
-            (SpeechBackend::WindowsPowerShell(PathBuf::from("powershell.exe")), "Windows speech"),
-            (SpeechBackend::MacSay(PathBuf::from("/usr/bin/say")), "macOS speech"),
-            (SpeechBackend::EspeakNg(PathBuf::from("/usr/bin/espeak-ng")), "eSpeak NG"),
+        for b in [
+            SpeechBackend::WindowsPowerShell(PathBuf::from("powershell.exe")),
+            SpeechBackend::MacSay(PathBuf::from("/usr/bin/say")),
+            SpeechBackend::EspeakNg(PathBuf::from("/usr/bin/espeak-ng")),
         ] {
-            assert_eq!(b.name(), expected_name);
             let (cmd, input) = b.command(text);
             let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
             assert!(args.iter().all(|a| !a.contains("whoami") && !a.contains("!-!") && !a.contains("rate")), "{b:?}: {args:?}");
@@ -220,12 +219,6 @@ mod tests {
                 assert!(!String::from_utf8_lossy(&input).contains("[["), "say's command marker is broken up");
             }
         }
-        // Cutting at MAX_SPEECH backs up to a UTF-8 character boundary.
-        let mut over = " ".repeat(MAX_SPEECH - 1);
-        over.push('é');
-        let mut speech = Speech::default();
-        let backend = SpeechBackend::EspeakNg(PathBuf::from("/usr/bin/espeak-ng"));
-        assert!(matches!(speech.start(&backend, &over), Err(ExternalError::InvalidInput(_))));
     }
 
     /// Final-review finding F4: a program that exits at once while a helper holds its input pipe

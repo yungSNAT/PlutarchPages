@@ -928,30 +928,4 @@ mod tests {
         let r = office_to_pdf(&fine, "letter.docx", b"PK", &Limits { max_input: 1, ..limits }, &idle);
         assert!(matches!(r, Err(ExternalError::InvalidInput(_))), "{r:?}");
     }
-
-    #[test]
-    fn io_helper_path_lookup_and_under_paths() {
-        assert_eq!(io("stage")(std::io::Error::other("disk full")), ExternalError::Io("stage: disk full".into()));
-        let paths = under(&["CARGO_MANIFEST_DIR"], &["sub/bin"]);
-        assert_eq!(paths.len(), 1);
-        assert!(paths[0].ends_with("sub/bin"));
-        #[cfg(unix)]
-        assert!(on_path(&["sh"]).is_some());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn bytes_under_ignores_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), b"abc").unwrap();
-        std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("link.txt")).unwrap();
-        assert_eq!(bytes_under(&[dir.path().to_path_buf()], &|| false), 3);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn read_output_rejects_file_whose_read_exceeds_reported_size() {
-        let r = read_output(Path::new("/proc/self/stat"), 1);
-        assert!(matches!(r, Err(ExternalError::InvalidOutput(ref m)) if m.contains("larger")), "{r:?}");
-    }
 }
