@@ -696,6 +696,7 @@ mod tests {
         let mut doc = Document::open(Arc::new(bytes)).unwrap();
         let before: HashSet<u32> = [1, 2, 3, 4, 5, 6, 7].into_iter().collect();
         let mut budget = ImageBudget::with_work(1024 * 1024);
-        let _ = unshare(&mut doc, &before, &mut budget);
+        assert_eq!(unshare(&mut doc, &before, &mut budget), Err(crate::RedactError::SharedJbig2Globals(2)));
+        assert!(kept(&doc).unwrap().contains(&7));
     }
 }

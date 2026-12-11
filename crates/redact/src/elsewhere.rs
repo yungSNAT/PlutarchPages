@@ -921,16 +921,33 @@ mod tests {
     fn xmp_skips_non_stream_and_duplicate_refs() {
         let mut doc = Document::new_empty();
         let meta = doc.add(Object::Int(42));
-        let holder = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(meta))])));
+        let h1 = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(meta))])));
+        let h2 = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(meta))])));
         let cat = doc.add(Object::Dict(Dict::from_iter([
             (b"Type".to_vec(), Object::name("Catalog")),
-            (b"A".to_vec(), Object::Ref(holder)),
-            (b"B".to_vec(), Object::Ref(holder)),
+            (b"A".to_vec(), Object::Ref(h1)),
+            (b"B".to_vec(), Object::Ref(h2)),
         ])));
         doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
         let search = Search::new(&["secret".into()], true, 1024);
-        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: false };
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
         xmp(&doc, &search, &mut found);
+        assert_eq!(found.counts.xmp, 0);
         assert!(found.survivors.is_empty());
+
+        // Positive control: two holders referencing the same matching XMP stream count it once.
+        let matching = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"<x>secret</x>".to_vec())));
+        let m1 = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(matching))])));
+        let m2 = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(matching))])));
+        let cat2 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Catalog")),
+            (b"A".to_vec(), Object::Ref(m1)),
+            (b"B".to_vec(), Object::Ref(m2)),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat2));
+        let mut found2 = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        xmp(&doc, &search, &mut found2);
+        assert_eq!(found2.counts.xmp, 1);
+        assert_eq!(found2.survivors.len(), 1);
     }
 }

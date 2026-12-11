@@ -696,12 +696,13 @@ pub fn validate(v: &Validate, value: &str) -> Result<(), String> {
     }
     let Some(x) = make_number(value) else { return Ok(()) };
     let fmt = |n: f64| js_number(n);
+    let (ge, le) = (|a: f64| x >= a, |b: f64| x <= b);
     match (min, max) {
-        (Some(a), Some(b)) if x < *a || x > *b => {
+        (Some(a), Some(b)) if !(ge(*a) && le(*b)) => {
             Err(format!("Invalid value: must be greater than or equal to {} and less than or equal to {}.", fmt(*a), fmt(*b)))
         }
-        (Some(a), None) if x < *a => Err(format!("Invalid value: must be greater than or equal to {}.", fmt(*a))),
-        (None, Some(b)) if x > *b => Err(format!("Invalid value: must be less than or equal to {}.", fmt(*b))),
+        (Some(a), None) if !ge(*a) => Err(format!("Invalid value: must be greater than or equal to {}.", fmt(*a))),
+        (None, Some(b)) if !le(*b) => Err(format!("Invalid value: must be less than or equal to {}.", fmt(*b))),
         _ => Ok(()),
     }
 }
@@ -752,5 +753,9 @@ mod cov_tests {
         assert!(validate(&Validate::Range { min: None, max: Some(10.0) }, "20").is_err());
         assert!(validate(&Validate::Range { min: None, max: Some(10.0) }, "5").is_ok());
         assert!(validate(&Validate::Range { min: None, max: None }, "5").is_ok());
+        // NaN bounds are rejected on every enabled bound.
+        assert!(validate(&Validate::Range { min: Some(f64::NAN), max: None }, "5").is_err());
+        assert!(validate(&Validate::Range { min: None, max: Some(f64::NAN) }, "5").is_err());
+        assert!(validate(&Validate::Range { min: Some(f64::NAN), max: Some(10.0) }, "5").is_err());
     }
 }

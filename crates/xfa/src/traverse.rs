@@ -453,10 +453,12 @@ mod cov_tests {
             r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
                 <subform name="f">
                     <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                    <draw name="lbl" w="10pt" h="10pt"><value><text>x</text></value></draw>
                     <field name="first" w="50pt" h="12pt">
                         <ui><textEdit/></ui>
                         <traversal><traverse ref="second"/></traversal>
                     </field>
+                    <field name="mid" w="50pt" h="12pt"><ui><textEdit/></ui></field>
                     <area>
                         <field name="second" w="50pt" h="12pt">
                             <ui><textEdit/></ui>
@@ -470,7 +472,15 @@ mod cov_tests {
         let mut form = crate::layout::layout(&tpl, None).unwrap();
         let root = Node::Subform(Box::new(tpl.root.clone()));
         order_widgets(&root, &tpl, None, &mut form.pages);
-        assert_eq!(form.fields, 2);
+        let order: Vec<&str> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                crate::layout::Item::Widget(w) => Some(w.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, vec!["first", "second", "mid"]);
 
         // Empty root (Node::Draw) hits empty/noop order_widgets cleanly.
         let empty = Template::default();

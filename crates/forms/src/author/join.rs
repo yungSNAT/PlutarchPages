@@ -39,6 +39,10 @@ pub(super) fn check_join(doc: &Document, f: &Field, target: &Field) -> Result<()
 /// button added to a group does, and buttons of `f` that shared a value still share the new one. A moved button shows selected only if it is `target`'s
 /// selected value. `f` leaves the form; its own value and field-level properties go with it,
 /// and `target`'s stay. Call [`check_join`] first.
+fn next_free_choice(taken: &HashSet<String>, cap: usize, old: &str) -> Result<String, FormError> {
+    (1..=cap).map(|i| format!("Choice{i}")).find(|c| !taken.contains(c)).ok_or_else(|| FormError::Invalid(format!("no free export value for {old}")))
+}
+
 pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) -> Result<(), FormError> {
     let theirs: HashSet<String> = target.widgets.iter().filter_map(|w| w.on_state.clone()).collect();
     let mut taken = theirs.clone();
@@ -52,9 +56,7 @@ pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) ->
         if renamed.contains_key(old) {
             continue;
         }
-        let cap = taken.len().saturating_add(1);
-        let msg = format!("no free export value for {old}");
-        let Some(fresh) = (1..=cap).map(|i| format!("Choice{i}")).find(|c| !taken.contains(c)) else { return invalid(msg) };
+        let fresh = next_free_choice(&taken, taken.len().saturating_add(1), old)?;
         taken.insert(fresh.clone());
         renamed.insert(old.to_owned(), fresh);
     }
@@ -240,5 +242,6 @@ mod tests {
         };
         join_radio_group(&mut doc, &f_src, &f_tgt).unwrap();
         assert_eq!(doc.get(w_ref).as_dict().and_then(|d| d.name(b"AS")), Some(&b"Choice1"[..]));
+        assert!(next_free_choice(&HashSet::new(), 0, "Yes").is_err());
     }
 }

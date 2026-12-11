@@ -459,6 +459,7 @@ mod tests {
         let all = crate::fields(&doc);
         let order = calculation_order(&doc, &all);
         assert_eq!(order.fields.len(), 1);
+        assert_eq!(order.fields[0].reads, vec!["a"]);
     }
 
     proptest::proptest! {

@@ -373,6 +373,18 @@ mod cov_tests {
         </template>"#;
         let (tpl2, _) = parse(xml).unwrap();
         let form2 = layout(&tpl2, None).unwrap();
-        assert!(!form2.pages.is_empty());
+        assert_eq!(form2.pages.len(), 1);
+        let mut widgets = Vec::new();
+        let mut texts = Vec::new();
+        for it in &form2.pages[0].items {
+            match it {
+                super::Item::Widget(w) => widgets.push(w.name.as_str()),
+                super::Item::Text(t) => texts.push(t.text.as_str()),
+                _ => {}
+            }
+        }
+        assert_eq!(widgets, vec!["img", "opt2"]);
+        assert_eq!(texts, vec!["hi", "a", "note"]);
+        assert!(form2.warnings.iter().any(|w| w.contains("barcode")));
     }
 }
