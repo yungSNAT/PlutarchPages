@@ -493,4 +493,41 @@ mod tests {
         assert_eq!(doc.get(fmap_b_ref).as_dict().unwrap().get(b"F1"), Some(&Object::Ref(f1_a)));
         assert_eq!(doc.get(fmap_b_ref).as_dict().unwrap().get(b"F10"), Some(&Object::Ref(f10_b)));
     }
+
+    #[test]
+    fn category_entries_hashing_equality_and_stream_rewriting_cover_branches() {
+        let mut doc = Document::new_empty();
+        assert!(category_entry(&doc, b"Pattern", &Object::Dict(Dict::new())));
+        assert!(category_entry(&doc, b"Pattern", &stream(b"pat")));
+        assert!(!category_entry(&doc, b"Pattern", &Object::Int(1)));
+        assert!(category_entry(&doc, b"ColorSpace", &Object::name("DeviceRGB")));
+        assert!(category_entry(&doc, b"ColorSpace", &Object::Array(vec![Object::name("ICCBased")])));
+        assert!(!category_entry(&doc, b"ColorSpace", &Object::Int(1)));
+        assert!(!category_entry(&doc, b"Unknown", &Object::Dict(Dict::new())));
+
+        // collect_resource_refs with non-dict /Resources.
+        let mut holder = Dict::new();
+        holder.set(b"Resources".to_vec(), Object::Int(7));
+        let mut out = HashSet::new();
+        collect_resource_refs(&doc, &Object::Dict(holder), &mut out);
+        assert!(out.is_empty());
+
+        // hash_obj on Null and Bool; eq_obj with (Some(plain_ref), None).
+        let map = HashMap::new();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        hash_obj(&Object::Null, &doc, &map, &mut h);
+        hash_obj(&Object::Bool(true), &doc, &map, &mut h);
+        let rgb_ref = doc.add(Object::name("DeviceRGB"));
+        assert!(eq_obj(&Object::Ref(rgb_ref), &Object::name("DeviceRGB"), &doc, &map));
+
+        // rewrite on Object::Stream rewrites references in its dictionary.
+        let old_ref = ObjRef::new(10, 0);
+        let new_ref = ObjRef::new(20, 0);
+        let mut s_dict = Dict::new();
+        s_dict.set(b"ColorSpace".to_vec(), Object::Ref(old_ref));
+        let s = Object::Stream(Stream { dict: s_dict, raw: b"abc".to_vec().into() });
+        let rewritten = rewrite(&s, &HashMap::from([(old_ref, new_ref)]));
+        let Object::Stream(rs) = rewritten else { panic!("expected stream") };
+        assert_eq!(rs.dict.get(b"ColorSpace"), Some(&Object::Ref(new_ref)));
+    }
 }

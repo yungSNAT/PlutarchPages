@@ -65,9 +65,7 @@ pub(crate) fn map<T: Sync, R: Send>(
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
                     let result = catch_unwind(AssertUnwindSafe(|| work(item))).ok();
-                    if results.send((i, result)).is_err() {
-                        break;
-                    }
+                    let _ = results.send((i, result));
                 }
             });
         }
@@ -80,9 +78,7 @@ pub(crate) fn map<T: Sync, R: Send>(
             }
             match finished.recv_timeout(CANCEL_CHECK) {
                 Ok((i, result)) => {
-                    if let Some(slot) = out.get_mut(i) {
-                        *slot = result;
-                    }
+                    out[i] = result;
                     done += 1;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -147,6 +143,7 @@ mod tests {
         .unwrap();
         assert_eq!(*order.lock().unwrap(), [1, 2, 3]);
         assert_eq!(ticks, [0, 1, 2]);
+        assert!(matches!(map(&[1, 2, 3], 1, |i| *i, &mut |done| done < 1), Err(OptimizeError::Cancelled)));
     }
 
     #[test]

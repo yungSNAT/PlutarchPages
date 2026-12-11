@@ -267,3 +267,114 @@ pub(crate) fn remove_unreferenced_dests(doc: &mut Document) -> Result<usize, pdf
     }
     Ok(removed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{referenced_names, remove_invalid, remove_unreferenced_dests, tree_entries, valid_explicit};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+    use std::collections::HashSet;
+
+    #[test]
+    fn tree_entries_handles_depth_limit_duplicates_and_non_string_keys() {
+        let mut doc = Document::new_empty();
+        // Leaf with a valid pair, a non-string key pair, and a trailing orphan key.
+        let mut leaf = Dict::new();
+        leaf.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::literal(b"ok".to_vec())),
+                Object::Int(1),
+                Object::Int(99),
+                Object::Int(2),
+                Object::String(PdfString::literal(b"orphan".to_vec())),
+            ]),
+        );
+        let leaf_ref = doc.add(Object::Dict(leaf));
+        // Duplicate ref in the same Kids array hits the `seen.insert` guard on the second pop.
+        let mut dup = Dict::new();
+        dup.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(leaf_ref), Object::Ref(leaf_ref)]));
+        let dup_ref = doc.add(Object::Dict(dup));
+        let entries = tree_entries(&doc, &Object::Ref(dup_ref));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, b"ok");
+
+        // Chain deeper than 64 hits the depth > 64 guard.
+        let mut cur = leaf_ref;
+        for _ in 0..66 {
+            let mut node = Dict::new();
+            node.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(cur)]));
+            cur = doc.add(Object::Dict(node));
+        }
+        assert!(tree_entries(&doc, &Object::Ref(cur)).is_empty());
+    }
+
+    #[test]
+    fn valid_explicit_rejects_non_ref_non_int_first_element() {
+        let doc = Document::new_empty();
+        let bad = Object::Array(vec![Object::Null, Object::name("Fit")]);
+        assert!(!valid_explicit(&doc, &bad, &HashSet::new(), 1));
+        assert_eq!(remove_invalid(&mut Document::new_empty(), &[]).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn referenced_names_handles_missing_root_and_aliased_indirect_names() {
+        let mut doc = Document::new_empty();
+        doc.trailer_mut().remove(b"Root");
+        assert!(referenced_names(&doc).is_empty());
+
+        let mut doc = Document::new_empty();
+        let target = doc.add(Object::String(PdfString::literal(b"ch1".to_vec())));
+        let alias = doc.add(Object::Ref(target));
+        let mut a1 = Dict::new();
+        a1.set(b"Dest".to_vec(), Object::Ref(target));
+        let mut a2 = Dict::new();
+        a2.set(b"Dest".to_vec(), Object::Ref(alias));
+        let r1 = doc.add(Object::Dict(a1));
+        let r2 = doc.add(Object::Dict(a2));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.set(b"OpenAction".to_vec(), Object::Array(vec![Object::Ref(r1), Object::Ref(r2)]));
+        })
+        .unwrap();
+        let names = referenced_names(&doc);
+        assert!(names.contains(&b"ch1"[..]));
+    }
+
+    #[test]
+    fn remove_unreferenced_dests_updates_indirect_and_direct_names_and_direct_dests() {
+        // Case 1: indirect /Names dict and direct /Dests dict in catalog.
+        let mut doc = Document::new_empty();
+        let mut dest_tree = Dict::new();
+        dest_tree.set(
+            b"Names".to_vec(),
+            Object::Array(vec![Object::String(PdfString::literal(b"unused".to_vec())), Object::Array(vec![Object::Int(0), Object::name("Fit")])]),
+        );
+        let tree_ref = doc.add(Object::Dict(dest_tree));
+        let mut names = Dict::new();
+        names.set(b"Dests".to_vec(), Object::Ref(tree_ref));
+        let names_ref = doc.add(Object::Dict(names));
+        let mut old_dests = Dict::new();
+        old_dests.set(b"legacy_unused".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.set(b"Names".to_vec(), Object::Ref(names_ref));
+            c.set(b"Dests".to_vec(), Object::Dict(old_dests));
+        })
+        .unwrap();
+        assert_eq!(remove_unreferenced_dests(&mut doc).unwrap(), 2);
+        assert_eq!(remove_unreferenced_dests(&mut doc).unwrap(), 0);
+
+        // Case 2: direct /Names dict in catalog.
+        let mut doc2 = Document::new_empty();
+        let mut dest_tree2 = Dict::new();
+        dest_tree2.set(
+            b"Names".to_vec(),
+            Object::Array(vec![Object::String(PdfString::literal(b"unused2".to_vec())), Object::Array(vec![Object::Int(0), Object::name("Fit")])]),
+        );
+        let mut names2 = Dict::new();
+        names2.set(b"Dests".to_vec(), Object::Dict(dest_tree2));
+        let root2 = doc2.root().unwrap();
+        doc2.update_dict(root2, |c| c.set(b"Names".to_vec(), Object::Dict(names2))).unwrap();
+        assert_eq!(remove_unreferenced_dests(&mut doc2).unwrap(), 1);
+    }
+}

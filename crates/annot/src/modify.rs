@@ -1574,7 +1574,7 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LineEnding, NewAnnotation, Shape, Style, StyleChange, add_annotation};
+    use crate::{LineEnding, NewAnnotation, Shape, Style, StyleChange, add_annotation, rect_quad};
 
     #[test]
     fn set_style_updates_callout_line_ending() {
@@ -1621,5 +1621,248 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, AnnotError::Invalid(_)));
+    }
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 400, 400].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        doc
+    }
+
+    #[test]
+    fn modify_covers_rich_text_popups_irt_cycles_points_and_ink_edge_cases() {
+        // refuse_undrawable_thai with unassigned Thai code point U+0E3B.
+        assert!(matches!(refuse_undrawable_thai(true, "\u{0E3B}"), Err(AnnotError::Undrawable(_))));
+
+        // rich_text with /Q 1 (center) and /Q 2 (right).
+        for (q, align) in [(1, "center"), (2, "right")] {
+            let mut d = Dict::new();
+            d.set(b"Contents".to_vec(), PdfString::text("hi"));
+            d.set(b"Q".to_vec(), Object::Int(q));
+            rich_text(&mut d);
+            assert!(d.get(b"RC").unwrap().as_string().unwrap().to_text().contains(align));
+        }
+
+        // pair_points with invalid array.
+        let mut bad_pts = Dict::new();
+        bad_pts.set(b"L".to_vec(), num_array(&[0.0, 0.0]));
+        assert!(pair_points(&bad_pts, b"L").is_none());
+
+        let mut doc = one_page_doc();
+        let meta = Meta::default();
+
+        // Popup cannot be replied to or marked.
+        let p = page_ref(&doc, 0).unwrap();
+        let popup_ref =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Annot")), (b"Subtype".to_vec(), Object::name("Popup"))])));
+        set_annots(&mut doc, p, vec![Object::Ref(popup_ref)]).unwrap();
+        assert!(add_reply(&mut doc, 0, 0, "r", "a", &meta).is_err());
+        assert!(set_marked(&mut doc, 0, 0, true, "a", &meta).is_err());
+
+        // Annotation without /Rect -> set_popup uses fallback box; move_annotation with popup lacking /Rect.
+        let bare = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Annot")),
+            (b"Subtype".to_vec(), Object::name("Text")),
+            (b"Popup".to_vec(), Object::Ref(popup_ref)),
+        ])));
+        doc.update_dict(popup_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(bare))).unwrap();
+        let mut list = annots(&doc, p);
+        let bare_idx = list.len();
+        list.push(Object::Ref(bare));
+        set_annots(&mut doc, p, list).unwrap();
+        move_annotation(&mut doc, 0, bare_idx, 5.0, 5.0, &meta).unwrap();
+        doc.update_dict(bare, |d| {
+            d.remove(b"Popup");
+        })
+        .unwrap();
+        set_popup(&mut doc, 0, bare_idx, Some([10.0, 10.0, 100.0, 80.0]), Some(true), &meta).unwrap();
+
+        // Cyclic /IRT chain among state annotations hits loop-break in set_marked.
+        let c1 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Annot")),
+            (b"Subtype".to_vec(), Object::name("Text")),
+            (b"StateModel".to_vec(), Object::String(PdfString::text("Marked"))),
+            (b"T".to_vec(), Object::String(PdfString::text("a"))),
+        ])));
+        let c2 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Annot")),
+            (b"Subtype".to_vec(), Object::name("Text")),
+            (b"StateModel".to_vec(), Object::String(PdfString::text("Marked"))),
+            (b"T".to_vec(), Object::String(PdfString::text("a"))),
+            (b"IRT".to_vec(), Object::Ref(c1)),
+        ])));
+        doc.update_dict(c1, |d| d.set(b"IRT".to_vec(), Object::Ref(c2))).unwrap();
+        let mut list = annots(&doc, p);
+        list.push(Object::Ref(c1));
+        list.push(Object::Ref(c2));
+        set_annots(&mut doc, p, list).unwrap();
+        set_marked(&mut doc, 0, bare_idx, true, "a", &meta).unwrap();
+
+        // set_points: PolyLine valid, Measure rejected, > MAX_POINTS rejected.
+        let poly = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::PolyLine { vertices: vec![[10.0, 10.0], [50.0, 50.0]], start: LineEnding::None, end: LineEnding::None },
+                contents: String::new(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        set_points(&mut doc, 0, poly, &[[10.0, 10.0], [60.0, 20.0], [80.0, 80.0]], &meta).unwrap();
+        let too_many = vec![[0.0, 0.0]; MAX_POINTS + 1];
+        assert!(set_points(&mut doc, 0, poly, &too_many, &meta).is_err());
+        let (_, poly_r) = annot_ref(&mut doc, 0, poly).unwrap();
+        doc.update_dict(poly_r, |d| d.set(b"Measure".to_vec(), Object::Dict(Dict::new()))).unwrap();
+        assert!(set_points(&mut doc, 0, poly, &[[10.0, 10.0], [20.0, 20.0]], &meta).is_err());
+
+        // set_style on Line with no drawing endings hits ensure_ending_room early return.
+        let line_idx = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::Line { from: [10.0, 10.0], to: [60.0, 60.0], start: LineEnding::None, end: LineEnding::None },
+                contents: String::new(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        set_style(&mut doc, 0, line_idx, StyleChange::new(Some([1.0, 0.0, 0.0]), None, None, None), &meta).unwrap();
+
+        // erase_ink errors (non-Ink, empty path) and Ink with non-array / empty stroke / missing /Rect.
+        assert!(erase_ink(&mut doc, 0, line_idx, &[[0.0, 0.0]], 5.0, &meta).is_err());
+        let ink_ref = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Annot")),
+            (b"Subtype".to_vec(), Object::name("Ink")),
+            (b"InkList".to_vec(), Object::Array(vec![Object::Int(0), Object::Array(Vec::new())])),
+        ])));
+        let mut list = annots(&doc, p);
+        let ink_idx = list.len();
+        list.push(Object::Ref(ink_ref));
+        set_annots(&mut doc, p, list).unwrap();
+        assert!(erase_ink(&mut doc, 0, ink_idx, &[], 5.0, &meta).is_err());
+        assert!(!erase_ink(&mut doc, 0, ink_idx, &[[0.0, 0.0]], 5.0, &meta).unwrap());
+        assert!(set_rect(&mut doc, 0, ink_idx, [0.0, 0.0, 50.0, 50.0], &meta).is_err());
+
+        // Ink with valid stroke but missing /Rect hits resize_ink fallback (899) and ink_rect_for_width fallback (1078).
+        doc.update_dict(ink_ref, |d| {
+            d.set(b"InkList".to_vec(), Object::Array(vec![num_array(&[10.0, 10.0, 40.0, 40.0])]));
+        })
+        .unwrap();
+        assert!(ink_rect_for_width(&annot_dict(&doc, ink_ref), 1.0, 2.0).is_some());
+        assert!(resize_ink(&mut doc, ink_ref, [0.0, 0.0, 100.0, 100.0], &meta).is_err());
+    }
+
+    #[test]
+    fn modify_covers_freetext_styles_callout_and_group_rollback() {
+        let mut doc = one_page_doc();
+        let meta = Meta::default();
+
+        // FreeText: zero-width /Rect hits fit_free_text fallback (365-366);
+        // PCBorderShape /Oval without /RD hits set_rect inside() branch (692);
+        // invalid border color & style & non-drawable set_fill / set_part_opacity.
+        let ft = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::TextBox { rect: [20.0, 20.0, 120.0, 60.0], font_size: 12.0 },
+                contents: "hello".into(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        let (_, ft_r) = annot_ref(&mut doc, 0, ft).unwrap();
+        assert!(set_style(&mut doc, 0, ft, StyleChange::new(None, None, Some(f64::NAN), None), &meta).is_err());
+        assert!(set_border_color(&mut doc, 0, ft, Some([f64::NAN, 0.0, 0.0]), &meta).is_err());
+
+        // Zero-width rect -> fit_free_text computes creation-time width.
+        doc.update_dict(ft_r, |d| d.set(b"Rect".to_vec(), num_array(&[20.0, 20.0, 20.0, 60.0]))).unwrap();
+        set_contents(&mut doc, 0, ft, "updated", &meta).unwrap();
+
+        // PCBorderShape /Oval without /RD -> set_rect takes (shape, Some(was)) branch.
+        doc.update_dict(ft_r, |d| {
+            d.set(b"PCBorderShape".to_vec(), Object::name("Oval"));
+            d.remove(b"RD");
+        })
+        .unwrap();
+        set_rect(&mut doc, 0, ft, [10.0, 10.0, 150.0, 90.0], &meta).unwrap();
+
+        // FreeText with missing /Rect: fit_free_text returns None -> set_contents (333), set_font_size (1291, 1294),
+        // set_fill (1316), set_part_opacity (1357).
+        doc.update_dict(ft_r, |d| {
+            d.remove(b"Rect");
+        })
+        .unwrap();
+        assert!(set_contents(&mut doc, 0, ft, "x", &meta).is_err());
+        assert!(set_font_size(&mut doc, 0, ft, 14.0, &meta).is_err());
+        assert!(set_fill(&mut doc, 0, ft, Some([1.0, 1.0, 0.0]), &meta).is_err());
+        assert!(set_part_opacity(&mut doc, 0, ft, Some(0.5), None, &meta).is_err());
+
+        // Callout without /RD (old_box == None) hits line 1015, and empty lead slice hits line 992.
+        let co = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::Callout {
+                    rect: [80.0, 80.0, 160.0, 120.0],
+                    knee: [60.0, 100.0],
+                    point: [20.0, 100.0],
+                    ending: LineEnding::OpenArrow,
+                    font_size: 12.0,
+                },
+                contents: "note".into(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        let (_, co_r) = annot_ref(&mut doc, 0, co).unwrap();
+        doc.update_dict(co_r, |d| {
+            d.remove(b"RD");
+        })
+        .unwrap();
+        place_text_box(&mut doc, co_r, [90.0, 90.0, 170.0, 130.0], None, &meta, false).unwrap();
+        place_text_box(&mut doc, co_r, [90.0, 90.0, 170.0, 130.0], Some(&[]), &meta, false).unwrap();
+
+        // TextReplacement group (Caret + StrikeOut): width-only style skips StrikeOut (1114);
+        // locked StrikeOut triggers rollback of Caret (1118-1121).
+        let quads = [rect_quad([10.0, 10.0, 60.0, 22.0])];
+        let style = Style::default();
+        let caret_idx = add_text_replacement(
+            &mut doc,
+            TextReplacement {
+                page: 0,
+                quads: &quads,
+                replacement: "new",
+                author: "",
+                strike: &style,
+                caret: &style,
+                strike_meta: &meta,
+                caret_meta: &meta,
+            },
+        )
+        .unwrap();
+        let strike_idx = caret_idx - 1;
+        set_style(&mut doc, 0, caret_idx, StyleChange::new(None, None, Some(2.0), None), &meta).unwrap();
+        set_locked(&mut doc, 0, strike_idx, true).unwrap();
+        assert!(set_style(&mut doc, 0, caret_idx, StyleChange::new(Some([0.0, 1.0, 0.0]), None, None, None), &meta).is_err());
     }
 }

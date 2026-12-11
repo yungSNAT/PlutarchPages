@@ -52,10 +52,6 @@ struct Walk {
     path: Vec<ObjRef>,
     /// Indirect objects from which an action to another document can be reached.
     dirty: HashSet<ObjRef>,
-    /// Actions to another document taken out.
-    removed: usize,
-    /// A chain that opens another document past [`MAX_DEPTH`] was cut there.
-    cut: bool,
     /// Values looked at so far, against [`MAX_STEPS`].
     steps: usize,
     /// The walk ran out of steps; its result is not used.
@@ -168,7 +164,6 @@ impl Walk {
             if !self.holds_external(doc, o) {
                 return Kept::Same;
             }
-            self.cut = true;
             return Kept::Now(Vec::new());
         }
         match o {
@@ -209,7 +204,6 @@ impl Walk {
                 let next = d.get(b"Next");
                 let rest = next.map(|n| self.strip(doc, n, depth + 1));
                 if is_external(doc, d) {
-                    self.removed += 1;
                     return Kept::Now(match (rest, next) {
                         (Some(Kept::Now(v)), _) => v,
                         (Some(Kept::Same), Some(n)) => listed(doc, n),
@@ -265,9 +259,6 @@ fn strip_action(doc: &mut Document, a: &Object, owner: ObjRef) -> Result<Option<
         return Err(OptimizeError::ExternalRefLimit(owner));
     }
     let Kept::Now(mut v) = kept else { return Ok(None) };
-    if walk.removed == 0 && !walk.cut {
-        return Ok(None);
-    }
     // A null or a reference to something other than an action cannot lead the chain.
     let head = v.iter().position(|o| doc.resolve(o).as_dict().is_some()).unwrap_or(v.len());
     v.drain(..head);
@@ -436,4 +427,89 @@ pub(crate) fn discard(doc: &mut Document, pages: &[ObjRef]) -> Result<(usize, us
     }
     let bookmarks = discard_bookmarks(doc)?;
     Ok((links, bookmarks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kept, MAX_DEPTH, MAX_STEPS, Walk, discard, is_external, listed, strip_action};
+    use crate::OptimizeError;
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+    fn gotor() -> Dict {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name("GoToR"));
+        d
+    }
+
+    #[test]
+    fn helpers_handle_malformed_inputs_and_limits() {
+        let mut doc = Document::new_empty();
+        let mut bad_s = Dict::new();
+        bad_s.set(b"S".to_vec(), Object::Int(7));
+        assert!(!is_external(&doc, &bad_s));
+        assert!(listed(&doc, &Object::Int(7)).is_empty());
+
+        let mut walk = Walk { steps: MAX_STEPS, ..Walk::default() };
+        let mut refs = Vec::new();
+        assert!(!walk.scan(&doc, &Object::Null, &mut refs));
+        assert!(walk.exhausted);
+
+        let r1 = doc.add(Object::Dict(Dict::new()));
+        let r2 = doc.add(Object::Dict(Dict::new()));
+        let mut walk2 = Walk { steps: MAX_STEPS - 2, ..Walk::default() };
+        walk2.reach(&doc, &Object::Array(vec![Object::Ref(r1), Object::Ref(r2)]));
+        assert!(walk2.exhausted);
+
+        let mut walk3 = Walk::default();
+        assert!(matches!(walk3.strip(&mut doc, &Object::Dict(Dict::new()), MAX_DEPTH + 1), Kept::Same));
+
+        let huge = Object::Array(vec![Object::Null; MAX_STEPS + 1]);
+        let owner = ObjRef::new(1, 0);
+        assert!(matches!(strip_action(&mut doc, &huge, owner), Err(OptimizeError::ExternalRefLimit(_))));
+    }
+
+    #[test]
+    fn discard_handles_inline_outlines_no_action_bookmarks_depth_limit_and_non_dict_annots() {
+        // Indirect /Outlines with inline /First bookmark (with GoToR) and inline /Next (no /A).
+        let mut doc = Document::new_empty();
+        let mut b2 = Dict::new();
+        b2.set(b"Title".to_vec(), Object::name("NoAction"));
+        let mut b1 = Dict::new();
+        b1.set(b"A".to_vec(), Object::Dict(gotor()));
+        b1.set(b"Next".to_vec(), Object::Dict(b2));
+        let mut outlines = Dict::new();
+        outlines.set(b"First".to_vec(), Object::Dict(b1));
+        let outlines_ref = doc.add(Object::Dict(outlines));
+
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Int(99)]));
+        let page_ref = doc.add(Object::Dict(page));
+
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Outlines".to_vec(), Object::Ref(outlines_ref))).unwrap();
+        assert_eq!(discard(&mut doc, &[page_ref]).unwrap(), (0, 1));
+
+        // Direct /Outlines in catalog with inline bookmark.
+        let mut doc2 = Document::new_empty();
+        let mut b = Dict::new();
+        b.set(b"A".to_vec(), Object::Dict(gotor()));
+        let mut direct_outlines = Dict::new();
+        direct_outlines.set(b"First".to_vec(), Object::Dict(b));
+        let root2 = doc2.root().unwrap();
+        doc2.update_dict(root2, |c| c.set(b"Outlines".to_vec(), Object::Dict(direct_outlines))).unwrap();
+        assert_eq!(discard(&mut doc2, &[]).unwrap(), (0, 1));
+
+        // Inline bookmarks deeper than MAX_DEPTH hit ExternalRefLimit.
+        let mut doc3 = Document::new_empty();
+        let mut cur = Dict::new();
+        for _ in 0..=MAX_DEPTH {
+            let mut outer = Dict::new();
+            outer.set(b"First".to_vec(), Object::Dict(cur));
+            cur = outer;
+        }
+        let root3 = doc3.root().unwrap();
+        doc3.update_dict(root3, |c| c.set(b"Outlines".to_vec(), Object::Dict(cur))).unwrap();
+        assert!(matches!(discard(&mut doc3, &[]), Err(OptimizeError::ExternalRefLimit(_))));
+    }
 }

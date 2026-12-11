@@ -86,3 +86,9 @@ fn another_annotation_is_not_a_3d_one() {
     assert_eq!(model_3d_annotations(&d, 0), Ok(vec![1]));
     assert_eq!(model_3d_annotations(&d, 1), Err(AnnotError::NoSuchPage(1)));
 }
+
+#[test]
+fn a_corrupt_3d_stream_reports_decode_error() {
+    let d = doc("[4 0 R]", &[annot("5 0 R"), stream("/Type /3D /Subtype /PRC /Filter /UnknownFilter", b"not-valid-flate")]);
+    assert!(matches!(model_3d(&d, 0, 0), Err(AnnotError::Invalid(m)) if m.contains("could not be decoded")));
+}

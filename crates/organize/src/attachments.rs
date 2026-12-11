@@ -195,3 +195,78 @@ pub fn mime_for_name(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{clear_embedded_files, mime_for_name, set_attachment_description};
+    use crate::OrganizeError;
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    #[test]
+    fn direct_and_invalid_attachment_descriptions_clear_names_and_mime_types() {
+        let mut doc = Document::new_empty();
+        let mut tree = Dict::new();
+        tree.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::literal(b"direct.txt".to_vec())),
+                Object::Dict(Dict::new()),
+                Object::String(PdfString::literal(b"bad.txt".to_vec())),
+                Object::Int(7),
+            ]),
+        );
+        let mut names = Dict::new();
+        names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+
+        set_attachment_description(&mut doc, "direct.txt", Some("hello")).unwrap();
+        set_attachment_description(&mut doc, "direct.txt", None).unwrap();
+        assert!(matches!(set_attachment_description(&mut doc, "bad.txt", Some("x")), Err(OrganizeError::Invalid(_))));
+
+        // clear_embedded_files: direct /Names with another entry kept (line 154), indirect /Names becoming empty (line 146), missing /Names (line 158).
+        doc.update_dict(root, |c| {
+            let mut n = Dict::new();
+            n.set(b"EmbeddedFiles".to_vec(), Object::Dict(Dict::new()));
+            n.set(b"Dests".to_vec(), Object::Dict(Dict::new()));
+            c.set(b"Names".to_vec(), Object::Dict(n));
+        })
+        .unwrap();
+        clear_embedded_files(&mut doc).unwrap();
+        assert!(doc.get(root).as_dict().unwrap().get(b"Names").and_then(Object::as_dict).unwrap().contains(b"Dests"));
+
+        let mut ind_names = Dict::new();
+        ind_names.set(b"EmbeddedFiles".to_vec(), Object::Dict(Dict::new()));
+        let ind_ref = doc.add(Object::Dict(ind_names));
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Ref(ind_ref))).unwrap();
+        clear_embedded_files(&mut doc).unwrap();
+        assert!(!doc.get(root).as_dict().unwrap().contains(b"Names"));
+
+        clear_embedded_files(&mut doc).unwrap();
+
+        for (file, expected) in [
+            ("a.csv", Some("text/csv")),
+            ("a.html", Some("text/html")),
+            ("a.xml", Some("text/xml")),
+            ("a.json", Some("application/json")),
+            ("a.zip", Some("application/zip")),
+            ("a.png", Some("image/png")),
+            ("a.jpg", Some("image/jpeg")),
+            ("a.gif", Some("image/gif")),
+            ("a.tiff", Some("image/tiff")),
+            ("a.svg", Some("image/svg+xml")),
+            ("a.doc", Some("application/msword")),
+            ("a.docx", Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+            ("a.xls", Some("application/vnd.ms-excel")),
+            ("a.xlsx", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")),
+            ("a.ppt", Some("application/vnd.ms-powerpoint")),
+            ("a.pptx", Some("application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+            ("a.rtf", Some("application/rtf")),
+            ("a.eml", Some("message/rfc822")),
+            ("a.msg", Some("application/vnd.ms-outlook")),
+            ("a.unknown", None),
+        ] {
+            assert_eq!(mime_for_name(file), expected, "{file}");
+        }
+    }
+}

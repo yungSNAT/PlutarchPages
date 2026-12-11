@@ -131,3 +131,26 @@ fn trans_dict(t: &Transition) -> Dict {
     }
     d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Transition, trans_dict};
+    use pdfcraft_cos::Object;
+
+    #[test]
+    fn trans_dict_writes_vertical_default_direction_and_fly_options() {
+        let mut split = Transition::new("Split");
+        split.horizontal = false;
+        assert_eq!(trans_dict(&split).name(b"Dm"), Some(&b"V"[..]));
+
+        let wipe = Transition::new("Wipe");
+        assert!(!trans_dict(&wipe).contains(b"Di"));
+
+        let mut fly = Transition::new("Fly");
+        fly.scale = 0.5;
+        fly.opaque = true;
+        let d = trans_dict(&fly);
+        assert_eq!(d.get(b"SS"), Some(&Object::Real(0.5)));
+        assert_eq!(d.get(b"B"), Some(&Object::Bool(true)));
+    }
+}

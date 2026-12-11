@@ -475,4 +475,82 @@ mod tests {
             let _ = convert_ops(&doc, s, &Dict::new(), &mut ColorReport::default());
         }
     }
+
+    #[test]
+    fn color_spaces_operators_images_xobjects_and_empty_doc_are_handled() {
+        let mut doc = Document::new_empty();
+        assert!(matches!(convert_to_gray(&mut doc, None), Err(OptimizeError::NoPages)));
+
+        assert_eq!(device(b"DeviceGray"), Some(Space::Gray));
+        assert_eq!(device(b"DeviceCMYK"), Some(Space::Cmyk));
+        assert_eq!(gray_of(Space::Gray, &[0.5]), Some(0.5));
+
+        let mut spaces = Dict::new();
+        spaces.set(b"AliasRGB".to_vec(), Object::name("DeviceRGB"));
+        for (name, n) in [(b"Icc1".as_slice(), 1i64), (b"Icc3", 3), (b"Icc4", 4), (b"Icc5", 5)] {
+            let mut d = Dict::new();
+            d.set(b"N".to_vec(), Object::Int(n));
+            let r = doc.add(Object::Stream(Stream::from_raw(d, vec![])));
+            spaces.set(name.to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)]));
+        }
+        spaces.set(b"IccBad".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Int(1)]));
+        spaces.set(b"ArrBad".to_vec(), Object::Array(vec![Object::Int(1)]));
+        spaces.set(b"Scalar".to_vec(), Object::Int(1));
+        let mut res = Dict::new();
+        res.set(b"ColorSpace".to_vec(), Object::Dict(spaces));
+        assert_eq!(space_of(&doc, &res, b"AliasRGB"), Space::Rgb);
+        assert_eq!(space_of(&doc, &res, b"Icc1"), Space::Gray);
+        assert_eq!(space_of(&doc, &res, b"Icc3"), Space::Rgb);
+        assert_eq!(space_of(&doc, &res, b"Icc4"), Space::Cmyk);
+        assert_eq!(space_of(&doc, &res, b"Icc5"), Space::Other);
+        assert_eq!(space_of(&doc, &res, b"IccBad"), Space::Other);
+        assert_eq!(space_of(&doc, &res, b"ArrBad"), Space::Other);
+        assert_eq!(space_of(&doc, &res, b"Scalar"), Space::Other);
+
+        // Operators: stack overflow (>64 q), G, K, CS, SCN in Other space, Do without name, sh.
+        let mut src = "q ".repeat(MAX_STACK + 2);
+        src.push_str("0.5 G 0 0 0 1 K /DeviceRGB CS /Scalar CS (x) SCN Do /Sh1 sh");
+        let mut report = ColorReport::default();
+        let (_, changed, _) = convert_ops(&doc, src.as_bytes(), &res, &mut report);
+        assert!(changed);
+        assert!(report.left >= 3);
+
+        // convert_image rejections: bpc != 8, colour-key Mask, > MAX_PIXELS.
+        let mut budget = ImageBudget::with_work(u64::MAX);
+        let mut img_d = Dict::new();
+        img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        img_d.set(b"BitsPerComponent".to_vec(), Object::Int(4));
+        img_d.set(b"Width".to_vec(), Object::Int(2));
+        img_d.set(b"Height".to_vec(), Object::Int(2));
+        assert!(convert_image(&doc, &Stream::from_raw(img_d.clone(), vec![0; 8]), &mut budget).is_none());
+
+        img_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img_d.set(b"Mask".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        assert!(convert_image(&doc, &Stream::from_raw(img_d.clone(), vec![0; 12]), &mut budget).is_none());
+
+        img_d.remove(b"Mask");
+        img_d.set(b"Width".to_vec(), Object::Int(10_000));
+        img_d.set(b"Height".to_vec(), Object::Int(10_000));
+        assert!(convert_image(&doc, &Stream::from_raw(img_d, vec![]), &mut budget).is_none());
+
+        // convert_xobject: non-stream, unconverted CMYK image (increments left), unknown Subtype.
+        let dict_ref = doc.add(Object::Dict(Dict::new()));
+        let mut cmyk_d = Dict::new();
+        cmyk_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        cmyk_d.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        cmyk_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let cmyk_ref = doc.add(Object::Stream(Stream::from_raw(cmyk_d, vec![0; 4])));
+        let mut ps_d = Dict::new();
+        ps_d.set(b"Subtype".to_vec(), Object::name("PS"));
+        let ps_ref = doc.add(Object::Stream(Stream::from_raw(ps_d, vec![])));
+
+        let mut done = Converted { xobjects: HashMap::new(), cut: false, images: ImageBudget::with_work(u64::MAX) };
+        let mut rpt = ColorReport::default();
+        let owner = ObjRef::new(1, 0);
+        assert_eq!(convert_xobject(&mut doc, (dict_ref, None), owner, &Dict::new(), 0, &mut done, &mut rpt), dict_ref);
+        assert_eq!(convert_xobject(&mut doc, (cmyk_ref, None), owner, &Dict::new(), 0, &mut done, &mut rpt), cmyk_ref);
+        assert_eq!(rpt.left, 1);
+        assert_eq!(convert_xobject(&mut doc, (ps_ref, None), owner, &Dict::new(), 0, &mut done, &mut rpt), ps_ref);
+    }
 }

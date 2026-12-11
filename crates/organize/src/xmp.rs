@@ -602,4 +602,11 @@ mod tests {
         let (_, s, e, q) = attribute_span(&packet, "rdf:about").unwrap();
         assert_eq!((packet.get(s..e), q), (Some("u"), '\''));
     }
+
+    #[test]
+    fn list_items_skips_similar_tag_names_and_unescape_handles_quotes() {
+        let items = list_items("<rdf:link>skip</rdf:link><rdf:li>a &quot;b&quot; &apos;c&apos;</rdf:li>");
+        assert_eq!(items.len(), 1);
+        assert_eq!(unescape(items[0].1), "a \"b\" 'c'");
+    }
 }

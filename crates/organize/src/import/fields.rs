@@ -595,4 +595,66 @@ mod tests {
         ]);
         assert_eq!(field_name_conflicts(&dst, &src), [("orphan".to_string(), "orphan-1".to_string())]);
     }
+
+    #[test]
+    fn field_helpers_cover_errors_direct_acroform_cycles_and_indirect_kids_replace() {
+        // combine_field_conflicts on doc without page tree (line 41).
+        let mut no_root = Document::new_empty();
+        no_root.trailer_mut().remove(b"Root");
+        assert_eq!(combine_field_conflicts(&[&no_root]), vec![Vec::<(String, String)>::new()]);
+
+        let mut d = Document::new_empty();
+        let f_no_kids = d.add(Object::Dict(Dict::new()));
+        remove_kid(&mut d, f_no_kids, ObjRef::new(99, 0)).unwrap(); // line 242
+
+        // split_own_field when fields slice doesn't contain widget (line 262).
+        let w = d.add(Object::Dict(Dict::new()));
+        split_own_field(&mut d, &mut [], w);
+
+        // register_fields with already-listed field (line 315).
+        register_fields(&mut d, &[f_no_kids]).unwrap();
+        register_fields(&mut d, &[f_no_kids]).unwrap();
+
+        // name_and_top: cycle (line 433), missing /T (line 438), depth > 32 (line 447).
+        let cyc = d.add(Object::Dict(Dict::new()));
+        d.update_dict(cyc, |x| x.set(b"Parent".to_vec(), Object::Ref(cyc))).unwrap();
+        assert_eq!(name_and_top(&d, cyc), None);
+
+        let mut deep = d.add(Object::Dict(Dict::new()));
+        for _ in 0..33 {
+            let mut child = Dict::new();
+            child.set(b"Parent".to_vec(), Object::Ref(deep));
+            deep = d.add(Object::Dict(child));
+        }
+        assert_eq!(name_and_top(&d, deep), None);
+
+        // replace_kid with indirect /Kids array (lines 457, 463-465).
+        let old_k = d.add(Object::Dict(Dict::new()));
+        let kids_arr = d.add(Object::Array(vec![Object::Ref(old_k)]));
+        let mut parent_d = Dict::new();
+        parent_d.set(b"Kids".to_vec(), Object::Ref(kids_arr));
+        let parent_ref = d.add(Object::Dict(parent_d));
+        let mut new_k_d = Dict::new();
+        new_k_d.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let new_k = d.add(Object::Dict(new_k_d));
+        replace_kid(&mut d, &mut [], old_k, new_k).unwrap();
+        assert_eq!(d.get(kids_arr).as_array().unwrap(), &vec![Object::Ref(new_k)]);
+
+        // share_fields_with_originals: no AcroForm (line 420), and direct AcroForm with cyclic/null kid (lines 354, 367, 413-419).
+        let mut d2 = Document::new_empty();
+        let p2 = d2.add(Object::Dict(Dict::new()));
+        share_fields_with_originals(&mut d2, p2, &HashSet::new()).unwrap();
+
+        let cyc_f = d2.add(Object::Dict(Dict::new()));
+        d2.update_dict(cyc_f, |x| {
+            x.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::text("F")));
+            x.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(cyc_f), Object::Null]));
+        })
+        .unwrap();
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(cyc_f)]));
+        let root2 = d2.root().unwrap();
+        d2.update_dict(root2, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+        share_fields_with_originals(&mut d2, p2, &HashSet::from([cyc_f])).unwrap();
+    }
 }

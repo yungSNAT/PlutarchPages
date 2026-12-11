@@ -825,3 +825,38 @@ pub(crate) const FLAG_LOCKED: i64 = 128;
 
 /// Size of a note icon (points, unscaled by zoom).
 pub const NOTE_SIZE: f64 = 20.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamp_attach_overlay_and_border_shape_methods() {
+        for (kind, name) in [
+            (StampKind::Completed, "PCCompleted"),
+            (StampKind::InformationOnly, "PCInformationOnly"),
+            (StampKind::PreliminaryResults, "PCPreliminaryResults"),
+            (StampKind::Void, "PCVoid"),
+        ] {
+            assert_eq!(kind.name(), name);
+        }
+        assert_eq!(AttachIcon::Graph.name(), "Graph");
+        assert_eq!(AttachIcon::Tag.name(), "Tag");
+
+        assert_eq!(OverlayFont::Helvetica.name(), "Helvetica");
+        assert_eq!(OverlayFont::Times.name(), "Times Roman");
+        assert_eq!(OverlayFont::Courier.name(), "Courier");
+        assert_eq!(OverlayFont::Times.resource(), "TiRo");
+        assert_eq!(OverlayFont::from_resource("TiRo"), OverlayFont::Times);
+        assert_eq!(OverlayFont::from_resource("Cour"), OverlayFont::Courier);
+        assert_eq!(OverlayFont::from_resource("Helv"), OverlayFont::Helvetica);
+
+        let outer = BorderShape::Circle.around([10.0, 10.0, 50.0, 30.0], 1.0, None);
+        assert!(outer[2] - outer[0] > 40.0);
+        assert_eq!(BorderShape::Rectangle.inside([0.0, 0.0, 100.0, 50.0], 1.0, [0.0, 0.0, 100.0, 50.0]), [0.0, 0.0, 100.0, 50.0]);
+        let oval_in = BorderShape::Oval.inside([0.0, 0.0, 100.0, 60.0], 1.0, [0.0, 0.0, 100.0, 60.0]);
+        assert!(oval_in[2] > oval_in[0] && oval_in[3] > oval_in[1]);
+        let circle_in = BorderShape::Circle.inside([0.0, 0.0, 100.0, 100.0], 1.0, [10.0, 10.0, 50.0, 30.0]);
+        assert!(circle_in[2] > circle_in[0] && circle_in[3] > circle_in[1]);
+    }
+}

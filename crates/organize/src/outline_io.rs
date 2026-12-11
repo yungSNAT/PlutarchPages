@@ -259,3 +259,31 @@ fn item_dict(node: &OutlineNode, pages: &[ObjRef]) -> Dict {
     }
     d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{OutlineNode, check, close};
+    use crate::OutlineError;
+
+    #[test]
+    fn close_empty_and_check_stops_recording_after_first_problem() {
+        let mut open = Vec::new();
+        let mut roots = Vec::new();
+        close(&mut open, &mut roots);
+        assert!(roots.is_empty());
+
+        let bad = OutlineNode {
+            title: "Bad".into(),
+            page: None,
+            view: None,
+            color: Some([-1.0, 0.0, 0.0]),
+            italic: false,
+            bold: false,
+            open: true,
+            children: Vec::new(),
+        };
+        let ok =
+            OutlineNode { title: "Ok".into(), page: None, view: None, color: None, italic: false, bold: false, open: true, children: Vec::new() };
+        assert!(matches!(check(&[bad, ok], 0), Err(OutlineError::BadColor)));
+    }
+}

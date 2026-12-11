@@ -85,3 +85,21 @@ pub fn report_html(report: &Report, file_name: &str, date: &str, lang: &str, wor
     h.push_str("</body></html>\n");
     h
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Rule, RuleResult, in_english};
+
+    #[test]
+    fn summary_reports_skipped_when_no_failed_or_manual() {
+        let report = Report {
+            results: vec![
+                RuleResult { rule: Rule::Title, status: Status::Passed, findings: Vec::new() },
+                RuleResult { rule: Rule::ColorContrast, status: Status::Skipped, findings: Vec::new() },
+            ],
+        };
+        let html = report_html(&report, "doc.pdf", "2026-01-01", "en", &in_english);
+        assert!(html.contains("<p>Skipped: 1</p>"));
+    }
+}

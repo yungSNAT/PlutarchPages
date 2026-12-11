@@ -395,3 +395,59 @@ fn new_word(trm: &Matrix, end: (f64, f64), font_size: f64, horizontal_scale: f64
     let ahead = if advance < 0.0 { -dx } else { dx };
     !(ahead.is_finite() && dy.is_finite()) || dy.abs() > font_size.abs() * 0.5 || ahead > em * 0.2 || ahead < -em
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{pdf, stream};
+
+    #[test]
+    fn headings_handles_empty_root_cycles_nested_spans_and_text_ops() {
+        // StructTreeRoot with no /K.
+        let empty = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 3 0 R >>".into(),
+                "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+                "<< /Type /StructTreeRoot >>".into(),
+            ],
+            "",
+        );
+        assert!(headings(&empty).is_empty());
+
+        // Exercise: cyclic ref (enter == false), Div without /K, H1 with MCR lacking /MCID,
+        // H1 with nested Span child, > MAX_TITLE * 4 gathered text, BDC non-dict/non-name,
+        // > MAX_SAVED nested q/Q, unmatched Q, malformed cm/Td/Tm, shared font object (/F1 & /F2),
+        // missing font (/NoFont), Tc/Tw/TL/TD/T*/'/".
+        let deep_q = "q ".repeat(MAX_SAVED + 2);
+        let deep_close = "Q ".repeat(MAX_SAVED + 3);
+        let long_word = "A".repeat(MAX_TITLE * 2);
+        let page_ops = format!(
+            "Q {deep_q}{deep_close} 1 0 cm \
+             /H1 42 BDC EMC \
+             /H1 << /MCID 0 >> BDC BT /NoFont 12 Tf /F1 12 Tf /F2 12 Tf \
+             1 Tc 2 Tw 14 TL 10 Td 1 0 0 1 Tm 0 -14 TD (Hello) Tj T* (world) ' 1 2 (again) \" ET EMC \
+             /H1 << /MCID 1 >> BDC BT /F1 12 Tf ({long_word}) Tj ET EMC \
+             /H1 << /MCID 2 >> BDC BT /F1 12 Tf ({long_word}) Tj ET EMC \
+             /H1 << /MCID 3 >> BDC BT /F1 12 Tf ({long_word}) Tj ET EMC"
+        );
+        let doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 5 0 R >> >> >>".into(),
+                stream(&page_ops),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+                "<< /Type /StructTreeRoot /K [7 0 R 8 0 R 9 0 R 10 0 R] >>".into(),
+                "<< /S /Div /K 7 0 R >>".into(),
+                "<< /S /Div >>".into(),
+                "<< /S /H1 /Pg 3 0 R /K [<< /Type /MCR >> << /S /Span /K 0 >>] >>".into(),
+                "<< /S /H1 /Pg 3 0 R /K [1 2 3] >>".into(),
+            ],
+            "",
+        );
+        let found = headings(&doc);
+        assert_eq!(found.len(), 2);
+        assert!(found[0].title.contains("Hello"));
+        assert!(found[1].title.len() <= MAX_TITLE + 4);
+    }
+}

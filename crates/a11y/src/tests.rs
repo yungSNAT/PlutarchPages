@@ -2284,3 +2284,105 @@ fn checker_reports_each_untagged_annotation_without_copying_shared_dictionaries(
     let found = content::page_rule(&doc, Rule::TaggedAnnotations, &pages, &[0], &Default::default(), false);
     assert_eq!(found.len(), 2, "the popup is skipped, each listed text annotation reported");
 }
+
+#[test]
+fn content_scan_covers_forms_inline_images_fonts_and_fields() {
+    let doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 12 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> /XObject << /Fm1 8 0 R /FmBad 9 0 R /Other 10 0 R >> >> \
+                /Annots [13 0 R 14 0 R] >>"
+                .into(),
+            stream(
+                "/P 42 BDC /Missing 12 Tf BI /W 1 /H 1 /CS /G /BPC 8 ID x EI /Fm1 Do /FmBad Do /Other Do \
+                 BT /F1 12 Tf /F2 12 Tf /F3 12 Tf (hi) Tj ET EMC",
+            ),
+            "<< /Type /Font /Subtype /Type1 /FontDescriptor << /Flags 4 >> >>".into(),
+            "<< /Type /Font /Subtype /Type3 /Encoding /WinAnsiEncoding >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 12 >>\nstream\nBT (x) Tj ET\nendstream".into(),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /UnknownFilter /Length 4 >>\nstream\nxxxx\nendstream".into(),
+            "<< /Type /XObject /Subtype /Other /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /Parent 15 0 R >>".into(),
+            "<< /Type /StructTreeRoot /K [] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /Parent 11 0 R >>".into(),
+            "<< /Type /Annot /Subtype /Widget /Rect [10 0 20 10] /Parent 11 0 R >>".into(),
+            "<< /T (root) >>".into(),
+        ],
+        "",
+    );
+    let pages = pdfcraft_model::pages(&doc);
+    let scan = content::Scan::run(&doc, &pages, &[0]);
+    assert!(scan.has_images);
+    assert!(scan.has_text);
+    assert!(content::document_rule(&doc, Rule::TabOrder, &pages, &scan).is_empty());
+    assert!(content::page_rule(&doc, Rule::Title, &pages, &[0], &scan, true).is_empty());
+
+    let enc_findings = content::page_rule(&doc, Rule::CharacterEncoding, &pages, &[0], &scan, true);
+    assert!(enc_findings.iter().any(|f| f.message.contains("Font (unnamed)")));
+
+    let desc_findings = content::page_rule(&doc, Rule::FieldDescriptions, &pages, &[0], &scan, true);
+    assert_eq!(desc_findings.len(), 1);
+    assert!(desc_findings[0].message.contains("root"));
+}
+
+#[test]
+fn form_budget_exhaustion_marks_page_incomplete() {
+    // 250 invocations of FmA × 250 invocations of FmB = 62_500 > MAX_PAGE_FORMS (50_000).
+    let calls_a = "/FmA Do ".repeat(250);
+    let calls_b = "/FmB Do ".repeat(250);
+    let doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /FmA 5 0 R /FmB 6 0 R >> >> >>".into(),
+            stream(&calls_a),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /FmB 6 0 R >> >> /Length {} >>\nstream\n{calls_b}\nendstream",
+                calls_b.len()
+            ),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>\nstream\n\nendstream".into(),
+        ],
+        "",
+    );
+    let pages = pdfcraft_model::pages(&doc);
+    let scan = content::Scan::run(&doc, &pages, &[0]);
+    assert!(scan.incomplete.contains(&0));
+}
+
+#[test]
+fn walker_handles_sections_notes_mcr_objr_rolemap_and_first_h2() {
+    let empty = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 3 0 R >>".into(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+            "<< /Type /StructTreeRoot >>".into(),
+        ],
+        "",
+    );
+    let report = check(&empty, &Options::default());
+    assert_eq!(status(&report, Rule::HeadingNesting), Status::Passed);
+
+    let doc = pdf(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into(),
+            "<< /Type /StructTreeRoot /RoleMap << /Self /Self >> /K [<< /Type /MCR /MCID 0 >> 5 0 R 6 0 R 9 0 R 10 0 R 11 0 R 12 0 R] >>".into(),
+            "<< /S /Table /K [<< /S /TBody /K [<< /S /TR /K [<< /S /TH /K 0 >>] >>] >>] >>".into(),
+            "<< /S /Note /K << /Type /MCR /MCID 0 >> >>".into(),
+            "<< /Type /NotAnnot >>".into(),
+            "<< /S /Table >>".into(),
+            "<< /S /P /K << /Type /OBJR /Obj 7 0 R >> >>".into(),
+            "<< /S /Self /K 0 >>".into(),
+            "<< /S /H2 /K 0 >>".into(),
+            "<< /S /Table /K [8 0 R] >>".into(),
+        ],
+        "",
+    );
+    let report = check(&doc, &Options::default());
+    assert_eq!(status(&report, Rule::HeadingNesting), Status::Failed);
+    assert!(report.result(Rule::HeadingNesting).unwrap().findings[0].message.contains("first heading is an H2"));
+}

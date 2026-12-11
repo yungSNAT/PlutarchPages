@@ -354,4 +354,61 @@ mod tests {
         assert_eq!(number(2001.0 / 35_000.0), "0.0571714286");
         assert_eq!(number(1.0 - 4001.0 / 6000.0), "0.3331666667");
     }
+
+    #[test]
+    fn decode_rejects_huge_and_dct_stencil_images() {
+        let doc = Document::new_empty();
+        let mut budget = ImageBudget::with_work(u64::MAX);
+        let dummy = Stream::from_raw(Dict::new(), vec![]);
+        assert!(StoredSamples::decode(&doc, &dummy, (10_000, 10_000), false, &mut budget).is_none());
+
+        let mut d = Dict::new();
+        d.set("ImageMask", Object::Bool(true));
+        d.set("Filter", Object::name("DCTDecode"));
+        let dct_stencil = Stream::from_raw(d, vec![0xFF, 0xD8, 0xFF, 0xD9]);
+        assert!(StoredSamples::decode(&doc, &dct_stencil, (4, 4), false, &mut budget).is_none());
+    }
+
+    #[test]
+    fn sample_components_handles_array_and_invalid_colour_spaces() {
+        let mut doc = Document::new_empty();
+        assert_eq!(sample_components(&doc, &Object::Array(vec![Object::name("CalRGB")])), Some(3));
+        assert_eq!(sample_components(&doc, &Object::Array(vec![Object::name("Lab")])), Some(3));
+
+        let mut icc_dict = Dict::new();
+        icc_dict.set("N", Object::Int(3));
+        let icc_ref = doc.add(Object::Stream(Stream::from_raw(icc_dict, vec![])));
+        assert_eq!(sample_components(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc_ref)])), Some(3));
+        assert_eq!(sample_components(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Int(1)])), None);
+
+        assert_eq!(
+            sample_components(
+                &doc,
+                &Object::Array(vec![Object::name("DeviceN"), Object::Array(vec![Object::name("Cyan"), Object::name("Magenta")])])
+            ),
+            Some(2)
+        );
+        assert_eq!(sample_components(&doc, &Object::Array(vec![Object::name("Pattern")])), None);
+        assert_eq!(sample_components(&doc, &Object::Int(5)), None);
+    }
+
+    #[test]
+    fn tiles_preserves_colour_key_mask_and_oc() {
+        let mut doc = Document::new_empty();
+        let mut d = Dict::new();
+        d.set("Type", Object::name("XObject"));
+        d.set("Subtype", Object::name("Image"));
+        d.set("Width", Object::Int(4));
+        d.set("Height", Object::Int(4));
+        d.set("ColorSpace", Object::name("DeviceGray"));
+        d.set("BitsPerComponent", Object::Int(8));
+        d.set("Mask", Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        d.set("OC", Object::Dict(Dict::new()));
+        let img = Stream::from_raw(d, vec![128; 16]);
+        let mut budget = ImageBudget::with_work(u64::MAX);
+        let tiled = tiles(&doc, &img, &mut budget).unwrap();
+        assert_eq!(tiled.tiles[0].image.dict.get(b"Mask"), Some(&Object::Array(vec![Object::Int(0), Object::Int(0)])));
+        let form = tiled.store(&mut doc, &img);
+        assert!(form.dict.contains(b"OC"));
+    }
 }

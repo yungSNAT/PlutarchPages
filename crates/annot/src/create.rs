@@ -644,3 +644,121 @@ pub fn orient_image_stamp(doc: &mut Document, page: usize, index: usize, rotatio
     doc.set(normal, Object::Stream(stream));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{AttachIcon, set_annots};
+
+    fn one_page_doc() -> Document {
+        let objs: [&[u8]; 3] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn create_covers_validation_side_polygon_attachment_thai_and_orient_errors() {
+        let mut doc = one_page_doc();
+        let style = Style::default();
+        // Non-finite quad in TextMarkup.
+        let bad_quad = Shape::TextMarkup { kind: Markup::Highlight, quads: vec![[f64::NAN; 8]] };
+        assert!(rect_for(&bad_quad, &style).is_err());
+
+        // Empty rect on CustomStamp.
+        let empty_img = Shape::CustomStamp {
+            rect: [10.0, 10.0, 10.0, 20.0],
+            name: "s".into(),
+            picture: ObjRef::new(1, 0),
+            image: true,
+            size: (10.0, 10.0),
+            line: None,
+        };
+        assert!(rect_for(&empty_img, &style).is_err());
+
+        // on_side Side::Top.
+        assert!(on_side([0.0, 0.0, 100.0, 50.0], Side::Top, [50.0, 50.0]));
+
+        // fit_thai_ink across rotations 90, 180, 270.
+        for turn in [90, 180, 270] {
+            let grown = fit_thai_ink([10.0, 10.0, 30.0, 15.0], turn, "สวัสดี", 12.0, 2.0);
+            assert_ne!(grown, [10.0, 10.0, 30.0, 15.0]);
+        }
+
+        // Invalid fill_opacity.
+        let bad_style = Style { fill_opacity: Some(f64::NAN), ..Style::default() };
+        let bad_new = NewAnnotation {
+            page: 0,
+            shape: Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] },
+            contents: String::new(),
+            author: String::new(),
+            style: bad_style,
+        };
+        assert!(add_annotation(&mut doc, &bad_new, &Meta::default()).is_err());
+
+        // Polygon with fill sets /IC.
+        let poly = NewAnnotation {
+            page: 0,
+            shape: Shape::Polygon { vertices: vec![[0.0, 0.0], [20.0, 0.0], [10.0, 20.0]], cloud: false },
+            contents: String::new(),
+            author: String::new(),
+            style: Style { fill: Some([0.2, 0.4, 0.6]), ..Style::default() },
+        };
+        let poly_idx = add_annotation(&mut doc, &poly, &Meta::default()).unwrap();
+        assert_eq!(poly_idx, 0);
+
+        // Attachment with meta.date = None and non-empty contents.
+        let attach = NewAnnotation {
+            page: 0,
+            shape: Shape::Attachment { at: [10.0, 10.0], icon: AttachIcon::Tag, file: "a.txt".into(), data: b"hi".to_vec() },
+            contents: "custom".into(),
+            author: String::new(),
+            style: Style::default(),
+        };
+        add_annotation(&mut doc, &attach, &Meta::default()).unwrap();
+
+        // orient_image_stamp errors: non-picture stamp, missing /AP /N, non-stream /AP /N.
+        assert!(orient_image_stamp(&mut doc, 0, poly_idx, 90).is_err());
+        let page = page_ref(&doc, 0).unwrap();
+        let mut s_no_ap = Dict::new();
+        s_no_ap.set(b"Type".to_vec(), Object::name("Annot"));
+        s_no_ap.set(b"Subtype".to_vec(), Object::name("Stamp"));
+        s_no_ap.set(b"PCPicture".to_vec(), Object::Bool(true));
+        let r_no_ap = doc.add(Object::Dict(s_no_ap));
+        let non_stream = doc.add(Object::Int(42));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(non_stream));
+        let mut s_bad_ap = Dict::new();
+        s_bad_ap.set(b"Type".to_vec(), Object::name("Annot"));
+        s_bad_ap.set(b"Subtype".to_vec(), Object::name("Stamp"));
+        s_bad_ap.set(b"PCPicture".to_vec(), Object::Bool(true));
+        s_bad_ap.set(b"AP".to_vec(), Object::Dict(ap));
+        let r_bad_ap = doc.add(Object::Dict(s_bad_ap));
+        let mut list = annots(&doc, page);
+        let idx_no_ap = list.len();
+        list.push(Object::Ref(r_no_ap));
+        let idx_bad_ap = list.len();
+        list.push(Object::Ref(r_bad_ap));
+        set_annots(&mut doc, page, list).unwrap();
+        assert!(orient_image_stamp(&mut doc, 0, idx_no_ap, 90).is_err());
+        assert!(orient_image_stamp(&mut doc, 0, idx_bad_ap, 90).is_err());
+    }
+}

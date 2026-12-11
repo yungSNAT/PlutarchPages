@@ -803,6 +803,7 @@ fn process(
     let new = image_stream(d, &px, n, nw, nh, settings.compression, was_dct)?;
     // A soft mask must keep the image's dimensions: resample it with the image (lossless).
     let mut smask = None;
+    let mut smask_before = 0usize;
     if let Some(mr) = d.reference(b"SMask") {
         let mobj = doc.get(mr);
         let Object::Stream(m) = &*mobj else { return None };
@@ -813,14 +814,11 @@ fn process(
             let (mw, mh) = (u32::try_from(m.dict.int(b"Width")?).ok()?, u32::try_from(m.dict.int(b"Height")?).ok()?);
             let mpx = pixels(doc, m, 1, budget)?;
             let mpx = resample(&mpx, 1, mw, mh, nw, nh)?;
+            smask_before = m.raw.len();
             smask = Some((mr, image_stream(&m.dict, &mpx, 1, nw, nh, Compression::Flate, false)?));
         }
     }
-    let before = s.raw.len()
-        + smask.as_ref().map_or(0, |(r, _)| match &*doc.get(*r) {
-            Object::Stream(m) => m.raw.len(),
-            _ => 0,
-        });
+    let before = s.raw.len() + smask_before;
     let after = new.raw.len() + smask.as_ref().map_or(0, |(_, m)| m.raw.len());
     (after < before).then_some((new, smask))
 }
@@ -1077,12 +1075,8 @@ fn lightness(doc: &Document, a: &[Object], i: usize) -> Option<u32> {
         Object::Stream(s) if s.raw.len() <= 4 * MAX_PALETTE => doc.with_direct_parms(s).decoded_within(MAX_PALETTE).ok()?,
         _ => return None,
     };
-    let c: Vec<u32> = table.get(i.checked_mul(n)?..i.checked_mul(n)?.checked_add(n)?)?.iter().map(|v| u32::from(*v)).collect();
-    Some(match c.as_slice() {
-        [v] => v * 1000,
-        [r, g, b] => 299 * r + 587 * g + 114 * b,
-        _ => return None,
-    })
+    let c = table.get(i.checked_mul(n)?..i.checked_mul(n)?.checked_add(n)?)?;
+    Some(if n == 1 { u32::from(c[0]) * 1000 } else { 299 * u32::from(c[0]) + 587 * u32::from(c[1]) + 114 * u32::from(c[2]) })
 }
 
 /// `w` × `h` 1-bit rows (each starting on a new byte) averaged down to `nw` × `nh`, no larger:
@@ -1496,10 +1490,9 @@ fn work_through(
             if !progress(Stage::Images { done: at, total }) {
                 return Err(OptimizeError::Cancelled);
             }
-            if let Some((r, ppi)) = rest.first() {
-                let decision = decide(out.doc, *r, *ppi, out.budget);
-                apply(out.doc, decision, out.report, &mut out.jbig2, &mut out.group);
-            }
+            let (r, ppi) = rest[0];
+            let decision = decide(out.doc, r, ppi, out.budget);
+            apply(out.doc, decision, out.report, &mut out.jbig2, &mut out.group);
             done += 1;
             continue;
         };
@@ -1807,13 +1800,13 @@ pub fn recolour_image(doc: &Document, s: &Stream, target: ImageTarget) -> Option
     // One picture a call: `pixels` itself refuses one past MAX_PIXELS, so no shared allowance is kept here.
     let px = pixels(doc, s, n, &mut ImageBudget::with_work(u64::MAX))?;
     let was_dct = is_dct(s)?;
-    let out: Vec<u8> = match (n, target) {
-        (3, ImageTarget::Gray) => {
+    let out: Vec<u8> = match target {
+        ImageTarget::Gray => {
             px.as_chunks::<3>().0.iter().map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8).collect()
         }
-        (1, ImageTarget::Rgb) => px.iter().flat_map(|g| [*g, *g, *g]).collect(),
-        (1, ImageTarget::Cmyk) => px.iter().flat_map(|g| [0, 0, 0, 255 - *g]).collect(),
-        (3, ImageTarget::Cmyk) => px
+        ImageTarget::Rgb => px.iter().flat_map(|g| [*g, *g, *g]).collect(),
+        ImageTarget::Cmyk if n == 1 => px.iter().flat_map(|g| [0, 0, 0, 255 - *g]).collect(),
+        ImageTarget::Cmyk => px
             .as_chunks::<3>()
             .0
             .iter()
@@ -1826,7 +1819,6 @@ pub fn recolour_image(doc: &Document, s: &Stream, target: ImageTarget) -> Option
                 [f(p[0]), f(p[1]), f(p[2]), k as u8]
             })
             .collect(),
-        _ => return None,
     };
     let mut dict = d.clone();
     dict.set(
@@ -2738,5 +2730,213 @@ mod pack_tests {
         for (row_len, w, n, bpc) in [(1, 0, 1, 1), (1, 1, 0, 8), (1, 1, 1, 3), (1, 1, 2, 4), (1, 9, 1, 1), (1, usize::MAX / 8, 1, 1)] {
             assert_eq!(packed_rows(&samples, row_len, w, 4, (n, bpc, WHITE_IS_1)), None, "row of {row_len} for {w} × {n} × {bpc}");
         }
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{
+        ImageTarget, MAX_REWALKS, Read, Walk, color_transform, components, dark_is_one, held_page_resources, is_dct, jpeg_header_info, jpeg_samples,
+        one_bit, one_component, process, recolour_image, run, walk_pages, ycc_encoded,
+    };
+    use crate::{Compression, ImageSettings, OptimizeError, Report, Settings, Stage};
+    use pdfcraft_content::Matrix;
+    use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, Object, Stream};
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn walk_helpers_cover_cycles_forms_rewalk_limit_and_cancel() {
+        let mut doc = Document::new_empty();
+        // Self-parenting page exhausts held_page_resources (64 iterations).
+        let p = doc.add(Object::Dict(Dict::new()));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(p))).unwrap();
+        assert!(held_page_resources(&doc, p).is_none());
+
+        // walk_pages cancel.
+        assert!(matches!(walk_pages(&doc, &[p], &mut |_| false), Err(OptimizeError::Cancelled)));
+
+        // Form with own resources drawn twice at same scale, PS XObject, bad cm, direct non-ref XObject.
+        let mut ps_d = Dict::new();
+        ps_d.set(b"Subtype".to_vec(), Object::name("PS"));
+        let ps_ref = doc.add(Object::Stream(Stream::from_raw(ps_d, vec![])));
+        let mut form_d = Dict::new();
+        form_d.set(b"Subtype".to_vec(), Object::name("Form"));
+        form_d.set(b"Resources".to_vec(), Object::Dict(Dict::new()));
+        let form_ref = doc.add(Object::Stream(Stream::flate(form_d.clone(), b"")));
+
+        let mut form2_d = Dict::new();
+        form2_d.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form2 = Stream::flate(form2_d, b"");
+        let form2_ref = doc.add(Object::Stream(form2.clone()));
+
+        let mut xo = Dict::new();
+        xo.set(b"F1".to_vec(), Object::Ref(form_ref));
+        xo.set(b"PS1".to_vec(), Object::Ref(ps_ref));
+        xo.set(b"Direct".to_vec(), Object::Int(1));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xo));
+        let mut walk = Walk {
+            doc: &doc,
+            path: Vec::new(),
+            walked: HashSet::new(),
+            seen: HashSet::new(),
+            rewalks: 0,
+            budget: DecodeBudget::page(),
+            complete: true,
+            out: HashMap::new(),
+            defaults: HashSet::new(),
+            read: Read::default(),
+        };
+        walk.content(b"1 2 cm /F1 Do /F1 Do /PS1 Do", &res, p, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), false);
+        assert!(walk.complete);
+
+        // Rewalk limit on a form without own resources.
+        walk.seen.insert(form2_ref);
+        walk.rewalks = MAX_REWALKS;
+        walk.form(form2_ref, &form2, (&res, p), Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), false);
+        assert!(!walk.complete);
+    }
+
+    #[test]
+    fn components_is_dct_ycc_and_jpeg_header_edge_cases() {
+        let mut doc = Document::new_empty();
+        let mut icc4 = Dict::new();
+        icc4.set(b"N".to_vec(), Object::Int(4));
+        let icc4_ref = doc.add(Object::Stream(Stream::from_raw(icc4, vec![])));
+        assert_eq!(components(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc4_ref)])), None);
+        assert_eq!(components(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Int(1)])), None);
+        assert_eq!(components(&doc, &Object::Int(1)), None);
+
+        let stream_with = |pairs: &[(&[u8], Object)], raw: Vec<u8>| {
+            let mut d = Dict::new();
+            for (k, v) in pairs {
+                d.set(k.to_vec(), v.clone());
+            }
+            Stream::from_raw(d, raw)
+        };
+        assert_eq!(is_dct(&stream_with(&[(b"Filter", Object::Array(vec![Object::Int(1)]))], vec![])), None);
+        assert_eq!(is_dct(&stream_with(&[(b"Filter", Object::Array(vec![Object::name("JBIG2Decode")]))], vec![])), None);
+        assert_eq!(is_dct(&stream_with(&[(b"Filter", Object::Int(1))], vec![])), None);
+
+        // color_transform edge cases.
+        assert_eq!(
+            color_transform(
+                &doc,
+                &stream_with(&[(b"Filter", Object::Array(vec![Object::name("DCTDecode")])), (b"DecodeParms", Object::Dict(Dict::new()))], vec![])
+            ),
+            None
+        );
+        assert_eq!(
+            color_transform(&doc, &stream_with(&[(b"Filter", Object::name("DCTDecode")), (b"DecodeParms", Object::Null)], vec![])),
+            Some(None)
+        );
+        assert_eq!(
+            color_transform(&doc, &stream_with(&[(b"Filter", Object::name("DCTDecode")), (b"DecodeParms", Object::Dict(Dict::new()))], vec![])),
+            Some(None)
+        );
+        let mut bad_ct = Dict::new();
+        bad_ct.set(b"ColorTransform".to_vec(), Object::name("Bad"));
+        assert_eq!(
+            color_transform(&doc, &stream_with(&[(b"Filter", Object::name("DCTDecode")), (b"DecodeParms", Object::Dict(bad_ct))], vec![])),
+            None
+        );
+        assert_eq!(color_transform(&doc, &stream_with(&[(b"Filter", Object::name("DCTDecode")), (b"DecodeParms", Object::Int(7))], vec![])), None);
+
+        // ycc_encoded: Adobe APP14 transform = 2 (YCCK), and no Adobe + ColorTransform = 2.
+        let mut adobe_ycck = vec![0xFF, 0xD8, 0xFF, 0xEE, 0x00, 0x0E];
+        adobe_ycck.extend_from_slice(b"Adobe");
+        adobe_ycck.extend_from_slice(&[0, 100, 0, 0, 0, 0, 2, 0xFF, 0xD9]);
+        assert_eq!(ycc_encoded(&doc, &stream_with(&[(b"Filter", Object::name("DCTDecode"))], adobe_ycck)), None);
+        let mut ct2 = Dict::new();
+        ct2.set(b"ColorTransform".to_vec(), Object::Int(2));
+        assert_eq!(
+            ycc_encoded(
+                &doc,
+                &stream_with(&[(b"Filter", Object::name("DCTDecode")), (b"DecodeParms", Object::Dict(ct2))], vec![0xFF, 0xD8, 0xFF, 0xD9])
+            ),
+            None
+        );
+
+        // jpeg_header_info: bad SOI, marker without segment (TEM 0x01), jpeg_samples > MAX_PIXELS.
+        assert_eq!(jpeg_header_info(&[0x00, 0x00]), None);
+        assert_eq!(jpeg_header_info(&[0xFF, 0xD8, 0xFF, 0x01, 0xFF, 0xD9]), Some((None, false)));
+        assert_eq!(jpeg_samples(&[0xFF, 0xD8, 0xFF, 0xD9], 10_000, 10_000, 1, false), None);
+    }
+
+    #[test]
+    fn one_component_one_bit_dark_is_one_smask_and_recolour_edge_cases() {
+        let mut doc = Document::new_empty();
+        assert!(!one_component(&doc, &Object::Int(1)));
+
+        let mut d = Dict::new();
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(2));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Decode".to_vec(), Object::Int(7));
+        assert!(one_bit(&doc, &Stream::from_raw(d.clone(), vec![0; 4]), true, false, &mut ImageBudget::with_work(u64::MAX)).is_none());
+        assert_eq!(dark_is_one(&doc, &d), None);
+        d.set(b"Decode".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        assert_eq!(dark_is_one(&doc, &d), None);
+
+        // process rejects SMask with BitsPerComponent != 8 when downsampling.
+        let mut bad_smask_d = Dict::new();
+        bad_smask_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        bad_smask_d.set(b"Width".to_vec(), Object::Int(8));
+        bad_smask_d.set(b"Height".to_vec(), Object::Int(8));
+        bad_smask_d.set(b"BitsPerComponent".to_vec(), Object::Int(4));
+        let bad_smask_ref = doc.add(Object::Stream(Stream::from_raw(bad_smask_d, vec![0; 32])));
+        let mut img_d = Dict::new();
+        img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_d.set(b"Width".to_vec(), Object::Int(8));
+        img_d.set(b"Height".to_vec(), Object::Int(8));
+        img_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        img_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img_d.set(b"SMask".to_vec(), Object::Ref(bad_smask_ref));
+        let img = Stream::from_raw(img_d, vec![128; 64]);
+        let img_settings = ImageSettings { downsample: true, target_ppi: 72.0, above_ppi: 100.0, compression: Compression::Flate };
+        assert!(process(&doc, &img, 300.0, &img_settings, 1, &mut ImageBudget::with_work(u64::MAX)).is_none());
+
+        // recolour_image: non-identity Decode, Gray->RGB, Gray->CMYK, RGB->CMYK (with black & colour pixels).
+        let mut gray_d = Dict::new();
+        gray_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        gray_d.set(b"Width".to_vec(), Object::Int(2));
+        gray_d.set(b"Height".to_vec(), Object::Int(1));
+        gray_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        gray_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let mut bad_dec = gray_d.clone();
+        bad_dec.set(b"Decode".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(0)]));
+        assert!(recolour_image(&doc, &Stream::from_raw(bad_dec, vec![0, 255]), ImageTarget::Rgb).is_none());
+
+        let gray_s = Stream::from_raw(gray_d, vec![100, 200]);
+        let to_rgb = recolour_image(&doc, &gray_s, ImageTarget::Rgb).unwrap();
+        assert_eq!(to_rgb.dict.name(b"ColorSpace"), Some(&b"DeviceRGB"[..]));
+        assert_eq!(to_rgb.decoded().unwrap(), vec![100, 100, 100, 200, 200, 200]);
+
+        let to_cmyk = recolour_image(&doc, &gray_s, ImageTarget::Cmyk).unwrap();
+        assert_eq!(to_cmyk.dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
+        assert_eq!(to_cmyk.decoded().unwrap(), vec![0, 0, 0, 155, 0, 0, 0, 55]);
+
+        let mut rgb_d = Dict::new();
+        rgb_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        rgb_d.set(b"Width".to_vec(), Object::Int(2));
+        rgb_d.set(b"Height".to_vec(), Object::Int(1));
+        rgb_d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        rgb_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let rgb_s = Stream::from_raw(rgb_d, vec![0, 0, 0, 255, 128, 0]);
+        let rgb_cmyk = recolour_image(&doc, &rgb_s, ImageTarget::Cmyk).unwrap();
+        assert_eq!(rgb_cmyk.dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
+        assert_eq!(rgb_cmyk.decoded().unwrap(), vec![0, 0, 0, 255, 0, 127, 255, 0]);
+
+        // run: cancel on final Stage::Images { done: total, total }.
+        let cancelled = run(
+            &mut doc,
+            &[],
+            &Settings::default(),
+            &mut Report::default(),
+            &mut |s| !matches!(s, Stage::Images { done: 0, total: 0 }),
+            &mut ImageBudget::with_work(u64::MAX),
+        );
+        assert!(matches!(cancelled, Err(OptimizeError::Cancelled)));
     }
 }

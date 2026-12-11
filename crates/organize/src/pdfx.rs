@@ -200,3 +200,30 @@ pub(crate) fn esc(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PrintStandard, info_trapped, metadata, packet, trapped, xmp_value};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn packet_trapped_metadata_and_xmp_attr_edge_cases() {
+        let mut doc = Document::new_empty();
+        let std = PrintStandard { conformance: Some("PDF/X-1a:2001".into()), ..PrintStandard::default() };
+        let xml = packet(&doc, &std, "PDF/X-1:2001");
+        assert!(xml.contains("<pdfxid:GTS_PDFXConformance>PDF/X-1a:2001</pdfxid:GTS_PDFXConformance>"));
+
+        let mut info = Dict::new();
+        info.set(b"Trapped".to_vec(), Object::Int(1));
+        let info_ref = doc.add(Object::Dict(info));
+        doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(info_ref));
+        assert_eq!(info_trapped(&doc), None);
+        assert_eq!(trapped(b"Unknown"), Some("Unknown"));
+
+        let mut cat = Dict::new();
+        cat.set(b"Metadata".to_vec(), Object::Int(1));
+        assert_eq!(metadata(&doc, &cat), None);
+
+        assert_eq!(xmp_value(r#"<rdf:Description pdfxid:GTS_PDFXVersion="PDF/X-4"/>"#, "pdfxid:GTS_PDFXVersion").as_deref(), Some("PDF/X-4"));
+    }
+}

@@ -272,4 +272,56 @@ mod tests {
         assert_eq!(doc.get(ObjRef::new(5, 0)).as_dict().unwrap().int(b"StructParent"), Some(5));
         assert_eq!(doc.get(ObjRef::new(6, 0)).as_dict().unwrap().int(b"ParentTreeNextKey"), Some(6));
     }
+
+    #[test]
+    fn rejects_invalid_existing_structure_trees_and_handles_empty_doc_kids() {
+        // No untagged widgets.
+        let mut already_tagged = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 60 120 80] /StructParent 0 >>".into(),
+        ]);
+        assert!(tag_form_fields(&mut already_tagged).is_err());
+
+        // Missing /K on StructTreeRoot; non-ref /K; non-dict target in [/K]; wrong /S; non-array /Nums;
+        // odd /Nums; non-int /Nums key; negative /Nums key; negative /ParentTreeNextKey.
+        let bad_cases: [(&str, &str, &str); 9] = [
+            ("<< /Type /StructTreeRoot /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [] >>"),
+            ("<< /Type /StructTreeRoot /K [6 0 R 7 0 R] /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [] >>"),
+            ("<< /Type /StructTreeRoot /K [6 0 R] /ParentTree 7 0 R >>", "42", "<< /Nums [] >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>", "<< /S /Part /P 5 0 R >>", "<< /Nums [] >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums 42 >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [0] >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [(bad) []] >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [-1 []] >>"),
+            ("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R /ParentTreeNextKey -1 >>", "<< /S /Document /P 5 0 R >>", "<< /Nums [] >>"),
+        ];
+        for (root, doc_elem, pt) in bad_cases {
+            let mut d = pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 60 120 80] >>".into(),
+                root.into(),
+                doc_elem.into(),
+                pt.into(),
+            ]);
+            assert!(tag_form_fields(&mut d).is_err(), "expected error for {root} / {doc_elem} / {pt}");
+        }
+
+        // Document element with no /K and with /K null both succeed.
+        for doc_elem in ["<< /S /Document /P 5 0 R >>", "<< /S /Document /P 5 0 R /K null >>"] {
+            let mut d = pdf(&[
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [20 60 120 80] >>".into(),
+                "<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>".into(),
+                doc_elem.into(),
+                "<< /Nums [] >>".into(),
+            ]);
+            assert_eq!(tag_form_fields(&mut d).unwrap(), 1);
+        }
+    }
 }

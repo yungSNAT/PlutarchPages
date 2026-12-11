@@ -525,4 +525,25 @@ mod tests {
         assert_eq!(find(&pages, None), [[Some(Edge::Top), None], [Some(Edge::Top), None]]);
         assert_eq!(run(&[objects.clone(), objects], None)[0], [None, Some(Edge::Top)], "against the media box it is the other way");
     }
+
+    #[test]
+    fn repeats_and_edge_filtering_handle_degenerate_inputs() {
+        assert!(!repeats(&[], "#"));
+        let e1 = line("Page 1", 750.0);
+        let e2 = line("Page 1 2", 750.0);
+        let e_big = line("Page 9999999999999999999999999999999999999999", 750.0);
+        assert!(!repeats(
+            &[Member { page: 0, object: 0, distance: 40.0, evidence: &e1 }, Member { page: 1, object: 0, distance: 40.0, evidence: &e2 }],
+            "page #"
+        ));
+        assert!(!repeats(
+            &[Member { page: 0, object: 0, distance: 40.0, evidence: &e1 }, Member { page: 1, object: 0, distance: 40.0, evidence: &e_big }],
+            "page #"
+        ));
+        // Object without extent and whitespace-only object are skipped without marking.
+        let no_extent = Evidence { extent: None, ..line("Header", 750.0) };
+        let blank = line("   ", 750.0);
+        let found = run(&[vec![no_extent.clone(), blank.clone()], vec![no_extent, blank]], None);
+        assert_eq!(found, [[None, None], [None, None]]);
+    }
 }

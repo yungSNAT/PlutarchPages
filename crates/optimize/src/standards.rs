@@ -154,5 +154,6 @@ mod tests {
         assert!(!text.contains("GTS_PDFXVersion"), "{text}");
         assert!(!doc.get(info).as_dict().unwrap().contains(b"GTS_PDFXVersion"));
         assert_eq!(remove_identification(&mut doc).unwrap(), 0, "nothing left to remove");
+        assert_eq!(remove_identification(&mut Document::new_empty()).unwrap(), 0, "no metadata or info");
     }
 }

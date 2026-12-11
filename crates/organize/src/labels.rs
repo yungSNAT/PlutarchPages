@@ -532,18 +532,17 @@ pub(crate) fn collect_page_labels(
                 .and_then(|start| start.checked_sub(src_start).and_then(|delta| run_dst.checked_add(delta)))
                 .unwrap_or(run_end)
         };
-        if let Some(first_range) = src_ranges.get(idx) {
-            let mapped = match first_range.number(src_start) {
-                Ok(first) => LabelRange { start: run_dst, style: first_range.style, prefix: first_range.prefix.clone(), first },
-                Err(_) => source_physical_range(run_dst, src_start),
-            };
-            let mapped = if range_writable(&mapped, span_end(src_ranges.get(idx + 1).map(|r| r.start))) {
-                mapped
-            } else {
-                source_physical_range(run_dst, src_start)
-            };
-            push_merged_range(out, &mut prefix_left, mapped)?;
-        }
+        let first_range = &src_ranges[idx];
+        let mapped = match first_range.number(src_start) {
+            Ok(first) => LabelRange { start: run_dst, style: first_range.style, prefix: first_range.prefix.clone(), first },
+            Err(_) => source_physical_range(run_dst, src_start),
+        };
+        let mapped = if range_writable(&mapped, span_end(src_ranges.get(idx + 1).map(|r| r.start))) {
+            mapped
+        } else {
+            source_physical_range(run_dst, src_start)
+        };
+        push_merged_range(out, &mut prefix_left, mapped)?;
         let tail = src_ranges.get(idx + 1..).unwrap_or_default();
         for (n, r) in tail.iter().enumerate() {
             if r.start >= src_end {
@@ -654,5 +653,85 @@ mod tests {
         assert_eq!(LabelStyle::UpperAlpha.format(27), "AA");
         assert_eq!(LabelStyle::LowerAlpha.format(53), "aaa");
         assert_eq!(LabelStyle::None.format(5), "");
+    }
+
+    #[test]
+    fn label_edge_cases_cover_styles_limits_invalid_inputs_and_overflow() {
+        assert_eq!(LabelStyle::from_name(b"a"), LabelStyle::LowerAlpha);
+        assert_eq!(LabelStyle::from_name(b"X"), LabelStyle::None);
+        assert_eq!(LabelStyle::LowerAlpha.name(), Some("a"));
+        assert_eq!(longest_numeral(LabelStyle::None, 1, 1), 0);
+
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        let p1 = doc.add(Object::Dict(page.clone()));
+        let p2 = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1), Object::Ref(p2)]));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+
+        // read_label_node depth > MAX_LABEL_TREE_DEPTH and depth == MAX_LABEL_TREE_DEPTH with Kids.
+        let mut left = MAX_LABEL_TREE_WORK;
+        let mut prefix_left = MAX_PREFIX_TOTAL_BYTES;
+        assert!(
+            read_label_node(
+                &doc,
+                &Object::Dict(Dict::new()),
+                MAX_LABEL_TREE_DEPTH + 1,
+                &mut left,
+                &mut HashSet::new(),
+                &mut Vec::new(),
+                &mut prefix_left
+            )
+            .is_err()
+        );
+        let mut with_kids = Dict::new();
+        with_kids.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(Dict::new())]));
+        assert!(
+            read_label_node(&doc, &Object::Dict(with_kids), MAX_LABEL_TREE_DEPTH, &mut left, &mut HashSet::new(), &mut Vec::new(), &mut prefix_left)
+                .is_err()
+        );
+
+        // Non-string /P and UTF-16BE prefix decoding to > 1024 UTF-8 bytes while raw <= 2050 bytes.
+        let mut bad_p = Dict::new();
+        bad_p.set(b"P".to_vec(), Object::Int(1));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(bad_p)]));
+        let mut entries = Vec::new();
+        read_label_node(&doc, &Object::Dict(tree), 0, &mut left, &mut HashSet::new(), &mut entries, &mut prefix_left).unwrap();
+        assert_eq!(entries[0].prefix, "");
+
+        let mut wide_p = Dict::new();
+        wide_p.set(b"P".to_vec(), Object::String(PdfString::text(&"€".repeat(400))));
+        let mut wide_tree = Dict::new();
+        wide_tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(wide_p)]));
+        assert!(read_label_node(&doc, &Object::Dict(wide_tree), 0, &mut left, &mut HashSet::new(), &mut Vec::new(), &mut prefix_left).is_err());
+
+        // set_page_label_ranges: too many ranges, and first == 0.
+        let too_many: Vec<LabelRange> =
+            (0..MAX_LABEL_TREE_WORK).map(|start| LabelRange { start, style: LabelStyle::Decimal, prefix: String::new(), first: 1 }).collect();
+        assert!(set_page_label_ranges(&mut doc, &too_many).is_err());
+        assert!(set_page_label_ranges(&mut doc, &[LabelRange { start: 0, style: LabelStyle::Decimal, prefix: String::new(), first: 0 }]).is_err());
+
+        // number_pages: from > to.
+        assert_eq!(number_pages(&mut doc, 1, 0, LabelStyle::Decimal, "", 1), Err(OrganizeError::NoSuchPage(1)));
+
+        // collect_page_labels: first_range.number(src_start) overflows u32 -> falls back to source_physical_range.
+        let mut overflow_spec = Dict::new();
+        overflow_spec.set(b"S".to_vec(), Object::name("D"));
+        overflow_spec.set(b"St".to_vec(), Object::Int(i64::from(u32::MAX)));
+        let mut overflow_tree = Dict::new();
+        overflow_tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(overflow_spec)]));
+        doc.update_dict(root, |c| c.set(b"PageLabels".to_vec(), Object::Dict(overflow_tree))).unwrap();
+        let mut out = Vec::new();
+        let mut has_labels = false;
+        collect_page_labels(&doc, &[1], 0, &mut out, &mut has_labels).unwrap();
+        assert!(has_labels);
+        assert_eq!(out[0].first, 2);
     }
 }

@@ -148,10 +148,7 @@ fn stacked(run: &mut [Fragment]) -> Option<Vec<std::ops::Range<usize>>> {
         }
         let row = &mut run[start..end];
         row.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
-        if !row.windows(2).all(|w| match w {
-            [a, b] => (a.rect[2] - b.rect[0]).abs() <= 0.01 * (a.rect[2] - a.rect[0]).min(b.rect[2] - b.rect[0]),
-            _ => true,
-        }) {
+        if !row.windows(2).all(|w| (w[0].rect[2] - w[1].rect[0]).abs() <= 0.01 * (w[0].rect[2] - w[0].rect[0]).min(w[1].rect[2] - w[1].rect[0])) {
             return None;
         }
         let (Some(first), Some(last)) = (row.first(), row.last()) else { return None };
@@ -168,13 +165,7 @@ fn stacked(run: &mut [Fragment]) -> Option<Vec<std::ops::Range<usize>>> {
     if row_bounds.iter().any(|r| (r[0] - x0).abs() > tol_x || (r[2] - x1).abs() > tol_x) {
         return None;
     }
-    row_bounds
-        .windows(2)
-        .all(|w| match w {
-            [a, b] => (a[1] - b[3]).abs() <= 0.01 * (a[3] - a[1]).min(b[3] - b[1]),
-            _ => true,
-        })
-        .then_some(rows)
+    row_bounds.windows(2).all(|w| (w[0][1] - w[1][3]).abs() <= 0.01 * (w[0][3] - w[0][1]).min(w[1][3] - w[1][1])).then_some(rows)
 }
 
 /// The fragment groups from `i` on (at most `limit`) while they form a picture drawn row by row
@@ -446,9 +437,7 @@ fn merge_page(
         }
         let Some(((cs, n), rows)) = kind.zip(rows).filter(|_| run.len() >= MIN_FRAGMENTS) else {
             // Not a run: keep this op and look again from the next one.
-            if let Some(op) = ops.get(i) {
-                out.push(op.clone());
-            }
+            out.push(ops[i].clone());
             i += 1;
             continue;
         };
@@ -547,9 +536,7 @@ mod tests {
         // The first supposed row consumes the entire height; the second cannot be discarded.
         assert!(merge(&doc, &run, &[0..2, 2..4], 1, &mut ImageBudget::with_work(u64::MAX)).is_none());
         // Likewise, a tile whose right edge does not advance cannot simply vanish.
-        if let Some(tile) = run.get_mut(1) {
-            tile.rect = [0.0, 0.0, 10.0, 10.0];
-        }
+        run[1].rect = [0.0, 0.0, 10.0, 10.0];
         assert!(merge(&doc, &run, std::slice::from_ref(&(0..4)), 1, &mut ImageBudget::with_work(u64::MAX)).is_none());
     }
 
@@ -830,5 +817,117 @@ mod tests {
         assert_eq!(merged.ok(), Some(0));
         let reads = OP_READS.with(|c| c.get());
         assert!(reads <= 80 * 53 * groups, "{reads} operator reads");
+    }
+
+    #[test]
+    fn helpers_and_edge_cases_cover_branches() {
+        let mut doc = Document::new_empty();
+        let reads = std::cell::Cell::new(0);
+        let bad_end = parse(b"q 10 0 0 10 0 0 cm /Im Do q").ops;
+        assert!(group_at(&bad_end, 0, &reads).is_none());
+        assert_eq!(run_end(&[], 0, 1, &reads), 0);
+
+        assert!(stacked(&mut []).is_none());
+        let img_ref = ObjRef { num: 1, generation: 0 };
+        let mut wide = [
+            Fragment { image: img_ref, rect: [-1e308, 0.0, 0.0, 1.0], width: 1, height: 1 },
+            Fragment { image: img_ref, rect: [0.0, 0.0, 1e308, 1.0], width: 1, height: 1 },
+        ];
+        assert!(stacked(&mut wide).is_none());
+
+        // Merged pixel count exceeding MAX_PIXELS is rejected.
+        let huge = [
+            Fragment { image: img_ref, rect: [0.0, 50.0, 100.0, 100.0], width: 10_000, height: 5_000 },
+            Fragment { image: img_ref, rect: [0.0, 0.0, 100.0, 50.0], width: 10_000, height: 5_000 },
+        ];
+        assert!(merge(&doc, &huge, &[0..1, 1..2], 1, &mut ImageBudget::with_work(u64::MAX)).is_none());
+
+        // fresh_name skips existing names.
+        let mut xo = Dict::new();
+        xo.set(b"PCMerged1".to_vec(), Object::Null);
+        let mut k = 0;
+        assert_eq!(fresh_name(&xo, &mut k), b"PCMerged2");
+
+        // drawn_in_sequence: bottom-to-top boustrophedon, incomplete row break, and mid-row start break.
+        let mut im_d = Dict::new();
+        im_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        im_d.set(b"Width".to_vec(), Object::Int(2));
+        im_d.set(b"Height".to_vec(), Object::Int(2));
+        im_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        im_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let im = doc.add(Object::Stream(Stream::flate(im_d, &[50; 4])));
+        let mut xobjects = Dict::new();
+        xobjects.set(b"G".to_vec(), Object::Ref(im));
+
+        let boustrophedon =
+            parse(b"q 10 0 0 10 0 0 cm /G Do Q\nq 10 0 0 10 10 0 cm /G Do Q\nq 10 0 0 10 10 10 cm /G Do Q\nq 10 0 0 10 0 10 cm /G Do Q\n").ops;
+        assert_eq!(drawn_in_sequence(&boustrophedon, 0, 4, &xobjects, &doc, &reads).len(), 4);
+
+        let incomplete_row =
+            parse(b"q 10 0 0 10 0 0 cm /G Do Q\nq 10 0 0 10 10 0 cm /G Do Q\nq 10 0 0 10 0 10 cm /G Do Q\nq 10 0 0 10 0 20 cm /G Do Q\n").ops;
+        assert_eq!(drawn_in_sequence(&incomplete_row, 0, 4, &xobjects, &doc, &reads).len(), 2);
+
+        let mid_start =
+            parse(b"q 10 0 0 10 0 0 cm /G Do Q\nq 10 0 0 10 10 0 cm /G Do Q\nq 10 0 0 10 20 0 cm /G Do Q\nq 10 0 0 10 10 10 cm /G Do Q\n").ops;
+        assert_eq!(drawn_in_sequence(&mid_start, 0, 4, &xobjects, &doc, &reads).len(), 3);
+
+        // add_xobject: indirect Resources (indirect & direct XObject), direct Resources (indirect XObject), inherited Resources.
+        let xo_ref = doc.add(Object::Dict(Dict::new()));
+        let mut res_ind_xo = Dict::new();
+        res_ind_xo.set(b"XObject".to_vec(), Object::Ref(xo_ref));
+        let res_ref1 = doc.add(Object::Dict(res_ind_xo.clone()));
+        let mut p1 = Dict::new();
+        p1.set(b"Resources".to_vec(), Object::Ref(res_ref1));
+        let p1_ref = doc.add(Object::Dict(p1));
+        add_xobject(&mut doc, p1_ref, b"N1", im).unwrap();
+
+        let res_ref2 = doc.add(Object::Dict(Dict::new()));
+        let mut p2 = Dict::new();
+        p2.set(b"Resources".to_vec(), Object::Ref(res_ref2));
+        let p2_ref = doc.add(Object::Dict(p2));
+        add_xobject(&mut doc, p2_ref, b"N2", im).unwrap();
+
+        let mut p3 = Dict::new();
+        p3.set(b"Resources".to_vec(), Object::Dict(res_ind_xo.clone()));
+        let p3_ref = doc.add(Object::Dict(p3));
+        add_xobject(&mut doc, p3_ref, b"N3", im).unwrap();
+
+        let mut parent = Dict::new();
+        parent.set(b"Resources".to_vec(), Object::Dict(res_ind_xo));
+        let parent_ref = doc.add(Object::Dict(parent));
+        let mut p4 = Dict::new();
+        p4.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let p4_ref = doc.add(Object::Dict(p4));
+        add_xobject(&mut doc, p4_ref, b"N4", im).unwrap();
+
+        // merge_page: skipped tokens (unparseable) and cancellation on Stage::Fragments.
+        let skipped_content = doc.add(Object::Stream(Stream::flate(
+            Dict::new(),
+            b">>> q 10 0 0 10 0 0 cm /G Do Q\nq 10 0 0 10 10 0 cm /G Do Q\nq 10 0 0 10 20 0 cm /G Do Q\nq 10 0 0 10 30 0 cm /G Do Q\n",
+        )));
+        let mut res_g = Dict::new();
+        res_g.set(b"XObject".to_vec(), Object::Dict(xobjects.clone()));
+        let mut p_skip = Dict::new();
+        p_skip.set(b"Contents".to_vec(), Object::Ref(skipped_content));
+        p_skip.set(b"Resources".to_vec(), Object::Dict(res_g.clone()));
+        let p_skip_ref = doc.add(Object::Dict(p_skip));
+        assert_eq!(merge_page(&mut doc, p_skip_ref, &mut Report::default(), &mut |_| true, &mut ImageBudget::with_work(u64::MAX)).unwrap(), 0);
+
+        let valid_content = doc.add(Object::Stream(Stream::flate(
+            Dict::new(),
+            b"q 10 0 0 10 0 0 cm /G Do Q\nq 10 0 0 10 10 0 cm /G Do Q\nq 10 0 0 10 20 0 cm /G Do Q\nq 10 0 0 10 30 0 cm /G Do Q\n",
+        )));
+        let mut p_cancel = Dict::new();
+        p_cancel.set(b"Contents".to_vec(), Object::Ref(valid_content));
+        p_cancel.set(b"Resources".to_vec(), Object::Dict(res_g));
+        let p_cancel_ref = doc.add(Object::Dict(p_cancel));
+        let res = merge_page(
+            &mut doc,
+            p_cancel_ref,
+            &mut Report::default(),
+            &mut |s| !matches!(s, Stage::Fragments),
+            &mut ImageBudget::with_work(u64::MAX),
+        );
+        assert!(matches!(res, Err(OptimizeError::Cancelled)));
     }
 }

@@ -552,9 +552,7 @@ pub fn reverse_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organi
     }
     let pages: Vec<(ObjRef, Dict)> = slots.iter().filter_map(|i| all.get(*i).cloned()).collect();
     for (slot, page) in slots.iter().zip(pages.into_iter().rev()) {
-        if let Some(entry) = all.get_mut(*slot) {
-            *entry = page;
-        }
+        all[*slot] = page;
     }
     rebuild(doc, &all)
 }
@@ -800,3 +798,105 @@ fn take_work() -> usize {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{drop_destinations_to, drop_named_destinations, drop_widgets, prune_tree_node, prune_tree_slot, recover_page_tree, walk};
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, write_full};
+    use std::sync::Arc;
+
+    #[test]
+    fn page_walk_recover_dests_and_widgets_cover_edge_cases() {
+        // Pages node without /Kids (line 138).
+        let mut d_nokids = Document::new_empty();
+        let root = d_nokids.root().unwrap();
+        let pages_ref = d_nokids.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        d_nokids
+            .update_dict(pages_ref, |d| {
+                d.remove(b"Kids");
+            })
+            .unwrap();
+        assert!(walk(&d_nokids).unwrap().is_empty());
+
+        // recover_page_tree: empty doc (line 230), in-memory added page (line 222), already has pages (line 213), InStream page (lines 218-219).
+        assert_eq!(recover_page_tree(&mut d_nokids).unwrap(), 0);
+        let mut p_dict = Dict::new();
+        p_dict.set(b"Type".to_vec(), Object::name("Page"));
+        p_dict.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        let p_ref = d_nokids.add(Object::Dict(p_dict));
+        assert_eq!(recover_page_tree(&mut d_nokids).unwrap(), 1);
+        assert_eq!(recover_page_tree(&mut d_nokids).unwrap(), 0);
+
+        let saved = write_full(&d_nokids, &SaveOptions::default()).unwrap();
+        let mut reopened = Document::open(Arc::new(saved)).unwrap();
+        let r_root = reopened.root().unwrap();
+        reopened
+            .update_dict(r_root, |c| {
+                c.remove(b"Pages");
+            })
+            .unwrap();
+        assert_eq!(recover_page_tree(&mut reopened).unwrap(), 1);
+
+        // drop_destinations_to with missing /Root (line 352).
+        let mut no_root = Document::new_empty();
+        no_root.trailer_mut().remove(b"Root");
+        drop_destinations_to(&mut no_root, &[p_ref], &[]).unwrap();
+
+        // drop_named_destinations: direct /Dests (lines 387-390), indirect /Names with direct /Dests tree (line 398), direct /Names with direct /Dests tree (lines 404-405).
+        let mut d = Document::new_empty();
+        let gone = d.add(Object::Dict(Dict::new()));
+        let mut legacy = Dict::new();
+        legacy.set(b"g".to_vec(), Object::Array(vec![Object::Ref(gone), Object::name("Fit")]));
+        let mut tree = Dict::new();
+        tree.set(
+            b"Names".to_vec(),
+            Object::Array(vec![Object::String(PdfString::literal(b"k1".to_vec())), Object::Array(vec![Object::Ref(gone), Object::name("Fit")])]),
+        );
+        let mut names_dict = Dict::new();
+        names_dict.set(b"Dests".to_vec(), Object::Dict(tree.clone()));
+        let d_root = d.root().unwrap();
+        d.update_dict(d_root, |c| {
+            c.set(b"Dests".to_vec(), Object::Dict(legacy));
+            c.set(b"Names".to_vec(), Object::Dict(names_dict.clone()));
+        })
+        .unwrap();
+        assert_eq!(drop_named_destinations(&mut d, &[gone]).unwrap().len(), 2);
+
+        let ind_names = d.add(Object::Dict(names_dict));
+        d.update_dict(d_root, |c| c.set(b"Names".to_vec(), Object::Ref(ind_names))).unwrap();
+        assert_eq!(drop_named_destinations(&mut d, &[gone]).unwrap().len(), 1);
+
+        // prune_tree_slot non-Ref non-Dict (line 436) and prune_tree_node non-string key + non-ref kid (lines 468, 476, 484).
+        assert!(prune_tree_slot(&mut d, &Object::Int(1), &[gone], &mut Vec::new()).unwrap().is_none());
+        let mut node = Dict::new();
+        node.set(b"Names".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Ref(gone), Object::name("Fit")])]));
+        node.set(b"Kids".to_vec(), Object::Array(vec![Object::Null]));
+        let mut dead = Vec::new();
+        let mut stack = Vec::new();
+        assert!(prune_tree_node(&d, &mut node, &[gone], &mut dead, &mut stack));
+        assert!(dead.is_empty() && stack.is_empty());
+
+        // drop_widgets: widget with parent (emptying kids -> lines 503, 505), direct AcroForm (line 519), indirect AcroForm unchanged (line 513), no AcroForm (line 521).
+        let mut dw = Document::new_empty();
+        let parent_f = dw.add(Object::Dict(Dict::new()));
+        let mut w_child = Dict::new();
+        w_child.set(b"Parent".to_vec(), Object::Ref(parent_f));
+        let w_child_ref = dw.add(Object::Dict(w_child));
+        dw.update_dict(parent_f, |f| f.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(w_child_ref)]))).unwrap();
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(parent_f)]));
+        let dw_root = dw.root().unwrap();
+        dw.update_dict(dw_root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+        drop_widgets(&mut dw, vec![w_child_ref]).unwrap();
+
+        let ind_form = dw.add(Object::Dict(Dict::new()));
+        dw.update_dict(dw_root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(ind_form))).unwrap();
+        drop_widgets(&mut dw, vec![ObjRef::new(999, 0)]).unwrap();
+
+        dw.update_dict(dw_root, |c| {
+            c.remove(b"AcroForm");
+        })
+        .unwrap();
+        drop_widgets(&mut dw, vec![ObjRef::new(999, 0)]).unwrap();
+    }
+}

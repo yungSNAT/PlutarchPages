@@ -721,4 +721,28 @@ mod tests {
         assert_eq!(by_contents(&annots, "reply to root").1.reference(b"IRT"), Some(*root_ref));
         assert!(by_contents(&annots, "indirect null irt").1.get(b"IRT").is_some());
     }
+
+    #[test]
+    fn non_ref_irt_duplicate_annot_ref_and_repush_after_remove_are_handled() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Text /Contents (dup) /Rect [10 10 30 30] /P 3 0 R >>",
+            "<< /Type /Annot /Subtype /Text /IRT 42 /Contents (bad irt) /Rect [10 10 30 30] /P 3 0 R >>",
+        ]);
+        let mut dst = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        assert_eq!(import_comments(&mut dst, &src).unwrap(), 1);
+
+        // PageAnnots::push after remove retains non-matching entries and re-adds r.
+        let mut pa = PageAnnots::read(&mut dst, ObjRef::new(3, 0));
+        let r = page_annots(&dst, 0)[0].0;
+        pa.remove(r);
+        pa.push(r);
+        assert_eq!(pa.into_list(), vec![Object::Ref(r)]);
+    }
 }

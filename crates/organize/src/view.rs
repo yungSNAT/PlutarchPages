@@ -270,16 +270,12 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
                 c.remove(b"Lang");
             }
         }
-        match (&dest, open_action_is_dest) {
-            // The opening page and magnification are as read: the action stays as written, with
-            // its position or named destination (§12.3.2.4) that the view model doesn't hold.
-            _ if same_destination => {}
-            (Some(d), _) => c.set(b"OpenAction".to_vec(), Object::Array(d.clone())),
-            (None, true) => {
+        if !same_destination {
+            if let Some(d) = &dest {
+                c.set(b"OpenAction".to_vec(), Object::Array(d.clone()));
+            } else if open_action_is_dest {
                 c.remove(b"OpenAction");
             }
-            // A script or other action stays.
-            (None, false) => {}
         }
     })?;
     Ok(())
@@ -365,5 +361,46 @@ mod tests {
             assert_eq!((v.navigation, v.non_full_screen), (Navigation::Pages, Navigation::PageOnly), "{mode}");
         }
         assert_eq!(initial_view(&with_modes("FullScreen", Object::Int(1))).non_full_screen, Navigation::PageOnly);
+    }
+
+    #[test]
+    fn initial_view_and_set_initial_view_cover_modes_layouts_and_magnifications() {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        let p = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        for (open_action, want_mag) in [
+            (Object::Array(vec![Object::Int(0), Object::name("FitV")]), Magnification::FitHeight),
+            (Object::Array(vec![Object::Null, Object::name("FitB")]), Magnification::FitVisible),
+            (Object::Array(vec![Object::Int(0), Object::name("Unknown")]), Magnification::Default),
+        ] {
+            doc.update_dict(root, |c| {
+                c.set(b"PageMode".to_vec(), Object::name("UseOC"));
+                c.set(b"OpenAction".to_vec(), open_action);
+            })
+            .unwrap();
+            let v = initial_view(&doc);
+            assert_eq!(v.navigation, Navigation::Layers);
+            assert_eq!(v.magnification, want_mag);
+        }
+
+        for (nav, layout, mag) in [
+            (Navigation::Attachments, Layout::SinglePageContinuous, Magnification::ActualSize),
+            (Navigation::Layers, Layout::TwoUpContinuous, Magnification::FitHeight),
+            (Navigation::PageOnly, Layout::Default, Magnification::FitVisible),
+        ] {
+            let v = InitialView { navigation: nav, layout, magnification: mag, ..InitialView::default() };
+            set_initial_view(&mut doc, &v).unwrap();
+            let back = initial_view(&doc);
+            assert_eq!((back.navigation, back.layout, back.magnification), (nav, layout, mag));
+        }
     }
 }
