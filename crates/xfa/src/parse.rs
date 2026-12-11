@@ -1406,3 +1406,57 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
 #[cfg(test)]
 #[path = "props_tests.rs"]
 mod props_tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{measure, parse, parse_access};
+    use crate::model::Access;
+
+    #[test]
+    fn parse_measures_strokes_rich_text_saved_state_and_nested_page_set() {
+        assert_eq!(measure("NaNpt"), None);
+        assert_eq!(measure("10px"), Some(7.5));
+        assert_eq!(measure("2pc"), Some(24.0));
+        assert_eq!(parse_access(Some("protected")), Some(Access::Protected));
+        assert_eq!(parse_access(Some("nonInteractive")), Some(Access::NonInteractive));
+        assert_eq!(parse_access(Some("open")), Some(Access::Open));
+        assert_eq!(parse_access(Some("bogus")), None);
+
+        // Exercise dashed/dotted edges, hidden fill, rich text (font-style, font-size, <i>, <u>, unknown tag,
+        // trailing empty paragraph), exData without html, unknown value child, unknown UI, nested pageSet,
+        // and <form> saved state on root, area, field, draw, exclGroup.
+        let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+            <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="f">
+                    <pageSet><pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet></pageSet>
+                    <area name="a">
+                        <border>
+                            <edge stroke="dashed"/>
+                            <edge stroke="dotted"/>
+                            <fill presence="hidden"><color value="255,0,0"/></fill>
+                        </border>
+                        <field name="u1" relevant="-custom" w="40pt" h="12pt"><ui><customWidget/></ui><value><exData contentType="text/plain">plain</exData></value></field>
+                        <field name="u2" w="40pt" h="12pt"><ui><textEdit/></ui><value><unknownTag/></value></field>
+                    </area>
+                    <draw name="d" w="100pt" h="40pt">
+                        <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><span style="font-style:italic;font-size:11pt"><i>a</i><u>b</u><custom>c</custom></span><p>   </p></body></exData></value>
+                    </draw>
+                    <exclGroup name="eg">
+                        <field name="opt" w="12pt" h="12pt"><ui><checkButton/></ui></field>
+                    </exclGroup>
+                </subform>
+            </template>
+            <form xmlns="http://www.xfa.org/schema/xfa-form/2.8/">
+                <subform name="f" presence="visible">
+                    <area name="a" presence="hidden">
+                        <field name="u1" presence="invisible" access="protected"/>
+                    </area>
+                    <draw name="d" presence="hidden"/>
+                    <exclGroup name="eg" presence="hidden"/>
+                </subform>
+            </form>
+        </xdp:xdp>"#;
+        let (tpl, _warnings) = parse(xdp).unwrap();
+        assert_eq!(tpl.root.page_set.as_ref().map(|p| p.areas.len()), Some(1));
+    }
+}

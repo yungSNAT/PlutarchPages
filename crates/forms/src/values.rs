@@ -1050,3 +1050,111 @@ fn twin_positions(picked: &[usize], source: &[(String, String)], twin: &[(String
     out.sort_unstable();
     Some(out)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        FieldValue, FormError, Scripts, ask_viewers_to_redraw, field_root, merged_appearance, recalculate_values, reset, restore_password_values,
+        set_value,
+    };
+    use crate::{Field, FieldEvent, NewField, ScriptResult, add_field};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        doc
+    }
+
+    #[test]
+    fn value_conversions_errors_and_reset_edges() {
+        let mut doc = one_page_doc();
+        assert!(matches!(reset(&mut doc, None), Err(FormError::NoForm)));
+
+        add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &NewField::Text { multiline: false }, Some("tx")).unwrap();
+        add_field(&mut doc, 0, [10.0, 40.0, 26.0, 56.0], &NewField::CheckBox, Some("cb")).unwrap();
+        add_field(&mut doc, 0, [10.0, 70.0, 26.0, 86.0], &NewField::Radio { group: Some("rg".into()), export: "Yes".into() }, None).unwrap();
+        add_field(&mut doc, 0, [10.0, 100.0, 100.0, 120.0], &NewField::List { options: vec!["a".into(), "b".into()], multi: true }, Some("ch"))
+            .unwrap();
+        add_field(&mut doc, 0, [10.0, 130.0, 80.0, 150.0], &NewField::Button { caption: "Go".into() }, Some("btn")).unwrap();
+
+        // CheckBox with Text("off") and Radio(None); Radio with Text(""), Text("Yes"), Check(false), Choice error.
+        set_value(&mut doc, "cb", &FieldValue::Text("off".into())).unwrap();
+        set_value(&mut doc, "cb", &FieldValue::Radio(None)).unwrap();
+        set_value(&mut doc, "rg", &FieldValue::Text(String::new())).unwrap();
+        set_value(&mut doc, "rg", &FieldValue::Text("Yes".into())).unwrap();
+        assert!(set_value(&mut doc, "rg", &FieldValue::Check(false)).is_err());
+        assert!(set_value(&mut doc, "rg", &FieldValue::Choice(vec![])).is_err());
+
+        // Choice with invalid value type and duplicate selection; Text with wrong type; Signature error.
+        assert!(set_value(&mut doc, "ch", &FieldValue::Check(true)).is_err());
+        set_value(&mut doc, "ch", &FieldValue::Choice(vec!["a".into(), "a".into()])).unwrap();
+        assert!(set_value(&mut doc, "tx", &FieldValue::Check(true)).is_err());
+
+        let mut sig = Dict::new();
+        sig.set(b"FT".to_vec(), Object::name("Sig"));
+        sig.set(b"T".to_vec(), PdfString::text("sig"));
+        let sig_ref = doc.add(Object::Dict(sig));
+        let root = doc.root().unwrap();
+        let af_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"AcroForm")).unwrap();
+        doc.update_dict(af_ref, |d| {
+            let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.push(Object::Ref(sig_ref));
+            d.set(b"Fields".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+        assert!(set_value(&mut doc, "sig", &FieldValue::Text("x".into())).is_err());
+
+        // restore_password_values returns Err on button (non-NoSuchField/ReadOnly); reset skips button and sig.
+        assert!(restore_password_values(&mut doc, &[("btn".into(), "x".into())]).is_err());
+        reset(&mut doc, None).unwrap();
+
+        // merged_appearance skips /D when fresh already has /D; ask_viewers_to_redraw tolerates Null /AcroForm.
+        let mut fresh = Dict::new();
+        fresh.set(b"D".to_vec(), Object::Dict(Dict::new()));
+        let merged = merged_appearance(&doc, sig_ref, &fresh);
+        assert!(merged.contains(b"D"));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Null)).unwrap();
+        ask_viewers_to_redraw(&mut doc).unwrap();
+
+        // field_root breaks on cyclic /Parent chain.
+        let cyc = doc.add(Object::Null);
+        let mut cd = Dict::new();
+        cd.set(b"Parent".to_vec(), Object::Ref(cyc));
+        doc.set(cyc, Object::Dict(cd));
+        assert_eq!(field_root(&doc, &[], cyc), cyc);
+    }
+
+    #[test]
+    fn recalculate_rc_false_and_combo_clear_i() {
+        struct RejectCalc;
+        impl Scripts for RejectCalc {
+            fn run(&mut self, _e: FieldEvent, _js: &str, _f: &Field, _v: &str, _all: &[Field], _doc: &Document) -> ScriptResult {
+                ScriptResult { rc: false, value: String::new(), value_set: false, changes: Vec::new(), message: None }
+            }
+        }
+        let mut doc = one_page_doc();
+        add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &NewField::Combo { options: vec!["a".into()], editable: true }, Some("c")).unwrap();
+        crate::set_field_script(&mut doc, "c", "calculate", Some("event.value = \"other\";")).unwrap();
+        assert_eq!(recalculate_values(&mut doc, &mut RejectCalc, None).unwrap(), 0);
+
+        struct SetOther;
+        impl Scripts for SetOther {
+            fn run(&mut self, _e: FieldEvent, _js: &str, _f: &Field, _v: &str, _all: &[Field], _doc: &Document) -> ScriptResult {
+                ScriptResult { rc: true, value: "other".into(), value_set: true, changes: Vec::new(), message: None }
+            }
+        }
+        assert_eq!(recalculate_values(&mut doc, &mut SetOther, None).unwrap(), 1);
+    }
+}

@@ -162,3 +162,30 @@ pub fn build_data(doc: &Document, fields: &[FieldDatum]) -> String {
 pub(super) fn fresh_datasets(data_children: &str) -> String {
     format!("<xfa:datasets xmlns:xfa=\"{XFA_DATA_NS}\"><xfa:data>{data_children}</xfa:data></xfa:datasets>")
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Build, NewNodes, Want, build_children, escape, skipped, xml_name};
+
+    #[test]
+    fn build_xml_name_escape_depth_warnings_and_control_char() {
+        assert_eq!(xml_name("1abc"), "_1abc");
+        assert_eq!(escape("a\u{FFFE}b"), ("ab".into(), true));
+
+        let mut b = Build::default();
+        let mut budget = NewNodes::new();
+        let too_deep: Vec<(String, usize)> = (0..66).map(|i| (format!("n{i}"), 0)).collect();
+        assert!(b.at(&too_deep, &mut budget).is_none());
+
+        let mut warnings = Vec::new();
+        for i in 0..=20 {
+            skipped(&mut warnings, &format!("r{i}"), &format!("f{i}"));
+        }
+        assert_eq!(warnings.len(), 20);
+
+        let mut w2 = Vec::new();
+        let want = Want { som: "s".into(), path: vec![("f".into(), 0)], text: "hi\u{0007}".into(), ensure: false };
+        let _ = build_children(&[want], &mut w2);
+        assert!(!w2.is_empty());
+    }
+}

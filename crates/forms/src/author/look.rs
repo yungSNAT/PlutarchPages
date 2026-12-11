@@ -56,12 +56,7 @@ pub(super) fn patch_da(da: &str, size: Option<f64>, patch: &LookPatch) -> String
         let at = toks.iter().enumerate().rev().find(|(i, t)| t.as_str() == "Tf" && *i >= 2).map(|(i, _)| i);
         match at {
             Some(i) => {
-                if let Some(slot) = toks.get_mut(i - 2) {
-                    *slot = format!("/{font}");
-                }
-                if let Some(slot) = toks.get_mut(i - 1) {
-                    *slot = size;
-                }
+                toks.splice(i - 2..i, [format!("/{font}"), size]);
             }
             None => toks.extend([format!("/{font}"), size, "Tf".into()]),
         }
@@ -513,4 +508,100 @@ pub fn set_button_icon_target(doc: &mut Document, name: &str, object: Option<Obj
 fn empty_box(doc: &Document, w: &Widget) -> Stream {
     let (c, place) = frame_only(doc, w);
     form_stream(place, c.into_bytes(), Dict::new())
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{BorderStyle, FieldFont, LookPatch, button_appearance, empty_box, look, patch_da, redraw_widgets_target, to_rgb};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    #[test]
+    fn da_patching_border_styles_colors_and_button_icon_edges() {
+        // Missing Tf and missing color operator are appended; CMYK `k` is replaced.
+        let p = LookPatch { font: Some(FieldFont::Times), text: Some([1.0, 0.0, 0.0]), ..LookPatch::default() };
+        assert_eq!(patch_da("", Some(12.0), &p), "/TiRo 12 Tf 1 0 0 rg");
+        assert_eq!(patch_da("/Helv 10 Tf 0 0 0 1 k", None, &p), "/TiRo 10 Tf 1 0 0 rg");
+
+        assert_eq!(BorderStyle::Beveled.code(), "B");
+        assert_eq!(BorderStyle::Inset.code(), "I");
+        assert_eq!(FieldFont::Times.label(), "Times Roman");
+
+        let mut doc = Document::new_empty();
+        // to_rgb: 4-component CMYK and invalid 2-component array.
+        assert_eq!(to_rgb(&[0.0, 0.0, 0.0, 0.5]), Some([0.5, 0.5, 0.5]));
+        assert_eq!(to_rgb(&[0.0, 1.0]), None);
+
+        let mk_w = |obj, rect| crate::Widget {
+            obj,
+            page: None,
+            rect,
+            on_state: None,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+        // BorderStyle::Beveled and Inset read from /BS via `look`.
+        for (code, want) in [("B", BorderStyle::Beveled), ("I", BorderStyle::Inset)] {
+            let mut bs = Dict::new();
+            bs.set(b"S".to_vec(), Object::name(code));
+            let mut wd = Dict::new();
+            wd.set(b"BS".to_vec(), Object::Dict(bs));
+            let wr = doc.add(Object::Dict(wd));
+            let f = crate::Field {
+                obj: wr,
+                name: "x".into(),
+                kind: crate::FieldKind::Text,
+                flags: 0,
+                value: Vec::new(),
+                default: Vec::new(),
+                options: Vec::new(),
+                selected: Vec::new(),
+                single_value_is_array: false,
+                da: "/Helv 0 Tf 0 g".into(),
+                quadding: 0,
+                tooltip: None,
+                max_len: None,
+                actions: crate::af::Actions::default(),
+                button: None,
+                widgets: vec![mk_w(wr, [0.0, 0.0, 40.0, 20.0])],
+            };
+            assert_eq!(look(&doc, &f).style, want);
+        }
+
+        // redraw_widgets_target on unknown field returns NoSuchField.
+        assert!(redraw_widgets_target(&mut doc, "missing", None, None).is_err());
+
+        // button_appearance with /MK /I (valid BBox + /IF /FB true) and invalid icon (non-stream).
+        let mut icon_dict = Dict::new();
+        icon_dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+        let icon_ref = doc.add(Object::Stream(Stream::from_raw(icon_dict, Vec::new())));
+        let mut if_dict = Dict::new();
+        if_dict.set(b"FB".to_vec(), Object::Bool(true));
+        let mut mk = Dict::new();
+        mk.set(b"I".to_vec(), Object::Ref(icon_ref));
+        mk.set(b"IF".to_vec(), Object::Dict(if_dict));
+        let mut w_dict = Dict::new();
+        w_dict.set(b"MK".to_vec(), Object::Dict(mk));
+        let w_ref = doc.add(Object::Dict(w_dict));
+        let w = mk_w(w_ref, [0.0, 0.0, 40.0, 40.0]);
+        let (s, _) = button_appearance(&doc, &w, "");
+        assert!(String::from_utf8_lossy(&s.decoded().unwrap()).contains("/Icon Do"));
+
+        // Invalid icon (non-stream) exercises the false branch of `if let`.
+        let bad_icon = doc.add(Object::Null);
+        let mut mk2 = Dict::new();
+        mk2.set(b"I".to_vec(), Object::Ref(bad_icon));
+        doc.update_dict(w_ref, |d| d.set(b"MK".to_vec(), Object::Dict(mk2))).unwrap();
+        let (s2, _) = button_appearance(&doc, &w, "");
+        assert!(!String::from_utf8_lossy(&s2.decoded().unwrap()).contains("/Icon Do"));
+        assert!(!empty_box(&doc, &w).raw.is_empty());
+    }
 }

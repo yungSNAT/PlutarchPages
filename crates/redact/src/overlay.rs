@@ -127,3 +127,42 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
     }
     Ok(c.bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark_with(rects: Vec<[f64; 4]>, overlay: &str, look: pdfcraft_annot::OverlayLook) -> Mark {
+        Mark { page: 0, obj: pdfcraft_cos::ObjRef::new(1, 0), rects, fill: Some([0.0, 0.0, 0.0]), overlay: overlay.into(), look }
+    }
+
+    #[test]
+    fn overlay_edge_cases_and_limits() {
+        // Overlay text longer than remaining budget.
+        let m = mark_with(vec![[0.0, 0.0, 100.0, 20.0]], "REDACTED TEXT", Default::default());
+        let mut rem = 40;
+        assert_eq!(content(&[&m], &mut rem), Err(RedactError::OverlayLimit));
+
+        // Non-finite font size or colour.
+        let bad_size = mark_with(vec![[0.0, 0.0, 100.0, 20.0]], "X", pdfcraft_annot::OverlayLook { size: f64::NAN, ..Default::default() });
+        assert_eq!(content(&[&bad_size], &mut 1024), Err(RedactError::OverlayLimit));
+
+        // Times font + right alignment (align == 2).
+        let times_right = mark_with(
+            vec![[10.0, 10.0, 110.0, 30.0]],
+            "OK",
+            pdfcraft_annot::OverlayLook { font: pdfcraft_annot::OverlayFont::Times, align: 2, size: 10.0, ..Default::default() },
+        );
+        let out = String::from_utf8(content(&[&times_right], &mut 1024).unwrap()).unwrap();
+        assert!(out.contains("/PCTimes"), "{out}");
+
+        // Tiny size (< 2.0) skips drawing text.
+        let tiny = mark_with(vec![[0.0, 0.0, 50.0, 20.0]], "X", pdfcraft_annot::OverlayLook { size: 1.0, ..Default::default() });
+        let out = String::from_utf8(content(&[&tiny], &mut 1024).unwrap()).unwrap();
+        assert!(!out.contains("BT"), "{out}");
+
+        // Overflowing text width / coordinates.
+        let huge = mark_with(vec![[0.0, 0.0, 100.0, 20.0]], "X", pdfcraft_annot::OverlayLook { size: f64::MAX, ..Default::default() });
+        assert_eq!(content(&[&huge], &mut 1024), Err(RedactError::OverlayLimit));
+    }
+}

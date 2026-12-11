@@ -1094,4 +1094,23 @@ mod tests {
             assert_eq!(found(Pattern::Iban, &changed), Vec::<String>::new(), "{changed}");
         }
     }
+
+    #[test]
+    fn labels_and_edge_branches_are_covered() {
+        for p in PATTERNS {
+            assert!(!p.label().is_empty());
+        }
+        let s: Vec<char> = "(123)".chars().collect();
+        assert_eq!(digit_run(&s, 0, &['(', ')'], 10), (4, 3));
+
+        // Credit card run longer than 29 chars hits run_continues guard.
+        assert!(found(Pattern::CreditCard, "1234 5678 9012 3456 7890 1234 5678 9012").is_empty());
+
+        // Month preceded by an alphanumeric char returns None.
+        let m: Vec<char> = "ajan".chars().collect();
+        assert_eq!(month(&m, 1), None);
+
+        // Grouped digits with non-digit in a later group returns None.
+        assert!(found(Pattern::Tfn, "123 45a 789").is_empty());
+    }
 }

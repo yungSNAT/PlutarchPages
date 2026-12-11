@@ -392,3 +392,21 @@ pub fn plain(text: &str) -> RichText {
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Face, layout, plain};
+    use crate::model::{Font, Para, Rect, VAlign};
+
+    #[test]
+    fn lay_out_special_chars_and_vertical_alignment() {
+        let rich = plain("a\tb\u{00AD}c\u{2013}d\u{2019}e\n\nlongwordthatwraps");
+        let face = Face::of(&Font::default());
+        let rect = Rect::new(0.0, 0.0, 20.0, 100.0);
+        for v_align in [VAlign::Middle, VAlign::Bottom] {
+            let para = Para { v_align, ..Para::default() };
+            let spans = layout(&rich, rect, &para, &face, &|_, _| String::new());
+            assert!(!spans.spans.is_empty());
+        }
+    }
+}

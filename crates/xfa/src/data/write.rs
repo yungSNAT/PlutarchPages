@@ -292,3 +292,54 @@ pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Op, datasets_stream_ref, packet_text, rewrite};
+    use crate::data::values::Want;
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+    #[test]
+    fn write_packet_text_empty_ops_fresh_datasets_and_indirect_acroform() {
+        let mut doc = Document::new_empty();
+        let mut warnings = Vec::new();
+        // Non-stream object and undecodable stream in packet_text.
+        assert!(packet_text(&doc, &Object::Int(1), &mut warnings).is_none());
+        let mut bad_s = Dict::new();
+        bad_s.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+        let bad_ref = doc.add(Object::Stream(Stream::from_raw(bad_s, b"not-flate".to_vec())));
+        assert!(packet_text(&doc, &Object::Ref(bad_ref), &mut warnings).is_none());
+
+        // Empty ops returns unwritten report immediately.
+        assert!(!rewrite(&mut doc, &[], None).unwrap().written);
+
+        // Non-array/non-stream /XFA returns unwritten and datasets_stream_ref returns None.
+        let root = doc.root().unwrap();
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), Object::Int(5));
+        let af_ref = doc.add(Object::Dict(af));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(af_ref))).unwrap();
+        assert_eq!(datasets_stream_ref(&doc), None);
+        let want = Want { som: "f".into(), path: vec![("f".into(), 0)], text: "hi".into(), ensure: false };
+        assert!(!rewrite(&mut doc, &[Op::Values(std::slice::from_ref(&want))], None).unwrap().written);
+
+        // /XFA array without datasets packet creates one before postamble, and writes back to indirect /AcroForm.
+        let tpl = doc.add(Object::Stream(Stream::flate(Dict::new(), b"<template/>")));
+        let post = doc.add(Object::Stream(Stream::flate(Dict::new(), b"</xdp:xdp>")));
+        doc.update_dict(af_ref, |d| {
+            d.set(
+                b"XFA".to_vec(),
+                Object::Array(vec![
+                    Object::String(PdfString::text("template")),
+                    Object::Ref(tpl),
+                    Object::String(PdfString::text("postamble")),
+                    Object::Ref(post),
+                ]),
+            );
+        })
+        .unwrap();
+        let rep = rewrite(&mut doc, &[Op::Values(std::slice::from_ref(&want))], None).unwrap();
+        assert!(rep.written);
+        assert!(datasets_stream_ref(&doc).is_some());
+    }
+}

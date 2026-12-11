@@ -196,3 +196,14 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     }
     (1..=12).contains(&m).then(|| format!("{y:04}-{m:02}-{d:02}")).filter(|_| (1..=31).contains(&d))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::pattern_to_iso;
+
+    #[test]
+    fn mismatched_weekday_name_returns_none() {
+        // 2026-01-01 is a Thursday, not a Monday.
+        assert_eq!(pattern_to_iso("Monday 2026-01-01", "EEEE YYYY-MM-DD"), None);
+    }
+}

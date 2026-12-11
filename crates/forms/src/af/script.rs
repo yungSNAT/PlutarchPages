@@ -484,4 +484,33 @@ mod tests {
             assert_eq!(super::super::calc::calculate(&Calculate::Notation(expr.to_owned()), &|_| vec!["2".to_owned()]), Some("4".to_owned()));
         }
     }
+
+    #[test]
+    fn arg_conversions_escapes_and_format_js_edges() {
+        assert_eq!(Arg::Bool(true).num(), Some(1.0));
+        assert_eq!(Arg::List(vec![]).num(), None);
+        assert_eq!(Arg::Bool(false).string(), None);
+        assert!(Arg::Num(2.0).truthy());
+        assert!(!Arg::Num(0.0).truthy());
+        assert!(Arg::Str("x".into()).truthy());
+        assert!(!Arg::List(vec![]).truthy());
+
+        assert_eq!(hex4(b"123"), None);
+        assert_eq!(hex4(b"00af"), Some(0x00af));
+        assert_eq!(hex4(b"00gg"), None);
+
+        // String escapes \n, \r, \t and js_str round-trip.
+        assert_eq!(parse_format(r#"AFTime_FormatEx("HH\n\r\tMM")"#), Some(Format::Time("HH\n\r\tMM".into())));
+        assert_eq!(
+            format_js(&Format::Time("HH\n\r\tMM".into())),
+            Some((r#"AFTime_FormatEx("HH\n\r\tMM");"#.into(), r#"AFTime_KeystrokeEx("HH\n\r\tMM");"#.into()))
+        );
+        assert_eq!(format_js(&Format::Mask("99-AA".into())), Some((String::new(), r#"AFSpecial_KeystrokeEx("99-AA");"#.into())));
+        assert_eq!(validate_js(&Validate::None), None);
+
+        // Malformed `new Array` without `(` and invalid AFSimple_Calculate op/args.
+        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", new Array 1);"), None);
+        assert_eq!(parse_calculate("AFSimple_Calculate(\"BAD\", new Array(\"a\"));"), None);
+        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", 123);"), None);
+    }
 }

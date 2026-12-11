@@ -100,11 +100,9 @@ fn marked_content(content: &[u8], spec: Spec<'_>) -> Document {
 
 /// Apply, and tell the snapshot which streams the apply created (its overlay boxes and labels).
 fn applied(doc: &mut Document, snap: &mut Snapshot) -> Result<Report, RedactError> {
-    let result = apply(doc, None);
-    if let Ok(report) = &result {
-        snap.set_overlay_streams(doc, &report.overlays)?;
-    }
-    result
+    let report = apply(doc, None)?;
+    snap.set_overlay_streams(doc, &report.overlays)?;
+    Ok(report)
 }
 
 /// Capture, apply, prove.

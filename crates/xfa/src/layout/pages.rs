@@ -356,3 +356,71 @@ impl Layouter<'_> {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use super::super::{FlowMark, Frame, Item, Layouter, MAX_ITEMS, Rect};
+    use crate::model::{Border, Edge, Margin, Presence, Template, Views};
+
+    #[test]
+    fn layouter_pages_edge_cases() {
+        let tpl = Template::default();
+        let mut l = Layouter {
+            tpl: &tpl,
+            data: None,
+            uses: Vec::new(),
+            areas: Rc::new(Vec::new()),
+            pages: Vec::new(),
+            cur: None,
+            names: HashMap::new(),
+            taken: HashSet::new(),
+            template_names: HashSet::new(),
+            values: HashMap::new(),
+            warnings: Vec::new(),
+            warned: HashSet::new(),
+            fields: 0,
+            items: 0,
+            image_bytes: 0,
+            measured: RefCell::new(HashMap::new()),
+            measures: Cell::new(0),
+            drawn_chars: Cell::new(0),
+            leaves: Vec::new(),
+            splitting: None,
+            field_border: None,
+            views: Views::ALL,
+            frames: Vec::new(),
+            overrides: None,
+            master_copies: Vec::new(),
+        };
+        // cursor with cur == None, embed / embed_in unknown id, advance / place with cur == None.
+        assert_eq!(l.cursor().0.w, 612.0);
+        assert_eq!(l.embed("missing", 32), "");
+        l.advance(5.0);
+        l.place(5.0);
+        // push with no pages and push past MAX_ITEMS.
+        l.push(Item::Fill { rect: Rect::new(0.0, 0.0, 1.0, 1.0), color: [0.0; 3] }).unwrap();
+        l.items = MAX_ITEMS;
+        assert!(l.push(Item::Fill { rect: Rect::new(0.0, 0.0, 1.0, 1.0), color: [0.0; 3] }).is_err());
+
+        // new_page_of with empty areas returns Malformed.
+        assert!(l.new_page_of(0).is_err());
+
+        // finish_frame with invisible border returns Ok(()) immediately.
+        let b = Border { edges: std::array::from_fn(|_| Edge { presence: Presence::Hidden, ..Default::default() }), ..Default::default() };
+        let f = Frame {
+            x: 0.0,
+            w: 10.0,
+            margin: Margin::default(),
+            border: Some(b),
+            part: FlowMark { page: 0, area: 0, content: 0, items: 0, y: 0.0 },
+            parts: Vec::new(),
+            lost: false,
+            held: false,
+        };
+        l.finish_frame(f).unwrap();
+    }
+}

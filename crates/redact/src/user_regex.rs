@@ -151,27 +151,19 @@ impl UserRegex {
         // Char index of every byte offset that starts a char (and of the end).
         let mut byte_to_char = vec![usize::MAX; s.len().saturating_add(1)];
         for (ci, (bi, _)) in s.char_indices().enumerate() {
-            if let Some(slot) = byte_to_char.get_mut(bi) {
-                *slot = ci;
-            }
+            byte_to_char[bi] = ci;
         }
-        if let Some(slot) = byte_to_char.get_mut(s.len()) {
-            *slot = text.len();
-        }
+        byte_to_char[s.len()] = text.len();
         let mut out = Vec::new();
         for m in self.re.find_iter(&s) {
             if m.is_empty() || self.validator.is_some_and(|v| !v.check(m.as_str())) {
                 continue;
             }
-            if let (Some(&a), Some(&b)) = (byte_to_char.get(m.start()), byte_to_char.get(m.end()))
-                && a < b
-                && b != usize::MAX
-            {
-                if out.len() >= MAX_MATCHES_PER_TEXT {
-                    return Err(RegexError::TooManyMatches);
-                }
-                out.push(a..b);
+            let (a, b) = (byte_to_char[m.start()], byte_to_char[m.end()]);
+            if out.len() >= MAX_MATCHES_PER_TEXT {
+                return Err(RegexError::TooManyMatches);
             }
+            out.push(a..b);
         }
         Ok(out)
     }
@@ -201,7 +193,7 @@ mod tests {
         let t = chars("GB82 WEST 1234 5698 7654 32 and GB83 WEST 1234 5698 7654 32");
         let r = UserRegex::new(r"GB\d\d WEST( \d{4}){3} \d\d", Some(Validator::Iban)).unwrap();
         assert_eq!(r.find(&t).unwrap().len(), 1);
-        assert!(Validator::Mod97.check("98") && !Validator::Mod97.check("99"));
+        assert!(Validator::Mod97.check("98") && Validator::Mod97.check("9-8") && Validator::Mod97.check("9 8") && !Validator::Mod97.check("99"));
         assert!(!Validator::Luhn.check("12a4") && !Validator::Mod97.check("é1") && !Validator::Luhn.check("0"));
     }
 

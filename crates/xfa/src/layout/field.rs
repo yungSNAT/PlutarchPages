@@ -314,3 +314,15 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
         width: edge.thickness.clamp(0.1, 12.0),
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::auto_check_reserve;
+    use crate::model::{Caption, Field, Placement};
+
+    #[test]
+    fn auto_check_reserve_top_without_height_returns_none() {
+        let f = Field { caption: Some(Caption { reserve: Some(10.0), ..Default::default() }), ..Default::default() };
+        assert_eq!(auto_check_reserve(&f, Placement::Top, 100.0, None), None);
+    }
+}

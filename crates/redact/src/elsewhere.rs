@@ -875,3 +875,62 @@ fn xmp(doc: &Document, search: &Search, found: &mut Found) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{Dict, Stream};
+
+    use super::*;
+
+    #[test]
+    fn survivors_len_empty_overflow_and_text_helpers() {
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        assert!(found.survivors.is_empty());
+        assert_eq!(found.survivors.len(), 0);
+        for i in 0..=MAX_ITEMS {
+            found.add(Place::Comment, Some(ObjRef::new(i as u32 + 1, 0)), None, None);
+        }
+        assert!(!found.survivors.is_empty());
+        assert_eq!(found.survivors.len(), MAX_ITEMS + 1);
+
+        // as_text with UTF-16BE BOM, UTF-8 BOM, and invalid UTF-8 bytes.
+        assert_eq!(as_text(&[0xFE, 0xFF, 0x00, b'A']).as_deref(), Some("A"));
+        assert_eq!(as_text(&[0xEF, 0xBB, 0xBF, b'B']).as_deref(), Some("B"));
+        assert!(as_text(&[0xFF, 0xE9]).is_some());
+
+        let doc = Document::new_empty();
+        // stream_text rejects > 1 filter.
+        let multi = Stream::from_raw(
+            Dict::from_iter([(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")]))]),
+            Vec::new(),
+        );
+        assert!(stream_text(&doc, &multi).is_none());
+
+        // xfa_parts with datasets = None and no <xfa:datasets> wrapper.
+        let xfa = Stream::from_raw(Dict::new(), b"<root>hello</root>".to_vec());
+        assert_eq!(xfa_parts(&doc, &xfa, None), Some(("<root>hello</root>".into(), String::new())));
+
+        // rich_text with 0-filter stream, >1-filter stream, and non-string/stream.
+        let ok_stream = Object::Stream(Stream::from_raw(Dict::new(), b"hi".to_vec()));
+        assert_eq!(rich_text(&doc, &ok_stream).as_deref(), Some("hi"));
+        assert!(rich_text(&doc, &Object::Stream(multi)).is_none());
+        assert_eq!(rich_text(&doc, &Object::Int(1)).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn xmp_skips_non_stream_and_duplicate_refs() {
+        let mut doc = Document::new_empty();
+        let meta = doc.add(Object::Int(42));
+        let holder = doc.add(Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Ref(meta))])));
+        let cat = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Catalog")),
+            (b"A".to_vec(), Object::Ref(holder)),
+            (b"B".to_vec(), Object::Ref(holder)),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let search = Search::new(&["secret".into()], true, 1024);
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: false };
+        xmp(&doc, &search, &mut found);
+        assert!(found.survivors.is_empty());
+    }
+}

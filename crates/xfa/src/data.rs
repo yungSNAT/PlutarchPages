@@ -235,3 +235,28 @@ impl DataNode {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{DataNode, DataOp, MAX_INDEX};
+
+    #[test]
+    fn data_node_paths_cap_ensure_limit_and_apply_edges() {
+        let mut root = DataNode {
+            name: "root".into(),
+            children: vec![DataNode { name: "a".into(), ..Default::default() }, DataNode { name: "a".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        // cap == 0 hits out.len() < cap false; cap == 1 hits out.len() >= cap return in loop.
+        assert!(root.paths_named(&[], 0).is_empty());
+        assert_eq!(root.paths_named(&["a".into()], 1).len(), 1);
+
+        // ensure rejects index >= MAX_INDEX.
+        let mut budget = 100usize;
+        assert!(root.ensure(&[("a".into(), MAX_INDEX)], &mut budget).is_none());
+
+        // DataOp::Instances with count == 0 and DataOp::Remove on missing index.
+        root.apply(&DataOp::Instances { parent: Vec::new(), name: "b".into(), count: 0 });
+        root.apply(&DataOp::Remove(vec![("missing".into(), 0)]));
+    }
+}

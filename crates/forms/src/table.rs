@@ -625,6 +625,20 @@ mod tests {
         // A name goes in as it stands, braces and all, and is never read as a hole.
         let other = |w: &str| if w == TAKEN { "{name} existe ya".to_owned() } else { w.to_owned() };
         assert_eq!(TableError::Taken("{max}".into()).said(&other), "\"{max}\" existe ya");
+        // Unclosed braces and unknown holes stay verbatim.
+        assert_eq!(say("prefix {unclosed", &[("{max}", "1".into())]), "prefix {unclosed");
+        assert_eq!(say("keep {unknown} here", &[("{max}", "1".into())]), "keep {unknown} here");
+
+        // Floating-point accumulation across rows can make a row shorter than MIN_FIELD_SIDE.
+        let t = FieldTable {
+            rect: [0.0, 0.0, 100.0, 20.4],
+            rows: 5,
+            columns: vec![TableColumn { pattern: "a{row}".into(), width: 1.0 }],
+            row_gap: 0.1,
+            column_gap: 0.0,
+            first_row: 1,
+        };
+        assert_eq!(t.cells(), Err(TableError::RowsTooShort));
     }
 
     proptest! {

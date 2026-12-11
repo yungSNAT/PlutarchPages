@@ -757,3 +757,55 @@ pub(super) fn sweep_xmp(needles: &[Needle], doc: &Document, tag: &str, acc: &mut
         acc.survivor(Surface::Xmp, loc.clone(), Some(n));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::Stream;
+
+    use super::*;
+    use crate::verify::limits::MAX_WORK;
+
+    #[test]
+    fn sweep_edge_cases_cover_empty_needles_limits_and_malformed_objects() {
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, String::new(), None);
+        assert!(needles.is_empty());
+        add_needle(&mut needles, false, "SECRET".into(), Some(0));
+
+        // Exhausted work budget in bytes_hits / bytes_counts / Acc helpers / string_hits.
+        let spent = Ctx::new(HashSet::new());
+        spent.work.set(MAX_WORK);
+        assert!(bytes_hits(&needles, b"SECRET", MIN_NEEDLE, &spent).is_none());
+        let mut acc = Acc::new(spent);
+        assert!(acc.bytes(Surface::RawBytes, &needles, b"SECRET", MIN_NEEDLE).is_empty());
+        assert!(acc.counts(Surface::RawBytes, &needles, b"SECRET", MIN_NEEDLE).is_empty());
+        assert!(string_hits(&needles, &PdfString::literal(b"SECRET".to_vec()), &acc.ctx).is_none());
+
+        // Matching token in string_hits.
+        let fresh = Ctx::new(HashSet::new());
+        let hits = string_hits(&needles, &PdfString::literal(b"SECRET".to_vec()), &fresh).unwrap();
+        assert_eq!(hits, vec![0]);
+
+        // sweep_info with non-dict /Info and sweep_xmp with non-stream /Metadata.
+        let mut doc = Document::new_empty();
+        let meta = doc.add(Object::Int(1));
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Metadata".to_vec(), Object::Ref(meta))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        doc.trailer_mut().set(b"Info".to_vec(), Object::Int(1));
+        let mut acc2 = Acc::new(Ctx::new(HashSet::new()));
+        sweep_info(&needles, &doc, "", &mut acc2);
+        sweep_xmp(&needles, &doc, "", &mut acc2);
+        assert!(!acc2.reps.get(&Surface::Info).unwrap().problems.is_empty());
+        assert!(!acc2.reps.get(&Surface::Xmp).unwrap().problems.is_empty());
+
+        // sweep_attachments with non-stream and corrupt stream, and depth >= MAX_NESTING.
+        let non_stm = doc.add(Object::Int(5));
+        let bad_stm =
+            doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("FlateDecode"))]), b"bad".to_vec())));
+        let embedded = BTreeSet::from([non_stm.num, bad_stm.num]);
+        sweep_attachments(&needles, &doc, &embedded, 0, "", &mut acc2);
+        let pdf_stm = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"%PDF-1.4\n".to_vec())));
+        sweep_attachments(&needles, &doc, &BTreeSet::from([pdf_stm.num]), MAX_NESTING, "", &mut acc2);
+        assert!(!acc2.reps.get(&Surface::EmbeddedFiles).unwrap().problems.is_empty());
+    }
+}

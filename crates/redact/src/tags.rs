@@ -587,4 +587,62 @@ mod inline_mcr_tests {
         assert_eq!(k.get(b"Stm").and_then(Object::as_ref), Some(repl));
         assert_eq!(k.get(b"StmOwn").and_then(Object::as_ref), Some(repl));
     }
+
+    #[test]
+    fn by_mcid_and_touched_cover_malformed_and_deleted_mcids() {
+        let doc = Document::new_empty();
+        // 0-operand BDC, unmatched EMC, and unclosed BDC.
+        let res = by_mcid(&doc, &Dict::new(), b"EMC BDC /P << /MCID 0 >> BDC (hi) Tj");
+        assert!(res.ids.contains_key(&0));
+
+        // MCID present before, absent after -> both changed and empty.
+        let (changed, empty) = touched(&doc, &Dict::new(), b"/P << /MCID 3 >> BDC (hi) Tj EMC", b"");
+        assert!(changed.contains(&3) && empty.contains(&3));
+    }
+
+    #[test]
+    fn clean_and_remove_objects_cover_inline_elements_indirect_arrays_and_limits() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        let leaf = doc.add(Object::Dict(Dict::from_iter([
+            (b"S".to_vec(), Object::name("Span")),
+            (b"Pg".to_vec(), Object::Ref(page)),
+            (b"K".to_vec(), Object::Int(7)),
+        ])));
+        let indirect_arr = doc.add(Object::Array(vec![Object::Ref(leaf)]));
+        let inline_parent = Object::Dict(Dict::from_iter([
+            (b"S".to_vec(), Object::name("P")),
+            (b"ActualText".to_vec(), Object::String(pdfcraft_cos::PdfString::text("secret"))),
+            (b"K".to_vec(), Object::Ref(indirect_arr)),
+        ]));
+        let root = doc.add(Object::Dict(Dict::from_iter([(b"K".to_vec(), inline_parent)])));
+        let catalog =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"StructTreeRoot".to_vec(), Object::Ref(root))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        // Inline parent with /ActualText over a sensitive child fails closed (Tags).
+        let changed = HashSet::from([7]);
+        assert_eq!(clean_within(&mut doc, page, None, &changed, &HashSet::new(), 100), Err(RedactError::Tags));
+
+        // drop_object_refs walks inline elements whose kids do not refer to gone.
+        let gone = HashSet::from([ObjRef::new(999, 0)]);
+        assert_eq!(drop_object_refs_within(&mut doc, &gone, 100), Ok(0));
+
+        // Parent climb exceeding limit fails closed.
+        let mut doc2 = Document::new_empty();
+        let page2 = doc2.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        let p2 = doc2.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("P"))])));
+        let p1 = doc2.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("P")), (b"P".to_vec(), Object::Ref(p2))])));
+        let child = doc2.add(Object::Dict(Dict::from_iter([
+            (b"S".to_vec(), Object::name("Span")),
+            (b"Pg".to_vec(), Object::Ref(page2)),
+            (b"P".to_vec(), Object::Ref(p1)),
+            (b"K".to_vec(), Object::Int(1)),
+        ])));
+        let root2 = doc2.add(Object::Dict(Dict::from_iter([(b"K".to_vec(), Object::Ref(child))])));
+        let cat2 =
+            doc2.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"StructTreeRoot".to_vec(), Object::Ref(root2))])));
+        doc2.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat2));
+        assert_eq!(clean_within(&mut doc2, page2, None, &HashSet::from([1]), &HashSet::new(), 1), Err(RedactError::Tags));
+    }
 }

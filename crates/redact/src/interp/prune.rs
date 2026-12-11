@@ -747,3 +747,73 @@ pub(crate) fn unlink_pruned_patterns(doc: &mut Document, pruned: &[ObjRef]) -> R
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_and_unlink_short_circuit_when_empty() {
+        let mut doc = Document::new_empty();
+        let mut budget = DecodeBudget::page();
+        let mut xo = Dict::new();
+        assert!(prune(&doc, &mut budget, &mut xo, &[], &[]).is_ok());
+        assert!(unlink_from_forms(&mut doc, &[], &HashSet::new(), &[]).is_ok());
+
+        // Form XObject with unknown filter sets unknown = true -> prune_doomed_xobjects refuses.
+        let mut bad_form_dict = Dict::new();
+        bad_form_dict.set(b"Type".to_vec(), Object::name("XObject"));
+        bad_form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        bad_form_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+        let bad_form = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(bad_form_dict, b"raw".to_vec())));
+        let mut xo = Dict::from_iter([(b"F1".to_vec(), Object::Ref(bad_form))]);
+        let res = prune_doomed_xobjects(&doc, &[b"/F1 Do".to_vec()], &mut xo, &[b"F2".to_vec()]);
+        assert!(matches!(res, Err(RedactError::Refused(_))));
+    }
+
+    #[test]
+    fn unlink_pruned_patterns_handles_cycles_empty_and_partial_pattern_dicts() {
+        // Cyclic page tree triggers !consistent.
+        let mut doc = Document::new_empty();
+        let pages = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Pages"))])));
+        doc.update_dict(pages, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(pages)]))).unwrap();
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let p_ref = ObjRef::new(99, 0);
+        assert!(unlink_pruned_patterns(&mut doc, &[p_ref]).is_ok());
+
+        // Valid tree: ancestor /Pages nodes with non-inherited /Resources (every child page has
+        // its own /Resources): one has no matching pattern, one has 1 pruned + 1 kept pattern.
+        let mut doc2 = Document::new_empty();
+        let pruned_pat = doc2.add(Object::Dict(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(1))])));
+        let kept_pat = doc2.add(Object::Dict(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(1))])));
+        let page1 =
+            doc2.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page")), (b"Resources".to_vec(), Object::Dict(Dict::new()))])));
+        let empty_parent = doc2.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page1)])),
+            (b"Count".to_vec(), Object::Int(1)),
+            (b"Resources".to_vec(), Object::Dict(Dict::new())),
+        ])));
+        doc2.update_dict(page1, |d| d.set(b"Parent".to_vec(), Object::Ref(empty_parent))).unwrap();
+        let pages2 = doc2.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(empty_parent)])),
+            (b"Count".to_vec(), Object::Int(1)),
+            (
+                b"Resources".to_vec(),
+                Object::Dict(Dict::from_iter([(
+                    b"Pattern".to_vec(),
+                    Object::Dict(Dict::from_iter([(b"P1".to_vec(), Object::Ref(pruned_pat)), (b"P2".to_vec(), Object::Ref(kept_pat))])),
+                )])),
+            ),
+        ])));
+        doc2.update_dict(empty_parent, |d| d.set(b"Parent".to_vec(), Object::Ref(pages2))).unwrap();
+        let cat2 = doc2.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages2))])));
+        doc2.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat2));
+        unlink_pruned_patterns(&mut doc2, &[pruned_pat]).unwrap();
+        let p2_res = doc2.get(pages2).as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().clone();
+        let pats = p2_res.get(b"Pattern").unwrap().as_dict().unwrap();
+        assert!(pats.get(b"P1").is_none() && pats.get(b"P2").is_some());
+    }
+}

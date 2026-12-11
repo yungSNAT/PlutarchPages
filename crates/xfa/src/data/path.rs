@@ -270,3 +270,37 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
 pub(super) fn path_som(path: &DataPath) -> String {
     path.iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".")
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{named, named_at, page_area_index, parse_datasets, parse_datasets_packet};
+    use crate::MAX_XML_DEPTH;
+    use crate::model::{Area, Common, Node, PageArea, PageSet, Subform, Template};
+
+    #[test]
+    fn depth_limits_and_area_traversal_edges() {
+        let deep = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH + 2), "</a>".repeat(MAX_XML_DEPTH + 2));
+        assert!(parse_datasets(&deep).is_none());
+        assert!(parse_datasets_packet(&deep).is_none());
+
+        // named and named_at depth guard and unnamed Area traversal.
+        assert!(named(&[], "x", 65).is_none());
+        assert!(named_at(&[], "x", 0, 65).is_none());
+        let leaf = Node::Subform(Box::new(Subform { common: Common { name: Some("leaf".into()), ..Default::default() }, ..Default::default() }));
+        let unnamed_area = Node::Area(Box::new(Area { common: Common::default(), children: vec![leaf.clone()] }));
+        assert!(named(std::slice::from_ref(&unnamed_area), "leaf", 0).is_some());
+        assert!(named_at(std::slice::from_ref(&unnamed_area), "leaf", 0, 0).is_some());
+
+        // page_area_index stepping through Subform and Area children.
+        let named_area = Node::Area(Box::new(Area { common: Common { name: Some("a".into()), ..Default::default() }, children: vec![leaf] }));
+        let sf = Node::Subform(Box::new(Subform {
+            common: Common { name: Some("s".into()), ..Default::default() },
+            children: vec![named_area],
+            ..Default::default()
+        }));
+        let mut tpl = Template::default();
+        tpl.root.page_set = Some(PageSet { areas: vec![PageArea { name: Some("p".into()), items: vec![sf], ..Default::default() }] });
+        let segs = vec![("p".into(), 0), ("s".into(), 0), ("a".into(), 0), ("leaf".into(), 0)];
+        assert_eq!(page_area_index(&tpl, &segs), Some(0));
+    }
+}

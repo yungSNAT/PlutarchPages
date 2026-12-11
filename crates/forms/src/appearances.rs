@@ -263,3 +263,72 @@ pub fn undrawn_fields(doc: &Document) -> Vec<(String, char)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{FieldAppearanceCache, Widget, appearance_inputs, declares_pdfa, with_field_appearances};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+    #[test]
+    fn checkbox_direct_stream_cache_eviction_and_non_stream_metadata() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        // Non-stream /Metadata -> declares_pdfa is false.
+        doc.update_dict(root, |c| c.set(b"Metadata".to_vec(), Object::Int(1))).unwrap();
+        assert!(!declares_pdfa(&doc));
+
+        // Checkbox with /AP /N as a direct Stream does not need a viewer appearance.
+        let s_ref = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q Q".to_vec())));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(s_ref));
+        let mut cb = Dict::new();
+        cb.set(b"FT".to_vec(), Object::name("Btn"));
+        cb.set(b"Subtype".to_vec(), Object::name("Widget"));
+        cb.set(b"T".to_vec(), PdfString::text("cb"));
+        cb.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 12.into(), 12.into()]));
+        cb.set(b"AP".to_vec(), Object::Dict(ap));
+        let cb_ref = doc.add(Object::Dict(cb));
+
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(cb_ref)]));
+        af.set(b"DR".to_vec(), Object::Dict(Dict::new()));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert!(with_field_appearances(&doc).is_none());
+
+        // appearance_inputs with non-dict Parent and /DR without /Font, plus /AcroForm without /DR.
+        let null_parent = doc.add(Object::Null);
+        let mut w_dict = Dict::new();
+        w_dict.set(b"Parent".to_vec(), Object::Ref(null_parent));
+        let w_ref = doc.add(Object::Dict(w_dict));
+        let w = Widget {
+            obj: w_ref,
+            page: None,
+            rect: [0.0; 4],
+            on_state: None,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+        assert!(!appearance_inputs(&doc, &w).is_empty());
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Null)).unwrap();
+        assert!(!appearance_inputs(&doc, &w).is_empty());
+
+        // FieldAppearanceCache::clear and eviction past MAX_BYTES.
+        let mut cache = FieldAppearanceCache::default();
+        let small = Stream::from_raw(Dict::new(), vec![0u8; 4]);
+        cache.insert(w_ref, Vec::new(), &small);
+        cache.clear();
+        assert_eq!(cache.bytes, 0);
+        cache.bytes = FieldAppearanceCache::MAX_BYTES;
+        cache.insert(w_ref, Vec::new(), &small);
+        assert_eq!(cache.bytes, 4);
+    }
+}

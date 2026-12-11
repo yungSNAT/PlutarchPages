@@ -190,3 +190,13 @@ mod table_repeat_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::xml_nesting_depth;
+
+    #[test]
+    fn xml_nesting_depth_skips_bang_declarations() {
+        assert_eq!(xml_nesting_depth("<!DOCTYPE x><a/>"), 1);
+    }
+}

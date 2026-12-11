@@ -190,3 +190,27 @@ pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
     }
     Ok(Some(Packets { xdp, needs_rendering: needs_rendering.unwrap_or(false), has_fields }))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Encoding, decode, encode, to_text};
+
+    #[test]
+    fn decode_encode_and_lossy_utf16_variants() {
+        // Odd byte count in UTF-16 returns None in decode() and falls back to lossy in to_text().
+        assert!(decode(&[0xFF, 0xFE, b'a']).is_none());
+        assert_eq!(to_text(&[0xFF, 0xFE, b'a', 0, b'x']), "a");
+        assert_eq!(to_text(&[0xFE, 0xFF, 0, b'a', b'x']), "a");
+        assert_eq!(to_text(&[b'<', 0, b'a', 0, b'x']), "<a");
+        assert_eq!(to_text(&[0, b'<', 0, b'a', b'x']), "<a");
+
+        // UTF-8 with BOM, UTF-16LE without BOM, UTF-16BE without BOM.
+        assert_eq!(decode(b"\xEF\xBB\xBF<a/>"), Some(("<a/>".into(), Encoding::Utf8 { bom: true })));
+        assert_eq!(decode(&[b'<', 0, b'a', 0]), Some(("<a".into(), Encoding::Utf16Le { bom: false })));
+        assert_eq!(decode(&[0, b'<', 0, b'a']), Some(("<a".into(), Encoding::Utf16Be { bom: false })));
+
+        // encode with UTF-8 BOM and UTF-16LE without BOM.
+        assert_eq!(encode("hi", Encoding::Utf8 { bom: true }), b"\xEF\xBB\xBFhi");
+        assert_eq!(encode("a", Encoding::Utf16Le { bom: false }), vec![b'a', 0]);
+    }
+}

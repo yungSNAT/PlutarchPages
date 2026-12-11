@@ -236,10 +236,7 @@ pub(super) fn widget_box(rect: Rect, border: &WidgetBorder) -> Vec<Item> {
             BorderShape::Underline => &[(x0, y1), (x1, y1)],
             BorderShape::None => &[],
         };
-        items.extend(corners.windows(2).filter_map(|edge| match *edge {
-            [from, to] => Some(Item::Line { from, to, width, color, dashed: false }),
-            _ => None,
-        }));
+        items.extend(corners.iter().zip(corners.iter().skip(1)).map(|(&from, &to)| Item::Line { from, to, width, color, dashed: false }));
     }
     items
 }
@@ -367,5 +364,75 @@ mod tests {
         let Item::Only { item, .. } = item else { panic!("expected Only") };
         let Item::Fill { rect, .. } = *item else { panic!("expected Fill") };
         assert_eq!((rect.x, rect.y), (6.0, 8.0));
+    }
+
+    #[test]
+    fn divide_widget_box_actions_and_names_edges() {
+        // collect_names with unnamed ExclGroup and unnamed member field.
+        let mut names = HashSet::new();
+        let g = crate::model::ExclGroup { fields: vec![crate::model::Field::default()], ..Default::default() };
+        collect_names(&[Node::ExclGroup(Box::new(g))], &mut names, 0);
+        assert!(names.is_empty());
+
+        // instance_path stops when segment name differs.
+        let p = vec![("a".into(), 0), ("b".into(), 0)];
+        let s = vec![("x".into(), 2)];
+        assert_eq!(instance_path(&p, &s), p);
+
+        // divide: Item::Only, Fill below cut, Rounded below cut, and non-splittable Line.
+        let fill = Item::Fill { rect: Rect::new(0.0, 20.0, 10.0, 10.0), color: [0.0; 3] };
+        let only = Item::Only { views: Views { screen: true, print: false }, item: Box::new(fill.clone()) };
+        let (a, b) = divide(only, 10.0);
+        assert!(a.is_none() && b.is_some());
+        let rounded = Item::Rounded(Box::new(crate::layout::Rounded {
+            rect: Rect::new(0.0, 20.0, 10.0, 10.0),
+            radii: [2.0; 4],
+            inverted: [false; 4],
+            fill: None,
+            edge: None,
+            open_top: false,
+            open_bottom: false,
+        }));
+        assert!(divide(rounded, 10.0).0.is_none());
+        let line = Item::Line { from: (0.0, 0.0), to: (10.0, 0.0), width: 1.0, color: [0.0; 3], dashed: false };
+        assert!(divide(line, 5.0).0.is_some());
+
+        // split_widget: wholly above cut and wholly below cut.
+        let w = Widget {
+            rect: Rect::new(0.0, 10.0, 50.0, 20.0),
+            kind: crate::layout::WidgetKind::Text,
+            name: "f".into(),
+            som: "f[0]".into(),
+            tooltip: None,
+            face: crate::text::Face::of(&crate::model::Font::default()),
+            h_align: crate::model::HAlign::Left,
+            multiline: true,
+            max_chars: None,
+            read_only: false,
+            border: WidgetBorder { color: Some([0.0; 3]), fill: Some([1.0; 3]), shape: BorderShape::Underline, width: 1.0 },
+            value: None,
+            default: None,
+            action: None,
+            items: Vec::new(),
+            no_scroll: false,
+            views: Views::ALL,
+            required: false,
+        };
+        assert!(split_widget(Item::Widget(Box::new(w.clone())), 50.0).0.is_some());
+        assert!(split_widget(Item::Widget(Box::new(w.clone())), 5.0).1.is_some());
+
+        // widget_box: fill + Underline and None shapes.
+        assert_eq!(widget_box(Rect::new(0.0, 0.0, 20.0, 10.0), &w.border).len(), 2);
+        let none_border = WidgetBorder { shape: BorderShape::None, ..w.border };
+        assert_eq!(widget_box(Rect::new(0.0, 0.0, 20.0, 10.0), &none_border).len(), 1);
+
+        // formatted_value with non-bracketed date prefix returns None.
+        assert_eq!(formatted_value("datefoo", "2026-01-01"), None);
+
+        // button_action: SaveAs, launchURL, and whitespace-only click script.
+        let mk_script = |text: &str| Script { activity: "click".into(), text: text.into(), formcalc: false };
+        assert_eq!(button_action(&[mk_script("app.execMenuItem(\"SaveAs\");")]), Some(Action::SaveAs));
+        assert_eq!(button_action(&[mk_script("xfa.host.launchURL('https://example.com');")]), Some(Action::Url("https://example.com".into())));
+        assert_eq!(button_action(&[mk_script("   ")]), None);
     }
 }

@@ -231,3 +231,31 @@ pub fn decode(data: &[u8]) -> Result<Decoded, String> {
         Some(Kind::Jpeg) | None => Err(bad("not a PNG, GIF, BMP or TIFF".into())),
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{bmp_pixel_offset_repair, decode, header_size};
+
+    #[test]
+    fn bmp_offset_png_header_and_unsupported_decode_edges() {
+        // OS/2 BMP (info_size = 16 < 40, != 12) returns None; BI_ALPHABITFIELDS (40, 6) adds 16 mask bytes.
+        let mut os2 = vec![0u8; 32];
+        os2[0..2].copy_from_slice(b"BM");
+        os2[14..18].copy_from_slice(&16u32.to_le_bytes());
+        assert_eq!(bmp_pixel_offset_repair(&os2), None);
+
+        let mut abf = vec![0u8; 80];
+        abf[0..2].copy_from_slice(b"BM");
+        abf[14..18].copy_from_slice(&40u32.to_le_bytes());
+        abf[28..30].copy_from_slice(&32u16.to_le_bytes());
+        abf[30..34].copy_from_slice(&6u32.to_le_bytes());
+        assert_eq!(bmp_pixel_offset_repair(&abf), Some(14 + 40 + 16));
+
+        // PNG signature without IHDR chunk returns None in header_size().
+        let mut bad_png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, b'X', b'X', b'X', b'X', 0, 0, 0, 1, 0, 0, 0, 1];
+        assert_eq!(header_size(&bad_png), None);
+        // Unknown format returns Err in decode().
+        bad_png[0] = 0;
+        assert!(decode(&bad_png).is_err());
+    }
+}

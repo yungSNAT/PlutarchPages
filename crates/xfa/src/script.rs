@@ -902,3 +902,60 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
 pub fn data_of(doc: &Document) -> Option<DataNode> {
     crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Overrides, access_name, apply_overrides, form_tree, overrides, presence_name, refresh_value, set_overrides};
+    use crate::model::{Access, Presence};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn script_names_overrides_and_refresh_edges() {
+        assert_eq!(presence_name(Presence::Inactive), "inactive");
+        assert_eq!(access_name(Access::NonInteractive), "nonInteractive");
+
+        // Indirect /AcroForm with non-string entry in overrides dict.
+        let mut doc = Document::new_empty();
+        let mut bad_ov = Dict::new();
+        bad_ov.set(b"k".to_vec(), Object::Int(1));
+        let mut af = Dict::new();
+        af.set(b"PCXfaPresence".to_vec(), Object::Dict(bad_ov));
+        let af_ref = doc.add(Object::Dict(af));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(af_ref))).unwrap();
+        assert!(overrides(&doc).presence.is_empty());
+        let mut ov = Overrides::default();
+        ov.presence.insert("f[0].a[0]".into(), "hidden".into());
+        set_overrides(&mut doc, &ov).unwrap();
+
+        // apply_overrides on Area, Draw, ExclGroup (and its member), and Field access variants (protected, nonInteractive).
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <area name="a">
+                    <field name="f1" w="40pt" h="12pt"><ui><textEdit/></ui><event activity="click"><script>   </script></event></field>
+                    <field name="f2" w="40pt" h="12pt"><ui><textEdit/></ui></field>
+                </area>
+                <draw name="d" w="20pt" h="10pt"><value><text>x</text></value></draw>
+                <exclGroup name="eg">
+                    <field name="opt" w="12pt" h="12pt"><ui><checkButton/></ui></field>
+                </exclGroup>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        let mut ov2 = Overrides::default();
+        ov2.presence.insert("f[0].a[0]".into(), "hidden".into());
+        ov2.presence.insert("f[0].d[0]".into(), "invisible".into());
+        ov2.presence.insert("f[0].eg[0]".into(), "hidden".into());
+        ov2.presence.insert("f[0].eg[0].opt[0]".into(), "invisible".into());
+        ov2.access.insert("f[0].a[0].f1[0]".into(), "protected".into());
+        ov2.access.insert("f[0].a[0].f2[0]".into(), "nonInteractive".into());
+        let applied = apply_overrides(&tpl, &ov2);
+        let mut live = form_tree(&applied, None, &ov2);
+        // refresh_value: empty SOM -> None, mismatched root -> Some(false), single-segment path -> None.
+        assert_eq!(refresh_value(&mut live.root, &applied, None, ""), None);
+        assert_eq!(refresh_value(&mut live.root, &applied, None, "f[0]"), None);
+        live.root.name = "other".into();
+        assert_eq!(refresh_value(&mut live.root, &applied, None, "f[0].a[0].f1[0]"), Some(false));
+    }
+}

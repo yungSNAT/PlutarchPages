@@ -311,11 +311,10 @@ fn fixed_order(links: &[Vec<usize>], component: &[usize]) -> Vec<usize> {
     while let Some(Reverse(k)) = ready.pop() {
         out.push(k);
         for &r in readers.get(k).map(Vec::as_slice).unwrap_or_default() {
-            if let Some(w) = waits.get_mut(r) {
-                *w = w.saturating_sub(1);
-                if *w == 0 {
-                    ready.push(Reverse(r));
-                }
+            let Some(w) = waits.get_mut(r) else { continue };
+            *w = w.saturating_sub(1);
+            if *w == 0 {
+                ready.push(Reverse(r));
             }
         }
     }
@@ -339,9 +338,8 @@ pub fn set_calculation_order(doc: &mut Document, names: &[String]) -> Result<(),
     let (run, _) = run_order(doc, &all);
     let mut by_name: HashMap<&str, VecDeque<usize>> = HashMap::with_capacity(run.len());
     for &(i, _) in &run {
-        if let Some(f) = all.get(i) {
-            by_name.entry(f.name.as_str()).or_default().push_back(i);
-        }
+        let Some(f) = all.get(i) else { continue };
+        by_name.entry(f.name.as_str()).or_default().push_back(i);
     }
     let mut chosen = HashSet::new();
     let mut co = Vec::with_capacity(names.len());
@@ -354,10 +352,9 @@ pub fn set_calculation_order(doc: &mut Document, names: &[String]) -> Result<(),
             });
         };
         let i = next.pop_front().ok_or_else(|| FormError::Invalid(format!("{name} is in the order twice")))?;
-        if let Some(f) = all.get(i) {
-            chosen.insert(i);
-            co.push(Object::Ref(f.obj));
-        }
+        let Some(f) = all.get(i) else { continue };
+        chosen.insert(i);
+        co.push(Object::Ref(f.obj));
     }
     co.extend(run.iter().filter(|(i, _)| !chosen.contains(i)).filter_map(|&(i, _)| all.get(i)).map(|f| Object::Ref(f.obj)));
     write_co(doc, co)
@@ -430,6 +427,38 @@ mod tests {
         let reads: Vec<Vec<String>> = (0..2 * n).map(|i| if i < n { Vec::new() } else { vec!["g".to_owned()] }).collect();
         let total: usize = links(names.iter().map(String::as_str), &reads).iter().map(Vec::len).sum();
         assert_eq!(total, MAX_LINKS);
+    }
+
+    #[test]
+    fn fixed_order_fallback_and_duplicate_reads() {
+        // When components do not collapse a cycle, fixed_order still returns every node.
+        let got = fixed_order(&[vec![1], vec![0]], &[0, 1]);
+        assert_eq!(got, vec![0, 1]);
+
+        // Duplicate field reads in a single script are deduplicated.
+        let mut doc = Document::new_empty();
+        let mut a = pdfcraft_cos::Dict::new();
+        a.set(b"FT".to_vec(), Object::name("Tx"));
+        a.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("a"));
+        let a_ref = doc.add(Object::Dict(a));
+        let mut calc = pdfcraft_cos::Dict::new();
+        calc.set(b"S".to_vec(), Object::name("JavaScript"));
+        calc.set(b"JS".to_vec(), pdfcraft_cos::PdfString::literal(b"event.value = getField(\"a\").value + getField(\"a\").value;".to_vec()));
+        let mut aa = pdfcraft_cos::Dict::new();
+        aa.set(b"C".to_vec(), Object::Dict(calc));
+        let mut b = pdfcraft_cos::Dict::new();
+        b.set(b"FT".to_vec(), Object::name("Tx"));
+        b.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("b"));
+        b.set(b"AA".to_vec(), Object::Dict(aa));
+        let b_ref = doc.add(Object::Dict(b));
+        let mut form = pdfcraft_cos::Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(a_ref), Object::Ref(b_ref)]));
+        form.set(b"CO".to_vec(), Object::Array(vec![Object::Ref(b_ref)]));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+        let all = crate::fields(&doc);
+        let order = calculation_order(&doc, &all);
+        assert_eq!(order.fields.len(), 1);
     }
 
     proptest::proptest! {

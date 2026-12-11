@@ -107,5 +107,6 @@ mod tests {
         assert_eq!(typed_date(&tpl, "form[0].text_first[0]", "261018"), None);
         assert_eq!(typed_date(&tpl, "form[0].num_first[0]", "261018"), None);
         assert_eq!(typed_date(&tpl, "form[0].datetime_first[0]", "261018"), None);
+        assert_eq!(alternatives("date{'a|b'YYYY}|text{X}"), vec!["date{'a|b'YYYY}", "text{X}"]);
     }
 }

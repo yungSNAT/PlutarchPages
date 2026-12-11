@@ -635,3 +635,67 @@ pub(crate) fn unshare(doc: &mut Document, before: &HashSet<u32>, images: &mut Im
     // it isn't counted.
     Ok(stored_again)
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::ObjRef;
+    use pdfcraft_testkit::{Pdf, stream_obj};
+
+    use super::*;
+
+    #[test]
+    fn followed_and_run_follow_cache_chains() {
+        let bytes = Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec(), b"3 0 R".to_vec(), b"42".to_vec()]).build();
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(*followed(&doc, &Object::Ref(ObjRef::new(2, 0))), Object::Int(42));
+
+        let mut run = Run::new(100);
+        let id = |_: &mut Run, _: &Document, o: &Object| Ok(o.clone());
+        let a = run.follow(&doc, &Object::Ref(ObjRef::new(3, 0)), How::Present, id).unwrap();
+        let b = run.follow(&doc, &Object::Ref(ObjRef::new(2, 0)), How::Present, id).unwrap();
+        assert_eq!(*a, Object::Int(42));
+        assert_eq!(*b, Object::Int(42));
+    }
+
+    #[test]
+    fn several_components_and_allowance_overflow_edge_cases() {
+        let bytes = Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec()]).build();
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        let mut run = Run::new(100);
+        let make = |cs: Object| {
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), cs);
+            Stream::from_raw(d, Vec::new())
+        };
+        assert!(!run.several_components(&doc, &make(Object::Array(vec![Object::name("ICCBased"), Object::Int(1)]))).unwrap());
+        assert!(!run.several_components(&doc, &make(Object::Array(vec![Object::Int(1)]))).unwrap());
+        assert!(!run.several_components(&doc, &make(Object::Int(1))).unwrap());
+        assert!(!run.several_components(&doc, &make(Object::Array(vec![Object::name("ICCBased")]))).unwrap());
+
+        let mut d = Dict::new();
+        d.set(b"Filter".to_vec(), Object::name("JBIG2Decode"));
+        d.set(b"Width".to_vec(), Object::Int(0));
+        d.set(b"Height".to_vec(), Object::Int(i64::MAX));
+        let mut budget = ImageBudget::with_work(1024);
+        assert!(without_dictionary(&mut run, &doc, &Stream::from_raw(d, Vec::new()), &mut budget).unwrap().is_none());
+    }
+
+    #[test]
+    fn unshare_deduplicates_shared_decode_parms_keys() {
+        let bytes = Pdf::new()
+            .objs(vec![
+                b"<< /Type /Catalog /Surviving [5 0 R 6 0 R] >>".to_vec(),
+                stream_obj("/Filter /JBIG2Decode /DecodeParms 4 0 R", b""),
+                stream_obj("/Filter /JBIG2Decode /DecodeParms 4 0 R", b""),
+                b"<< /JBIG2Globals 7 0 R >>".to_vec(),
+                stream_obj("/Filter /JBIG2Decode /DecodeParms 4 0 R /Width 1 /Height 1", b""),
+                stream_obj("/Filter /JBIG2Decode /DecodeParms 4 0 R /Width 1 /Height 1", b""),
+                stream_obj("", b"dict"),
+            ])
+            .build();
+        let mut doc = Document::open(Arc::new(bytes)).unwrap();
+        let before: HashSet<u32> = [1, 2, 3, 4, 5, 6, 7].into_iter().collect();
+        let mut budget = ImageBudget::with_work(1024 * 1024);
+        let _ = unshare(&mut doc, &before, &mut budget);
+    }
+}

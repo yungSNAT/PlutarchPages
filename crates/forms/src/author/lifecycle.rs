@@ -444,3 +444,118 @@ pub(super) fn split_merged(doc: &mut Document, f: &Field, model: &Widget) -> Res
     }
     Ok(kr)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{NewField, add_field, delete_field, duplicate_field, split_merged};
+    use crate::read::fields;
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    fn two_page_doc() -> (Document, pdfcraft_cos::ObjRef, pdfcraft_cos::ObjRef) {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mk_page = |doc: &mut Document| {
+            let mut p = Dict::new();
+            p.set(b"Type".to_vec(), Object::name("Page"));
+            p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+            p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+            let ar = doc.add(Object::Array(Vec::new()));
+            p.set(b"Annots".to_vec(), Object::Ref(ar));
+            doc.add(Object::Dict(p))
+        };
+        let p0 = mk_page(&mut doc);
+        let p1 = mk_page(&mut doc);
+        doc.update_dict(pages_ref, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)]));
+            p.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        (doc, p0, p1)
+    }
+
+    #[test]
+    fn radio_off_invalid_indirect_annots_co_and_split_merged_edges() {
+        let (mut doc, p0, _p1) = two_page_doc();
+        let err = add_field(&mut doc, 0, [10.0, 10.0, 30.0, 30.0], &NewField::Radio { group: Some("g".into()), export: "Off".into() }, None);
+        assert!(err.is_err());
+
+        // Add a text field, give it a widget-only /AA (/D), then duplicate onto page 1 (indirect /Annots).
+        let name = add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &NewField::Text { multiline: false }, Some("t")).unwrap();
+        let f_obj = fields(&doc).into_iter().find(|f| f.name == name).unwrap().obj;
+        let mut aa = Dict::new();
+        aa.set(b"D".to_vec(), Object::Dict(Dict::new()));
+        doc.update_dict(f_obj, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+
+        // Duplicating onto already-occupied page 0 returns Ok(0).
+        assert_eq!(duplicate_field(&mut doc, &name, &[0]).unwrap(), 0);
+        // Duplicating onto page 1 splits merged field (removing /AA, swapping indirect /Annots) and appends to indirect /Annots on p1.
+        assert_eq!(duplicate_field(&mut doc, &name, &[1]).unwrap(), 1);
+
+        // Indirect /CO is pruned when deleting the field.
+        let co_ref = doc.add(Object::Array(vec![Object::Ref(f_obj)]));
+        let root = doc.root().unwrap();
+        let af_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"AcroForm")).unwrap();
+        doc.update_dict(af_ref, |d| d.set(b"CO".to_vec(), Object::Ref(co_ref))).unwrap();
+        delete_field(&mut doc, &name).unwrap();
+        assert_eq!(doc.get(co_ref).as_array().map(Vec::len), Some(0));
+
+        // Direct /AcroForm dict with direct /CO is pruned on delete_field.
+        let name2 = add_field(&mut doc, 0, [10.0, 50.0, 100.0, 70.0], &NewField::Text { multiline: false }, Some("t2")).unwrap();
+        let f2 = fields(&doc).into_iter().find(|f| f.name == name2).unwrap().obj;
+        let mut af_direct = doc.get(af_ref).as_dict().cloned().unwrap();
+        af_direct.set(b"CO".to_vec(), Object::Array(vec![Object::Ref(f2)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af_direct))).unwrap();
+        delete_field(&mut doc, &name2).unwrap();
+
+        // split_merged on a page with no /Annots and with model.page == None.
+        let mut w_only = Dict::new();
+        w_only.set(b"FT".to_vec(), Object::name("Tx"));
+        w_only.set(b"Subtype".to_vec(), Object::name("Widget"));
+        w_only.set(b"T".to_vec(), PdfString::text("m1"));
+        let m1_ref = doc.add(Object::Dict(w_only.clone()));
+        doc.update_dict(p0, |d| {
+            d.remove(b"Annots");
+        })
+        .unwrap();
+        let mk_w = |obj, page| crate::Widget {
+            obj,
+            page,
+            rect: [0.0; 4],
+            on_state: None,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+        let f_m1 = crate::Field {
+            obj: m1_ref,
+            name: "m1".into(),
+            kind: crate::FieldKind::Text,
+            flags: 0,
+            value: Vec::new(),
+            default: Vec::new(),
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: "/Helv 0 Tf 0 g".into(),
+            quadding: 0,
+            tooltip: None,
+            max_len: None,
+            actions: crate::af::Actions::default(),
+            button: None,
+            widgets: vec![mk_w(m1_ref, Some(0))],
+        };
+        split_merged(&mut doc, &f_m1, &f_m1.widgets[0]).unwrap();
+        let m2_ref = doc.add(Object::Dict(w_only));
+        let f_m2 = crate::Field { obj: m2_ref, widgets: vec![mk_w(m2_ref, None)], ..f_m1 };
+        split_merged(&mut doc, &f_m2, &f_m2.widgets[0]).unwrap();
+    }
+}

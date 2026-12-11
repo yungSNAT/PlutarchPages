@@ -1645,3 +1645,32 @@ fn extgstate_type3_inherits(doc: &Document, ext_gstates: &Dict, name: &[u8]) -> 
 fn type3_without_resources(doc: &Document, font: &Dict) -> bool {
     font.name(b"Subtype") == Some(b"Type3") && font.get(b"Resources").is_none_or(|r| matches!(&*doc.resolve(r), Object::Null))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interp_stroke_patterns_unclosed_path_and_graphics_ops() {
+        let mut doc = Document::new_empty();
+        assert!(!is_vertical(&doc, &Dict::from_iter([(b"Encoding".to_vec(), Object::Int(1))])));
+
+        // Image XObject at [0,0,10,10] that misses the mark at [100,100,200,200] -> Ok(None) in image::clear.
+        let mut img_d = Dict::new();
+        img_d.set(b"Type".to_vec(), Object::name("XObject"));
+        img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_d.set(b"Width".to_vec(), Object::Int(1));
+        img_d.set(b"Height".to_vec(), Object::Int(1));
+        img_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        img_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let img_ref = doc.add(Object::Stream(Stream::from_raw(img_d, vec![0xFF])));
+        let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Im0".to_vec(), Object::Ref(img_ref))])))]);
+
+        let stream = b"q /Pattern CS /P1 SCN 10 M 1 j 10 10 m 50 50 l S /DeviceRGB CS 10 10 m 20 20 l Q BT 10 20 TD [0 (A)] TJ ET BDC EMC q 10 0 0 10 0 0 cm /Im0 Do Q";
+        let mut rep = Report::default();
+        let mut images = ImageBudget::with_work(1024 * 1024);
+        let mut scope = Scope::new(&[[100.0, 100.0, 200.0, 200.0]], Mode::Apply, &mut rep, DecodeBudget::page(), &mut images);
+        let out = process(&mut doc, &mut scope, &[stream.to_vec()], &res, Matrix::IDENTITY);
+        assert!(out.patterns_painted.iter().any(|p| p == b"P1"));
+    }
+}

@@ -308,14 +308,10 @@ fn order(fmt: &str) -> Vec<Part> {
     };
     for c in cleaned.chars() {
         let continues = run.is_some_and(|(r, _)| r == c);
-        if let Some((r, n)) = run
-            && !continues
+        if let Some((r, n)) = run.take_if(|_| !continues)
+            && let Some(last) = out.last_mut().filter(|p| p.kind != '#')
         {
-            // The run ended; it was the last field's width.
-            if let Some(last) = out.last_mut().filter(|p| p.kind != '#') {
-                last.width = fixed(if r == 'h' { 'H' } else { r }, n);
-            }
-            run = None;
+            last.width = fixed(if r == 'h' { 'H' } else { r }, n);
         }
         if let Some(digit) = c.to_digit(10) {
             match out.last_mut() {
@@ -700,14 +696,61 @@ pub fn validate(v: &Validate, value: &str) -> Result<(), String> {
     }
     let Some(x) = make_number(value) else { return Ok(()) };
     let fmt = |n: f64| js_number(n);
-    let ok = min.is_none_or(|m| x >= m) && max.is_none_or(|m| x <= m);
-    if ok {
-        return Ok(());
+    match (min, max) {
+        (Some(a), Some(b)) if x < *a || x > *b => {
+            Err(format!("Invalid value: must be greater than or equal to {} and less than or equal to {}.", fmt(*a), fmt(*b)))
+        }
+        (Some(a), None) if x < *a => Err(format!("Invalid value: must be greater than or equal to {}.", fmt(*a))),
+        (None, Some(b)) if x > *b => Err(format!("Invalid value: must be less than or equal to {}.", fmt(*b))),
+        _ => Ok(()),
     }
-    Err(match (min, max) {
-        (Some(a), Some(b)) => format!("Invalid value: must be greater than or equal to {} and less than or equal to {}.", fmt(*a), fmt(*b)),
-        (Some(a), None) => format!("Invalid value: must be greater than or equal to {}.", fmt(*a)),
-        (None, Some(b)) => format!("Invalid value: must be less than or equal to {}.", fmt(*b)),
-        (None, None) => String::new(),
-    })
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        DateTime, ENGLISH_DATE_NAMES, Format, Validate, apply_mask, english_names, format_date_in, format_value_in, keystroke, mask_fits,
+        number_text, parse_date, validate,
+    };
+
+    #[test]
+    fn format_separators_dates_masks_and_validate_edges() {
+        assert_eq!(number_text(1234.5, 1, 3), "1234,5");
+        assert_eq!(number_text(1234.5, 1, 4), "1'234.5");
+
+        // Custom DateNames list with an empty month name exercises the !n.is_empty() skip.
+        let mut months = ENGLISH_DATE_NAMES.months;
+        months[0] = "";
+        let lists: [&[&str]; 4] = [&months, &ENGLISH_DATE_NAMES.months_short, &ENGLISH_DATE_NAMES.days, &ENGLISH_DATE_NAMES.days_short];
+        assert_eq!(english_names("2026-02-03", "yyyy-mm-dd", lists), "2026-02-03");
+
+        // Adjacent same-kind tokens (`H-h`) and invalid time bounds (hh > 23).
+        assert!(parse_date("10", "H-h").is_some());
+        assert!(parse_date("25:00:00", "HH:MM:ss").is_none());
+
+        // format_date_in single-width specifiers: m, H, hh, M, ss, s, t.
+        let dt = DateTime { y: 2026, m: 3, d: 5, hh: 9, mm: 4, ss: 7 };
+        let en = ENGLISH_DATE_NAMES;
+        assert_eq!(format_date_in(dt, "m H hh M ss s t", &en), "3 9 09 4 07 7 a");
+
+        // mask_fits and apply_mask with all slot types ('9', 'A', 'O', 'X', literal).
+        assert!(mask_fits("9AOX-", "5a9?-"));
+        assert!(!mask_fits("9A", "5"));
+        assert_eq!(apply_mask("9AOX-", "5a9b").as_deref(), Some("5a9b-"));
+
+        // Percent format on non-number falls back to input; keystroke on Percent and Special.
+        let pct = Format::Percent { decimals: 2, sep: 0 };
+        assert_eq!(format_value_in(&pct, "abc", &en), "abc");
+        assert_eq!(keystroke(&pct, "f", "0.25").as_deref(), Ok("0.25"));
+        assert_eq!(keystroke(&Format::Special(0), "zip", "12345").as_deref(), Ok("12345"));
+
+        // All range validation branches (both bounds, min-only, max-only, none).
+        assert!(validate(&Validate::Range { min: Some(1.0), max: Some(10.0) }, "0").is_err());
+        assert!(validate(&Validate::Range { min: Some(1.0), max: Some(10.0) }, "5").is_ok());
+        assert!(validate(&Validate::Range { min: Some(1.0), max: None }, "0").is_err());
+        assert!(validate(&Validate::Range { min: Some(1.0), max: None }, "5").is_ok());
+        assert!(validate(&Validate::Range { min: None, max: Some(10.0) }, "20").is_err());
+        assert!(validate(&Validate::Range { min: None, max: Some(10.0) }, "5").is_ok());
+        assert!(validate(&Validate::Range { min: None, max: None }, "5").is_ok());
+    }
 }

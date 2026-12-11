@@ -433,3 +433,47 @@ pub(crate) fn order_widgets(root: &Node, tpl: &Template, data: Option<&DataNode>
         page.items = perm.iter().filter_map(|i| items.get_mut(*i).and_then(Option::take)).collect();
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Class, MAX_REF_PARTS, order_widgets};
+    use crate::model::{Node, Template};
+
+    #[test]
+    fn traverse_class_names_unnamed_container_and_ref_edges() {
+        assert_eq!(Class::named("subform"), Some(Class::Subform));
+        assert_eq!(Class::named("subformSet"), Some(Class::Subform));
+        assert_eq!(Class::named("area"), Some(Class::Area));
+        assert_eq!(Class::named("exclGroup"), Some(Class::ExclGroup));
+        assert_eq!(Class::named("unknown"), None);
+
+        // order_widgets with traversal pointing through an unnamed area, unindexed ref, and overly long ref.
+        let long_ref = vec!["a"; MAX_REF_PARTS + 2].join(".");
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="f">
+                    <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                    <field name="first" w="50pt" h="12pt">
+                        <ui><textEdit/></ui>
+                        <traversal><traverse ref="second"/></traversal>
+                    </field>
+                    <area>
+                        <field name="second" w="50pt" h="12pt">
+                            <ui><textEdit/></ui>
+                            <traversal><traverse ref="{long_ref}"/></traversal>
+                        </field>
+                    </area>
+                </subform>
+            </template>"#
+        );
+        let (tpl, _) = crate::parse::parse(&xml).unwrap();
+        let mut form = crate::layout::layout(&tpl, None).unwrap();
+        let root = Node::Subform(Box::new(tpl.root.clone()));
+        order_widgets(&root, &tpl, None, &mut form.pages);
+        assert_eq!(form.fields, 2);
+
+        // Empty root (Node::Draw) hits empty/noop order_widgets cleanly.
+        let empty = Template::default();
+        order_widgets(&Node::Draw(Box::default()), &empty, None, &mut form.pages);
+    }
+}

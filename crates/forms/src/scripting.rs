@@ -813,4 +813,177 @@ mod tests {
         let err = apply_script_changes(&mut doc, &[change], &mut NoScripts).unwrap_err();
         assert!(matches!(err, FormError::Invalid(msg) if msg.contains("unsupported borderStyle")));
     }
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        doc
+    }
+
+    #[test]
+    fn script_changes_validation_actions_and_flags() {
+        let mut doc = one_page_doc();
+        crate::author::add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &crate::NewField::Text { multiline: false }, Some("tx")).unwrap();
+        crate::author::add_field(
+            &mut doc,
+            0,
+            [10.0, 40.0, 30.0, 60.0],
+            &crate::NewField::Radio { group: Some("rg".into()), export: "Yes".into() },
+            None,
+        )
+        .unwrap();
+        crate::author::add_field(&mut doc, 0, [10.0, 70.0, 80.0, 90.0], &crate::NewField::Button { caption: "Go".into() }, Some("btn")).unwrap();
+        crate::author::add_field(
+            &mut doc,
+            0,
+            [10.0, 100.0, 100.0, 120.0],
+            &crate::NewField::Combo { options: vec!["a".into()], editable: false },
+            Some("cb"),
+        )
+        .unwrap();
+
+        // Default trait method rerun_with_english_dates returns None.
+        let all = fields(&doc);
+        assert!(NoScripts.rerun_with_english_dates(FieldEvent::Format, "", &all[0], "", &all, &doc).is_none());
+
+        // Invalid options (non-choice and > MAX_SCRIPT_OPTIONS), rect, icon, caption, color.
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "tx".into(), options: Some(vec![]), ..Default::default() }], &mut NoScripts)
+                .is_err()
+        );
+        let too_many = vec![("a".into(), "a".into()); MAX_SCRIPT_OPTIONS + 1];
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "cb".into(), options: Some(too_many), ..Default::default() }], &mut NoScripts)
+                .is_err()
+        );
+        assert!(
+            apply_script_changes(
+                &mut doc,
+                &[FieldChange { name: "tx".into(), rect: Some([10.0, 10.0, 5.0, 20.0]), ..Default::default() }],
+                &mut NoScripts
+            )
+            .is_err()
+        );
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "tx".into(), icon: Some(Some(1)), ..Default::default() }], &mut NoScripts).is_err()
+        );
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "btn".into(), icon: Some(Some(1u64 << 50)), ..Default::default() }], &mut NoScripts)
+                .is_err()
+        );
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "btn".into(), icon: Some(Some(1u64 << 16)), ..Default::default() }], &mut NoScripts)
+                .is_err()
+        );
+        assert!(
+            apply_script_changes(&mut doc, &[FieldChange { name: "tx".into(), caption: Some("x".into()), ..Default::default() }], &mut NoScripts)
+                .is_err()
+        );
+        assert!(
+            apply_script_changes(
+                &mut doc,
+                &[FieldChange {
+                    name: "tx".into(),
+                    fill_color: Some(vec!["CMYK".into(), "0".into(), "0".into(), "0".into(), "0".into(), "0".into()]),
+                    ..Default::default()
+                }],
+                &mut NoScripts,
+            )
+            .is_err()
+        );
+
+        // Radio value, read_only=false, and all action triggers + unknown trigger error.
+        let triggers = ["Keystroke", "Validate", "Calculate", "MouseUp", "MouseDown", "MouseExit", "OnFocus", "OnBlur"];
+        let actions: Vec<(String, String)> = triggers.into_iter().map(|t| (t.into(), "1;".into())).collect();
+        apply_script_changes(
+            &mut doc,
+            &[
+                FieldChange { name: "rg".into(), value: Some(vec!["Yes".into()]), read_only: Some(false), ..Default::default() },
+                FieldChange { name: "tx".into(), actions, ..Default::default() },
+            ],
+            &mut NoScripts,
+        )
+        .unwrap();
+        assert!(
+            apply_script_changes(
+                &mut doc,
+                &[FieldChange { name: "tx".into(), actions: vec![("Bogus".into(), "1;".into())], ..Default::default() }],
+                &mut NoScripts,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn document_and_field_script_edges_and_cycles() {
+        let mut doc = one_page_doc();
+        crate::author::add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &crate::NewField::Text { multiline: false }, Some("tx")).unwrap();
+
+        // set_field_script: mouse_up Some/None, unknown event, and removing last /AA entry.
+        set_field_script(&mut doc, "tx", "mouse_up", Some("a();")).unwrap();
+        set_field_script(&mut doc, "tx", "mouse_up", None).unwrap();
+        assert!(set_field_script(&mut doc, "tx", "bogus", Some("a();")).is_err());
+        set_field_script(&mut doc, "tx", "format", Some("a();")).unwrap();
+        set_field_script(&mut doc, "tx", "format", None).unwrap();
+
+        // widget_mk_refs with cyclic /MK ref.
+        let cyc = doc.add(Object::Null);
+        doc.set(cyc, Object::Ref(cyc));
+        let mut wd = Dict::new();
+        wd.set(b"MK".to_vec(), Object::Ref(cyc));
+        let wr = doc.add(Object::Dict(wd));
+        assert_eq!(widget_mk_refs(&doc, wr), vec![cyc]);
+
+        // document_scripts_named skips non-string keys; set_document_script replaces existing and rejects /Kids.
+        let root = doc.root().unwrap();
+        let mut js_tree = Dict::new();
+        js_tree.set(b"Names".to_vec(), Object::Array(vec![Object::Int(1), Object::Null]));
+        let mut names = Dict::new();
+        names.set(b"JavaScript".to_vec(), Object::Dict(js_tree));
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+        assert!(document_scripts_named(&doc).is_empty());
+        set_document_script(&mut doc, "init", Some("x();")).unwrap();
+        set_document_script(&mut doc, "init", Some("y();")).unwrap();
+        let mut kids_tree = Dict::new();
+        kids_tree.set(b"Kids".to_vec(), Object::Array(vec![]));
+        let mut names2 = Dict::new();
+        names2.set(b"JavaScript".to_vec(), Object::Dict(kids_tree));
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names2))).unwrap();
+        assert!(set_document_script(&mut doc, "init", Some("z();")).is_err());
+
+        // in_array with indirect non-array and direct non-array.
+        let mut called = 0;
+        let not_arr = doc.add(Object::Int(0));
+        in_array(&doc, &Object::Ref(not_arr), |_| called += 1);
+        in_array(&doc, &Object::Int(0), |_| called += 1);
+        assert_eq!(called, 0);
+
+        // Chained document actions > MAX_CHAINED_ACTIONS stops cleanly.
+        let mut chain = Vec::new();
+        for _ in 0..=MAX_CHAINED_ACTIONS + 1 {
+            let mut a = Dict::new();
+            a.set(b"S".to_vec(), Object::name("JavaScript"));
+            a.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text("1;"));
+            chain.push(Object::Dict(a));
+        }
+        let mut head = Dict::new();
+        head.set(b"S".to_vec(), Object::name("JavaScript"));
+        head.set(b"JS".to_vec(), pdfcraft_cos::PdfString::text("0;"));
+        head.set(b"Next".to_vec(), Object::Array(chain));
+        let mut aa = Dict::new();
+        aa.set(b"WS".to_vec(), Object::Dict(head));
+        doc.update_dict(root, |c| c.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+        assert!(!document_action_scripts(&doc, DocumentTrigger::WillSave).is_empty());
+    }
 }

@@ -394,10 +394,8 @@ pub(super) fn detach(doc: &mut Document, field: ObjRef) -> Result<(), FormError>
 /// The first free "<base>N" name: not a field's, and not held by a node at the top of the field
 /// tree (`held`), such as a parent field left empty by a move, which isn't in `existing`.
 pub(super) fn free_name(existing: &[Field], held: &[String], base: &str) -> String {
-    (1..=u64::MAX)
-        .map(|n| format!("{base}{n}"))
-        .find(|c| !held.contains(c) && !existing.iter().any(|f| f.name == *c || f.name.starts_with(&format!("{c}."))))
-        .unwrap_or_else(|| base.to_string())
+    let free = |c: &String| !held.contains(c) && !existing.iter().any(|f| f.name == *c || f.name.starts_with(&format!("{c}.")));
+    (1..=u64::MAX).map(|n| format!("{base}{n}")).find(free).unwrap_or_else(|| base.to_string())
 }
 
 /// The own names (`/T`) of the nodes in the form's `/Fields`, changing nothing.
@@ -566,5 +564,22 @@ mod tests {
         assert_eq!(inh_cycle.get(b"Opt"), Some(&opt_val));
         assert!(!holds_value(&doc, child_ref));
         assert_eq!(child_named(&doc, grand_ref, Some(grand_ref), "group"), Some(parent_ref));
+
+        // ancestor_sets breaks out of a /Parent cycle.
+        assert!(!ancestor_sets(&doc, child_ref, b"MissingKey"));
+
+        // add_to_page appends to an indirect /Annots array.
+        let annots_ref = doc.add(Object::Array(Vec::new()));
+        let mut page = Dict::new();
+        page.set(b"Annots".to_vec(), Object::Ref(annots_ref));
+        let page_ref = doc.add(Object::Dict(page));
+        add_to_page(&mut doc, page_ref, child_ref).unwrap();
+        assert_eq!(doc.get(annots_ref).as_array().map(Vec::len), Some(1));
+
+        // Non-dict/non-ref /AcroForm is tolerated by form_fonts_as_objects and detach.
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Null)).unwrap();
+        form_fonts_as_objects(&mut doc, &[]).unwrap();
+        detach(&mut doc, child_ref).unwrap();
     }
 }

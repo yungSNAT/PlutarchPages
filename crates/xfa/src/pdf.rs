@@ -1564,4 +1564,96 @@ mod tests {
         let page = Page { width: 100.0, height: 100.0, items: vec![Item::Only { views, item: Box::new(inner) }], area: None };
         assert!(em.page(&page, pages_ref).is_ok());
     }
+
+    #[test]
+    fn write_form_alignments_actions_hidden_views_and_indirect_oc() {
+        use crate::layout::{Action, BorderShape, Form, Item, Page, Widget, WidgetBorder, WidgetKind};
+        use crate::model::{HAlign, Rect, Views};
+        use crate::text::Face;
+
+        let mk_w = |name: &str, kind: WidgetKind, h_align: HAlign, action: Option<Action>, views: Views| {
+            Item::Widget(Box::new(Widget {
+                rect: Rect::new(10.0, 10.0, 80.0, 20.0),
+                kind,
+                name: name.into(),
+                som: format!("f[0].{name}[0]"),
+                tooltip: None,
+                face: Face::of(&crate::model::Font::default()),
+                h_align,
+                multiline: false,
+                max_chars: None,
+                read_only: false,
+                border: WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.5 },
+                value: None,
+                default: None,
+                action,
+                items: vec!["a".into()],
+                no_scroll: false,
+                views,
+                required: false,
+            }))
+        };
+        let form = Form {
+            pages: vec![Page {
+                width: 200.0,
+                height: 200.0,
+                area: None,
+                items: vec![
+                    mk_w("t1", WidgetKind::Text, HAlign::Center, None, Views { screen: false, print: false }),
+                    mk_w("t2", WidgetKind::Text, HAlign::Right, None, Views::ALL),
+                    mk_w(
+                        "c1",
+                        WidgetKind::Choice { options: vec![("a".into(), "a".into())], list_box: false, multi: false, editable: false },
+                        HAlign::Center,
+                        None,
+                        Views::ALL,
+                    ),
+                    mk_w(
+                        "c2",
+                        WidgetKind::Choice { options: vec![("a".into(), "a".into())], list_box: false, multi: false, editable: false },
+                        HAlign::Right,
+                        None,
+                        Views::ALL,
+                    ),
+                    mk_w("b1", WidgetKind::Button { caption: "Save".into() }, HAlign::Left, Some(Action::SaveAs), Views::ALL),
+                    mk_w(
+                        "b2",
+                        WidgetKind::Button { caption: "Web".into() },
+                        HAlign::Left,
+                        Some(Action::Url("https://example.com".into())),
+                        Views::ALL,
+                    ),
+                    mk_w("b3", WidgetKind::Button { caption: "Js".into() }, HAlign::Left, Some(Action::Script("1;".into())), Views::ALL),
+                    Item::Only {
+                        views: Views { screen: true, print: false },
+                        item: Box::new(Item::Fill { rect: Rect::new(0.0, 0.0, 10.0, 10.0), color: [0.0; 3] }),
+                    },
+                ],
+            }],
+            fields: 7,
+            warnings: Vec::new(),
+        };
+
+        // Start from a document with NO /Pages, NO /AcroForm, and an indirect /OCProperties with BaseState /OFF.
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let ocgs_ref = doc.add(Object::Array(Vec::new()));
+        let as_ref = doc.add(Object::Array(Vec::new()));
+        let mut d = Dict::new();
+        d.set(b"BaseState".to_vec(), Object::name("OFF"));
+        d.set(b"AS".to_vec(), Object::Ref(as_ref));
+        let d_ref = doc.add(Object::Dict(d));
+        let mut oc = Dict::new();
+        oc.set(b"OCGs".to_vec(), Object::Ref(ocgs_ref));
+        oc.set(b"D".to_vec(), Object::Ref(d_ref));
+        let oc_ref = doc.add(Object::Dict(oc));
+        doc.update_dict(root, |c| {
+            c.remove(b"Pages");
+            c.set(b"OCProperties".to_vec(), Object::Ref(oc_ref));
+        })
+        .unwrap();
+
+        let written = write_form(&mut doc, &form).unwrap();
+        assert_eq!(written.pages, 1);
+    }
 }

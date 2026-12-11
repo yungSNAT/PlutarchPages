@@ -324,3 +324,55 @@ thread_local! {
 thread_local! {
     pub(crate) static LAID_OUT_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::layout;
+    use crate::parse::parse;
+
+    #[test]
+    fn hidden_root_and_draw_field_measure_edges() {
+        let hidden_root = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" presence="hidden">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+            </subform>
+        </template>"#;
+        let (tpl, _) = parse(hidden_root).unwrap();
+        let form = layout(&tpl, None).unwrap();
+        assert_eq!(form.fields, 0);
+
+        // Positioned subform with hidden child, tb subform with hidden child & non-subform child,
+        // table with bordered row + hidden cell + non-row child, exclGroup with border + hidden member,
+        // hidden line, unknown UI field, empty imageEdit, tiny < 1pt widget, non-interactive text field.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="root" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="400pt" h="400pt"/></pageArea></pageSet>
+                <subform name="hid" presence="hidden"/>
+                <subform name="pos" w="200pt" h="60pt">
+                    <draw name="hd" presence="hidden" w="10pt" h="10pt"/>
+                    <draw name="invline" w="20pt" h="2pt"><value><line><edge presence="hidden"/></line></value></draw>
+                    <field name="tiny" w="0.2pt" h="0.2pt"><ui><textEdit/></ui></field>
+                    <field name="img" w="20pt" h="20pt"><ui><imageEdit/></ui></field>
+                    <field name="unk" w="20pt" h="20pt"><ui><barcode/></ui></field>
+                    <field name="ro" w="50pt" h="14pt" access="nonInteractive"><ui><textEdit/></ui><value><text>hi</text></value></field>
+                </subform>
+                <subform name="tbl" layout="table" columnWidths="50pt 50pt">
+                    <subform name="r1" layout="row">
+                        <border><edge/></border>
+                        <draw name="c1" w="50pt" h="12pt"><value><text>a</text></value></draw>
+                        <draw name="c2" presence="hidden" w="50pt" h="12pt"/>
+                    </subform>
+                    <draw name="nonrow" w="50pt" h="10pt"><value><text>note</text></value></draw>
+                </subform>
+                <exclGroup name="eg" layout="tb" w="100pt">
+                    <border><edge/></border>
+                    <field name="opt1" presence="hidden" w="20pt" h="12pt"><ui><checkButton/></ui></field>
+                    <field name="opt2" w="20pt" h="12pt"><ui><checkButton/></ui></field>
+                </exclGroup>
+            </subform>
+        </template>"#;
+        let (tpl2, _) = parse(xml).unwrap();
+        let form2 = layout(&tpl2, None).unwrap();
+        assert!(!form2.pages.is_empty());
+    }
+}

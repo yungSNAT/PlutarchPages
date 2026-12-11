@@ -1294,4 +1294,48 @@ mod tests {
         assert_eq!(font.first_unencodable("ab\u{3a9}c\u{3a8}"), Some('\u{3a9}'));
         assert_eq!(font.first_unencodable(""), None);
     }
+
+    #[test]
+    fn degrees_dr_font_stroke_list_and_fit_error_edges() {
+        assert_eq!(degrees(&Object::Real(90.4)), Some(90));
+        assert_eq!(degrees(&Object::Real(f64::NAN)), None);
+        assert_eq!(stroke_op("bad"), "0 G");
+        assert_eq!(ListRows { top: 0, inset: 2.0, row: 0.0, size: 10.0 }.visible(50.0), 1);
+        assert!(Overflow::Tall { lines: 3, room: 2, size: 10.0 }.to_string().contains("3 lines"));
+
+        // dr_font rejects Type3 and symbolic Type1 (ZapfDingbats).
+        let mut doc = Document::new_empty();
+        let mut t3 = Dict::new();
+        t3.set(b"Subtype".to_vec(), Object::name("Type3"));
+        let mut zapf = Dict::new();
+        zapf.set(b"Subtype".to_vec(), Object::name("Type1"));
+        zapf.set(b"BaseFont".to_vec(), Object::name("ZapfDingbats"));
+        let mut fonts = Dict::new();
+        fonts.set(b"T3".to_vec(), Object::Dict(t3));
+        fonts.set(b"Z".to_vec(), Object::Dict(zapf));
+        let mut dr = Dict::new();
+        dr.set(b"Font".to_vec(), Object::Dict(fonts));
+        let mut af = Dict::new();
+        af.set(b"DR".to_vec(), Object::Dict(dr));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert!(dr_font(&doc, "T3").is_none());
+        assert!(dr_font(&doc, "Z").is_none());
+
+        // font_switch returns None when prefix already contains an unencodable character.
+        let mut helv = Dict::new();
+        helv.set(b"Subtype".to_vec(), Object::name("Type1"));
+        helv.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        helv.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        let fit = TextBox {
+            font: Some(FontText::Simple(Box::new(Metrics::from_dict(&doc, &helv)))),
+            inner_w: 100.0,
+            inner_h: 20.0,
+            size: Some(10.0),
+            multiline: false,
+            password: false,
+            comb: false,
+        };
+        assert_eq!(fit.font_switch(&['\u{3a9}'], &['a'], &[]), None);
+    }
 }

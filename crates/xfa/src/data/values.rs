@@ -253,3 +253,25 @@ pub fn is_on(text: &str, on: &str) -> bool {
     }
     !matches!(t.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no") && on.trim().is_empty()
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{FieldData, FieldDatum, radio_widgets, wanted};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    #[test]
+    fn radio_opt_pair_and_empty_path_in_wanted() {
+        let mut doc = Document::new_empty();
+        let mut f_dict = Dict::new();
+        f_dict.set(
+            b"Opt".to_vec(),
+            Object::Array(vec![Object::Array(vec![Object::String(PdfString::text("exp")), Object::String(PdfString::text("disp"))])]),
+        );
+        let f_ref = doc.add(Object::Dict(f_dict));
+        let datum = FieldDatum { name: String::new(), obj: f_ref, data: FieldData::Text("x".into()) };
+        let rw = radio_widgets(&doc, &datum);
+        assert_eq!(rw[0].2.as_deref(), Some("exp"));
+        // Empty SOM name -> empty path -> skipped in wanted().
+        assert!(wanted(&doc, &[datum], None).is_empty());
+    }
+}

@@ -258,3 +258,36 @@ fn resolve_found<'a>(tpl: &mut Template, doc: &'a Document) -> Option<Found<'a>>
 pub(crate) fn resolve_keeping(tpl: &mut Template, doc: &Document) -> (Vec<String>, usize) {
     resolve_found(tpl, doc).map_or((Vec::new(), 0), |f| (f.warnings.clone(), f.kept()))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::resolve;
+    use crate::model::{Area, Caption, ExclGroup, Field, Node, Template, Value};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+    #[test]
+    fn resolve_walks_area_field_caption_and_excl_group() {
+        let mut doc = Document::new_empty();
+        // Attach a tiny embedded file in /Names /EmbeddedFiles so resolve() enters the walker.
+        let ef_stream = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![0u8; 4])));
+        let mut ef = Dict::new();
+        ef.set(b"F".to_vec(), Object::Ref(ef_stream));
+        let mut fs = Dict::new();
+        fs.set(b"F".to_vec(), PdfString::text("pic.png"));
+        fs.set(b"EF".to_vec(), Object::Dict(ef));
+        let fs_ref = doc.add(Object::Dict(fs));
+        let mut tree = Dict::new();
+        tree.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::text("pic.png")), Object::Ref(fs_ref)]));
+        let mut names = Dict::new();
+        names.set(b"EmbeddedFiles".to_vec(), Object::Dict(tree));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+
+        let img_val = Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("pic.png".into()) };
+        let f = Field { value: img_val.clone(), caption: Some(Caption { value: img_val, ..Default::default() }), ..Default::default() };
+        let mut tpl = Template::default();
+        tpl.root.children.push(Node::Area(Box::new(Area { children: vec![Node::Field(Box::new(f.clone()))], ..Default::default() })));
+        tpl.root.children.push(Node::ExclGroup(Box::new(ExclGroup { fields: vec![f], ..Default::default() })));
+        let _ = resolve(&mut tpl, &doc);
+    }
+}

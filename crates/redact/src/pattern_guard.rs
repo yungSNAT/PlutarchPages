@@ -494,3 +494,100 @@ pub(crate) fn check_pruned_unreachable(doc: &Document, pruned: &[ObjRef], page: 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_walk_resources_and_normalized_stream_edge_cases() {
+        let mut doc = Document::new_empty();
+        let img = Stream::from_raw(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Image"))]), Vec::new());
+        assert_eq!(Guard::new().walk(&doc, &Object::Stream(img), true, 0), Err(PatternProblem::Content));
+
+        let form_s2 =
+            Stream::from_raw(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Form")), (b"Subtype2".to_vec(), Object::name("PS"))]), Vec::new());
+        assert_eq!(Guard::new().walk(&doc, &Object::Stream(form_s2), true, 0), Err(PatternProblem::Unreadable));
+
+        let pat1 = Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(1))]), b"0 0 m 10 10 l S".to_vec());
+        assert!(Guard::new().walk(&doc, &Object::Stream(pat1), true, 0).is_ok());
+
+        // /Pattern with null and PatternType 2 (valid), and invalid PatternType 99.
+        let ok_res = Object::Dict(Dict::from_iter([(
+            b"Pattern".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"P0".to_vec(), Object::Null),
+                (b"P2".to_vec(), Object::Dict(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(2))]))),
+            ])),
+        )]));
+        assert!(Guard::new().resources(&doc, &ok_res, false, 0).is_ok());
+
+        let bad_pat_res = Object::Dict(Dict::from_iter([(
+            b"Pattern".to_vec(),
+            Object::Dict(Dict::from_iter([(b"P9".to_vec(), Object::Dict(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(99))])))])),
+        )]));
+        assert_eq!(Guard::new().resources(&doc, &bad_pat_res, false, 0), Err(PatternProblem::Unreadable));
+
+        // /ExtGState with null, /SMask /None, and invalid /SMask int.
+        let gs_ok = Object::Dict(Dict::from_iter([(
+            b"ExtGState".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"G0".to_vec(), Object::Null),
+                (b"G1".to_vec(), Object::Dict(Dict::from_iter([(b"SMask".to_vec(), Object::name("None"))]))),
+            ])),
+        )]));
+        assert!(Guard::new().resources(&doc, &gs_ok, false, 0).is_ok());
+
+        let gs_bad = Object::Dict(Dict::from_iter([(
+            b"ExtGState".to_vec(),
+            Object::Dict(Dict::from_iter([(b"G2".to_vec(), Object::Dict(Dict::from_iter([(b"SMask".to_vec(), Object::Int(1))])))])),
+        )]));
+        assert_eq!(Guard::new().resources(&doc, &gs_bad, false, 0), Err(PatternProblem::Unreadable));
+
+        // Unfiltered stream exceeding bytes_left -> Limit.
+        let mut g = Guard::new();
+        g.bytes_left = 2;
+        let big = Stream::from_raw(Dict::new(), b"12345".to_vec());
+        assert_eq!(g.content(&doc, &big), Err(PatternProblem::Limit));
+
+        // Reference cycle in resolved() -> Limit.
+        let cyc = doc.add(Object::Null);
+        doc.set(cyc, Object::Ref(cyc));
+        assert_eq!(resolved(&doc, Some(&Object::Ref(cyc))), Err(PatternProblem::Limit));
+
+        // normalized_stream edge cases.
+        let ext = Stream::from_raw(Dict::from_iter([(b"F".to_vec(), Object::name("x"))]), Vec::new());
+        assert_eq!(normalized_stream(&doc, &ext), Err(PatternProblem::Unreadable));
+        let arr_f = Stream::from_raw(
+            Dict::from_iter([
+                (b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode")])),
+                (b"DecodeParms".to_vec(), Object::Array(vec![Object::Null])),
+            ]),
+            Vec::new(),
+        );
+        assert!(normalized_stream(&doc, &arr_f).is_ok());
+        let bad_f = Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::Int(1))]), Vec::new());
+        assert_eq!(normalized_stream(&doc, &bad_f), Err(PatternProblem::Unreadable));
+        let bad_fn = Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::Array(vec![Object::Int(1)]))]), Vec::new());
+        assert_eq!(normalized_stream(&doc, &bad_fn), Err(PatternProblem::Unreadable));
+        let bad_dp = Stream::from_raw(
+            Dict::from_iter([(b"Filter".to_vec(), Object::name("FlateDecode")), (b"DecodeParms".to_vec(), Object::Int(1))]),
+            Vec::new(),
+        );
+        assert_eq!(normalized_stream(&doc, &bad_dp), Err(PatternProblem::Unreadable));
+
+        // tree_holders with indirect /Kids array.
+        let page = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        let kids = doc.add(Object::Array(vec![Object::Ref(page)]));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Ref(kids)),
+            (b"Count".to_vec(), Object::Int(1)),
+            (b"Resources".to_vec(), Object::Dict(Dict::new())),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        assert_eq!(tree_holders(&doc).unwrap().len(), 1);
+    }
+}
