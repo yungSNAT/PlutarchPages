@@ -288,26 +288,43 @@ mod tests {
         assert_eq!(ext, "png");
         let decoded = image::load_from_memory(&out).expect("PNG").into_rgba8();
         assert!(decoded.width() >= 4 && decoded.height() >= 4);
+        assert_eq!(*decoded.get_pixel(decoded.width() / 2, decoded.height() / 2), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*decoded.get_pixel(0, 0), image::Rgba([0, 0, 0, 0]));
 
-        // Minimal PNG header (IHDR only) with oversized source (4097x1) and oversized rotated output (4096x4096 @ 45°).
-        let ihdr_png = |w: u32, h: u32| -> Vec<u8> {
-            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-            b.extend_from_slice(&13u32.to_be_bytes());
-            let mut chunk = Vec::with_capacity(17);
-            chunk.extend_from_slice(b"IHDR");
-            chunk.extend_from_slice(&w.to_be_bytes());
-            chunk.extend_from_slice(&h.to_be_bytes());
-            chunk.extend_from_slice(&[8, 6, 0, 0, 0]);
-            b.extend_from_slice(&chunk);
+        // Valid minimal PNG (IHDR + IDAT + IEND) so dimension probing succeeds before size limits reject it.
+        let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
             let mut crc = flate2::Crc::new();
-            crc.update(&chunk);
-            b.extend_from_slice(&crc.sum().to_be_bytes());
+            crc.update(kind);
+            crc.update(data);
+            out.extend_from_slice(&crc.sum().to_be_bytes());
+        };
+        let stub_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            let mut ihdr = Vec::with_capacity(13);
+            ihdr.extend_from_slice(&w.to_be_bytes());
+            ihdr.extend_from_slice(&h.to_be_bytes());
+            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+            chunk(&mut b, b"IHDR", &ihdr);
+            chunk(&mut b, b"IDAT", &[0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+            chunk(&mut b, b"IEND", &[]);
             b
         };
-        let too_wide = Image { ext: "png", bytes: ihdr_png(4097, 1).into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 90.0 };
+        let wide_bytes = stub_png(4097, 1);
+        assert_eq!(
+            image::ImageReader::new(io::Cursor::new(&wide_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
+            (4097, 1)
+        );
+        let too_wide = Image { ext: "png", bytes: wide_bytes.into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 90.0 };
         assert!(Budget::default().prepare(&too_wide).is_none());
-        let too_big_rot =
-            Image { ext: "png", bytes: ihdr_png(4096, 4096).into(), rect: [0.0, 0.0, 4096.0, 4096.0], size: [4096.0, 4096.0], rotation: 45.0 };
+        let big_bytes = stub_png(4096, 4096);
+        assert_eq!(
+            image::ImageReader::new(io::Cursor::new(&big_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
+            (4096, 4096)
+        );
+        let too_big_rot = Image { ext: "png", bytes: big_bytes.into(), rect: [0.0, 0.0, 4096.0, 4096.0], size: [4096.0, 4096.0], rotation: 45.0 };
         assert!(Budget::default().prepare(&too_big_rot).is_none());
     }
 }

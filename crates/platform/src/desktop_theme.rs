@@ -446,11 +446,72 @@ mod portal {
             assert_eq!(tracker.get(), Some(DesktopAppearance::Light));
             emit(&server, 1);
             assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Dark));
-            // A malformed signal is ignored; GNOME fallback takes over once freedesktop clears.
+            // Closing the tracker must cancel an idle bus subscription and join the worker.
+            drop(tracker);
+            drop(server);
+        }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        #[ignore = "requires dbus-daemon; uses only a private test session bus"]
+        fn private_bus_gnome_fallback_malformed_signal_and_disconnect() {
+            use crate::desktop_theme::DesktopTheme;
+            use std::io::BufRead;
+            use std::process::{Command, Stdio};
+            use std::sync::{OnceLock, Weak, mpsc};
+            use std::time::Duration;
+
+            struct Daemon(std::process::Child);
+            impl Drop for Daemon {
+                fn drop(&mut self) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            fn emit_any(connection: &zbus::Connection, namespace: &str, value: OwnedValue) {
+                futures_lite::future::block_on(connection.emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", &(namespace, KEY, value)))
+                    .unwrap();
+            }
+
+            let child = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .arg(format!("--address=unix:abstract=pdfcraft-theme-fallback-{}", std::process::id()))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut daemon = Daemon(child);
+            let mut address = String::new();
+            std::io::BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+            let server =
+                futures_lite::future::block_on(zbus::connection::Builder::address(address.trim()).unwrap().name(DESTINATION).unwrap().build())
+                    .unwrap();
+            let client_addr = address.trim().to_owned();
+            let source = Arc::new(OnceLock::<Weak<Shared>>::new());
+            let observed = Arc::clone(&source);
+            let (wake, woke) = mpsc::channel();
+            let tracker = DesktopTheme::spawn(
+                move || {
+                    wake.send(observed.get().unwrap().upgrade().unwrap().get()).unwrap();
+                },
+                move |shared| async move {
+                    watch_with(&shared, zbus::connection::Builder::address(client_addr.as_str())).await;
+                },
+            );
+            source.set(Arc::downgrade(&tracker.shared)).unwrap();
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+
+            // A malformed signal is ignored; GNOME preference takes effect when freedesktop is unset.
             emit_any(&server, NAMESPACE, OwnedValue::from(zbus::zvariant::Str::from("bad")));
             emit_any(&server, GNOME_NAMESPACE, OwnedValue::from(zbus::zvariant::Str::from("prefer-light")));
-            emit(&server, 0);
             assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Light));
+
+            // Freedesktop overrides GNOME, and clearing freedesktop deterministically falls back to GNOME.
+            emit_any(&server, NAMESPACE, OwnedValue::from(1u32));
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Dark));
+            emit_any(&server, NAMESPACE, OwnedValue::from(0u32));
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Light));
+
             // Dropping the bus ends the stream and publishes None before exiting cleanly.
             drop(server);
             drop(daemon);

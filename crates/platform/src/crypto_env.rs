@@ -21,7 +21,6 @@
 //! Windows, and the workspace has no `unsafe` to call the C runtime with.
 
 use std::ffi::OsString;
-use std::io::Write as _;
 
 /// The variable aws-lc reads on x86 and x86-64.
 pub const IA32CAP: &str = "OPENSSL_ia32cap";
@@ -53,6 +52,7 @@ pub fn run_without_cpu_override() -> Option<i32> {
 
 #[cfg(any(test, all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos"))))]
 fn reexec_with(value: &OsString, run: impl FnOnce() -> std::io::Result<std::process::ExitStatus>) -> Option<i32> {
+    use std::io::Write as _;
     match run() {
         // A process ended by a signal (Unix) has no code: report a failure.
         Ok(status) => Some(status.code().unwrap_or(1)),
@@ -87,22 +87,35 @@ mod tests {
     #[test]
     #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos")))]
     fn run_without_cpu_override_reexecs_without_ia32cap() {
-        if std::env::var_os(IA32CAP).is_some() {
-            assert_eq!(run_without_cpu_override(), Some(0));
+        const MARKER: &str = "PDFCRAFT_TEST_CRYPTO_ENV";
+        if let Some(mode) = std::env::var_os(MARKER) {
+            if mode == "unset" {
+                assert_eq!(run_without_cpu_override(), None);
+                assert_eq!(dropped(), None);
+            } else if std::env::var_os(IA32CAP).is_some() {
+                assert_eq!(run_without_cpu_override(), Some(0));
+            } else {
+                assert_eq!(dropped().as_deref(), Some("0x0"));
+                assert_eq!(run_without_cpu_override(), None);
+            }
             return;
         }
-        if let Some(prev) = dropped() {
-            assert_eq!(prev, "0x0");
-            assert_eq!(run_without_cpu_override(), None);
-            return;
-        }
-        assert_eq!(run_without_cpu_override(), None);
         let exe = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(exe)
+        let unset = std::process::Command::new(&exe)
             .args(["--exact", "crypto_env::tests::run_without_cpu_override_reexecs_without_ia32cap"])
-            .env(IA32CAP, "0x0")
+            .env(MARKER, "unset")
+            .env_remove(IA32CAP)
+            .env_remove(DROPPED)
             .status()
             .unwrap();
-        assert!(status.success(), "{status}");
+        assert!(unset.success(), "{unset}");
+        let reexec = std::process::Command::new(exe)
+            .args(["--exact", "crypto_env::tests::run_without_cpu_override_reexecs_without_ia32cap"])
+            .env(MARKER, "reexec")
+            .env(IA32CAP, "0x0")
+            .env_remove(DROPPED)
+            .status()
+            .unwrap();
+        assert!(reexec.success(), "{reexec}");
     }
 }

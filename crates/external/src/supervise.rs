@@ -71,16 +71,36 @@ fn spawn_retrying(mut spawn: impl FnMut() -> std::io::Result<Child>, what: &str,
 /// Wait for `child` until it exits, `done` returns true, `cancel` is set or `deadline` passes. In
 /// every case but a normal exit the process group (Unix) or tree (Windows) is ended and the
 /// child reaped before returning; after a normal exit what is left in its group is ended.
-pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, mut done: impl FnMut() -> bool) -> Ended {
+pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, done: impl FnMut() -> bool) -> Ended {
+    wait_with(
+        child,
+        deadline,
+        cancel,
+        done,
+        (
+            exited,
+            |c: &mut Child| {
+                end_leftovers(c);
+                c.wait().map_or(Ended::Cancelled, Ended::Exited)
+            },
+            end_tree,
+        ),
+    )
+}
+
+fn wait_with<P>(
+    proc: &mut P,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    mut done: impl FnMut() -> bool,
+    mut ops: (impl FnMut(&mut P) -> std::io::Result<bool>, impl FnMut(&mut P) -> Ended, impl FnMut(&mut P)),
+) -> Ended {
     loop {
-        match exited(child) {
-            Ok(true) => {
-                end_leftovers(child);
-                return child.wait().map_or(Ended::Cancelled, Ended::Exited);
-            }
+        match (ops.0)(proc) {
+            Ok(true) => return (ops.1)(proc),
             Ok(false) => {}
             Err(_) => {
-                end_tree(child);
+                (ops.2)(proc);
                 return Ended::Cancelled;
             }
         }
@@ -94,7 +114,7 @@ pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, mu
             None
         };
         if let Some(e) = ended {
-            end_tree(child);
+            (ops.2)(proc);
             return e;
         }
         thread::sleep(Duration::from_millis(100));
@@ -243,11 +263,27 @@ mod tests {
         assert_eq!(tries, 2);
         assert!(matches!(err, ExternalError::ProcessFailed(_)));
 
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c").arg("exit 0").stdin(Stdio::null());
-        let mut child = spawn(cmd, "sh").unwrap();
-        let _ = child.wait();
-        let ended = wait(&mut child, Instant::now() + Duration::from_secs(1), &AtomicBool::new(false), || false);
-        assert!(matches!(ended, Ended::Cancelled), "{ended:?}");
+        let cleaned = std::cell::Cell::new(false);
+        let run = |mode: u8| {
+            wait_with(
+                &mut (),
+                Instant::now() + Duration::from_secs(1),
+                &AtomicBool::new(false),
+                || mode == 2,
+                (
+                    |()| match mode {
+                        0 => Err(std::io::Error::other("wait failed")),
+                        1 => Ok(true),
+                        _ => Ok(false),
+                    },
+                    |()| Ended::Done,
+                    |()| cleaned.set(true),
+                ),
+            )
+        };
+        assert!(matches!(run(0), Ended::Cancelled));
+        assert!(cleaned.get());
+        assert!(matches!(run(1), Ended::Done));
+        assert!(matches!(run(2), Ended::Done));
     }
 }
