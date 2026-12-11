@@ -37,20 +37,28 @@ pub const DROPPED: &str = "PDFCRAFT_DROPPED_OPENSSL_IA32CAP";
 /// would never get them), or when the program can't be started again. Then the caller carries
 /// on: a value that asks for a missing CPU feature still stops it, at its first use of aws-lc.
 pub fn run_without_cpu_override() -> Option<i32> {
-    if !cfg!(any(target_arch = "x86", target_arch = "x86_64")) || cfg!(target_os = "macos") {
-        return None;
+    #[cfg(any(not(any(target_arch = "x86", target_arch = "x86_64")), target_os = "macos"))]
+    {
+        None
     }
-    let value = std::env::var_os(IA32CAP)?;
-    let run = || {
-        let exe = std::env::current_exe()?;
-        std::process::Command::new(exe).args(std::env::args_os().skip(1)).env_remove(IA32CAP).env(DROPPED, &value).status()
-    };
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos")))]
+    {
+        let value = std::env::var_os(IA32CAP)?;
+        reexec_with(&value, || {
+            let exe = std::env::current_exe()?;
+            std::process::Command::new(exe).args(std::env::args_os().skip(1)).env_remove(IA32CAP).env(DROPPED, &value).status()
+        })
+    }
+}
+
+#[cfg(any(test, all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos"))))]
+fn reexec_with(value: &OsString, run: impl FnOnce() -> std::io::Result<std::process::ExitStatus>) -> Option<i32> {
     match run() {
         // A process ended by a signal (Unix) has no code: report a failure.
         Ok(status) => Some(status.code().unwrap_or(1)),
         Err(e) => {
             // No logger yet; unlike `eprintln!`, this never panics on a closed standard error.
-            let _ = writeln!(std::io::stderr(), "{IA32CAP} is set to {}, and starting again without it failed: {e}", shown(&value));
+            let _ = writeln!(std::io::stderr(), "{IA32CAP} is set to {}, and starting again without it failed: {e}", shown(value));
             None
         }
     }
@@ -64,4 +72,37 @@ pub fn dropped() -> Option<String> {
 /// A value for a message: lossy where it isn't Unicode, and short.
 fn shown(value: &OsString) -> String {
     value.to_string_lossy().chars().take(64).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reexec_failure_returns_none() {
+        let value = OsString::from("0x0");
+        assert_eq!(reexec_with(&value, || Err(std::io::Error::other("cannot spawn"))), None);
+    }
+
+    #[test]
+    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(target_os = "macos")))]
+    fn run_without_cpu_override_reexecs_without_ia32cap() {
+        if std::env::var_os(IA32CAP).is_some() {
+            assert_eq!(run_without_cpu_override(), Some(0));
+            return;
+        }
+        if let Some(prev) = dropped() {
+            assert_eq!(prev, "0x0");
+            assert_eq!(run_without_cpu_override(), None);
+            return;
+        }
+        assert_eq!(run_without_cpu_override(), None);
+        let exe = std::env::current_exe().unwrap();
+        let status = std::process::Command::new(exe)
+            .args(["--exact", "crypto_env::tests::run_without_cpu_override_reexecs_without_ia32cap"])
+            .env(IA32CAP, "0x0")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
 }

@@ -621,11 +621,7 @@ impl<'a> Walker<'a> {
                     path = Path::Empty;
                     line = Line::Empty;
                 }
-                b"BI" => {
-                    if let Some((image, _)) = &op.inline {
-                        self.paint_image(image, gs, calls, i);
-                    }
-                }
+                b"BI" => op.inline.iter().for_each(|(image, _)| self.paint_image(image, gs, calls, i)),
                 _ => {}
             }
             // A path ends where it is painted, and after `W` it is the clip from then on.
@@ -690,7 +686,8 @@ impl<'a> Walker<'a> {
                     gs.dashed = !dashes.is_empty();
                 }
             }
-            b"gs" => {
+            _ => {
+                // `walk_ops` dispatches only `gs` to this final arm.
                 if let Some(name) = op.name(0) {
                     // A state leaves what it doesn't set as it was (ISO 32000-2 §8.4.5).
                     let set = ext_state(self.doc, resources, name);
@@ -704,7 +701,6 @@ impl<'a> Walker<'a> {
                     gs.font = self.walk_state_font(name, i, res, calls)?.unwrap_or(gs.font);
                 }
             }
-            _ => {}
         }
         Ok(())
     }

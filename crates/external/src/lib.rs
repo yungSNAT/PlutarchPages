@@ -249,12 +249,15 @@ impl Stage {
                 cmd.env(&key, value);
             }
         }
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             let (roaming, local) = (home.join("AppData").join("Roaming"), home.join("AppData").join("Local"));
             // Best effort: a program that needs them and finds them missing fails visibly.
             let _ = std::fs::create_dir_all(&roaming).and_then(|()| std::fs::create_dir_all(&local));
             cmd.env("TEMP", &scratch).env("TMP", &scratch).env("USERPROFILE", &home).env("APPDATA", roaming).env("LOCALAPPDATA", local);
-        } else {
+        }
+        #[cfg(not(windows))]
+        {
             cmd.env("HOME", &home)
                 .env("TMPDIR", &scratch)
                 .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -536,6 +539,10 @@ fn parse_version(text: &str) -> Option<(u32, u32, u32)> {
 /// The installed LibreOffice's version: Windows installs record it in `program/version.ini`;
 /// elsewhere `soffice --version` prints it.
 fn office_version(soffice: &Path) -> Result<(u32, u32, u32), ExternalError> {
+    office_version_with_timeout(soffice, Duration::from_secs(30))
+}
+
+fn office_version_with_timeout(soffice: &Path, timeout: Duration) -> Result<(u32, u32, u32), ExternalError> {
     if let Some(ini) = soffice.parent().map(|p| p.join("version.ini"))
         && let Ok(text) = std::fs::read_to_string(&ini)
         && let Some(v) = text.lines().find_map(|l| l.strip_prefix("MsiProductVersion=")).and_then(parse_version)
@@ -550,7 +557,7 @@ fn office_version(soffice: &Path) -> Result<(u32, u32, u32), ExternalError> {
     stage.isolate(&mut cmd);
     cmd.stdout(out);
     let mut child = supervise::spawn_with_stdout(cmd, "LibreOffice").map_err(|e| ExternalError::Unavailable(e.to_string()))?;
-    let ended = supervise::wait(&mut child, Instant::now() + Duration::from_secs(30), &AtomicBool::new(false), || false);
+    let ended = supervise::wait(&mut child, Instant::now() + timeout, &AtomicBool::new(false), || false);
     let text =
         std::fs::read(&out_path).map(|b| String::from_utf8_lossy(b.get(..b.len().min(4096)).unwrap_or_default()).into_owned()).unwrap_or_default();
     let _ = stage.dir.close();
@@ -571,9 +578,7 @@ fn check_office_version(soffice: &Path) -> Result<(), ExternalError> {
         Some(v) => v,
         None => {
             let v = office_version(soffice)?;
-            if let Ok(mut m) = seen.lock() {
-                m.insert(soffice.to_path_buf(), v);
-            }
+            let _ = seen.lock().map(|mut m| m.insert(soffice.to_path_buf(), v));
             v
         }
     };
@@ -927,5 +932,36 @@ mod tests {
         assert!(matches!(&r, Err(ExternalError::InvalidOutput(m)) if m.contains("not a regular file")), "{r:?}");
         let r = office_to_pdf(&fine, "letter.docx", b"PK", &Limits { max_input: 1, ..limits }, &idle);
         assert!(matches!(r, Err(ExternalError::InvalidInput(_))), "{r:?}");
+    }
+
+    #[test]
+    fn io_helper_and_env_path_helpers_cover_error_and_lookup_paths() {
+        assert_eq!(io("ctx")(std::io::Error::other("boom")), ExternalError::Io("ctx: boom".into()));
+        assert!(!under(&["CARGO_MANIFEST_DIR"], &["src/lib.rs"]).is_empty());
+        #[cfg(unix)]
+        {
+            assert!(on_path(&["sh"]).is_some());
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+            assert_eq!(bytes_under(&[dir.path().to_path_buf()], &|| false), 0);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let r = read_output(Path::new("/proc/version"), 4);
+            assert!(matches!(&r, Err(ExternalError::InvalidOutput(m)) if m.contains("larger")), "{r:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn office_version_timeout_returns_unavailable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let hang = dir.path().join("hang");
+        std::fs::write(&hang, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = office_version_with_timeout(&hang, Duration::from_millis(200));
+        assert!(matches!(&r, Err(ExternalError::Unavailable(m)) if m.contains("report its version")), "{r:?}");
     }
 }

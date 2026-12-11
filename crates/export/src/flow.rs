@@ -229,3 +229,23 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let gap = a.rect[1] - b.rect[3];
     full && same_left && (-LINE_GAP * size..=LINE_GAP * size).contains(&gap)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Block, opens_line};
+
+    #[test]
+    fn opens_line_stops_when_budget_is_exhausted() {
+        let b = Block {
+            text: "-".into(),
+            rect: [72.0, 700.0, 78.0, 712.0],
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            space_around: [false; 2],
+        };
+        assert!(!opens_line(0, &[b], &mut 0));
+    }
+}

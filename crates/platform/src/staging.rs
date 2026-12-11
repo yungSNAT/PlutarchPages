@@ -108,9 +108,14 @@ const KEPT_ATTRIBUTES: u32 = 0x2 | 0x4;
 /// otherwise read the file as one of the others.
 #[cfg(unix)]
 fn kept_permissions(file: &std::fs::File, keep: &std::fs::Metadata) -> std::fs::Permissions {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    let mut mode = keep.permissions();
+    use std::os::unix::fs::MetadataExt as _;
     let joined = file.metadata().is_ok_and(|m| m.gid() == keep.gid()) || std::os::unix::fs::fchown(file, None, Some(keep.gid())).is_ok();
+    kept_permissions_for(keep.permissions(), joined)
+}
+
+#[cfg(unix)]
+fn kept_permissions_for(mut mode: std::fs::Permissions, joined: bool) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt as _;
     if !joined {
         mode.set_mode(mode.mode() & !0o077);
     }

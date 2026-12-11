@@ -104,6 +104,13 @@ fn compressed_section(seed: [i64; 9]) -> Vec<u8> {
 
 /// A one-file-structure PRC stream whose tessellation section is `tess`, with no product tree.
 fn prc_file(tess: &[u8]) -> Vec<u8> {
+    let mut globals = W::default();
+    globals.uint(0);
+    prc_file_with(&globals.bytes(), b"", tess, b"")
+}
+
+/// A one-file-structure PRC stream with custom globals, tree, tessellation and model-file sections.
+fn prc_file_with(globals: &[u8], tree: &[u8], tess: &[u8], model_file: &[u8]) -> Vec<u8> {
     const HEADER_LEN: usize = 107;
     let zlib = |data: &[u8]| {
         let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -111,9 +118,7 @@ fn prc_file(tess: &[u8]) -> Vec<u8> {
         e.finish().unwrap()
     };
     let u32s = |out: &mut Vec<u8>, vs: &[u32]| vs.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
-    let mut globals = W::default();
-    globals.uint(0);
-    let sections: [&[u8]; 5] = [&globals.bytes(), b"", tess, b"", b""];
+    let sections: [&[u8]; 5] = [globals, tree, tess, b"", b""];
     let mut body = b"PRC".to_vec();
     u32s(&mut body, &[8137, 8137, 5, 6, 7, 8, 0, 0, 0, 0, 0]);
     let mut offs = vec![HEADER_LEN];
@@ -122,7 +127,7 @@ fn prc_file(tess: &[u8]) -> Vec<u8> {
         body.extend(zlib(s));
     }
     let mf_start = HEADER_LEN + body.len();
-    body.extend(zlib(b""));
+    body.extend(zlib(model_file));
     let mf_end = HEADER_LEN + body.len();
     let mut out = b"PRC".to_vec();
     u32s(&mut out, &[8137, 8137, 1, 2, 3, 4, 0, 0, 0, 0, 1]);
@@ -190,4 +195,65 @@ fn damaged_streams_are_errors_not_panics() {
             let _ = assemble(&prc);
         }
     }
+}
+
+#[test]
+fn a_synthetic_prc_with_product_tree_assembles_and_renders() {
+    let base = |w: &mut W| {
+        w.uint(0).bit(false).bit(false);
+    };
+    let graphics = |w: &mut W, uid: u32| {
+        base(w);
+        w.uint(0).uint(0).uint(uid).bit(false).uint(0).uint(0).put(1, 8).put(0, 8);
+    };
+
+    let mut globals = W::default();
+    globals.uint(0).uint(303);
+    base(&mut globals);
+    globals.uint(0).double(0.).double(0.).bit(false).uint(0);
+    globals.uint(0).uint(0).uint(0).uint(0).uint(0).uint(0).uint(0).uint(0).uint(0);
+
+    let mut tree = W::default();
+    tree.uint(304);
+    base(&mut tree);
+    // 1 PartDefinition holding 1 RI_PolyBrepModel (tessellation 1).
+    tree.uint(1).uint(311);
+    graphics(&mut tree, 0);
+    for _ in 0..6 {
+        tree.double(0.);
+    }
+    tree.uint(1).uint(237);
+    graphics(&mut tree, 7);
+    tree.uint(0).uint(1).bit(false).uint(0);
+    for _ in 0..6 {
+        tree.uint(0);
+    }
+    // 1 ProductOccurrence referencing part 1.
+    tree.uint(1).uint(310);
+    graphics(&mut tree, 0);
+    tree.uint(1).uint(0).uint(0).uint(0).put(0, 8).bit(false).double(1.).put(0, 8).bit(false).bit(false).uint(0);
+    for _ in 0..5 {
+        tree.uint(0);
+    }
+    tree.bit(false).uint(0).uint(0).uint(0);
+    tree.uint(302);
+    base(&mut tree);
+    tree.uint(0).uint(0).uint(0);
+
+    let mut model = W::default();
+    model.uint(0).uint(301);
+    base(&mut model);
+    model.bit(false).double(1.).uint(1);
+    for v in [5, 6, 7, 8] {
+        model.uint(v);
+    }
+    model.uint(1).bit(true);
+
+    let points = [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]];
+    let tess = tess_section(&points, &[[0., 0., 1.]], &[(0, 0), (0, 3), (0, 6)]);
+    let prc = PrcFile::parse(&prc_file_with(&globals.bytes(), &tree.bytes(), &tess, &model.bytes())).unwrap();
+    assert!(prc.stores_tree());
+    let meshes = assemble(&prc).unwrap();
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0].mesh.triangles.len(), 1);
 }

@@ -109,9 +109,7 @@ pub(crate) fn body_size(pages: &[Page]) -> f64 {
             by.push((k, 0));
             by.len() - 1
         });
-        if let Some(e) = by.get_mut(i) {
-            e.1 = e.1.saturating_add(b.text.len());
-        }
+        by[i].1 = by[i].1.saturating_add(b.text.len());
     }
     by.into_iter().max_by_key(|e| e.1).map_or(11.0, |e| e.0 as f64 / 2.0)
 }
@@ -238,12 +236,8 @@ pub(crate) fn paragraphs<'a>(blocks: &'a [Block], skip: &[bool]) -> Vec<Vec<Run<
             .filter(|ai| blocks.get(*ai).is_some_and(|a| a.rect[0].total_cmp(&x0).is_lt() && (a.rotation - b.rotation).abs() <= 0.1))
             .and_then(|ai| head.get(ai).copied());
         let h = joined.unwrap_or(bi);
-        if let Some(slot) = head.get_mut(bi) {
-            *slot = h;
-        }
-        if let Some(m) = members.get_mut(h) {
-            m.push(bi);
-        }
+        head[bi] = h;
+        members[h].push(bi);
     }
     members
         .into_iter()
@@ -388,9 +382,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     // A list's bullets are not cells: beside their items' text they read as a two-column table.
     let mut bullet = vec![false; blocks.len()];
     for (i, _) in super::flow::bullet_items(blocks) {
-        if let Some(b) = bullet.get_mut(i) {
-            *b = true;
-        }
+        bullet[i] = true;
     }
     let cell_like = |i: usize, b: &Block| is_cell_like(b) && !bullet.get(i).copied().unwrap_or(false);
     // Candidate columns: cluster the left edges of cell-like blocks.
@@ -414,9 +406,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
     let mut col_of: Vec<Option<usize>> = vec![None; blocks.len()];
     for (ci, (_, members)) in cols.iter().enumerate() {
         for &i in members {
-            if let Some(c) = col_of.get_mut(i) {
-                *c = Some(ci);
-            }
+            col_of[i] = Some(ci);
         }
     }
     // The column whose edge is within tolerance of `x` (edges are in ascending order).
@@ -443,10 +433,8 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                 overlap > 0.5 * (rb.rect[3] - rb.rect[1]).min(b.rect[3] - b.rect[1])
             })
             .unwrap_or(false);
-        if joins {
-            if let Some(row) = rows.last_mut() {
-                row.push((ci, bi));
-            }
+        if let Some(row) = rows.last_mut().filter(|_| joins) {
+            row.push((ci, bi));
         } else {
             rows.push(vec![(ci, bi)]);
         }
@@ -488,14 +476,13 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                 let Some(slot) = edges.iter().position(|e| (*e - b.rect[0]).abs() <= COL_TOL) else { continue };
                 let span = edges[slot + 1..].iter().filter(|e| **e > b.rect[0] + COL_TOL && **e < b.rect[2] - COL_TOL).count() + 1;
                 let cell = Cell { text: b.text.trim().to_string(), size: b.size, bold: b.bold, italic: b.italic, color: b.color, span };
-                match slots.get_mut(slot) {
-                    Some(Some((c, sources))) => {
+                match &mut slots[slot] {
+                    Some((c, sources)) => {
                         c.text.push(' ');
                         c.text.push_str(&cell.text);
                         sources.push(bi);
                     }
-                    Some(empty @ None) => *empty = Some((cell, vec![bi])),
-                    None => continue,
+                    empty @ None => *empty = Some((cell, vec![bi])),
                 }
             }
             let mut materialized = Vec::with_capacity(ncols);
@@ -506,9 +493,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
                         // A spanning cell can skip later slots. Only consume source blocks
                         // when their text is emitted, leaving covered text in paragraph flow.
                         for bi in sources {
-                            if let Some(taken) = consumed.get_mut(bi) {
-                                *taken = true;
-                            }
+                            consumed[bi] = true;
                         }
                         cell.span = cell.span.min(ncols - column).max(1);
                         column += cell.span;
@@ -719,4 +704,69 @@ pub(crate) fn items(pages: &[Page]) -> Vec<Item<'_>> {
         out.extend(reading_order(p, parts));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Block, continued_from, ruled, tables};
+
+    fn blk(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> Block {
+        Block {
+            text: text.into(),
+            rect: [x0, y0, x1, y1],
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            space_around: [false; 2],
+        }
+    }
+
+    #[test]
+    fn layout_edge_cases_bullets_ruled_tables_and_duplicate_cell_slots() {
+        // Bullet whose text already continues it within INLINE_GAP leaves `from[text]` already `Some`.
+        let blocks = vec![blk("\u{2022}", 72.0, 700.0, 78.0, 712.0), blk("Item", 80.0, 700.0, 110.0, 712.0)];
+        assert_eq!(continued_from(&blocks), [None, Some(0)]);
+
+        // Empty `ruled` input returns `Some([false; 4])`.
+        assert_eq!(ruled(&[], &[], &[], &[], 0.0, &mut 10), Some([false; 4]));
+
+        // 2x2 table with vertical rule but no horizontal rule is not ruled.
+        let grid = vec![
+            blk("A", 72.0, 700.0, 120.0, 712.0),
+            blk("B", 200.0, 700.0, 250.0, 712.0),
+            blk("C", 72.0, 680.0, 120.0, 692.0),
+            blk("D", 200.0, 680.0, 250.0, 692.0),
+        ];
+        let vrule = [160.0, 675.0, 161.0, 715.0];
+        assert!(tables(&grid, &[vrule]).0.is_empty());
+
+        // Ruled 2x2 table where row 0 spans across column 1 skips the interior vertical rule check.
+        let spanned = vec![
+            blk("Header", 72.0, 700.0, 250.0, 712.0),
+            blk("C", 72.0, 680.0, 120.0, 692.0),
+            blk("D", 200.0, 680.0, 250.0, 692.0),
+            blk("E", 72.0, 660.0, 120.0, 672.0),
+            blk("F", 200.0, 660.0, 250.0, 672.0),
+        ];
+        let rules = [[160.0, 655.0, 161.0, 695.0], [70.0, 695.0, 260.0, 696.0], [70.0, 675.0, 260.0, 676.0]];
+        let (ts, _) = tables(&spanned, &rules);
+        assert_eq!(ts.len(), 1);
+        assert!(ts[0].ruled.is_some());
+
+        // Two blocks in the same column slot on one row concatenate into one cell.
+        let dup = vec![
+            blk("A1", 72.0, 700.0, 75.0, 712.0),
+            blk("A2", 75.5, 700.0, 90.0, 712.0),
+            blk("B", 200.0, 700.0, 240.0, 712.0),
+            blk("C", 320.0, 700.0, 360.0, 712.0),
+            blk("D", 72.0, 680.0, 100.0, 692.0),
+            blk("E", 200.0, 680.0, 240.0, 692.0),
+            blk("F", 320.0, 680.0, 360.0, 692.0),
+        ];
+        let (ts, _) = tables(&dup, &[]);
+        assert_eq!(ts.len(), 1);
+        assert_eq!(ts[0].rows[0][0].text, "A1 A2");
+    }
 }

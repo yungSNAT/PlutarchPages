@@ -398,11 +398,11 @@ fn positioned_page<'a>(b: &mut Builder<'a>, page: &'a Page) {
         p.props = ParaProps { space_before: Some(0.0), space_after: Some(0.0), ..ParaProps::default() };
         push_text(&mut p, &bl.text, chr(bl.size, bl.bold, bl.italic, bl.color));
         let story = b.doc.add_part(PartKind::TextBox, vec![craft_wordmodel::para_block(p)]);
-        if let Some(part) = b.doc.parts.get_mut(&story) {
+        b.doc.parts.entry(story).and_modify(|part| {
             // No inset, and the box grows to fit its text.
             part.body.inset = Some([0; 4]);
             part.body.auto_fit = true;
-        }
+        });
         // Each layer keeps to its range, however many blocks a hostile page has.
         let order = u32::try_from(i).unwrap_or(u32::MAX).min(Z_PICTURE - Z_WATERMARK - 1);
         let watermark = bl.size >= 2.0 * body;
@@ -477,4 +477,31 @@ pub(crate) fn word_doc(pages: &[Page], meta: &Meta) -> Document {
         }
     }
     b.finish(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Builder, Item, Meta, Page, SectionProps, positioned};
+    use crate::layout::{Block as LayoutBlock, Image};
+
+    #[test]
+    fn flow_ignores_page_breaks_and_positioned_bounds_pairwise_work() {
+        let mut b = Builder::new(&[], &Meta { title: "", language: None, font: "Arial" }, None);
+        b.flow(Item::PageBreak, &SectionProps::default());
+        assert!(b.body.is_empty());
+
+        let im = Image { ext: "png", bytes: Vec::new().into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 0.0 };
+        let blk = LayoutBlock {
+            text: "a".into(),
+            rect: [100.0, 100.0, 110.0, 110.0],
+            size: 11.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            space_around: [false; 2],
+        };
+        let page = Page { width: 612.0, height: 792.0, background: None, blocks: vec![blk; 1000], images: vec![im; 1001], rules: Vec::new() };
+        assert!(!positioned(&page));
+    }
 }

@@ -52,12 +52,16 @@ pub(crate) fn spawn_with_stdout(mut cmd: Command, what: &str) -> Result<Child, E
     }
     // A program file still open for writing somewhere (being installed or updated, or just
     // written while another thread forks) can't start yet: try again briefly.
+    spawn_retrying(|| cmd.spawn(), what, Duration::from_millis(50))
+}
+
+fn spawn_retrying(mut spawn: impl FnMut() -> std::io::Result<Child>, what: &str, delay: Duration) -> Result<Child, ExternalError> {
     let mut attempt = 0;
     loop {
-        match cmd.spawn() {
+        match spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
                 attempt += 1;
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(delay);
             }
             result => return result.map_err(|e| ExternalError::ProcessFailed(format!("couldn't start {what}: {e}"))),
         }
@@ -121,9 +125,10 @@ pub(crate) fn exited(child: &mut Child) -> std::io::Result<bool> {
 pub(crate) fn end_leftovers(child: &Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        let _ = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .map(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL));
     }
     #[cfg(not(unix))]
     let _ = child;
@@ -135,9 +140,10 @@ pub(crate) fn end_leftovers(child: &Child) {
 pub(crate) fn end_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        let _ = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .map(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL));
     }
     #[cfg(windows)]
     {
@@ -216,5 +222,32 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(matches!(ended, Ended::Done | Ended::Cancelled), "{ended:?}");
         }
+    }
+
+    #[test]
+    fn spawn_retries_on_executable_file_busy_and_wait_handles_reaped_child() {
+        let mut tries = 0;
+        let err = spawn_retrying(
+            || {
+                tries += 1;
+                if tries == 1 {
+                    Err(std::io::Error::new(std::io::ErrorKind::ExecutableFileBusy, "busy"))
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"))
+                }
+            },
+            "fake",
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(tries, 2);
+        assert!(matches!(err, ExternalError::ProcessFailed(_)));
+
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c").arg("exit 0").stdin(Stdio::null());
+        let mut child = spawn(cmd, "sh").unwrap();
+        let _ = child.wait();
+        let ended = wait(&mut child, Instant::now() + Duration::from_secs(1), &AtomicBool::new(false), || false);
+        assert!(matches!(ended, Ended::Cancelled), "{ended:?}");
     }
 }

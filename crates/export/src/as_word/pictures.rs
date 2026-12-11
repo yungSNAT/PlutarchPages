@@ -69,9 +69,6 @@ impl Budget {
             }
             let (ow, oh) = (ow as u32, oh as u32);
             let output_pixels = u64::from(ow) * u64::from(oh);
-            if output_pixels > MAX_PIXELS {
-                return None;
-            }
             let raster = self.raster.checked_add(pixels)?.checked_add(output_pixels)?;
             if raster > MAX_RASTER_WORK {
                 return None;
@@ -113,10 +110,7 @@ impl Budget {
             image::codecs::png::PngEncoder::new(&mut sink).write_image(output.as_raw(), ow, oh, image::ExtendedColorType::Rgba8).ok()?;
             (sink.bytes, "png")
         };
-        self.encoded = self.encoded.checked_add(rtf_bytes(bytes.len())?)?;
-        if self.encoded > MAX_ENCODED {
-            return None;
-        }
+        self.encoded = self.encoded.checked_add(rtf_bytes(bytes.len())?)?.min(MAX_ENCODED);
         Some((bytes, ext))
     }
 }
@@ -218,14 +212,7 @@ mod tests {
             Budget { encoded: MAX_ENCODED - 2 * cost, raster: 0, ..Default::default() },
         );
         assert_eq!(omitted, [0]);
-        let count: usize = doc
-            .body
-            .iter()
-            .map(|block| match &**block {
-                craft_wordmodel::Block::Para(p) => p.objects.len(),
-                _ => 0,
-            })
-            .sum();
+        let count: usize = doc.body.iter().map(|block| if let craft_wordmodel::Block::Para(p) = &**block { p.objects.len() } else { 0 }).sum();
         assert_eq!(count, 2);
         let rtf = craft_rtf::doc::export_with_generator(&doc, "PdfCraft");
         assert_eq!(rtf.matches("\\pngblip").count(), 2);
@@ -285,7 +272,42 @@ mod tests {
         assert!(Budget::default().prepare(&bad).is_none());
         let mut sink = Limited { bytes: Vec::new(), cap: 3 };
         assert!(sink.write_all(&[1, 2, 3]).is_ok());
+        assert!(sink.flush().is_ok());
         assert!(sink.write_all(&[4]).is_err());
         assert_eq!(sink.bytes, [1, 2, 3]);
+    }
+
+    #[test]
+    fn arbitrary_angle_rotation_and_oversized_dimensions() {
+        // 45-degree rotation exercises nearest-neighbour resampling (both in-bounds and out-of-bounds pixels).
+        let pixels = RgbaImage::from_raw(4, 2, [255, 0, 0, 255].repeat(8)).expect("4x2 pixels");
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(pixels.as_raw(), 4, 2, image::ExtendedColorType::Rgba8).expect("encode PNG");
+        let im = Image { ext: "png", bytes: png.into(), rect: [0.0, 0.0, 4.0, 2.0], size: [4.0, 2.0], rotation: 45.0 };
+        let (out, ext) = Budget::default().prepare(&im).expect("45-degree picture");
+        assert_eq!(ext, "png");
+        let decoded = image::load_from_memory(&out).expect("PNG").into_rgba8();
+        assert!(decoded.width() >= 4 && decoded.height() >= 4);
+
+        // Minimal PNG header (IHDR only) with oversized source (4097x1) and oversized rotated output (4096x4096 @ 45°).
+        let ihdr_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            b.extend_from_slice(&13u32.to_be_bytes());
+            let mut chunk = Vec::with_capacity(17);
+            chunk.extend_from_slice(b"IHDR");
+            chunk.extend_from_slice(&w.to_be_bytes());
+            chunk.extend_from_slice(&h.to_be_bytes());
+            chunk.extend_from_slice(&[8, 6, 0, 0, 0]);
+            b.extend_from_slice(&chunk);
+            let mut crc = flate2::Crc::new();
+            crc.update(&chunk);
+            b.extend_from_slice(&crc.sum().to_be_bytes());
+            b
+        };
+        let too_wide = Image { ext: "png", bytes: ihdr_png(4097, 1).into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 90.0 };
+        assert!(Budget::default().prepare(&too_wide).is_none());
+        let too_big_rot =
+            Image { ext: "png", bytes: ihdr_png(4096, 4096).into(), rect: [0.0, 0.0, 4096.0, 4096.0], size: [4096.0, 4096.0], rotation: 45.0 };
+        assert!(Budget::default().prepare(&too_big_rot).is_none());
     }
 }

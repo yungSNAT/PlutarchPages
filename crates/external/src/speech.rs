@@ -53,17 +53,22 @@ fn encoded_script() -> String {
 impl SpeechBackend {
     /// The speech program this system has, if any.
     pub fn detect() -> Option<SpeechBackend> {
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
             let ps = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            return ps.is_file().then_some(SpeechBackend::WindowsPowerShell(ps));
+            ps.is_file().then_some(SpeechBackend::WindowsPowerShell(ps))
         }
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
             let say = PathBuf::from("/usr/bin/say");
-            return say.is_file().then_some(SpeechBackend::MacSay(say));
+            say.is_file().then_some(SpeechBackend::MacSay(say))
         }
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join("espeak-ng")).find(|p| p.is_file()).map(SpeechBackend::EspeakNg)
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join("espeak-ng")).find(|p| p.is_file()).map(SpeechBackend::EspeakNg)
+        }
     }
 
     /// The program's name, for messages.
@@ -163,14 +168,16 @@ impl Speech {
 /// Write `input` to the speech program, giving up once `stop` is set. On Unix the pipe is made
 /// non-blocking, so a helper that holds it open without reading can't keep this thread alive;
 /// on Windows a full pipe can still block a write until its readers are gone.
-fn write_until_stopped(mut pipe: std::process::ChildStdin, input: &[u8], stop: &AtomicBool) {
+fn write_until_stopped(pipe: std::process::ChildStdin, input: &[u8], stop: &AtomicBool) {
     #[cfg(unix)]
     {
         use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-        if let Ok(flags) = fcntl_getfl(&pipe) {
-            let _ = fcntl_setfl(&pipe, flags | OFlags::NONBLOCK);
-        }
+        let _ = fcntl_getfl(&pipe).and_then(|flags| fcntl_setfl(&pipe, flags | OFlags::NONBLOCK));
     }
+    write_all_until_stopped(pipe, input, stop);
+}
+
+fn write_all_until_stopped(mut pipe: impl Write, input: &[u8], stop: &AtomicBool) {
     let mut rest = input;
     while !rest.is_empty() && !stop.load(Ordering::Relaxed) {
         match pipe.write(rest) {
@@ -258,15 +265,14 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(600));
         s.stop();
         let ended = (0..100).any(|_| {
-            let done = s.writer.as_ref().is_none_or(JoinHandle::is_finished);
-            if !done {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            done
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            s.writer.as_ref().is_none_or(JoinHandle::is_finished)
         });
-        if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse().ok()).and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
-        }
+        let _ = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|p| p.trim().parse().ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .map(|pid| rustix::process::kill_process(pid, rustix::process::Signal::KILL));
         assert!(ended, "the writer is still blocked on the helper's pipe");
     }
 
@@ -291,5 +297,30 @@ mod tests {
         s.start(&backend, "one").unwrap();
         s.start(&backend, "two").unwrap();
         assert!(s.speaking());
+        // Over-length text with a multibyte character straddling MAX_SPEECH cuts cleanly.
+        let mut long = "a".repeat(MAX_SPEECH - 1);
+        long.push('é');
+        s.start(&backend, &long).unwrap();
+    }
+
+    #[test]
+    fn backend_names_and_zero_byte_write_stop_cleanly() {
+        let _ = SpeechBackend::detect();
+        assert_eq!(SpeechBackend::WindowsPowerShell(PathBuf::from("ps")).name(), "Windows speech");
+        assert_eq!(SpeechBackend::MacSay(PathBuf::from("say")).name(), "macOS speech");
+        assert_eq!(SpeechBackend::EspeakNg(PathBuf::from("espeak-ng")).name(), "eSpeak NG");
+
+        struct ZeroWriter;
+        impl Write for ZeroWriter {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Ok(0)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut zero = ZeroWriter;
+        assert!(zero.flush().is_ok());
+        write_all_until_stopped(zero, b"hello", &AtomicBool::new(false));
     }
 }
