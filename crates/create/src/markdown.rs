@@ -137,14 +137,12 @@ fn blocks(text: &str) -> Vec<Block> {
                     st.table = Some((Vec::new(), Vec::new(), String::new()));
                 }
                 Tag::TableHead | Tag::TableRow => {
-                    if let Some((_, row, _)) = st.table.as_mut() {
-                        row.clear();
-                    }
+                    let Some((_, row, _)) = st.table.as_mut() else { continue };
+                    row.clear();
                 }
                 Tag::TableCell => {
-                    if let Some((_, _, cell)) = st.table.as_mut() {
-                        cell.clear();
-                    }
+                    let Some((_, _, cell)) = st.table.as_mut() else { continue };
+                    cell.clear();
                 }
                 _ => {}
             },
@@ -184,21 +182,18 @@ fn blocks(text: &str) -> Vec<Block> {
                     st.text(&shown, Face::styled(false, true, false));
                 }
                 TagEnd::TableCell => {
-                    if let Some((_, row, cell)) = st.table.as_mut() {
-                        row.push(std::mem::take(cell));
-                    }
+                    let Some((_, row, cell)) = st.table.as_mut() else { continue };
+                    row.push(std::mem::take(cell));
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {
-                    if let Some((rows, row, _)) = st.table.as_mut() {
-                        let mut r = std::mem::take(row);
-                        r.truncate(MAX_COLUMNS);
-                        rows.push(r);
-                    }
+                    let Some((rows, row, _)) = st.table.as_mut() else { continue };
+                    let mut r = std::mem::take(row);
+                    r.truncate(MAX_COLUMNS);
+                    rows.push(r);
                 }
                 TagEnd::Table => {
-                    if let Some((rows, ..)) = st.table.take() {
-                        st.blocks.push(Block::Table(Table { rows, header: true, size: 9.0 }));
-                    }
+                    let Some((rows, ..)) = st.table.take() else { continue };
+                    st.blocks.push(Block::Table(Table { rows, header: true, size: 9.0 }));
                 }
                 _ => {}
             },
@@ -274,11 +269,10 @@ mod tests {
             .collect();
         assert_eq!(items.iter().map(|p| p.marker.clone().unwrap_or_default()).collect::<Vec<_>>(), vec!["\u{2022}", "\u{2022}", "1."]);
         assert!(items.last().is_some_and(|p| p.indent > LIST_INDENT), "nested items indent further");
-        let link = b.iter().find_map(|b| match b {
-            Block::Para(p) => p.spans.iter().find(|s| s.link.is_some()).cloned(),
-            _ => None,
-        });
+        let link = b.iter().find_map(|b| if let Block::Para(p) = b { p.spans.iter().find(|s| s.link.is_some()).cloned() } else { None });
         assert_eq!(link.and_then(|s| s.link), Some("https://example.org".into()));
+        let all_headings = blocks("# H1\n\n## H2\n\n### H3\n\n#### H4\n\n##### H5\n\n###### H6\n");
+        assert_eq!(paras(&all_headings), vec!["H1", "H2", "H3", "H4", "H5", "H6"]);
     }
 
     #[test]

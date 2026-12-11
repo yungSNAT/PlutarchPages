@@ -3231,3 +3231,111 @@ fn shared_pcx_keeps_version_four_rgb_and_palette_pixels() {
     assert_eq!(super::pcx("windows.pcx", &palette).unwrap().data, [4, 5, 6]);
     assert!(from_images(&[("windows.pcx".into(), rgb)]).is_ok());
 }
+
+#[test]
+fn pages_from_contents_icc_bilevel_png_pcx_and_tiff_edge_paths() {
+    // Pages::of / Pages::finish errors.
+    let mut bad_doc = Document::new_empty();
+    let bad_tree = bad_doc.add(Object::Int(0));
+    bad_doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(bad_tree));
+    assert!(Pages::of(&bad_doc).is_err());
+    assert!(Pages { tree: bad_tree, kids: vec![] }.finish(&mut bad_doc).is_err());
+
+    // from_contents & from_images validation.
+    assert!(from_contents(&[]).is_err());
+    assert!(from_contents(&[(1.0, 1.0, Dict::new(), vec![])]).is_err());
+    assert!(from_images(&[]).is_err());
+
+    // icc_for & bilevel fallback arms.
+    assert!(icc_for(vec![0; 128], 2).is_none());
+    assert!(bilevel(&[], (1, 1), 4, Some(8)).is_none());
+
+    // add_image bilevel G4 fallback to Flate when encode_g4 fails (0×0 1-bit).
+    let mut doc = Document::new_empty();
+    let mut d = Dict::new();
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+    let emb = Embedded { dict: d, data: vec![], filtered: false, smask: None, icc: None, px: (0, 0), dpi: (72.0, 72.0) };
+    let r = add_image(&mut doc, emb, &mut Vec::new());
+    assert_eq!(doc.get(r).as_dict().unwrap().name(b"Filter"), Some(&b"FlateDecode"[..]));
+
+    // GrayA PNG + png_layout / png_samples / reserve_bytes error paths.
+    let ga_img =
+        craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::GrayA, vec![120, 128, 200, 255, 50, 0, 10, 255]).unwrap();
+    let ga_png = craft_image_codecs::encode(&ga_img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let emb_ga = png_image("ga.png", &ga_png).unwrap();
+    assert!(emb_ga.smask.is_some());
+    assert!(png_layout(craft_image_codecs::ChannelLayout::Cmyk).is_none());
+    assert!(png_samples(None, false, &[]).is_err());
+    assert!(reserve_bytes(&mut Vec::new(), usize::MAX).is_err());
+
+    // PCX invalid bounds, input-size cap on normalization, and layout guard.
+    let mut bad_bounds = pcx_header(5, 8, 3, 1, 1, 1);
+    bad_bounds[4..6].copy_from_slice(&10u16.to_le_bytes());
+    bad_bounds[8..10].copy_from_slice(&5u16.to_le_bytes());
+    assert!(pcx("bounds.pcx", &bad_bounds).is_err());
+    let mut v4_small = pcx_header(4, 8, 1, 1, 1, 1);
+    v4_small.extend_from_slice(&[0u8; 32]);
+    assert!(pcx_within("cap.pcx", &v4_small, 100).is_err());
+    let gray_img = craft_image_codecs::Image::from_u8(1, 1, craft_image_codecs::ChannelLayout::Gray, vec![0]).unwrap();
+    assert!(check_pcx_image(&gray_img).is_err());
+
+    // tiff_page_is_bilevel: invalid byte order, big-endian truncated IFD, and IFD without BitsPerSample.
+    assert!(!tiff_page_is_bilevel(b"XX", 8));
+    assert!(!tiff_page_is_bilevel(b"MM\x00\x2A\x00\x00\x00\x08", 8));
+    let mut empty_ifd = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+    empty_ifd.extend_from_slice(&0u16.to_le_bytes()); // 0 entries
+    empty_ifd.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    assert!(!tiff_page_is_bilevel(&empty_ifd, 8));
+
+    // tiff_samples & tiff_page_to_embedded (16-bit, unsupported sample, CMYK, RGBA, GrayA, CmykA).
+    assert_eq!(tiff_samples(None, Some(vec![0x1234, 0xABCD])).unwrap().as_ref(), &[0x12, 0xAB]);
+    assert!(tiff_samples(None, None).is_err());
+    let rgb = tiff_page_to_embedded("rgb.tif", craft_image_codecs::ChannelLayout::Rgb, false, &[1, 2, 3], (1, 1), (72.0, 72.0)).unwrap();
+    assert_eq!(rgb.dict.name(b"ColorSpace"), Some(&b"DeviceRGB"[..]));
+    let cmyk = tiff_page_to_embedded("c.tif", craft_image_codecs::ChannelLayout::Cmyk, false, &[1, 2, 3, 4], (1, 1), (72.0, 72.0)).unwrap();
+    assert_eq!(cmyk.dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
+    let rgba = tiff_page_to_embedded("r.tif", craft_image_codecs::ChannelLayout::Rgba, false, &[1, 2, 3, 128], (1, 1), (72.0, 72.0)).unwrap();
+    assert!(rgba.smask.is_some());
+    let graya = tiff_page_to_embedded("g.tif", craft_image_codecs::ChannelLayout::GrayA, false, &[100, 128], (1, 1), (72.0, 72.0)).unwrap();
+    assert!(graya.smask.is_some());
+    assert!(tiff_page_to_embedded("x.tif", craft_image_codecs::ChannelLayout::CmykA, false, &[0; 5], (1, 1), (72.0, 72.0)).is_err());
+
+    // Multi-page TIFF with a ReducedResolution thumbnail page skipped.
+    let mut tiff = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+    let write_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&count.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+    // Page 0 at offset 8: 9 entries (108 bytes) + 2 + 4 = 114 bytes -> ends at 122; pixel at 122 (1 byte), pad to 124 -> Page 1 at 124.
+    tiff.extend_from_slice(&9u16.to_le_bytes());
+    write_entry(&mut tiff, 254, 4, 1, 1); // NewSubfileType = ReducedResolution
+    write_entry(&mut tiff, 256, 4, 1, 1); // ImageWidth = 1
+    write_entry(&mut tiff, 257, 4, 1, 1); // ImageLength = 1
+    write_entry(&mut tiff, 258, 3, 1, 8); // BitsPerSample = 8
+    write_entry(&mut tiff, 259, 3, 1, 1); // Compression = None
+    write_entry(&mut tiff, 262, 3, 1, 1); // Photometric = BlackIsZero
+    write_entry(&mut tiff, 273, 4, 1, 122); // StripOffsets
+    write_entry(&mut tiff, 277, 3, 1, 1); // SamplesPerPixel = 1
+    write_entry(&mut tiff, 279, 4, 1, 1); // StripByteCounts = 1
+    tiff.extend_from_slice(&124u32.to_le_bytes()); // next IFD at 124
+    tiff.push(42);
+    tiff.push(0); // pad to 124
+    // Page 1 at offset 124: 8 entries -> 2 + 96 + 4 = 102 bytes -> pixel at 226.
+    tiff.extend_from_slice(&8u16.to_le_bytes());
+    write_entry(&mut tiff, 256, 4, 1, 1);
+    write_entry(&mut tiff, 257, 4, 1, 1);
+    write_entry(&mut tiff, 258, 3, 1, 8);
+    write_entry(&mut tiff, 259, 3, 1, 1);
+    write_entry(&mut tiff, 262, 3, 1, 1);
+    write_entry(&mut tiff, 273, 4, 1, 226);
+    write_entry(&mut tiff, 277, 3, 1, 1);
+    write_entry(&mut tiff, 279, 4, 1, 1);
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    tiff.push(99);
+    let pages = tiff_pages("thumb.tif", &tiff, 4).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].data, vec![99]);
+}

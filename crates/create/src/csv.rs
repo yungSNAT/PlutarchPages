@@ -216,6 +216,11 @@ mod tests {
         let wide: String = (0..80).map(|i| format!("c{i}")).collect::<Vec<_>>().join(",");
         let (_, report) = from_csv("Wide", "wide.csv", &wide, crate::LETTER).unwrap();
         assert_eq!((report.columns, report.columns_dropped), (MAX_COLUMNS, 80 - MAX_COLUMNS));
+        let (_, r8) = from_csv("Medium", "m.csv", "1,2,3,4,5,6,7,8\na,b,c,d,e,f,g,h\n", crate::LETTER).unwrap();
+        assert_eq!(r8.columns, 8);
+        let (_, r12) = from_csv("Twelve", "t.csv", "1,2,3,4,5,6,7,8,9,10,11,12\n", crate::LETTER).unwrap();
+        assert_eq!(r12.columns, 12);
+        assert_eq!(delimiter("long.csv", &"a".repeat(70_000)), ',');
         assert!(from_csv("Empty", "e.csv", "\n\n", crate::LETTER).is_err());
     }
 }

@@ -121,9 +121,7 @@ impl Grey {
             let start = (y / step_px).checked_mul(w_px)?;
             let Some(out) = sum.get_mut(start..start.checked_add(w_px)?) else { continue };
             for (x, px) in row.chunks_exact(channels).take(w_px * step_px).enumerate() {
-                if let Some(o) = out.get_mut(x / step_px) {
-                    *o += luma(px);
-                }
+                out[x / step_px] += luma(px);
             }
         }
         let area = (step as f32) * (step as f32);
@@ -255,10 +253,8 @@ mod tests {
     }
 
     fn pitch_of(lines: Lines) -> f64 {
-        match lines {
-            Lines::Pitch(p) => p,
-            other => panic!("no pitch: {other:?}"),
-        }
+        let Lines::Pitch(p) = lines else { panic!("no pitch: {lines:?}") };
+        p
     }
 
     #[test]
@@ -359,5 +355,12 @@ mod tests {
         assert_eq!(peak(&[1.0, 0.5, 0.4, 0.5, 0.3]), None);
         assert_eq!(peak(&[1.0, -0.1, 0.01, 0.0, 0.02, 0.0]), None);
         assert_eq!(peak(&[]), None);
+    }
+
+    #[test]
+    fn grey_out_of_bounds_and_empty_luma_fall_back_safely() {
+        let g = Grey::shrink(&[0u8; 16], 4, 4, 1).unwrap();
+        assert_eq!(g.at(g.width as usize, 0), 0.0);
+        assert_eq!(luma(&[]), 255.0);
     }
 }

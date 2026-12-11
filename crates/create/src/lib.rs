@@ -288,6 +288,35 @@ fn jpeg(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     Ok(Embedded { dict: d, data: bytes.to_vec(), filtered: true, smask: None, icc: probe.icc, px: (probe.width, probe.height), dpi: probe.dpi })
 }
 
+fn png_layout(layout: craft_image_codecs::ChannelLayout) -> Option<(usize, &'static str)> {
+    match layout {
+        craft_image_codecs::ChannelLayout::Gray => Some((1, "DeviceGray")),
+        craft_image_codecs::ChannelLayout::GrayA => Some((2, "DeviceGray")),
+        craft_image_codecs::ChannelLayout::Rgb => Some((3, "DeviceRGB")),
+        craft_image_codecs::ChannelLayout::Rgba => Some((4, "DeviceRGB")),
+        _ => None,
+    }
+}
+
+fn reserve_bytes(buf: &mut Vec<u8>, len: usize) -> Result<(), &'static str> {
+    buf.try_reserve_exact(len).map_err(|_| "not enough memory for this image")
+}
+
+fn png_samples<'a>(u8s: Option<&'a [u8]>, is_u16: bool, raw: &[u8]) -> Result<std::borrow::Cow<'a, [u8]>, &'static str> {
+    if let Some(u8s) = u8s {
+        Ok(std::borrow::Cow::Borrowed(u8s))
+    } else if is_u16 {
+        // Each sample's high byte, in one buffer asked for fallibly: a failed allocation would
+        // abort the whole app, and no `catch_unwind` stops that.
+        let mut high = Vec::new();
+        reserve_bytes(&mut high, raw.len() / 2)?;
+        high.extend(raw.as_chunks::<2>().0.iter().map(|c| (u16::from_ne_bytes(*c) >> 8) as u8));
+        Ok(std::borrow::Cow::Owned(high))
+    } else {
+        Err("expected 8-bit or 16-bit PNG samples")
+    }
+}
+
 fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     let bad = |m: String| CreateError::Image(name.into(), m);
     let opts = craft_image_codecs::DecodeOptions {
@@ -301,35 +330,15 @@ fn png_image(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
     let icc = img.icc.clone();
     let (w, h) = (img.width(), img.height());
-    let (channels, cs) = match img.layout() {
-        craft_image_codecs::ChannelLayout::Gray => (1, "DeviceGray"),
-        craft_image_codecs::ChannelLayout::GrayA => (2, "DeviceGray"),
-        craft_image_codecs::ChannelLayout::Rgb => (3, "DeviceRGB"),
-        craft_image_codecs::ChannelLayout::Rgba => (4, "DeviceRGB"),
-        _ => return Err(bad("unexpected palette output".into())),
-    };
-    let data: std::borrow::Cow<'_, [u8]> = if let Some(u8s) = img.as_u8() {
-        std::borrow::Cow::Borrowed(u8s)
-    } else if img.sample_type() == craft_image_codecs::SampleType::U16 {
-        // Each sample's high byte, in one buffer asked for fallibly: a failed allocation would
-        // abort the whole app, and no `catch_unwind` stops that.
-        let raw = img.data();
-        let mut high = Vec::new();
-        high.try_reserve_exact(raw.len() / 2).map_err(|_| bad("not enough memory for this image".into()))?;
-        high.extend(raw.as_chunks::<2>().0.iter().map(|c| (u16::from_ne_bytes(*c) >> 8) as u8));
-        std::borrow::Cow::Owned(high)
-    } else {
-        return Err(bad("expected 8-bit or 16-bit PNG samples".into()));
-    };
+    let Some((channels, cs)) = png_layout(img.layout()) else { return Err(bad("unexpected palette output".into())) };
+    let data = png_samples(img.as_u8(), img.sample_type() == craft_image_codecs::SampleType::U16, img.data()).map_err(|m| bad(m.into()))?;
     let has_alpha = channels == 2 || channels == 4;
     let colour_n = if has_alpha { channels - 1 } else { channels };
     let mut colour = Vec::new();
-    colour
-        .try_reserve_exact((w as usize).saturating_mul(h as usize).saturating_mul(colour_n))
-        .map_err(|_| bad("not enough memory for this image".into()))?;
+    reserve_bytes(&mut colour, (w as usize).saturating_mul(h as usize).saturating_mul(colour_n)).map_err(|m| bad(m.into()))?;
     let mut alpha = Vec::new();
     if has_alpha {
-        alpha.try_reserve_exact((w as usize).saturating_mul(h as usize)).map_err(|_| bad("not enough memory for this image".into()))?;
+        reserve_bytes(&mut alpha, (w as usize).saturating_mul(h as usize)).map_err(|m| bad(m.into()))?;
     }
     for px in data.chunks_exact(channels) {
         colour.extend_from_slice(&px[..colour_n]);
@@ -401,9 +410,20 @@ fn le16(b: &[u8], at: usize) -> Option<u16> {
     b.get(at..at + 2).map(|x| u16::from_le_bytes([x[0], x[1]]))
 }
 
+fn check_pcx_image(image: &craft_image_codecs::Image) -> Result<(), &'static str> {
+    if image.layout() != craft_image_codecs::ChannelLayout::Rgb || image.sample_type() != craft_image_codecs::SampleType::U8 {
+        return Err("unexpected PCX pixel layout");
+    }
+    Ok(())
+}
+
 /// A PCX image: a 128-byte header (size at 4-11, resolution at 12 and 14, plane count at 65, bytes
 /// per plane row at 66), then run-length coded scanlines, each holding one row of every plane.
 fn pcx(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
+    pcx_within(name, bytes, MAX_DECODED_BYTES)
+}
+
+fn pcx_within(name: &str, bytes: &[u8], max_bytes: usize) -> Result<Embedded, CreateError> {
     let bad = |m: &str| CreateError::Image(name.into(), m.into());
     let header = bytes.get(..128).ok_or_else(|| bad("a damaged PCX header"))?;
     let word = |at: usize| le16(header, at).unwrap_or(0);
@@ -423,7 +443,7 @@ fn pcx(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
         return Err(bad("a damaged PCX header"));
     }
     let line = planes * stride;
-    if line.saturating_mul(h) > MAX_DECODED_BYTES || w.saturating_mul(h).saturating_mul(3) > MAX_DECODED_BYTES {
+    if line.saturating_mul(h) > max_bytes || w.saturating_mul(h).saturating_mul(3) > max_bytes {
         return Err(bad("unusual PCX image size"));
     }
     // Preserve Create PDF's legacy palette policy, not a second pixel decoder: monochrome
@@ -438,38 +458,30 @@ fn pcx(name: &str, bytes: &[u8]) -> Result<Embedded, CreateError> {
     let mut input = std::borrow::Cow::Borrowed(bytes);
     if normalize {
         // Normalization must not add an unbounded copy of hostile compressed input.
-        if bytes.len() > MAX_DECODED_BYTES {
+        if bytes.len() > max_bytes {
             return Err(bad("unusual PCX input size"));
         }
         let mut copy = Vec::new();
-        copy.try_reserve_exact(bytes.len()).map_err(|_| bad("not enough memory for this image"))?;
+        reserve_bytes(&mut copy, bytes.len()).map_err(bad)?;
         copy.extend_from_slice(bytes);
-        if version_four && let Some(version) = copy.get_mut(1) {
-            *version = 5;
+        if version_four {
+            copy[1] = 5;
         }
         if bits == 1 && planes == 1 {
-            if let Some(palette) = copy.get_mut(16..22) {
-                palette.copy_from_slice(&[0, 0, 0, 255, 255, 255]);
-            }
-        } else if bits == 8
-            && planes == 1
-            && !has_vga
-            && let Some(info) = copy.get_mut(68..70)
-        {
-            info.copy_from_slice(&2u16.to_le_bytes());
+            copy[16..22].copy_from_slice(&[0, 0, 0, 255, 255, 255]);
+        } else if bits == 8 && planes == 1 && !has_vga {
+            copy[68..70].copy_from_slice(&2u16.to_le_bytes());
         }
         input = std::borrow::Cow::Owned(copy);
     }
     let opts = craft_image_codecs::DecodeOptions {
-        limits: craft_image_codecs::Limits { max_alloc: MAX_DECODED_BYTES as u64, ..Default::default() },
+        limits: craft_image_codecs::Limits { max_alloc: max_bytes as u64, ..Default::default() },
         ..Default::default()
     };
     let image = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Pcx, &input, &opts).map_err(|e| bad(&e.to_string()))?;
     // The accepted layouts above are RGB8 in the pinned shared decoder. Refuse an unexpected
     // contract rather than interpreting alpha or high-depth bytes as DeviceRGB samples.
-    if image.layout() != craft_image_codecs::ChannelLayout::Rgb || image.sample_type() != craft_image_codecs::SampleType::U8 {
-        return Err(bad("unexpected PCX pixel layout"));
-    }
+    check_pcx_image(&image).map_err(bad)?;
     let data = image.into_data();
     let dpi = (f64::from(word(12)), f64::from(word(14)));
     let dpi = if dpi.0 > 0.0 && dpi.1 > 0.0 { dpi } else { (72.0, 72.0) };
@@ -514,9 +526,72 @@ fn tiff_pages(name: &str, bytes: &[u8], wanted: usize) -> Result<Vec<Embedded>, 
     tiff_pages_within(name, bytes, wanted, MAX_DECODED_TOTAL)
 }
 
+fn tiff_samples<'a>(u8s: Option<&'a [u8]>, u16s: Option<Vec<u16>>) -> Result<std::borrow::Cow<'a, [u8]>, &'static str> {
+    if let Some(u8s) = u8s {
+        Ok(std::borrow::Cow::Borrowed(u8s))
+    } else if let Some(u16s) = u16s {
+        Ok(std::borrow::Cow::Owned(u16s.into_iter().map(|v| (v >> 8) as u8).collect()))
+    } else {
+        Err("this TIFF sample format isn't supported")
+    }
+}
+
+fn tiff_page_to_embedded(
+    name: &str,
+    layout: craft_image_codecs::ChannelLayout,
+    bilevel: bool,
+    data: &[u8],
+    (w, h): (u32, u32),
+    dpi: (f64, f64),
+) -> Result<Embedded, CreateError> {
+    use craft_image_codecs::ChannelLayout as L;
+    let bad = |m: String| CreateError::Image(name.into(), m);
+    Ok(match layout {
+        L::Gray if bilevel => {
+            // Bilevel scans stay 1 bit per pixel (0 = black).
+            let row_bytes = (w as usize).div_ceil(8);
+            let mut packed = vec![0u8; row_bytes.saturating_mul(h as usize)];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    if data[y * w as usize + x] >= 128 {
+                        packed[y * row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
+                    }
+                }
+            }
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+            Embedded { dict: d, data: packed, filtered: false, smask: None, icc: None, px: (w, h), dpi }
+        }
+        L::Gray => {
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
+        }
+        L::Rgb => {
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
+        }
+        L::Cmyk => {
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
+        }
+        L::Rgba => rgba_image(data, (w, h), dpi),
+        L::GrayA => {
+            let rgba: Vec<u8> = data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect();
+            rgba_image(&rgba, (w, h), dpi)
+        }
+        other => return Err(bad(format!("{other:?} TIFF images aren't supported yet"))),
+    })
+}
+
 /// [`tiff_pages`], refused once the pages kept take more than `budget` bytes.
 fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> Result<Vec<Embedded>, CreateError> {
-    use craft_image_codecs::ChannelLayout as L;
     let bad = |m: String| CreateError::Image(name.into(), m);
     let info = craft_image_codecs::tiff_info(bytes).map_err(|e| bad(e.to_string()))?;
     let opts = craft_image_codecs::DecodeOptions {
@@ -535,56 +610,9 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
         let img = craft_image_codecs::decode_tiff_page(bytes, idx, &opts).map_err(|e| bad(e.to_string()))?;
         let (w, h) = (img.width(), img.height());
         let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
-        let data_buf: std::borrow::Cow<'_, [u8]> = if let Some(u8s) = img.as_u8() {
-            std::borrow::Cow::Borrowed(u8s)
-        } else if let Some(u16s) = img.to_u16_samples() {
-            std::borrow::Cow::Owned(u16s.into_iter().map(|v| (v >> 8) as u8).collect())
-        } else {
-            return Err(bad("this TIFF sample format isn't supported".into()));
-        };
-        let data = data_buf.as_ref();
-        let page = match img.layout() {
-            L::Gray if tiff_page_is_bilevel(bytes, p.ifd_offset) => {
-                // Bilevel scans stay 1 bit per pixel (0 = black).
-                let row_bytes = (w as usize).div_ceil(8);
-                let mut packed = vec![0u8; row_bytes.saturating_mul(h as usize)];
-                for y in 0..h as usize {
-                    for x in 0..w as usize {
-                        if data[y * w as usize + x] >= 128 {
-                            packed[y * row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
-                        }
-                    }
-                }
-                let mut d = Dict::new();
-                d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
-                d.set(b"BitsPerComponent".to_vec(), Object::Int(1));
-                Embedded { dict: d, data: packed, filtered: false, smask: None, icc: None, px: (w, h), dpi }
-            }
-            L::Gray => {
-                let mut d = Dict::new();
-                d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
-                d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
-                Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
-            }
-            L::Rgb => {
-                let mut d = Dict::new();
-                d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
-                d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
-                Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
-            }
-            L::Cmyk => {
-                let mut d = Dict::new();
-                d.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
-                d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
-                Embedded { dict: d, data: data.to_vec(), filtered: false, smask: None, icc: None, px: (w, h), dpi }
-            }
-            L::Rgba => rgba_image(data, (w, h), dpi),
-            L::GrayA => {
-                let rgba: Vec<u8> = data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect();
-                rgba_image(&rgba, (w, h), dpi)
-            }
-            other => return Err(bad(format!("{other:?} TIFF images aren't supported yet"))),
-        };
+        let data_buf = tiff_samples(img.as_u8(), img.to_u16_samples()).map_err(|m| bad(m.into()))?;
+        let bilevel = img.layout() == craft_image_codecs::ChannelLayout::Gray && tiff_page_is_bilevel(bytes, p.ifd_offset);
+        let page = tiff_page_to_embedded(name, img.layout(), bilevel, &data_buf, (w, h), dpi)?;
         kept = kept.saturating_add(page.data.len()).saturating_add(page.smask.as_ref().map_or(0, |(_, alpha)| alpha.len()));
         if kept > budget {
             return Err(bad(format!("the TIFF's pages take more than {} MiB together", budget >> 20)));
@@ -766,9 +794,8 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
         tree.add(&mut doc, w, h, res, Some(content));
     }
     tree.finish(&mut doc)?;
-    if let Some((name, _)) = images.first() {
-        set_title(&mut doc, name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s));
-    }
+    let name = &images[0].0;
+    set_title(&mut doc, name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s));
     Ok(doc)
 }
 
@@ -875,9 +902,8 @@ fn set_text(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bo
                 continue;
             }
         }
-        if let Some(p) = page_lines.last_mut() {
-            p.push(l.clone());
-        }
+        let last = page_lines.len() - 1;
+        page_lines[last].push(l.clone());
     }
     for lines in page_lines {
         let mut c = format!("BT /F1 {size} Tf {line_h:.3} TL {margin} {:.3} Td\n", h - margin - size).into_bytes();

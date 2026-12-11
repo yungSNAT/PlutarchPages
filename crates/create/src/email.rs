@@ -311,4 +311,38 @@ mod tests {
         assert_eq!(safe_file_name(Some("\u{feff}a\u{200b}b\u{2066}c\u{61c}"), "f"), "abc");
         assert_eq!(safe_file_name(Some(&"n".repeat(500)), "f").chars().count(), 200);
     }
+
+    #[test]
+    fn addresses_sizes_duplicate_attachments_and_error_paths() {
+        assert_eq!(addresses(Some(&Address::List(vec![mail_parser::Addr::new(None, "")]))), None);
+        assert_eq!(addresses(Some(&Address::List(vec![mail_parser::Addr::new(Some("Display Only"), "")]))), Some("Display Only".into()));
+        assert_eq!(size_text(2048), "2.0 KB");
+        assert_eq!(size_text(2 * 1_048_576), "2.0 MB");
+
+        // No headers at all is rejected.
+        assert!(matches!(from_email("x", b"\r\njust a body\r\n", crate::LETTER, false), Err(CreateError::Invalid(_))));
+
+        // Whitespace-only body + duplicate attachment names + Content-Type without subtype.
+        let eml = concat!(
+            "From: a@example.org\r\n",
+            "Subject: Edge\r\n",
+            "MIME-Version: 1.0\r\n",
+            "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n",
+            "--b\r\nContent-Type: text/plain\r\n\r\n   \r\n",
+            "--b\r\nContent-Type: application\r\nContent-Disposition: attachment; filename=\"dup.bin\"\r\n\r\nfirst\r\n",
+            "--b\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"dup.bin\"\r\n\r\nsecond\r\n",
+            "--b--\r\n",
+        );
+        let (mut doc, report) = from_email("edge", eml.as_bytes(), crate::LETTER, true).unwrap();
+        assert_eq!(report.attachments, vec!["dup.bin".to_string(), "dup.bin".to_string()]);
+
+        // Empty MIME kind skips /Desc cleanly.
+        embed(&mut doc, &[("plain.bin".into(), b"x", String::new())]).unwrap();
+
+        // Non-dict root causes update_dict failure.
+        let mut bad = Document::new_empty();
+        let root = bad.add(Object::Int(0));
+        bad.trailer_mut().set(b"Root".to_vec(), Object::Ref(root));
+        assert!(matches!(embed(&mut bad, &[]), Err(CreateError::Invalid(_))));
+    }
 }

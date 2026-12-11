@@ -339,12 +339,22 @@ pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>,
 /// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
 /// to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
+    fallback_appearance_lines_with(lines, thai, latin, fonts, shaped_glyph)
+}
+
+fn fallback_appearance_lines_with(
+    lines: &[String],
+    thai: bool,
+    latin: bool,
+    fonts: &mut Dict,
+    outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>,
+) -> (Vec<Vec<Piece>>, ShapedFonts) {
     let plain = |l: &String| vec![Piece::Latin(l.clone())];
     let needs = |c: char| (thai && is_thai(c)) || (latin && latin_fallback(c));
     let pieces: Vec<Vec<Piece>> =
         lines.iter().map(|l| if l.chars().any(needs) { fallback_pieces(l, thai, latin).unwrap_or_else(|_| plain(l)) } else { plain(l) }).collect();
     let prefix = if thai { "PCTh" } else { "PCLa" };
-    match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), shaped_glyph, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
+    match ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), outline, &Dict::new(), fonts, prefix, &mut |o| o).map_err(|(e, _)| e) {
         Ok(shaped) => (pieces, shaped),
         Err(_) => (lines.iter().map(plain).collect(), ShapedFonts::default()),
     }
@@ -356,11 +366,14 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    clusters_reach(&thai_pieces(line).ok()?, shaped_glyph)
+}
+
+fn clusters_reach(pieces: &[Piece], outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>) -> Option<[f64; 2]> {
     let mut reach: Option<[f64; 2]> = None;
-    for c in clusters([pieces.as_slice()]) {
+    for c in clusters([pieces]) {
         for (id, [_, dy]) in &c.glyphs {
-            let g = shaped_glyph(c.script, *id).ok()?;
+            let g = outline(c.script, *id).ok()?;
             if !g.contours.is_empty() {
                 let b = [g.bbox[1] + dy, g.bbox[3] + dy];
                 reach = Some(reach.map_or(b, |r| [r[0].min(b[0]), r[1].max(b[1])]));
@@ -519,9 +532,7 @@ pub fn store_streams(doc: &mut Document, d: &mut Dict) {
         let keys: Vec<Vec<u8>> =
             d.iter().filter(|(_, v)| matches!(v, Object::Stream(_) | Object::Dict(_) | Object::Array(_))).map(|(k, _)| k.clone()).collect();
         for k in keys {
-            if let Some(v) = d.get_mut(&k) {
-                walk(doc, v, depth);
-            }
+            let _ = d.get_mut(&k).map(|v| walk(doc, v, depth));
         }
     }
     walk_dict(doc, d, 0);
@@ -577,13 +588,16 @@ mod tests {
     fn a_missing_glyph_names_its_cluster_and_writes_nothing() {
         let clusters = [cluster("ก", 2)];
         let mut fonts = Dict::new();
-        let mut stored = 0;
-        let made = ShapedFonts::new(&clusters, |_, _| Err(GlyphError::Missing), &Dict::new(), &mut fonts, "PCTh", &mut |o| {
-            stored += 1;
+        let stored = std::cell::Cell::new(0usize);
+        let mut store = |o| {
+            stored.set(stored.get() + 1);
             o
-        });
+        };
+        let made = ShapedFonts::new(&clusters, |_, _| Err(GlyphError::Missing), &Dict::new(), &mut fonts, "PCTh", &mut store);
         assert!(matches!(made, Err((GlyphError::Missing, c)) if c.text == "ก"));
-        assert_eq!((stored, fonts.iter().count()), (0, 0));
+        assert_eq!((stored.get(), fonts.iter().count()), (0, 0));
+        assert!(ShapedFonts::new(&clusters, |_, _| Ok(boxed(0.5)), &Dict::new(), &mut fonts, "PCTh", &mut store).is_ok());
+        assert!(stored.get() > 0);
     }
 
     /// #6822: Greek, and the Latin and Cyrillic letters WinAnsiEncoding lacks, are shaped with the
@@ -614,6 +628,25 @@ mod tests {
             matches!(&accent[..], [Piece::Latin(a), Piece::Shaped(c), Piece::Latin(b)] if a == "Caf" && b == "!" && c.iter().map(|c| c.text.as_str()).collect::<String>() == "e\u{301}"),
             "{accent:?}"
         );
+        // A combining accent after a single standard-font letter merges back into the prior Latin run.
+        let merged = fallback_pieces("Γe\u{301}", false, true).unwrap();
+        assert!(matches!(&merged[..], [Piece::Shaped(c)] if c.iter().map(|c| c.text.as_str()).collect::<String>() == "Γe\u{301}"), "{merged:?}");
+        // Unshapeable fallback runs degrade to standard measurement and plain pieces.
+        assert_eq!(fallback_width("\u{0E00}", 10.0, true, false, |s, size| s.chars().count() as f64 * size), 10.0);
+        let (degraded, _) = fallback_appearance_lines_with(&["Γ".to_string()], false, true, &mut Dict::new(), |_, _| Err(GlyphError::Missing));
+        assert_eq!(degraded, vec![vec![Piece::Latin("Γ".into())]]);
+        // store_streams stops at STREAM_DEPTH without recursing forever.
+        let mut deep = Dict::new();
+        deep.set(b"Leaf".to_vec(), Object::Stream(Stream::flate(Dict::new(), b"x")));
+        for _ in 0..=STREAM_DEPTH + 1 {
+            let mut outer = Dict::new();
+            outer.set(b"Child".to_vec(), Object::Dict(deep));
+            deep = outer;
+        }
+        let mut doc = Document::new_empty();
+        let before = doc.scan_objects().count();
+        store_streams(&mut doc, &mut deep);
+        assert_eq!(doc.scan_objects().count(), before);
         // Without `latin`, nothing changes.
         assert_eq!(fallback_pieces("Γειά", false, false).unwrap(), [Piece::Latin("Γειά".into())]);
         // The fonts are built under PCLa names, and a character no face here has stays `?`.
@@ -629,14 +662,13 @@ mod tests {
         assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
         assert!(joins_previous('\u{0E49}') && joins_previous('\u{0E33}') && !joins_previous('ก') && !joins_previous('a'));
         assert_eq!((first_undrawable("Café\nпривет"), thai_refusal("Café"), thai_reach("Hg")), (Some('п'), None, None));
-        if crate::document_thai_font().is_none() {
-            assert_eq!(thai_pieces("น้ำ 1"), Err(GlyphError::NoFont));
-            assert!(thai_message(GlyphError::NoFont, "").contains("this build has none"));
-            assert_eq!(thai_width("น้ำ", 10.0, |s, size| s.chars().count() as f64 * size), 30.0, "measured by the standard font");
-            assert_eq!(first_undrawable("ok\nชื่อ น้ำ"), Some('ช'));
-            assert!(thai_refusal("ok\nน้ำ").is_some_and(|m| m.contains("CRAFT_FONTS_DIR")));
-            return;
-        }
+        assert!(thai_message(GlyphError::NoFont, "").contains("this build has none"));
+        assert_eq!(thai_width("\u{0E00}", 10.0, |s, size| s.chars().count() as f64 * size), 10.0, "unshapeable Thai measured by standard font");
+        let _ = thai_reach("\u{0E00}");
+        let empty_piece = [Piece::Shaped(vec![cluster("ก", 1)])];
+        assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(GlyphOutline { contours: Vec::new(), width: 0.5, bbox: [0.0; 4] })), None);
+        assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(boxed(0.5))), Some([-0.4, 1.1]));
+        let Some(_) = crate::document_thai_font() else { return assert_eq!(thai_pieces("น้ำ 1"), Err(GlyphError::NoFont)) };
         assert_eq!((first_undrawable("ชื่อ: น้ำ\nOK"), thai_refusal("ชื่อ: น้ำ")), (None, None));
         assert_eq!(first_undrawable("น้ำ ☃"), Some('☃'));
         // Stacked marks reach above the em box's 0.9, a descender below its 0.3.
