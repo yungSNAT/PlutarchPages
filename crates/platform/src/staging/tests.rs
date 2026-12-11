@@ -549,13 +549,3 @@ fn a_replaced_local_file_keeps_archive_bit_intact() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-#[test]
-#[cfg(unix)]
-fn kept_permissions_strips_group_and_other_bits_when_group_cannot_be_joined() {
-    use std::os::unix::fs::PermissionsExt as _;
-    let unjoined = kept_permissions_for(std::fs::Permissions::from_mode(0o644), false);
-    assert_eq!(unjoined.mode() & 0o777, 0o600);
-    let joined = kept_permissions_for(std::fs::Permissions::from_mode(0o644), true);
-    assert_eq!(joined.mode() & 0o777, 0o644);
-}

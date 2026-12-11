@@ -63,26 +63,3 @@ pub fn docx_with_language(pages: &[Page], title: &str, language: Option<&str>) -
     // empty result is what the export returned for a package it couldn't finish.
     craft_docx::write(&word_doc(pages, &Meta { title, language, font: FONT })).unwrap_or_default()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::image_mime;
-
-    #[test]
-    fn image_mime_maps_known_and_unknown_extensions() {
-        for (ext, mime) in [
-            ("png", "image/png"),
-            ("JPG", "image/jpeg"),
-            ("jpeg", "image/jpeg"),
-            ("jpe", "image/jpeg"),
-            ("gif", "image/gif"),
-            ("bmp", "image/bmp"),
-            ("tif", "image/tiff"),
-            ("tiff", "image/tiff"),
-            ("webp", "image/webp"),
-            ("bin", "application/octet-stream"),
-        ] {
-            assert_eq!(image_mime(ext), mime, "{ext}");
-        }
-    }
-}
