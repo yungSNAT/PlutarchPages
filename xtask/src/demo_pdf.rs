@@ -218,7 +218,10 @@ mod tests {
         assert!(run(&["--chrome".into(), "c".into(), "--out".into(), "o".into(), "--help".into()]).is_ok());
         let err = run(&["--unknown".into()]).unwrap_err();
         assert!(err.to_string().contains("unexpected argument"));
-        assert!(run(&["--chrome".into(), "/nonexistent/pdfcraft-chrome".into()]).is_err());
+        let dir = crate::gates::PrivateDir::new("demo-pdf-missing-chrome").expect("temp dir");
+        let missing = dir.path().join("no-such-chrome");
+        let err = run(&["--chrome".into(), missing.to_string_lossy().into_owned()]).expect_err("missing chrome");
+        assert!(err.to_string().contains("does not exist"), "{err:#}");
     }
 
     #[test]
