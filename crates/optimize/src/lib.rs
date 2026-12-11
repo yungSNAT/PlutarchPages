@@ -783,16 +783,20 @@ mod tests {
         assert!(lzw_to_flate(&Stream::from_raw(bad_dict, vec![]), 1024, &mut budget).is_none());
 
         // Multi-filter chain [/LZWDecode /ASCIIHexDecode] with predictor parms on LZW and null on ASCIIHex.
+        let mut hex: Vec<u8> = data.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
+        hex.push(b'>');
         let params = Params { predictor: 12, columns: 4, colors: 1, bits_per_component: 8, early_change: 1 };
-        let lzw_raw = pdfcraft_filters::encode(&Filter::Lzw, &params, &data).unwrap();
+        let lzw_raw = pdfcraft_filters::encode(&Filter::Lzw, &params, &hex).unwrap();
         let mut lzw_p = Dict::new();
         lzw_p.set(b"Predictor".to_vec(), Object::Int(12));
         lzw_p.set(b"Columns".to_vec(), Object::Int(4));
         let mut dict = Dict::new();
         dict.set(b"Filter".to_vec(), Object::Array(vec![Object::name("LZWDecode"), Object::name("ASCIIHexDecode")]));
-        dict.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Dict(lzw_p), Object::Null]));
-        let converted = lzw_to_flate(&Stream::from_raw(dict, lzw_raw), data.len() * 2, &mut budget).unwrap();
-        assert!(matches!(converted.dict.get(b"DecodeParms"), Some(Object::Array(_))));
+        dict.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Dict(lzw_p.clone()), Object::Null]));
+        let converted = lzw_to_flate(&Stream::from_raw(dict, lzw_raw), hex.len() * 2, &mut budget).unwrap();
+        assert_eq!(converted.dict.get(b"Filter"), Some(&Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")])));
+        assert_eq!(converted.dict.get(b"DecodeParms"), Some(&Object::Array(vec![Object::Dict(lzw_p), Object::Null])));
+        assert_eq!(converted.decoded_strict().unwrap(), data);
     }
 
     #[test]

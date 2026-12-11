@@ -1843,7 +1843,7 @@ mod tests {
         place_text_box(&mut doc, co_r, [90.0, 90.0, 170.0, 130.0], Some(&[]), &meta, false).unwrap();
 
         // TextReplacement group (Caret + StrikeOut): width-only style skips StrikeOut (1114);
-        // locked StrikeOut triggers rollback of Caret (1118-1121).
+        // undrawable unlocked StrikeOut triggers rollback of Caret (1118-1121).
         let quads = [rect_quad([10.0, 10.0, 60.0, 22.0])];
         let style = Style::default();
         let caret_idx = add_text_replacement(
@@ -1862,7 +1862,21 @@ mod tests {
         .unwrap();
         let strike_idx = caret_idx - 1;
         set_style(&mut doc, 0, caret_idx, StyleChange::new(None, None, Some(2.0), None), &meta).unwrap();
-        set_locked(&mut doc, 0, strike_idx, true).unwrap();
-        assert!(set_style(&mut doc, 0, caret_idx, StyleChange::new(Some([0.0, 1.0, 0.0]), None, None, None), &meta).is_err());
+        // Make the unlocked StrikeOut partner undrawable so it fails inside style_one AFTER
+        // the Caret has been restyled, exercising rollback of Caret's dictionary and appearance.
+        let (_, caret_r) = annot_ref(&mut doc, 0, caret_idx).unwrap();
+        let (_, strike_r) = annot_ref(&mut doc, 0, strike_idx).unwrap();
+        doc.update_dict(strike_r, |d| {
+            d.remove(b"QuadPoints");
+        })
+        .unwrap();
+        let caret_before = doc.get(caret_r).as_dict().cloned().unwrap();
+        let strike_before = doc.get(strike_r).as_dict().cloned().unwrap();
+        assert!(matches!(
+            set_style(&mut doc, 0, caret_idx, StyleChange::new(Some([0.0, 1.0, 0.0]), None, None, None), &meta),
+            Err(AnnotError::Unsupported(_))
+        ));
+        assert_eq!(doc.get(caret_r).as_dict().cloned().unwrap(), caret_before);
+        assert_eq!(doc.get(strike_r).as_dict().cloned().unwrap(), strike_before);
     }
 }
