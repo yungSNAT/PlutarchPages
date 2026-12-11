@@ -663,12 +663,19 @@ mod tests {
         assert!(joins_previous('\u{0E49}') && joins_previous('\u{0E33}') && !joins_previous('ก') && !joins_previous('a'));
         assert_eq!((first_undrawable("Café\nпривет"), thai_refusal("Café"), thai_reach("Hg")), (Some('п'), None, None));
         assert!(thai_message(GlyphError::NoFont, "").contains("this build has none"));
-        assert_eq!(thai_width("\u{0E00}", 10.0, |s, size| s.chars().count() as f64 * size), 10.0, "unshapeable Thai measured by standard font");
+        let measure = |s: &str, size: f64| s.chars().count() as f64 * size;
+        assert_eq!(thai_width("\u{0E00}", 10.0, measure), 10.0, "unshapeable Thai measured by standard font");
         let _ = thai_reach("\u{0E00}");
         let empty_piece = [Piece::Shaped(vec![cluster("ก", 1)])];
         assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(GlyphOutline { contours: Vec::new(), width: 0.5, bbox: [0.0; 4] })), None);
         assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(boxed(0.5))), Some([-0.4, 1.1]));
-        let Some(_) = crate::document_thai_font() else { return assert_eq!(thai_pieces("น้ำ 1"), Err(GlyphError::NoFont)) };
+        let has_thai = crate::document_thai_font().is_some();
+        assert_eq!(thai_pieces("น้ำ 1").err(), (!has_thai).then_some(GlyphError::NoFont));
+        let fallback_w = thai_width("น้ำ", 10.0, measure);
+        assert!(if has_thai { fallback_w > 0.0 } else { fallback_w == 30.0 }, "thai_width={fallback_w}");
+        assert_eq!(first_undrawable("ok\nชื่อ น้ำ"), if has_thai { None } else { Some('ช') });
+        assert_eq!(thai_refusal("ok\nน้ำ").map(|m| m.contains("CRAFT_FONTS_DIR")), (!has_thai).then_some(true));
+        let true = has_thai else { return };
         assert_eq!((first_undrawable("ชื่อ: น้ำ\nOK"), thai_refusal("ชื่อ: น้ำ")), (None, None));
         assert_eq!(first_undrawable("น้ำ ☃"), Some('☃'));
         // Stacked marks reach above the em box's 0.9, a descender below its 0.3.

@@ -798,12 +798,20 @@ mod tests {
         let keyed_ref = doc.add(Object::Stream(Stream::from_raw(keyed_jpg, rgb_jpeg.clone())));
         assert_eq!(image_file(&doc, keyed_ref).unwrap().0, "jpg");
 
-        // Collect: Form XObject containing an image + unknown Subtype + duplicate image ref + depth > 12 guard.
+        // Collect: Form XObject containing a form-only image + duplicate ref + unknown Subtype + depth > 12 guard.
+        let mut form_only = Dict::new();
+        form_only.set(b"Subtype".to_vec(), Object::name("Image"));
+        form_only.set(b"Width".to_vec(), Object::Int(1));
+        form_only.set(b"Height".to_vec(), Object::Int(1));
+        form_only.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        form_only.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let form_only_ref = doc.add(Object::Stream(Stream::from_raw(form_only, vec![128])));
         let mut other_stream = Dict::new();
         other_stream.set(b"Subtype".to_vec(), Object::name("Other"));
         let other_ref = doc.add(Object::Stream(Stream::from_raw(other_stream, vec![])));
         let mut form_xobj = Dict::new();
         form_xobj.set(b"Im".to_vec(), Object::Ref(idx_ref));
+        form_xobj.set(b"ImFormOnly".to_vec(), Object::Ref(form_only_ref));
         let mut form_res = Dict::new();
         form_res.set(b"XObject".to_vec(), Object::Dict(form_xobj));
         let mut form_dict = Dict::new();
@@ -820,7 +828,9 @@ mod tests {
         tree.add(&mut doc, 100.0, 100.0, page_res.clone(), None);
         tree.finish(&mut doc).unwrap();
         let exported = extract_images(&doc, &[0], 1);
-        assert_eq!(exported.images.len(), 1);
+        let objects: Vec<ObjRef> = exported.images.iter().map(|i| i.object).collect();
+        assert_eq!(objects.len(), 2, "{objects:?}");
+        assert_eq!(objects.into_iter().collect::<HashSet<_>>(), HashSet::from([idx_ref, form_only_ref]));
         let mut deep_out = Vec::new();
         collect(&doc, &page_res, 13, &mut HashSet::new(), &mut deep_out);
         assert!(deep_out.is_empty());

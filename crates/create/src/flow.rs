@@ -620,10 +620,10 @@ mod tests {
         // Leading space, trailing space in its own span (trimmed/popped), and over-wide word with tiny width.
         let spans = vec![Span::new(" a", Face::Bold), Span::new(" ", Face::Regular), Span::new("WWW", Face::Mono)];
         let lines = text_of(&spans, 10.0, 2.0);
-        assert!(!lines.is_empty());
+        assert_eq!(lines, vec!["a", "W", "W", "W"]);
 
         // Empty table is a no-op; multi-page headerless table skips repeating a header; tall cell truncates with ellipsis.
-        let tall_cell = "line\n".repeat(MAX_CELL_LINES + 5);
+        let tall_cell = (0..MAX_CELL_LINES + 5).map(|i| format!("cell{i}")).collect::<Vec<_>>().join("\n");
         let mut rows: Vec<Vec<String>> = (0..80).map(|i| vec![format!("r{i}")]).collect();
         rows[0] = vec![tall_cell];
         let (doc, _) = render(
@@ -636,7 +636,21 @@ mod tests {
             PageSetup::portrait(crate::LETTER),
         )
         .unwrap();
-        assert!(pdfcraft_model::pages(&doc).len() > 1);
+        let pages = pdfcraft_model::pages(&doc);
+        assert!(pages.len() > 1);
+        let page_bytes = |p: &pdfcraft_model::Page| {
+            let Object::Stream(s) = &*doc.resolve(p.dict.get(b"Contents").unwrap()) else { panic!("no content stream") };
+            s.decoded().unwrap()
+        };
+        let p0 = page_bytes(&pages[0]);
+        let p1 = page_bytes(&pages[1]);
+        let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        let ellip = literal(&win_ansi(&format!("cell{}…", MAX_CELL_LINES - 1)));
+        assert!(has(&p0, b"(cell0)"), "first line of tall cell is drawn");
+        assert!(has(&p0, &ellip), "tall cell is truncated at MAX_CELL_LINES with an ellipsis");
+        assert!(!has(&p0, &format!("(cell{MAX_CELL_LINES})").into_bytes()), "lines past MAX_CELL_LINES are dropped");
+        assert!(!has(&p0, b"0.88 g") && !has(&p0, b"/F2 "), "headerless table has no shaded bold header");
+        assert!(!has(&p1, b"(cell0)") && !has(&p1, b"0.88 g"), "headerless table does not repeat row 0 on page 2");
     }
 
     #[test]
