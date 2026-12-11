@@ -606,6 +606,8 @@ mod cov_tests {
         assert!(layout(Vec::new()).glyphs.is_empty());
         // Script segment at x=105..109, y=20..26 fits as subscript on host 1 (y=13..25) and superscript on host 2 (y=22..34).
         let page = layout(vec![g("2", [105.0, 20.0, 109.0, 26.0]), g("HostOne", [0.0, 13.0, 100.0, 25.0]), g("HostTwo", [0.0, 22.0, 100.0, 34.0])]);
-        assert_eq!(page.glyphs.len(), 3);
+        let texts: Vec<&str> = page.glyphs.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(texts, ["HostOne", "2", "HostTwo"]);
+        assert_eq!(page.line_of, [0, 0, 1]);
     }
 }

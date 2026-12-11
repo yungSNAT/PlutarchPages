@@ -46,7 +46,8 @@ const PDF: &str = "dist/demo/pdfcraft-showcase.pdf";
 
 pub fn run(args: &[String]) -> Result<()> {
     let root = crate::assets::root();
-    let target = std::env::var("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| root.join("target"));
+    let default_target = root.join("target");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map_or(default_target, std::path::PathBuf::from);
     run_in(&root, args, Path::new(env!("CARGO")), &target, crate::demo_pdf::run, crate::assets::run)
 }
 
@@ -58,6 +59,11 @@ fn run_in(
     ensure_pdf: impl FnOnce(&[String]) -> Result<()>,
     refresh_assets: impl FnOnce(&[String]) -> Result<()>,
 ) -> Result<()> {
+    for arg in args {
+        if !SCENES.iter().any(|(name, _, _, _)| name == arg) {
+            bail!("unknown screenshot scene `{arg}`");
+        }
+    }
     if !root.join(PDF).is_file() {
         println!("screenshots: building the showcase PDF first");
         ensure_pdf(&[])?;
@@ -198,11 +204,12 @@ mod tests {
         let shot = examples.join("shot");
         write_script(&shot, r#"printf 'png-data' > "$1""#);
 
+        assert!(super::run(&["unknown-scene".into()]).unwrap_err().to_string().contains("unknown screenshot scene"));
         let mut built_pdf = false;
         let mut refreshed = false;
         super::run_in(
             root,
-            &["pdfcraft-viewer".into(), "unknown-scene".into()],
+            &["pdfcraft-viewer".into()],
             &cargo_ok,
             &target,
             |_| {
@@ -227,12 +234,12 @@ mod tests {
         let err = super::run_in(root, &["pdfcraft-viewer".into()], &cargo_ok, &target, |_| Ok(()), |_| Ok(())).expect_err("shot fail");
         assert!(err.to_string().contains("screenshot pdfcraft-viewer failed"), "{err:#}");
 
-        let dist = crate::assets::root().join("dist");
-        if !dist.exists() {
-            std::fs::write(&dist, b"not a dir").expect("block dist dir");
-            let res = super::run(&[]);
-            let _ = std::fs::remove_file(&dist);
-            assert!(res.is_err());
-        }
+        let blocked = crate::gates::PrivateDir::new("screenshots-blocked").unwrap();
+        let pdf_path = blocked.path().join(super::PDF);
+        std::fs::create_dir_all(pdf_path.parent().unwrap()).expect("pdf parent");
+        std::fs::write(&pdf_path, b"%PDF-1.7\n").expect("stub pdf");
+        std::fs::write(blocked.path().join("docs"), b"not a dir").expect("block docs dir");
+        let res = super::run_in(blocked.path(), &[], &cargo_ok, &blocked.path().join("target"), |_| Ok(()), |_| Ok(()));
+        assert!(res.is_err());
     }
 }

@@ -158,6 +158,13 @@ fn short(s: &str) -> String {
 }
 
 fn collect(paths: &[&str]) -> Vec<PathBuf> {
+    collect_with(paths, |p| std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()))
+}
+
+fn collect_with<F>(paths: &[&str], mut read_dir: F) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> std::io::Result<Vec<PathBuf>>,
+{
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
     let mut visited = std::collections::HashSet::new();
@@ -174,8 +181,8 @@ fn collect(paths: &[&str]) -> Vec<PathBuf> {
             if !visited.insert(identity) {
                 continue;
             }
-            if let Ok(rd) = std::fs::read_dir(&p) {
-                stack.extend(rd.flatten().map(|e| e.path()));
+            if let Ok(entries) = read_dir(&p) {
+                stack.extend(entries);
             }
         } else if p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
             out.push(p);
@@ -360,20 +367,14 @@ mod tests {
         edit_round_trip(bytes);
     }
 
-    #[cfg(unix)]
     #[test]
     fn collect_skips_unreadable_directory() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let locked = dir.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
         let hidden = locked.join("hidden.pdf");
         std::fs::write(&hidden, b"%PDF-1.7\n").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let read_err = std::fs::read_dir(&locked).expect_err("unreadable directory must fail read_dir");
-        assert_eq!(read_err.kind(), std::io::ErrorKind::PermissionDenied);
-        let found = collect(&[locked.to_string_lossy().as_ref()]);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let found = collect_with(&[locked.to_string_lossy().as_ref()], |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         assert!(found.is_empty());
         assert_eq!(collect(&[locked.to_string_lossy().as_ref()]), [hidden]);
     }

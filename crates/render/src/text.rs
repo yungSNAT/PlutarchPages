@@ -839,13 +839,18 @@ mod cov_tests {
         };
         assert!(rtl_page.visual_between(0, 2, None).is_none());
 
-        // Single-column straying reading order where visual_between picks the same contiguous range (line 491).
-        let stray_same = PageText {
-            glyphs: vec![glyph("a", [0.0, 10.0, 10.0, 20.0]), glyph("b", [0.0, 0.0, 10.0, 10.0]), glyph("c", [0.0, 25.0, 10.0, 35.0])],
-            line_of: vec![0, 1, 2],
-            space_before: vec![false; 3],
+        // Two-column drag whose picked range equals reading order (0..=1) with non-side-by-side lines (line 491).
+        let same_non_sbs = PageText {
+            glyphs: vec![
+                glyph("a", [60.0, 0.0, 70.0, 10.0]),
+                glyph("b", [0.0, 20.0, 10.0, 30.0]),
+                glyph("c", [0.0, 0.0, 10.0, 10.0]),
+                glyph("d", [60.0, 20.0, 70.0, 30.0]),
+            ],
+            line_of: vec![0, 1, 2, 3],
+            space_before: vec![false; 4],
             truncated: false,
         };
-        let _ = stray_same.visual_between(0, 2, None);
+        assert_eq!(same_non_sbs.visual_between(0, 1, None), None);
     }
 }

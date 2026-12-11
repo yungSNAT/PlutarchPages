@@ -193,7 +193,13 @@ pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
 }
 
 fn run_cmd_in(dir: &Path, pin: &Pin<'_>, args: &[String]) -> anyhow::Result<()> {
-    let update = args.iter().any(|a| a == "--update-pin");
+    let mut update = false;
+    for arg in args {
+        match arg.as_str() {
+            "--update-pin" => update = true,
+            other => anyhow::bail!("unexpected argument `{other}`\nUsage: cargo xtask corpus [--update-pin]"),
+        }
+    }
     let pdf_dir = dir.join("test").join("pdfs");
 
     if update {
@@ -360,13 +366,11 @@ mod tests {
         let wanted = format!("files on disk, the pin records {PDFJS_FILES}");
         assert!(matches!(&found, Ok(State::Mismatch { detail }) if detail.ends_with(&wanted)), "{found:?}");
 
-        let corpus_root = root().join("corpus");
-        if !corpus_root.exists() {
-            std::fs::write(&corpus_root, b"not a dir").expect("block corpus dir");
-            let res = run_cmd(&[]);
-            let _ = std::fs::remove_file(&corpus_root);
-            assert!(res.is_err());
-        }
+        let blocked = crate::gates::PrivateDir::new("corpus-blocked").unwrap();
+        let blocked_file = blocked.path().join("corpus");
+        std::fs::write(&blocked_file, b"not a dir").expect("block corpus dir");
+        let res = run_cmd_in(&blocked_file.join("pdfjs"), &PDFJS_PIN, &[]);
+        assert!(res.is_err());
 
         let dir = crate::gates::PrivateDir::new("corpus-git-init").unwrap();
         run(git(dir.path()).args(["--version"]), "git version").unwrap();
@@ -429,9 +433,10 @@ mod tests {
         std::fs::write(co.join("test/pdfs/a.pdf"), b"tampered").expect("tamper");
         run_cmd_in(&co, &good_pin, &[]).expect("repair mismatch");
 
-        // 4. --update-pin on a fresh checkout (extra arguments are ignored as before).
+        // 4. --update-pin on a fresh checkout, and unknown arguments fail fast through run_cmd.
+        assert!(run_cmd(&["--unknown".into()]).unwrap_err().to_string().contains("unexpected argument"));
         let upd = dir.path().join("update-pin");
-        run_cmd_in(&upd, &good_pin, &["--extra".into(), "--update-pin".into()]).expect("update-pin");
+        run_cmd_in(&upd, &good_pin, &["--update-pin".into()]).expect("update-pin");
         assert!(upd.join(STAMP).is_file());
 
         // 5. Post-fetch digest mismatch fails.

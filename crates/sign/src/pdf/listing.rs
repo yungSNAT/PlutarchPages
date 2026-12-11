@@ -684,12 +684,14 @@ mod tests {
     fn digest_cache_evicts_revisions_and_digests_and_skips_stale_candidate() {
         let cache = DigestCache::default();
         let mut doc = Document::new_empty();
-        // Exercise digest cache eviction past 64 entries (clears on 66th distinct key).
-        let buf = vec![0u8; 128];
+        // Exercise digest cache eviction past 64 entries (clears on 66th distinct key) with nonuniform bytes.
+        let buf: Vec<u8> = (0..128u8).map(|i| i.wrapping_mul(37).wrapping_add(11)).collect();
         let first_digest_key = (0, 1, 128, DigestAlg::Sha256, fingerprint(&buf));
+        let mut seen_digests = std::collections::HashSet::new();
         for i in 0..65 {
             let got = cache.digest(DigestAlg::Sha256, &buf, i, i + 1, 128);
             assert_eq!(got, DigestAlg::Sha256.digest(&[&buf[..i], &buf[i + 1..128]]));
+            assert!(seen_digests.insert(got), "each byte-range exclusion must produce a distinct digest");
         }
         {
             let map = cache.map.lock().expect("lock");
