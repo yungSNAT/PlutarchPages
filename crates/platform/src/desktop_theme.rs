@@ -469,6 +469,30 @@ mod portal {
             assert!(woke.load(std::sync::atomic::Ordering::Acquire));
             assert_eq!(shared.get(), None);
         }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn watch_exits_cleanly_when_session_bus_is_unavailable() {
+            if std::env::var_os("PDFCRAFT_TEST_WATCH_NO_BUS").is_some() {
+                let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let woke_flag = Arc::clone(&woke);
+                let shared = Arc::new(Shared::new(move || {
+                    woke_flag.store(true, std::sync::atomic::Ordering::Release);
+                }));
+                futures_lite::future::block_on(watch(Arc::clone(&shared)));
+                assert!(woke.load(std::sync::atomic::Ordering::Acquire));
+                assert_eq!(shared.get(), None);
+                return;
+            }
+            let exe = std::env::current_exe().unwrap();
+            let status = std::process::Command::new(exe)
+                .args(["--exact", "desktop_theme::portal::tests::watch_exits_cleanly_when_session_bus_is_unavailable"])
+                .env("PDFCRAFT_TEST_WATCH_NO_BUS", "1")
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/pdfcraft-test-bus")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{status}");
+        }
     }
 }
 
