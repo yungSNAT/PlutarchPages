@@ -137,16 +137,9 @@ mod native {
                         let _ = reply.send(Reply::Outcome(Box::new(o)));
                     }
                 });
-                spawned.map_err(|e| format!("the script engine could not start: {e}"))?;
+                let _ = spawned.map_err(|e| format!("the script engine could not start: {e}"))?;
                 super::ENGINES_STARTED.with(|n| n.set(n.get().saturating_add(1)));
-                match from.recv_timeout(self.start_limit) {
-                    Ok(Reply::Ready) => {}
-                    Ok(_) => return Err("the script engine answered out of turn".into()),
-                    Err(RecvTimeoutError::Timeout) => {
-                        return Err(format!("the script engine took longer than {:.0} s to start", self.start_limit.as_secs_f64()));
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return Err("the script engine stopped with an internal error".into()),
-                }
+                wait_ready(&from, self.start_limit)?;
                 self.worker = Some(Worker { to, from });
             }
             self.worker.as_mut().ok_or_else(|| "the script engine is not running".into())
@@ -214,6 +207,90 @@ mod native {
                     }
                 }
             }
+        }
+    }
+
+    fn wait_ready(from: &std::sync::mpsc::Receiver<Reply>, start_limit: Duration) -> Result<(), String> {
+        match from.recv_timeout(start_limit) {
+            Ok(Reply::Ready) => Ok(()),
+            Ok(_) => Err("the script engine answered out of turn".into()),
+            Err(RecvTimeoutError::Timeout) => Err(format!("the script engine took longer than {:.0} s to start", start_limit.as_secs_f64())),
+            Err(RecvTimeoutError::Disconnected) => Err("the script engine stopped with an internal error".into()),
+        }
+    }
+
+    #[cfg(test)]
+    mod cov_tests {
+        use super::*;
+        use crate::xfa::{XfaEvent, XfaNode};
+        use std::sync::{Arc, mpsc};
+
+        fn dummy_script(timeout: Duration) -> Script {
+            Script {
+                source: "1".into(),
+                formcalc: false,
+                event: XfaEvent::default(),
+                root: Arc::new(XfaNode::default()),
+                limits: crate::Limits::default(),
+                timeout,
+            }
+        }
+
+        #[test]
+        fn wait_ready_and_session_worker_error_paths() {
+            // wait_ready: Ready, unexpected reply, Timeout, Disconnected (lines 144, 146, 148)
+            let (tx, rx) = mpsc::channel();
+            tx.send(Reply::Ready).unwrap();
+            assert!(wait_ready(&rx, Duration::from_secs(1)).is_ok());
+            tx.send(Reply::Started).unwrap();
+            assert!(wait_ready(&rx, Duration::from_secs(1)).is_err());
+            assert!(wait_ready(&rx, Duration::ZERO).is_err());
+            drop(tx);
+            assert!(wait_ready(&rx, Duration::from_secs(1)).is_err());
+
+            // worker() returning Err -> failed() (lines 161, 169)
+            let mut s0 = XfaSession::new(XfaDoc::default());
+            s0.start_limit = Duration::ZERO;
+            let _ = s0.run(dummy_script(Duration::from_secs(1)));
+
+            // worker.to.send failing -> dropped inbox (lines 173, 174)
+            let (to, inbox) = mpsc::channel();
+            drop(inbox);
+            let (_rep_tx, from) = mpsc::channel();
+            let mut s1 = XfaSession::new(XfaDoc::default());
+            s1.worker = Some(Worker { to, from });
+            let o1 = s1.run(dummy_script(Duration::from_secs(1)));
+            assert!(o1.error.is_some());
+
+            // Reply::Ready (199), duplicate Reply::Started (196), then Outcome
+            let (to, _inbox) = mpsc::channel();
+            let (rep_tx, from) = mpsc::channel();
+            rep_tx.send(Reply::Ready).unwrap();
+            rep_tx.send(Reply::Started).unwrap();
+            rep_tx.send(Reply::Started).unwrap();
+            rep_tx.send(Reply::Outcome(Box::default())).unwrap();
+            let mut s2 = XfaSession::new(XfaDoc::default());
+            s2.worker = Some(Worker { to, from });
+            let o2 = s2.run(dummy_script(Duration::from_secs(1)));
+            assert!(o2.error.is_none());
+
+            // Timeout before Reply::Started (line 204)
+            let (to, _inbox) = mpsc::channel();
+            let (_rep_tx, from) = mpsc::channel();
+            let mut s3 = XfaSession::new(XfaDoc::default());
+            s3.start_limit = Duration::from_millis(1);
+            s3.worker = Some(Worker { to, from });
+            let o3 = s3.run(dummy_script(Duration::from_secs(1)));
+            assert!(o3.abandoned);
+
+            // Disconnected during run() (lines 212, 213)
+            let (to, _inbox) = mpsc::channel();
+            let (rep_tx, from) = mpsc::channel();
+            drop(rep_tx);
+            let mut s4 = XfaSession::new(XfaDoc::default());
+            s4.worker = Some(Worker { to, from });
+            let o4 = s4.run(dummy_script(Duration::from_secs(1)));
+            assert!(o4.error.is_some());
         }
     }
 }

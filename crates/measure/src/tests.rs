@@ -711,3 +711,152 @@ fn a_compound_y_keeps_its_units_and_cyx() {
     overflow_y.y = 2.0;
     assert!(overflow_y.dictionary().is_err());
 }
+
+#[test]
+fn cov_lib_edge_cases() {
+    // Kind::from_name
+    assert_eq!(Kind::from_name("perimeter"), Some(Kind::Perimeter));
+    assert_eq!(Kind::from_name("unknown"), None);
+
+    // Scale::validate invalid ratio
+    let bad_ratio = Scale { ratio: "a".repeat(257), ..Scale::default() };
+    assert!(bad_ratio.validate().is_err());
+
+    // Scale::dictionary with formats (y: None) and x != y
+    let x = "[<< /U (ft) /C 0.001 >> << /U (in) /C 12 /F /D /D 100 >>]";
+    let measure = format!("<< /Type /Measure /Subtype /RL /X {x} /D {x} /A [<< /U (sq ft) /C 1 >>] >>");
+    let d = fixture("", &format!("/VP [<< /Type /Viewport /BBox [0 0 612 792] /Measure {measure} >>]"), &[]);
+    let mut scale = scale_at(&d, 0, [10.0, 10.0]).unwrap();
+    // Compound decimal distance precision (line 261)
+    assert_eq!(scale.precision, 2);
+    scale.y = scale.x * 2.0;
+    let dict = scale.dictionary().unwrap();
+    assert!(dict.get(b"Y").is_some());
+    assert_eq!(dict.get(b"CYX").and_then(Object::as_f64), Some(1.0));
+
+    // Scale::read mismatched X and D units
+    let mismatch = "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] /D [<< /U (in) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>";
+    let dm = fixture("", &format!("/VP [<< /Type /Viewport /BBox [0 0 612 792] /Measure {mismatch} >>]"), &[]);
+    assert!(scale_at(&dm, 0, [10.0, 10.0]).is_err());
+
+    // reading() with empty points slice
+    let r = reading(Kind::Distance, &[], &Scale::default()).unwrap();
+    assert_eq!((r.delta_x, r.delta_y, r.value), (0.0, 0.0, 0.0));
+
+    // add() with collinear 3-point area (value == 0.0) and oversized label
+    let mut doc = fixture("", "", &[]);
+    let meta = Meta { date: None, id: String::new() };
+    let zero_area = new(Kind::Area, vec![[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]);
+    assert!(add(&mut doc, &zero_area, &meta).is_err());
+    let mut long_label = new(Kind::Distance, vec![[0.0, 0.0], [10.0, 0.0]]);
+    long_label.label = "x".repeat(513);
+    assert!(add(&mut doc, &long_label, &meta).is_err());
+
+    // list() with odd vertex count and Area with missing /Measure
+    let valid_m = "<< /Type /Measure /Subtype /RL /X [<< /U (m) /C 1 >>] /D [<< /U (m) /C 1 >>] /A [<< /U (m2) /C 1 >>] >>";
+    let annots_doc = fixture(
+        "",
+        &format!(
+            "/Annots [<< /Type /Annot /Subtype /PolyLine /IT /PolyLineDimension /Measure {valid_m} /Vertices [0 0 10] >> << /Type /Annot /Subtype /Polygon /IT /PolygonDimension /Vertices [0 0 10 0 10 10] >>]"
+        ),
+        &[],
+    );
+    let listed = list(&annots_doc);
+    assert_eq!(listed.unsupported.len(), 2);
+
+    // list() hitting MAX_ANNOTATIONS using 100 pages sharing one 1,001-null /Annots array
+    let kids: String = (3..103).map(|i| format!("{i} 0 R")).collect::<Vec<_>>().join(" ");
+    let nulls = vec!["null"; 1001].join(" ");
+    let mut pdf =
+        Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!("<< /Type /Pages /Kids [{kids}] /Count 100 /MediaBox [0 0 612 792] >>"));
+    for _ in 0..100 {
+        pdf = pdf.obj("<< /Type /Page /Parent 2 0 R /Annots 103 0 R >>");
+    }
+    pdf = pdf.obj(format!("[{nulls}]"));
+    let many_annots = Document::open(Arc::new(pdf.build())).unwrap();
+    assert!(list(&many_annots).truncated);
+
+    // scale_at() with viewport lacking /BBox
+    let no_bbox = fixture("", "/VP [<< /Type /Viewport >>]", &[]);
+    assert!(scale_at(&no_bbox, 0, [10.0, 10.0]).is_ok());
+
+    // set_scale() hitting MAX_VIEWPORTS (1024)
+    let vps = vec!["<< /Type /Viewport >>"; 1024].join(" ");
+    let mut full_vp = fixture("", &format!("/VP [{vps}]"), &[]);
+    assert!(set_scale(&mut full_vp, 0, [0.0, 0.0, 100.0, 100.0], "extra", &Scale::default()).is_err());
+}
+
+#[test]
+fn cov_snap_edge_cases() {
+    // Page with no /Contents
+    let no_contents = Document::open(Arc::new(
+        Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .build(),
+    ))
+    .unwrap();
+    let g_empty = snap::geometry(&no_contents, 0).unwrap();
+    assert_eq!(g_empty.segment_count(), 0);
+    // Invalid snap tolerance
+    assert!(g_empty.snap([0.0, 0.0], -1.0, snap::SnapOptions::default()).is_err());
+
+    // Single stream with bytes: 0 hits remaining == 0
+    let single = fixture("0 0 m 10 0 l S", "", &[]);
+    let g_zero = snap::geometry_with_limits(&single, 0, snap::Limits { segments: 100, targets: 100, bytes: 0 }).unwrap();
+    assert!(g_zero.truncated);
+
+    // /Contents array with non-stream element (null)
+    let arr_doc = fixture_with("[4 0 R null]", "0 0 m 10 0 l S", "", &[]);
+    assert_eq!(snap::geometry(&arr_doc, 0).unwrap().segment_count(), 1);
+
+    // "y" curve operator + degenerate "c" curve (0 segments -> before == after)
+    let curves = fixture("0 0 m 10 20 30 0 y 0 0 m 0 0 0 0 0 0 c S", "", &[]);
+    assert!(snap::geometry(&curves, 0).unwrap().segment_count() > 0);
+
+    // segment() and curve() hitting limits.segments inside a single op
+    let rect_doc = fixture("0 0 100 100 re S", "", &[]);
+    let g_rect = snap::geometry_with_limits(&rect_doc, 0, snap::Limits { segments: 2, targets: 100, bytes: 1024 }).unwrap();
+    assert!(g_rect.truncated);
+    let curve_doc = fixture("0 0 m 0 100 100 100 100 0 c S", "", &[]);
+    let g_curve = snap::geometry_with_limits(&curve_doc, 0, snap::Limits { segments: 2, targets: 100, bytes: 1024 }).unwrap();
+    assert!(g_curve.truncated);
+
+    // Fill closures loop hitting limits.segments (2 segments + 2 closures with limit 3)
+    let fill_cap = fixture("0 0 m 10 0 l 0 10 m 10 10 l f", "", &[]);
+    let g_fill = snap::geometry_with_limits(&fill_cap, 0, snap::Limits { segments: 3, targets: 100, bytes: 1024 }).unwrap();
+    assert!(g_fill.truncated);
+
+    // Normal Form XObject (seen.remove) and 33-deep nested Form XObjects (depth >= 32)
+    let mut pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F0 5 0 R >> >> >>")
+        .stream("", "/F0 Do");
+    for i in 0..33u32 {
+        let next = i + 6;
+        if i < 32 {
+            pdf = pdf.stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F{n} {next} 0 R >> >>", n = i + 1),
+                format!("/F{n} Do", n = i + 1),
+            );
+        } else {
+            pdf = pdf.stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 m 5 5 l S");
+        }
+    }
+    let deep_doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let g_deep = snap::geometry(&deep_doc, 0).unwrap();
+    assert!(g_deep.truncated);
+
+    // Shallow non-truncated Form XObject
+    let shallow_pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /F0 5 0 R >> >> >>")
+        .stream("", "/F0 Do")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 m 5 5 l S");
+    let shallow_doc = Document::open(Arc::new(shallow_pdf.build())).unwrap();
+    let g_shallow = snap::geometry(&shallow_doc, 0).unwrap();
+    assert!(!g_shallow.truncated && g_shallow.segment_count() == 1);
+}

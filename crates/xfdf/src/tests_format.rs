@@ -360,10 +360,8 @@ fn appearance_of(doc: &Document, d: &Dict) -> (Vec<u8>, Vec<u8>) {
     let n = doc.resolve(sub_dict(doc, d, b"AP").get(b"N").unwrap());
     let Object::Stream(n) = n.as_ref() else { panic!("no appearance stream") };
     let im = sub_dict(doc, &sub_dict(doc, &n.dict, b"Resources"), b"XObject").get(b"Im0").map(|o| doc.resolve(o));
-    let pixels = match im.as_deref() {
-        Some(Object::Stream(s)) => s.decoded().unwrap(),
-        _ => Vec::new(),
-    };
+    let Some(Object::Stream(s)) = im.as_deref() else { panic!("no Im0 stream") };
+    let pixels = s.decoded().unwrap();
     (n.decoded().unwrap(), pixels)
 }
 
@@ -1213,4 +1211,177 @@ fn a_redaction_marks_rect_holds_its_quads() {
     let mut dst = pages(1);
     import(&mut dst, xml.as_bytes()).unwrap();
     assert_eq!(f64s(&dst, named(&dst, "r").get(b"Rect")), vec![10.0, 20.0, 90.0, 50.0]);
+}
+
+#[test]
+fn cov_xfdf_common_appearance_and_lib_edge_cases() {
+    // lib.rs:153 — data_values on FDF without /Fields
+    let empty_fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    assert!(data_values(empty_fdf).unwrap().is_empty());
+
+    // common.rs:118, 120, 165 — hex() grayscale & CMYK, text_of() non-String/Name
+    assert_eq!(common::hex(&[0.5]).as_deref(), Some("#808080"));
+    assert_eq!(common::hex(&[0.0, 1.0, 1.0, 0.0]).as_deref(), Some("#FF0000"));
+    let doc = pages(1);
+    let mut non_text = Dict::new();
+    non_text.set(b"K".to_vec(), Object::Int(7));
+    assert_eq!(common::text_of(&doc, &non_text, b"K"), None);
+
+    // common.rs:103, 216, 231 — el_text & walk_xfdf non-Text child in <value> + MAX_DEPTH
+    let mut dst = pages(1);
+    let comment_val = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="a"><value>hi<!-- c -->!</value></field></fields></xfdf>"#;
+    assert!(matches!(import(&mut dst, comment_val.as_bytes()), Err(DataError::NothingImported)));
+    let mut deep_fields = String::from(r#"<field name="leaf"><value>x</value></field>"#);
+    for i in 0..66 {
+        deep_fields = format!(r#"<field name="f{i}">{deep_fields}</field>"#);
+    }
+    let deep_xml = format!(r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields>{deep_fields}</fields></xfdf>"#);
+    assert!(import(&mut dst, deep_xml.as_bytes()).is_err());
+
+    // appearance.rs:58, 132, 133, 251, 325, 326, 338, 374
+    let mut ap_doc = pages(1);
+    let s1 = ap_doc.add(Object::Stream(Stream { dict: Dict::new(), raw: b"q Q".to_vec().into() }));
+    let mut n_states = Dict::new();
+    n_states.set(b"On".to_vec(), Object::Ref(s1));
+    let mut r_states = Dict::new();
+    r_states.set(b"Other".to_vec(), Object::Ref(s1));
+    let mut ap = Dict::new();
+    ap.set(b"N".to_vec(), Object::Dict(n_states));
+    ap.set(b"R".to_vec(), Object::Dict(r_states));
+    ap.set(b"Extra".to_vec(), Object::Array(vec![Object::Null, Object::Bool(false)]));
+    let mut d = annot("Stamp", "st", [10.0, 10.0, 50.0, 50.0]);
+    d.set(b"AP".to_vec(), Object::Dict(ap));
+    d.set(b"AS".to_vec(), Object::name("On"));
+    let mut budget = appearance::MAX_APPEARANCE_BYTES;
+    let encoded = appearance::encode(&ap_doc, &d, &mut budget).unwrap();
+    let mut dec_budget = appearance::MAX_APPEARANCE_BYTES;
+    assert!(appearance::decode(&encoded, &mut dec_budget).is_ok());
+
+    // appearance::decode bytes.len() > limit (line 251)
+    let mut tiny = 2usize;
+    assert!(appearance::decode("QUJD", &mut tiny).is_err());
+
+    // appearance::read BOOL invalid (326) and unknown element (338)
+    let b64 = |xml: &str| base64::engine::Engine::encode(&base64::engine::general_purpose::STANDARD, xml.as_bytes());
+    let mut b = appearance::MAX_APPEARANCE_BYTES;
+    assert!(appearance::decode(&b64(r#"<DICT><BOOL KEY="X" VAL="maybe"/></DICT>"#), &mut b).is_err());
+    assert!(appearance::decode(&b64(r#"<DICT><BOGUS KEY="X"/></DICT>"#), &mut b).is_err());
+
+    // appearance::has_appearance with non-Stream/Dict /N (line 374)
+    let mut bad_ap_d = Dict::new();
+    let mut bad_ap = Dict::new();
+    bad_ap.set(b"N".to_vec(), Object::Int(42));
+    bad_ap_d.set(b"AP".to_vec(), Object::Dict(bad_ap));
+    assert!(!appearance::has_appearance(&ap_doc, &bad_ap_d));
+}
+
+#[test]
+fn cov_xfdf_export_outlines_and_import_edge_cases() {
+    // xfdf.rs:67, 148, 149, 350, 381, 409, 432
+    let mut src = pages(1);
+    // Portable nested Dict in /PCMeta + Inset border + opacity + bad popup rect
+    let mut a1 = annot("Square", "a1", [10.0, 10.0, 50.0, 50.0]);
+    let mut pc_dict = Dict::new();
+    pc_dict.set(b"K".to_vec(), Object::Int(1));
+    a1.set(b"PCMeta".to_vec(), Object::Dict(pc_dict));
+    let mut bs1 = Dict::new();
+    bs1.set(b"S".to_vec(), Object::name("I"));
+    a1.set(b"BS".to_vec(), Object::Dict(bs1));
+    a1.set(b"CA".to_vec(), Object::Real(0.5));
+    let mut bad_pop = Dict::new();
+    bad_pop.set(b"Rect".to_vec(), nums(&[0.0, 0.0]));
+    a1.set(b"Popup".to_vec(), Object::Dict(bad_pop));
+    put(&mut src, a1);
+
+    // Underline border + callout without /LE + missing /Rect
+    let mut a2 = Dict::new();
+    a2.set(b"Type".to_vec(), Object::name("Annot"));
+    a2.set(b"Subtype".to_vec(), Object::name("FreeText"));
+    let mut bs2 = Dict::new();
+    bs2.set(b"S".to_vec(), Object::name("U"));
+    a2.set(b"BS".to_vec(), Object::Dict(bs2));
+    a2.set(b"CL".to_vec(), nums(&[0.0, 0.0, 10.0, 10.0]));
+    put(&mut src, a2);
+
+    let copied = export_xfdf_comments(&src, &[(0, 0), (0, 1)], "src.pdf");
+    assert!(copied.contains("opacity=\"0.5\""));
+    assert!(copied.contains("pdfcraft:keys="));
+
+    // xfdf.rs:470, 481, 741, 746, 753 — PushButton, shared prefix fields, ReadOnly text field
+    let mut form_doc = pages(1);
+    let make_field = |ft: &str, ff: i64, name: &str, val: Option<&str>, rect: [f64; 4]| {
+        let mut f = Dict::new();
+        f.set(b"Type".to_vec(), Object::name("Annot"));
+        f.set(b"Subtype".to_vec(), Object::name("Widget"));
+        f.set(b"FT".to_vec(), Object::name(ft));
+        f.set(b"Ff".to_vec(), Object::Int(ff));
+        f.set(b"T".to_vec(), PdfString::text(name));
+        if let Some(v) = val {
+            f.set(b"V".to_vec(), PdfString::text(v));
+        }
+        f.set(b"Rect".to_vec(), nums(&rect));
+        f
+    };
+    let f1 = put(&mut form_doc, make_field("Btn", 65536, "btn", None, [0.0, 0.0, 20.0, 20.0]));
+    let f2 = put(&mut form_doc, make_field("Tx", 1, "grp.a", Some("old"), [0.0, 30.0, 50.0, 50.0]));
+    let f3 = put(&mut form_doc, make_field("Tx", 0, "grp.b", Some("two"), [0.0, 60.0, 50.0, 80.0]));
+    let root = form_doc.root().unwrap();
+    let mut acro = Dict::new();
+    acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(f1), Object::Ref(f2), Object::Ref(f3)]));
+    form_doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    let exported = export_xfdf(&form_doc, false, true, "f.pdf");
+    assert!(!exported.contains("name=\"btn\""));
+    assert!(exported.contains("name=\"grp\""));
+    let imp_fields = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="btn"><value>x</value></field><field name="grp"><field name="a"><value>new</value></field></field></fields></xfdf>"#;
+    let rep = import(&mut form_doc, imp_fields.as_bytes()).unwrap();
+    assert_eq!(rep.fields, 1);
+
+    // xfdf.rs:574, 580, 589, 595-597, 619, 638-639, 643, 677 — comment_outlines & comments_bounds
+    let outlines_xml = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+<line page="0" rect="0,0,10,10"/>
+<polygon page="0" rect="0,0,10,10"/>
+<ink page="0" rect="0,0,10,10"/>
+<highlight page="0" rect="0,0,10,10"/>
+<highlight page="0"/>
+<square page="0"/>
+<freetext page="0" rect="0,0,100,50"><contents>A</contents><defaultappearance></defaultappearance></freetext>
+<freetext page="0" rect="0,0,100,50" callout="0,0,50,25" fringe="1,2,3,4"><contents>B</contents></freetext>
+</annots></xfdf>"#;
+    let outlines = comment_outlines(outlines_xml);
+    assert!(!outlines.is_empty());
+    assert!(comments_bounds(outlines_xml).is_some());
+
+    // xfdf.rs:102, 108, 889, 920, 998, 1063, 1084, 1199, 1220
+    let mut dst = pages(1);
+    // Protected field annotation with /FT directly on it (line 920)
+    let mut field_annot = annot("Square", "prot", [10.0, 10.0, 40.0, 40.0]);
+    field_annot.set(b"FT".to_vec(), Object::name("Tx"));
+    put(&mut dst, field_annot);
+
+    let edge_xml = format!(
+        r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+<square page="0" rect="10,10,30,30" name="prot" xmlns:p="{ns}" p:keys="&lt;&lt; /PCX 1 &gt;&gt;" xmlns:o="urn:other" o:keys="ignored"><contents-richtext><p>a</p><p>b</p></contents-richtext></square>
+<redact page="0" rect="100,200,10,20" name="rev"/>
+<text page="0" rect="10,10,30,30" name="orphan" inreplyto="missing-parent"><contents>r</contents></text>
+</annots></xfdf>"#,
+        ns = xfdf::PDFCRAFT_NS
+    );
+    let rep = import(&mut dst, edge_xml.as_bytes()).unwrap();
+    assert_eq!(rep.comments, 3);
+
+    // import_comments with fresh prefix and missing parent (line 1199)
+    let orphan_xml = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><text page="0" rect="10,10,30,30" name="r1" inreplyto="absent"><contents>r</contents></text></annots></xfdf>"#;
+    let rep = import_comments(&mut dst, orphan_xml, Some(0), Some("cp"), None).unwrap();
+    assert_eq!(rep.comments, 1);
+
+    // Redact with infinite-width rect that cannot be drawn (line 1063)
+    let mut rdoc = pages(1);
+    let bad_redact = r#"<?xml version="1.0"?><xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><redact page="0" rect="-1e308,-1e308,1e308,1e308" name="z"/></annots></xfdf>"#;
+    assert!(import(&mut rdoc, bad_redact.as_bytes()).is_err());
+
+    // add_popup on a page without /Annots (line 1084)
+    let mut pdoc = pages(1);
+    let page_ref = pdfcraft_model::pages(&pdoc)[0].obj;
+    let parent_ref = pdoc.add(Object::Dict(annot("Text", "p", [0.0, 0.0, 10.0, 10.0])));
+    xfdf::add_popup(&mut pdoc, page_ref, parent_ref, &[0.0, 0.0, 50.0, 50.0], false).unwrap();
 }

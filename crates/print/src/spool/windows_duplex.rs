@@ -194,6 +194,7 @@ mod tests {
         }
         assert_eq!(supported_default(Some(Duplex::Off), || panic!("simplex needs no capability query")), Some(Duplex::Off));
         assert_eq!(supported_default(None, || panic!("unspecified needs no capability query")), None);
+        assert_eq!(driver_default(Ok(Some(Duplex::LongEdge))), Some(Duplex::LongEdge));
     }
 
     /// Reads settings only: never submits a job or changes the printer's preferences.

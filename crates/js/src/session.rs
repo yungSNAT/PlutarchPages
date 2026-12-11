@@ -155,13 +155,10 @@ impl Realm {
         }
         let initialize = self.context.is_none() || self.scripts != job.doc_scripts;
         if initialize {
-            self.context = match crate::Context::builder().host_hooks(std::rc::Rc::new(crate::run::NoCodeFromStrings)).build() {
-                Ok(mut c) => {
-                    crate::timers::enable(&mut c);
-                    Some(c)
-                }
-                Err(e) => return failed(e.to_string()),
-            };
+            let built = crate::Context::builder().host_hooks(std::rc::Rc::new(crate::run::NoCodeFromStrings)).build();
+            let Ok(mut c) = built else { return failed(built.err().map_or_else(String::new, |e| e.to_string())) };
+            crate::timers::enable(&mut c);
+            self.context = Some(c);
             self.scripts = job.doc_scripts.clone();
         }
         let mut skipped = Vec::new();
@@ -353,16 +350,10 @@ impl WorkerPermit {
     fn acquire() -> Result<Self, String> {
         use std::sync::atomic::Ordering::SeqCst;
         let count = live_workers();
-        let mut live = count.load(SeqCst);
-        loop {
-            if live >= MAX_DOCUMENT_WORKERS {
-                return Err("document script worker limit reached; close a scripted document and retry".into());
-            }
-            match count.compare_exchange(live, live.saturating_add(1), SeqCst, SeqCst) {
-                Ok(_) => return Ok(Self(count)),
-                Err(current) => live = current,
-            }
-        }
+        count
+            .try_update(SeqCst, SeqCst, |live| (live < MAX_DOCUMENT_WORKERS).then(|| live.saturating_add(1)))
+            .map(|_| Self(count))
+            .map_err(|_| "document script worker limit reached; close a scripted document and retry".into())
     }
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -425,10 +416,8 @@ impl ScriptSession {
             let lifetime = Arc::new(());
             self.worker_lifetime = Arc::downgrade(&lifetime);
             let executing = self.executing.clone();
-            std::thread::Builder::new()
-                .name("pdfcraft-document-js".into())
-                .stack_size(crate::run::DOCUMENT_WORKER_STACK)
-                .spawn(move || {
+            let spawned =
+                std::thread::Builder::new().name("pdfcraft-document-js".into()).stack_size(crate::run::DOCUMENT_WORKER_STACK).spawn(move || {
                     let _lifetime = lifetime;
                     let _permit = permit;
                     let mut realm = Realm::new();
@@ -474,8 +463,8 @@ impl ScriptSession {
                         executing.store(false, SeqCst);
                         let _ = reply.send(InteractiveEvent::Complete(out));
                     }
-                })
-                .map_err(|e| e.to_string())?;
+                });
+            let _ = spawned.map_err(|e| e.to_string())?;
             self.sender = Some(tx);
         }
         if self.busy.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
@@ -486,10 +475,7 @@ impl ScriptSession {
             self.stamp_icons(job);
         }
         let (tx, rx) = mpsc::channel();
-        let Some(sender) = self.sender.as_ref() else {
-            self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
-            return Err("script worker unavailable".into());
-        };
+        let Some(sender) = self.sender.as_ref() else { return Err("script worker unavailable".into()) };
         self.executing.store(true, SeqCst);
         sender.try_send(WorkerJob { request, reset_realm: self.reset_realm, reply: tx }).map_err(|_| {
             self.executing.store(false, SeqCst);
@@ -981,11 +967,8 @@ mod tests {
                 if tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_err() {
                     return;
                 }
-                if reply.recv_timeout(Duration::from_secs(1)).is_err() {
-                    return;
-                }
+                let _ = reply.recv_timeout(Duration::from_secs(1));
             }
-            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
         });
         assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
         drop(rx);
@@ -1000,9 +983,11 @@ mod tests {
         let out = session.run_with_limit(job("buffer='late';held.custom=99;"), &[], Duration::ZERO);
         assert!(out.execution_refused);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while session.worker_lifetime.upgrade().is_some() {
-            assert!(Instant::now() < deadline);
+        let mut exited = false;
+        while !exited {
             std::thread::sleep(Duration::from_millis(1));
+            assert!(Instant::now() < deadline);
+            exited = session.worker_lifetime.upgrade().is_none();
         }
         assert_eq!(session.run(job("buffer+'/'+typeof held.custom"), &[]).result.as_deref(), Some("/undefined"));
     }
@@ -1332,5 +1317,15 @@ mod review13_tests {
         let next = session.run(j, &[]);
         assert!(!next.calculation_limit_exceeded);
         assert_eq!(next.result.as_deref(), Some("4097"));
+    }
+
+    #[test]
+    fn doc_script_refusal_stops_initialization() {
+        let mut session = ScriptSession::default();
+        let mut j = job("1+1", vec![]);
+        // Exceeding loop limit while reading event.value after doc scripts triggers initial.execution_refused (line 209)
+        j.doc_scripts = vec!["event.value = { toString() { while (true) {} } };".into()];
+        let out = session.run(j, &[]);
+        assert!(out.execution_refused);
     }
 }

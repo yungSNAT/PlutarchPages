@@ -207,3 +207,51 @@ impl<'a> Walk<'a> {
         mask.as_dict().and_then(|m| m.get(b"G")).is_some_and(|group| self.xobject(group, depth + 1))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_cos::Stream;
+
+    #[test]
+    fn type3_walk_edge_cases_coverage() {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let o1 = out.len();
+        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let o2 = out.len();
+        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::open(Arc::new(out)).unwrap();
+        let clean = HashSet::new();
+
+        // Budget exhausted in page's `/Annots` loop.
+        let mut page = Dict::new();
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Dict(Dict::new())]));
+        let mut walk = Walk { doc: &doc, seen: HashSet::new(), clean: &clean, left: 0 };
+        assert!(walk.page(&page, Content::DocumentAndMarkups));
+
+        // Budget exhausted in `/Pattern` loop, then non-stream/non-dict pattern returning `false`.
+        let mut patterns = Dict::new();
+        patterns.set(b"P0".to_vec(), Object::Int(0));
+        let mut res = Dict::new();
+        res.set(b"Pattern".to_vec(), Object::Dict(patterns));
+        let res_obj = Object::Dict(res);
+        let mut walk = Walk { doc: &doc, seen: HashSet::new(), clean: &clean, left: 1 };
+        assert!(walk.resources(&res_obj, 0));
+        let mut walk = Walk { doc: &doc, seen: HashSet::new(), clean: &clean, left: 10 };
+        assert!(!walk.resources(&res_obj, 0));
+
+        // Image XObject returns `false`, and `graphics_state` past `MAX_DEPTH` returns `true`.
+        let mut img = Dict::new();
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        let img_obj = Object::Stream(Stream { dict: img, raw: Vec::new().into() });
+        assert!(!walk.xobject(&img_obj, 0));
+        assert!(walk.graphics_state(&Object::Null, MAX_DEPTH + 1));
+    }
+}

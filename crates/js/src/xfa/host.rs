@@ -71,11 +71,9 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         props: Arc::default(),
         items: None,
     }];
-    if let Some(ci) = flatten(root, Some(0), &mut nodes, 1)
-        && let Some(f) = nodes.get_mut(0)
-    {
-        f.children = Arc::from([ci]);
-    }
+    let _ = flatten(root, Some(0), &mut nodes, 1).map(|ci| {
+        let _ = nodes.get_mut(0).map(|f| f.children = Arc::from([ci]));
+    });
     nodes
 }
 
@@ -199,13 +197,11 @@ impl XHost {
         if self.removed(i) || !self.reserve(&e, payload(&e)) {
             return;
         }
-        if let Some(n) = self.nodes.get_mut(i) {
-            match &e {
-                XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
-                XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
-                _ => {}
-            }
-        }
+        let _ = self.nodes.get_mut(i).map(|n| match &e {
+            XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
+            XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
+            _ => {}
+        });
         self.record(e);
     }
 
@@ -326,10 +322,10 @@ impl XHost {
         if !self.reserve(&effect, text.len().saturating_add(payload(&effect))) {
             return true;
         }
-        if let Some(n) = self.nodes.get_mut(i) {
+        let _ = self.nodes.get_mut(i).map(|n| {
             n.value = text;
             n.formatted = None;
-        }
+        });
         self.record(effect);
         true
     }
@@ -374,11 +370,96 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
             kids.push(ci);
         }
     }
-    if let Some(h) = out.get_mut(idx) {
-        h.children = kids.into();
-    }
+    let _ = out.get_mut(idx).map(|h| h.children = kids.into());
     Some(idx)
 }
 
 #[cfg(test)]
 mod fork_tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+    use crate::formcalc::run_formcalc;
+    use crate::xfa::{XfaEvent, XfaProp, XfaProps, run_xfa};
+
+    fn sample_form() -> XfaNode {
+        let border_prop = XfaProp {
+            tag: "border".into(),
+            attrs: vec![],
+            text: None,
+            children: vec![XfaProp { tag: "edge".into(), attrs: vec![], text: None, children: vec![] }],
+        };
+        let mut a = XfaNode {
+            name: "a".into(),
+            som: "form[0].a[0]".into(),
+            kind: Some(XfaKind::Field),
+            value: "10".into(),
+            numeric: true,
+            props: Arc::new(XfaProps { attrs: vec![], elements: vec![border_prop] }),
+            ..Default::default()
+        };
+        a.presence = "visible".into();
+        let row0 = XfaNode {
+            name: "row".into(),
+            som: "form[0].row[0]".into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            occur_max: Some(5),
+            index: 0,
+            ..Default::default()
+        };
+        let row1 = XfaNode {
+            name: "row".into(),
+            som: "form[0].row[1]".into(),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            occur_max: Some(5),
+            index: 1,
+            ..Default::default()
+        };
+        XfaNode { name: "form".into(), som: "form[0]".into(), kind: Some(XfaKind::Subform), children: vec![a, row0, row1], ..Default::default() }
+    }
+
+    #[test]
+    fn cov_xfa_host_nodes_instances_props_and_formcalc() {
+        let root = sample_form();
+        let doc = XfaDoc::default();
+
+        // host.rs:223 — clip_effect clipping SetValue > MAX_VALUE
+        let mut h = XHost::new(Arc::new(root.clone()), false, "form[0]", &doc);
+        h.push(XfaEffect::SetValue { som: "form[0].a[0]".into(), value: "x".repeat(MAX_VALUE + 10) });
+        assert_eq!(h.clipped_values, 1);
+
+        // nodes.rs:130 — resolve_som("parent") on root node 0 (parent is None)
+        assert!(super::super::nodes::resolve_som(&h, 0, "parent").is_empty());
+
+        // instances.rs:64 (JS removeInstance(-1)), props.rs:530 (raw_source child with text=None),
+        // props.rs:1388 (setAttribute with empty name)
+        let ev = XfaEvent { activity: "click".into(), target: "form[0]".into(), ..Default::default() };
+        let out = run_xfa("_row.removeInstance(-1); a.border.rawValue; a.border.setAttribute('v', '');", &ev, &doc, &root, crate::Limits::default());
+        assert_eq!(out.error, None);
+
+        // formcalc: access.rs:47 (duplicate node in gather: row[*]),
+        // access.rs:216 (ident matching multiple siblings: row),
+        // builtins.rs:448 (IPmt with first=2 skipping period 1),
+        // eval.rs:363, 376, 438, 444, 478 (negative removeInstance/setInstances/count, bogus presence/access)
+        let fc = r#"
+            var s = Sum(a, a)
+            var r = row
+            var star = row[*]
+            var ip = IPmt(1000, 0.05, 100, 2, 1)
+            _row.removeInstance(-1)
+            _row.setInstances(-1)
+            _row.count = -1
+            a.presence = "bogus"
+            a.access = "bogus"
+            s
+        "#;
+        let out_fc = run_formcalc(fc, &ev, &doc, &root, crate::Limits::default());
+        assert_eq!(out_fc.error, None);
+        assert_eq!(out_fc.result.as_deref(), Some("20"));
+    }
+}

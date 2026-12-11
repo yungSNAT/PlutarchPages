@@ -961,3 +961,54 @@ fn date(v: &str) -> bool {
     };
     zone_ok && clock_ok
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_cos::{Dict, Stream};
+
+    use super::*;
+
+    #[test]
+    fn xmp_types_edge_cases_coverage() {
+        // UTF-8 BOM stripping in `unicode`.
+        assert_eq!(unicode(b"\xEF\xBB\xBFhello"), "hello");
+
+        // `named` for `Alt` and `OneOf`.
+        assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");
+        assert_eq!(named(Ty::OneOf(&[Ty::Integer, Ty::Text])), "Integer or Text");
+
+        // `fits` for `Ty::Alt`.
+        let alt =
+            crate::xmp::parse(r#"<p xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Alt><rdf:li>x</rdf:li></rdf:Alt></p>"#).unwrap();
+        assert!(fits(Ty::Alt(&Ty::Text), &alt, &NsScope::root().child(&alt), 0));
+
+        // `fits` for `Ty::Struct` with unknown attribute and unknown child element.
+        let st = crate::xmp::parse(
+            r#"<p xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:x="urn:x" rdf:parseType="Resource" x:unknown="1"><x:extra>v</x:extra></p>"#,
+        )
+        .unwrap();
+        assert!(fits(Ty::Struct("S", &[]), &st, &NsScope::root().child(&st), 0));
+
+        // `simple` for `OneOf` and non-simple type.
+        assert!(simple(Ty::OneOf(&[Ty::Integer, Ty::Boolean]), "True"));
+        assert!(!simple(Ty::AnyStruct, "x"));
+
+        // `date` with too many day or clock parts.
+        assert!(!date("2024-01-02-03"));
+        assert!(!date("2024-01-02T12Z"));
+
+        // `for_each_packet` stops once `MAX_METADATA_BYTES` is exhausted.
+        let mut meta_dict = Dict::new();
+        meta_dict.set(b"Type".to_vec(), Object::name("Metadata"));
+        let mut xml = vec![b' '; crate::xmp::MAX_XMP_BYTES];
+        xml[..4].copy_from_slice(b"<r/>");
+        let big = Arc::new(Object::Stream(Stream::flate(meta_dict, &xml)));
+        let count = (MAX_METADATA_BYTES / crate::xmp::MAX_XMP_BYTES) + 1;
+        let objs: Vec<(ObjRef, Arc<Object>)> = (1..=count as u32).map(|num| (ObjRef::new(num, 0), Arc::clone(&big))).collect();
+        let mut seen = 0;
+        for_each_packet(&objs, |_, _| seen += 1);
+        assert_eq!(seen, count - 1);
+    }
+}

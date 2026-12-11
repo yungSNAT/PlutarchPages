@@ -1244,3 +1244,18 @@ pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
     }
     None
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn read_own_keys_skips_existing_key() {
+        let xml = format!(r#"<square xmlns:p="{PDFCRAFT_NS}" p:keys="&lt;&lt; /PCFoo 2 &gt;&gt;"/>"#);
+        let el = parse_form_xml(&xml).unwrap();
+        let mut d = Dict::new();
+        d.set(b"PCFoo".to_vec(), Object::Int(1));
+        read_own_keys(&el, &[], &mut d);
+        assert_eq!(d.int(b"PCFoo"), Some(1));
+    }
+}

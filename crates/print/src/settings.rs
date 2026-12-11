@@ -274,35 +274,34 @@ pub const LABEL_PAPER: usize = 19;
 /// spec and the IANA registry have them: a driverless printer may take only the names it
 /// advertises. They carry their dimensions, so CUPS feeds the PPD size of those dimensions
 /// whatever the driver calls it (`ARCHD`, `AnsiD`) (#3752).
+const CUPS_MEDIA: [&str; PAPERS.len()] = [
+    "Letter",
+    "Legal",
+    "Tabloid",
+    "A3",
+    "A4",
+    "A5",
+    "iso_a6_105x148mm",
+    "na_arch-a_9x12in",
+    "na_arch-b_12x18in",
+    "na_arch-c_18x24in",
+    "na_arch-d_24x36in",
+    "na_wide-format_30x42in",
+    "na_arch-e_36x48in",
+    "na_c_17x22in",
+    "na_d_22x34in",
+    "na_e_34x44in",
+    "iso_a2_420x594mm",
+    "iso_a1_594x841mm",
+    "iso_a0_841x1189mm",
+    "w288h432",
+    "Env10",
+    "na_foolscap_8.5x13in",
+    "om_folio_210x330mm",
+];
+
 pub fn cups_media(index: usize) -> Option<&'static str> {
-    Some(match PAPERS.get(index)?.0 {
-        "US Letter" => "Letter",
-        "US Legal" => "Legal",
-        "Tabloid" => "Tabloid",
-        "A3" => "A3",
-        "A4" => "A4",
-        "A5" => "A5",
-        "A6" => "iso_a6_105x148mm",
-        "ARCH A (9 x 12 in)" => "na_arch-a_9x12in",
-        "ARCH B (12 x 18 in)" => "na_arch-b_12x18in",
-        "ARCH C (18 x 24 in)" => "na_arch-c_18x24in",
-        "ARCH D (24 x 36 in)" => "na_arch-d_24x36in",
-        "ARCH E1 (30 x 42 in)" => "na_wide-format_30x42in",
-        "ARCH E (36 x 48 in)" => "na_arch-e_36x48in",
-        "ANSI C (17 x 22 in)" => "na_c_17x22in",
-        "ANSI D (22 x 34 in)" => "na_d_22x34in",
-        "ANSI E (34 x 44 in)" => "na_e_34x44in",
-        "A2" => "iso_a2_420x594mm",
-        "A1" => "iso_a1_594x841mm",
-        "A0" => "iso_a0_841x1189mm",
-        "US #10 Envelope (4.125 x 9.5 in)" => "Env10",
-        "Folio (8.5 x 13 in)" => "na_foolscap_8.5x13in",
-        "F4 (210 x 330 mm)" => "om_folio_210x330mm",
-        _ if index == LABEL_PAPER => "w288h432",
-        // A size added to PAPERS without a name here: its tests fail, and meanwhile the queue's
-        // paper stands, as it did for every size before #1583.
-        _ => return None,
-    })
+    CUPS_MEDIA.get(index).copied()
 }
 
 /// The job option that feeds `PAPERS[index]` (`media`, see [`cups_media`]), for the Print

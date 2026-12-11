@@ -1415,17 +1415,15 @@ pub(crate) fn list_object(ctx: &mut Context, items: Vec<(usize, String)>) -> JsR
         .build();
     /// The (node, path) pairs the list holds.
     fn listed(key: &JsObject, ctx: &mut Context) -> JsResult<Vec<(usize, String)>> {
-        let (Some(nodes), Some(paths)) = (key.get(js_string!("nodes"), ctx)?.as_object(), key.get(js_string!("paths"), ctx)?.as_object()) else {
-            return Ok(Vec::new());
-        };
+        let (n, p) = (key.get(js_string!("nodes"), ctx)?.as_object(), key.get(js_string!("paths"), ctx)?.as_object());
+        let (Some(nodes), Some(paths)) = (n, p) else { return Ok(Vec::new()) };
         let (nodes, paths) = (JsArray::from_object(nodes)?, JsArray::from_object(paths)?);
         let n = paths.length(ctx)?;
         let mut out = Vec::new();
         for i in 0..n {
             let node = nodes.get(i, ctx)?.to_number(ctx)?;
-            if node.is_finite() && node >= 0.0 {
-                out.push((node as usize, text(&paths.get(i, ctx)?, ctx)?));
-            }
+            let Some(idx) = (node.is_finite() && node >= 0.0).then_some(node as usize) else { continue };
+            out.push((idx, text(&paths.get(i, ctx)?, ctx)?));
         }
         Ok(out)
     }

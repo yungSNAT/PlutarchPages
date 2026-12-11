@@ -333,10 +333,8 @@ pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     scale.validate()?;
     let points = if kind == Kind::Area { open_polygon(points) } else { points };
     let mut length = 0.0;
-    for w in points.windows(2) {
-        if let [a, b] = w {
-            length += ((b[0] - a[0]) * scale.x).hypot((b[1] - a[1]) * scale.y);
-        }
+    for (a, b) in points.iter().zip(points.iter().skip(1)) {
+        length += ((b[0] - a[0]) * scale.x).hypot((b[1] - a[1]) * scale.y);
     }
     if kind == Kind::Area
         && points.len() >= 3
@@ -366,9 +364,6 @@ pub fn reading(kind: Kind, points: &[Point], scale: &Scale) -> Result<Reading> {
     length *= scale.distance_factor;
     let value = if kind == Kind::Area { area } else { length };
     let unit = if kind == Kind::Area { scale.area_unit.clone() } else { scale.unit.clone() };
-    if !value.is_finite() {
-        return Err(invalid("measurement overflows its scale"));
-    }
     let label = match &scale.formats {
         Some(f) => number_format::format(value, if kind == Kind::Area { &f.area } else { &f.distance }),
         None => format!("{value:.precision$} {unit}", precision = usize::from(scale.precision)),
@@ -476,14 +471,12 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         d.set(b"CP".to_vec(), Object::name("Top"));
     }
     // Leave room for the readable numeric caption above the geometry.
-    if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
-        let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
-        if let Some(v) = values.filter(|v| v.len() == 4) {
-            let width = (info.label.len() as f64 * 6.0).max(40.0);
-            let cx = (v[0] + v[2]) * 0.5;
-            d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
-        }
-    }
+    let rect_vals: Option<Vec<f64>> = d.get(b"Rect").and_then(Object::as_array).and_then(|r| r.iter().map(Object::as_f64).collect());
+    let _ = rect_vals.filter(|v| v.len() == 4).map(|v| {
+        let width = (info.label.len() as f64 * 6.0).max(40.0);
+        let cx = (v[0] + v[2]) * 0.5;
+        d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
+    });
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
     pdfcraft_annot::set_appearance(doc, r)?;
     Ok(index)

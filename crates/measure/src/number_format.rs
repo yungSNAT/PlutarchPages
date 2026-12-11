@@ -539,4 +539,21 @@ mod tests {
         let bad = Formats { y: Some(Vec::new()), ..f };
         assert_eq!(bad.validate(), Err("number formats have 1 to 8 units"));
     }
+
+    #[test]
+    fn round_dictionary_invalid_precision_and_cascade_carry() {
+        // Remainder::Round in dictionary()
+        let round_fmt = unit("ft", 1.0, Remainder::Round, 1);
+        let dict = round_fmt.dictionary();
+        assert_eq!(dict.as_dict().and_then(|d| d.name(b"F")), Some(&b"R"[..]));
+        // validate() rejects invalid denominator on last element
+        assert_eq!(validate(&[unit("ft", 1.0, Remainder::Decimal, 3)]), Err("unsupported measurement precision"));
+        assert_eq!(validate(&[unit("ft", 1.0, Remainder::Round, 2)]), Err("unsupported measurement precision"));
+        // Cascade carry across 3 units (mi -> ft -> in)
+        let mi_ft_in =
+            vec![unit("mi", 1.0, Remainder::Decimal, 100), unit("ft", 5280.0, Remainder::Decimal, 100), unit("in", 12.0, Remainder::Round, 1)];
+        // 5279 ft + 11.9 in rounds to 12 in -> carries to 5280 ft -> carries to 1 mi 0 ft 0 in
+        let val = (5279.0 + 11.9 / 12.0) / 5280.0;
+        assert_eq!(format(val, &mi_ft_in), "1 mi 0 ft 0 in");
+    }
 }

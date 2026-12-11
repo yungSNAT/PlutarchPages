@@ -554,4 +554,52 @@ mod tests {
         let page = &pdfcraft_model::pages(&doc)[0];
         assert!(crate::page_uses_transparency(&doc, &page.dict));
     }
+
+    #[test]
+    fn transparency_edge_cases_coverage() {
+        use std::collections::HashMap;
+
+        use pdfcraft_cos::{Dict, Object, Stream};
+
+        use super::{MAX_VISITS, Painting, Walk};
+
+        // Duplicate unknown blend mode, non-stream/non-dict /AP entry, non-dict/stream /Pattern,
+        // /BM array with non-name, and non-name/non-array /BM.
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /AP << /N 0 >> >>] /Resources << /Pattern << /P0 /NotAPattern >> /ExtGState << /G1 << /BM /DupMode >> /G2 << /BM /DupMode >> /G3 << /BM [0 /Normal] >> /G4 << /BM 0 >> >> >> >>",
+        ]);
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let painting = page_painting(&doc, &page.dict, &mut Shared::default());
+        assert_eq!(painting.unknown_blend_modes, ["DupMode"]);
+        assert!(crate::page_uses_transparency(&doc, &page.dict));
+
+        // `icc_components`: GRAY (1) and CMYK (4) ICC profile headers.
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Group << /S /Transparency /CS [/ICCBased 5 0 R] >> >>",
+            "<< /Type /Page /Parent 2 0 R /Group << /S /Transparency /CS [/ICCBased 6 0 R] >> >>",
+        ]);
+        let mut gray_d = Dict::new();
+        gray_d.set(b"N".to_vec(), Object::Int(1));
+        doc.add(Object::Stream(Stream::flate(gray_d, b"0123456789abcdefGRAY")));
+        let mut cmyk_d = Dict::new();
+        cmyk_d.set(b"N".to_vec(), Object::Int(4));
+        doc.add(Object::Stream(Stream::flate(cmyk_d, b"0123456789abcdefCMYK")));
+        let pages = pdfcraft_model::pages(&doc);
+        assert!(page_names_blending_space(&doc, &pages[0].dict));
+        assert!(page_names_blending_space(&doc, &pages[1].dict));
+
+        // `Walk::resources` visit-budget cut.
+        let mut shared = Shared::default();
+        let mut walk = Walk { doc: &doc, shared: &mut shared, seen: HashMap::new(), visits: MAX_VISITS, cuts: 0, found: Painting::default() };
+        let mut gstates = Dict::new();
+        gstates.set(b"G0".to_vec(), Object::Dict(Dict::new()));
+        let mut res = Dict::new();
+        res.set(b"ExtGState".to_vec(), Object::Dict(gstates));
+        walk.resources(&Object::Dict(res), 0);
+        assert_eq!(walk.cuts, 1);
+    }
 }

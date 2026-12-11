@@ -303,3 +303,16 @@ fn items<'a>(e: &'a El, scope: &NsScope<'a>) -> Vec<(&'a El, NsScope<'a>)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_empty_handles_child_elements_and_comments() {
+        let with_comment = crate::xmp::parse("<root><!-- note --></root>").unwrap();
+        assert!(is_empty(&with_comment, &NsScope::root()));
+        let with_child = crate::xmp::parse("<root><child/></root>").unwrap();
+        assert!(!is_empty(&with_child, &NsScope::root()));
+    }
+}

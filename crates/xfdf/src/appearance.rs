@@ -260,10 +260,7 @@ pub(crate) fn decode(text: &str, budget: &mut usize) -> Result<Node, String> {
     }
     let mut values = MAX_VALUES;
     let node = read(&root, 0, &mut values)?;
-    let usable = match &node {
-        Node::Dict(entries) => entries.iter().any(|(k, v)| k.as_slice() == b"N" && matches!(v, Node::Stream(..))),
-        _ => false,
-    };
+    let usable = matches!(&node, Node::Dict(entries) if entries.iter().any(|(k, v)| k.as_slice() == b"N" && matches!(v, Node::Stream(..))));
     if !usable {
         return Err("the appearance has no normal appearance stream".into());
     }

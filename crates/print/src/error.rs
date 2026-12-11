@@ -91,3 +91,14 @@ fn say(wording: &str, values: &[(&str, String)]) -> String {
     out.push_str(rest);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::say;
+
+    #[test]
+    fn say_preserves_unclosed_and_unknown_holes() {
+        assert_eq!(say("unclosed {hole", &[]), "unclosed {hole");
+        assert_eq!(say("unknown {x} kept", &[("{n}", "1".into())]), "unknown {x} kept");
+    }
+}

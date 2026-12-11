@@ -36,14 +36,10 @@ pub(super) fn civil_from_days(n: i64) -> (i64, u32, u32) {
     let (cycles, rest) = (from_ce.div_euclid(i128::from(DAYS_PER_400_YEARS)), from_ce.rem_euclid(i128::from(DAYS_PER_400_YEARS)));
     // `rest` is 0..146_097, so CE day `rest` lies in years 0..=400 (day 0 is 0000-12-31).
     let date = i32::try_from(rest).ok().and_then(chrono::NaiveDate::from_num_days_from_ce_opt);
-    match date {
-        Some(date) => {
-            let y = i128::from(date.year()) + cycles * 400;
-            (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), date.month(), date.day())
-        }
-        // Unreachable: every `rest` in 0..146_097 is a valid CE day.
-        None => (1900, 1, 1),
-    }
+    date.map_or((1900, 1, 1), |date| {
+        let y = i128::from(date.year()) + cycles * 400;
+        (i64::try_from(y).unwrap_or(if y < 0 { i64::MIN } else { i64::MAX }), date.month(), date.day())
+    })
 }
 
 /// Day numbers (and years) beyond this are refused rather than computed.

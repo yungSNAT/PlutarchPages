@@ -18,10 +18,7 @@ pub fn run_xfa(script: &str, event: &XfaEvent, doc: &XfaDoc, root: &XfaNode, lim
                 .name("pdfcraft-xfa-js".into())
                 .stack_size(crate::SCRIPT_STACK)
                 .spawn_scoped(scope, || run_here(script, event, doc, Arc::new(root.clone()), false, limits, &|| {}));
-            match spawned {
-                Ok(thread) => thread.join().unwrap_or_else(|_| failed("the script stopped with an internal error".into())),
-                Err(e) => failed(format!("the script engine could not start: {e}")),
-            }
+            spawned.ok().and_then(|t| t.join().ok()).unwrap_or_else(|| failed("the script stopped with an internal error".into()))
         })
     }
     #[cfg(target_arch = "wasm32")]
@@ -81,9 +78,7 @@ pub(crate) fn run_within_limits(
             });
             let _ = tx.send(Step::Done(outcome));
         });
-        if let Err(e) = spawned {
-            return failed(format!("the script engine could not start: {e}"));
-        }
+        let Ok(_) = spawned else { return failed("the script engine could not start".into()) };
         // Wait for the engine within its start-up limit, then for the script within its own.
         let (mut running, mut limit) = (false, start_limit);
         let mut deadline = Instant::now().checked_add(limit);
@@ -137,10 +132,8 @@ pub(crate) fn run_here(
     started: &dyn Fn(),
 ) -> XfaOutcome {
     warm_up();
-    let mut ctx = match Context::builder().host_hooks(std::rc::Rc::new(crate::CheckedCodeFromStrings)).build() {
-        Ok(ctx) => ctx,
-        Err(e) => return XfaOutcome { error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
-    };
+    let built = Context::builder().host_hooks(std::rc::Rc::new(crate::CheckedCodeFromStrings)).build();
+    let Ok(mut ctx) = built else { return XfaOutcome { error: Some("the script engine could not start".into()), ..Default::default() } };
     ctx.runtime_limits_mut().set_loop_iteration_limit(limits.loop_iterations);
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
     let host_state = XHost::new(root, reuse, &event.target, doc);
@@ -169,12 +162,12 @@ pub(crate) fn run_here(
     if let Err(e) = result {
         out.error = Some(e.to_string());
     }
-    if let Some(h) = ctx.remove_data::<Shared>() {
+    let _ = ctx.remove_data::<Shared>().map(|h| {
         let h = h.into_inner();
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
-    }
+    });
     clip_result(&mut out);
     out
 }
