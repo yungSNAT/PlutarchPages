@@ -192,4 +192,34 @@ mod tests {
         let mut budget = 120;
         assert!(pull(&doc, &dss, b"Certs", &mut Vec::new(), &mut budget, &mut std::collections::HashMap::new()).is_err());
     }
+
+    #[test]
+    fn embed_and_pull_cover_empty_missing_shared_direct_and_undecodable_streams() {
+        let mut doc = Document::new_empty();
+        assert!(embed(&doc, &Evidence::default()).is_err());
+
+        let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![7; 32])));
+        let mut bad_dict = Dict::new();
+        bad_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+        let bad_stream = doc.add(Object::Stream(Stream::from_raw(bad_dict, b"undecodable".to_vec())));
+        let direct_stream = Object::Stream(Stream::from_raw(Dict::new(), vec![9; 16]));
+
+        let mut dss = Dict::new();
+        dss.set(b"Certs".to_vec(), Object::Array(vec![Object::Ref(shared), Object::Ref(bad_stream), direct_stream]));
+        dss.set(b"OCSPs".to_vec(), Object::Array(vec![Object::Ref(shared)]));
+
+        let mut decoded = std::collections::HashMap::new();
+        let mut budget = 1024;
+        let mut certs = Vec::new();
+        let mut ocsps = Vec::new();
+        let mut crls = Vec::new();
+        pull(&doc, &dss, b"Certs", &mut certs, &mut budget, &mut decoded).expect("pull certs");
+        pull(&doc, &dss, b"OCSPs", &mut ocsps, &mut budget, &mut decoded).expect("pull ocsps");
+        pull(&doc, &dss, b"CRLs", &mut crls, &mut budget, &mut decoded).expect("pull missing crls");
+
+        assert_eq!(certs, vec![vec![7; 32], vec![9; 16]]);
+        assert_eq!(ocsps, vec![vec![7; 32]]);
+        assert!(crls.is_empty());
+        assert_eq!(budget, 1024 - 32 - 16);
+    }
 }

@@ -460,6 +460,29 @@ mod version_tests {
         assert_eq!(super::version_label("V2_0"), "2.0");
         assert_eq!(super::version_label("Unknown"), "Unknown");
     }
+
+    #[test]
+    fn inspector_handles_empty_doc_stream_dict_typewriter_and_non_text() {
+        use lopdf::dictionary;
+
+        let empty = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [] /Count 0 >>").build();
+        let _ = super::inspect(std::sync::Arc::new(empty), None);
+
+        let doc = lopdf::Document::with_version("1.7");
+        let insp = super::Inspector::new(&doc);
+        let stream = lopdf::Object::Stream(lopdf::Stream::new(lopdf::dictionary! { "K" => 1 }, Vec::new()));
+        assert!(insp.dict(&stream).is_some());
+        assert_eq!(super::trimmed_text(&lopdf::Object::Integer(7)), None);
+
+        let mut tw_name = lopdf::dictionary! {
+            "Subtype" => "FreeText",
+            "IT" => "FreeTextTypeWriter",
+            "Contents" => lopdf::Object::Name(b"Hello".to_vec()),
+        };
+        assert_eq!(insp.text(&tw_name, b"Contents").as_deref(), Some("Hello"));
+        tw_name.set("Contents", lopdf::Object::Integer(9));
+        assert_eq!(insp.text(&tw_name, b"Contents"), None);
+    }
 }
 
 #[cfg(test)]

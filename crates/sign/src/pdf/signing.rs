@@ -681,3 +681,7 @@ pub(crate) fn fmt(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
+
+#[cfg(test)]
+#[path = "signing_tests.rs"]
+mod tests;

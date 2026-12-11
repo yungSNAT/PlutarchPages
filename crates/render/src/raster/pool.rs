@@ -759,3 +759,47 @@ pub(super) fn worker(
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn pool_parser_retire_transitions_and_unparsable_worker_error() {
+        let parser = PoolParser::default();
+        parser.retire();
+        assert!(matches!(parser.acquire(|| None, || false), Some(None)));
+
+        let p_priv = PoolParser::default();
+        let res = p_priv.acquire(
+            || {
+                *lock(&p_priv.state) = ParserState::Private;
+                None
+            },
+            || false,
+        );
+        assert!(res.is_none());
+
+        let p_fail = PoolParser::default();
+        let res = p_fail.acquire(
+            || {
+                p_fail.retire();
+                None
+            },
+            || false,
+        );
+        assert!(matches!(res, Some(None)));
+
+        let pool = RenderPool::new(Arc::new(b"not a pdf".to_vec()), 1, RenderConfig::default());
+        pool.set_queue(vec![RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }]);
+        let start = std::time::Instant::now();
+        let page = loop {
+            if let Some(p) = pool.try_recv() {
+                break p;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out waiting for unparsable error");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(page.error.as_deref(), Some("the document could not be parsed"));
+    }
+}

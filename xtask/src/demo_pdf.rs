@@ -35,8 +35,12 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
 
-    let root = repo_root();
-    let out = out_override.unwrap_or_else(|| root.join("dist/demo/pdfcraft-showcase.pdf"));
+    run_in(&repo_root(), chrome_override.as_deref(), out_override.as_deref())
+}
+
+fn run_in(root: &Path, chrome_override: Option<&Path>, out_override: Option<&Path>) -> Result<()> {
+    let chrome = chrome::find(chrome_override)?;
+    let out = out_override.map_or_else(|| root.join("dist/demo/pdfcraft-showcase.pdf"), Path::to_path_buf);
     let build = root.join("dist/demo/build");
     fs::create_dir_all(&build).with_context(|| format!("creating {}", build.display()))?;
     if let Some(parent) = out.parent() {
@@ -44,7 +48,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     // Fonts: only the pinned, openly licensed files listed in ATTRIBUTION.toml (clean-room.md and licences.md).
-    let manifest = crate::assets::load(&root)?;
+    let manifest = crate::assets::load(root)?;
     let fonts = root.join("target/demo-fonts");
     crate::assets::fetch_all(&manifest, &fonts, "font")?;
 
@@ -61,7 +65,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let html_path = build.join("showcase.html");
     fs::write(&html_path, html)?;
 
-    let chrome = chrome::find(chrome_override.as_deref())?;
     println!("demo-pdf: printing with {}", chrome.display());
     let raw = build.join("chrome.pdf");
     chrome::print_to_pdf(&chrome, &html_path, &raw, &build.join("chrome.log"))?;
@@ -212,8 +215,13 @@ mod tests {
         assert!(run(&["-h".into()]).is_ok());
         assert!(run(&["--chrome".into()]).is_err());
         assert!(run(&["--out".into()]).is_err());
+        assert!(run(&["--chrome".into(), "c".into(), "--out".into(), "o".into(), "--help".into()]).is_ok());
         let err = run(&["--unknown".into()]).unwrap_err();
         assert!(err.to_string().contains("unexpected argument"));
+        let dir = crate::gates::PrivateDir::new("demo-pdf-missing-chrome").expect("temp dir");
+        let missing = dir.path().join("no-such-chrome");
+        let err = run(&["--chrome".into(), missing.to_string_lossy().into_owned()]).expect_err("missing chrome");
+        assert!(err.to_string().contains("does not exist"), "{err:#}");
     }
 
     #[test]
@@ -251,5 +259,62 @@ mod tests {
             foreign_fonts(&doc),
             vec!["ArialMT (embedded)".to_string(), "ComicSans (referenced)".to_string(), "UnknownEmoji (referenced)".to_string()]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_in_renders_enhances_and_rejects_foreign_fonts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use lopdf::{Document, Object, dictionary};
+
+        let make_twelve_page_pdf = |foreign: bool| {
+            let mut doc = Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut kids = Vec::new();
+            for _ in 0..12 {
+                let content = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), Vec::new()));
+                let page = doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Contents" => content,
+                });
+                kids.push(Object::Reference(page));
+            }
+            if foreign {
+                doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "ComicSans" });
+            }
+            doc.objects.insert(pages_id, dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 12 }.into());
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", catalog);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).expect("save 12-page pdf");
+            bytes
+        };
+
+        let dir = crate::gates::PrivateDir::new("demo-pdf-run").expect("temp dir");
+        let root = dir.path();
+        fs::write(root.join("ATTRIBUTION.toml"), "").expect("write attribution");
+        fs::create_dir_all(root.join("assets/demo")).expect("create assets/demo");
+        fs::write(root.join("assets/demo/showcase.html"), "<html>{{ASSETS}} {{FONTS}} {{MANDELBROT_PNG}}</html>").expect("write html");
+        let template = root.join("template.pdf");
+        fs::write(&template, make_twelve_page_pdf(false)).expect("write clean template");
+
+        let chrome = root.join("fake-chrome");
+        fs::write(
+            &chrome,
+            format!("#!/bin/sh\nfor arg do case \"$arg\" in --print-to-pdf=*) pdf=${{arg#*=}} ;; esac; done\ncp '{}' \"$pdf\"\n", template.display()),
+        )
+        .expect("write fake chrome");
+        fs::set_permissions(&chrome, fs::Permissions::from_mode(0o755)).expect("chmod chrome");
+
+        let out = root.join("custom/out.pdf");
+        run_in(root, Some(&chrome), Some(&out)).expect("run_in succeeds");
+        assert!(out.is_file());
+
+        fs::write(&template, make_twelve_page_pdf(true)).expect("write foreign template");
+        let err = run_in(root, Some(&chrome), None).expect_err("foreign font rejected");
+        assert!(err.to_string().contains("embeds fonts that are not in ATTRIBUTION.toml"), "{err:#}");
     }
 }

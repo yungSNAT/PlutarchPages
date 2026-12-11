@@ -344,5 +344,40 @@ trailer
         let unused = view.catalog().unwrap().get(b"Uninspected").unwrap().as_array().unwrap();
         let last = unused.last().unwrap().as_reference().unwrap();
         assert!(matches!(view.get_dictionary(last).unwrap().get(b"Unused"), Ok(Object::Integer(299))));
+        assert!(matches!(view.get_object((1, 1)), Err(Error::ObjectNotFound((1, 1)))));
+    }
+
+    #[test]
+    fn lazy_structure_font_inheritance_limits_and_convert_depth() {
+        assert!(matches!(convert_dict(&pdfcraft_cos::Dict::new(), CONVERT_DEPTH + 1), Err(Error::RecursionLimit)));
+        assert!(matches!(convert(&CosObject::Null, CONVERT_DEPTH + 1), Err(Error::RecursionLimit)));
+
+        // Pages node with no /Kids.
+        let no_kids = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Count 0 >>").build();
+        let view = LazyStructure::new(Arc::new(no_kids), None).unwrap();
+        assert!(view.page_ids().is_empty());
+
+        // Indirect /Resources on a page, and a parent cycle.
+        let indirect_and_cycle = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>")
+            .obj("<< /Font << /F1 5 0 R >> >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 6 0 R >>")
+            .build();
+        let view = LazyStructure::new(Arc::new(indirect_and_cycle), None).unwrap();
+        let fonts = view.get_page_fonts((3, 0)).unwrap();
+        assert!(fonts.contains_key(b"F1".as_slice()));
+        assert!(matches!(view.get_page_fonts((6, 0)), Err(Error::ReferenceCycle((6, 0)))));
+
+        // Parent chain deeper than 100 hits RecursionLimit.
+        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        for i in 2..=104 {
+            pdf = pdf.obj(format!("<< /Type /Pages /Parent {} 0 R >>", i + 1));
+        }
+        pdf = pdf.obj("<< /Type /Pages >>");
+        let view = LazyStructure::new(Arc::new(pdf.build()), None).unwrap();
+        assert!(matches!(view.get_page_fonts((2, 0)), Err(Error::RecursionLimit)));
     }
 }

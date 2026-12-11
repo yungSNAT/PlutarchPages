@@ -804,3 +804,53 @@ use order::{Run, Scratch, Seg, collide, restarts_run};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    fn glyph(text: &str, rect: [f32; 4]) -> TextGlyph {
+        let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+        TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }
+    }
+
+    #[test]
+    fn page_text_empty_find_with_bounds_row_ends_and_side_by_side_cap() {
+        let empty = PageText::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.row_ends((0, 0), (1, 1)), (0, 1));
+        assert!(empty.find_with(|_| vec![0..0, 0..5]).is_empty());
+
+        let n = SIDE_BY_SIDE_LINES + 2;
+        let glyphs: Vec<TextGlyph> = (0..n).map(|i| glyph("x", [0.0, i as f32 * 20.0, 10.0, i as f32 * 20.0 + 10.0])).collect();
+        let line_of: Vec<u32> = (0..n as u32).collect();
+        let space_before = vec![false; n];
+        let page = PageText { glyphs, line_of, space_before, truncated: false };
+        assert!(!page.is_empty());
+        let indices: Vec<usize> = (0..n).collect();
+        assert!(!page.side_by_side(&indices));
+
+        // Multi-row visual_between with RTL glyph returns None (line 445).
+        let rtl_page = PageText {
+            glyphs: vec![glyph("ש", [0.0, 0.0, 10.0, 10.0]), glyph("a", [0.0, 40.0, 10.0, 50.0]), glyph("b", [0.0, 20.0, 10.0, 30.0])],
+            line_of: vec![0, 1, 2],
+            space_before: vec![false; 3],
+            truncated: false,
+        };
+        assert!(rtl_page.visual_between(0, 2, None).is_none());
+
+        // Two-column drag whose picked range equals reading order (0..=1) with non-side-by-side lines (line 491).
+        let same_non_sbs = PageText {
+            glyphs: vec![
+                glyph("a", [60.0, 0.0, 70.0, 10.0]),
+                glyph("b", [0.0, 20.0, 10.0, 30.0]),
+                glyph("c", [0.0, 0.0, 10.0, 10.0]),
+                glyph("d", [60.0, 20.0, 70.0, 30.0]),
+            ],
+            line_of: vec![0, 1, 2, 3],
+            space_before: vec![false; 4],
+            truncated: false,
+        };
+        assert_eq!(same_non_sbs.visual_between(0, 1, None), None);
+    }
+}

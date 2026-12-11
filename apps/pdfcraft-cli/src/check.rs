@@ -158,6 +158,13 @@ fn short(s: &str) -> String {
 }
 
 fn collect(paths: &[&str]) -> Vec<PathBuf> {
+    collect_with(paths, |p| std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| e.path()).collect()))
+}
+
+fn collect_with<F>(paths: &[&str], mut read_dir: F) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> std::io::Result<Vec<PathBuf>>,
+{
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
     let mut visited = std::collections::HashSet::new();
@@ -174,8 +181,8 @@ fn collect(paths: &[&str]) -> Vec<PathBuf> {
             if !visited.insert(identity) {
                 continue;
             }
-            if let Ok(rd) = std::fs::read_dir(&p) {
-                stack.extend(rd.flatten().map(|e| e.path()));
+            if let Ok(entries) = read_dir(&p) {
+                stack.extend(entries);
             }
         } else if p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
             out.push(p);
@@ -352,5 +359,23 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let r = run_child(&fake("record", r#"echo '{"file": "a.pdf", "status": "ok"}'"#), file, "36", Duration::from_secs(20));
         assert_eq!(r, serde_json::json!({ "file": "a.pdf", "status": "ok" }));
+    }
+
+    #[test]
+    fn edit_round_trip_handles_pdf_without_root() {
+        let bytes = b"%PDF-1.7\n1 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 >>\nstartxref\n64\n%%EOF\n";
+        edit_round_trip(bytes);
+    }
+
+    #[test]
+    fn collect_skips_unreadable_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let hidden = locked.join("hidden.pdf");
+        std::fs::write(&hidden, b"%PDF-1.7\n").unwrap();
+        let found = collect_with(&[locked.to_string_lossy().as_ref()], |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+        assert!(found.is_empty());
+        assert_eq!(collect(&[locked.to_string_lossy().as_ref()]), [hidden]);
     }
 }

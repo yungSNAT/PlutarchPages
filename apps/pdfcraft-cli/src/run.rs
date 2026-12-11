@@ -186,3 +186,22 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     );
     server.serve(std::io::stdin().lock(), std::io::stdout().lock()).map_err(|e| CliError::Message(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_output_summarises_or_writes_to_file() {
+        let auto = pdfcraft_automation::Automation::new();
+        let png = pdfcraft_automation::Content::Png { data: vec![0x89, b'P', b'N', b'G'], width: 8, height: 6 };
+        print_output(&auto, vec![png.clone()], None).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("page.png");
+        let values = output_values(&auto, vec![png], Some(&out.to_string_lossy())).unwrap();
+        assert_eq!(values.len(), 1);
+        assert_eq!((values[0]["width"].as_u64(), values[0]["height"].as_u64()), (Some(8), Some(6)));
+        assert_eq!(std::fs::read(&out).unwrap(), vec![0x89, b'P', b'N', b'G']);
+    }
+}

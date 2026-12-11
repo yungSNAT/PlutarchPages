@@ -12,8 +12,8 @@ fn open_options() -> craft_pdf::OpenOptions {
     craft_pdf::OpenOptions { max_input_bytes: usize::MAX, ..Default::default() }
 }
 
-pub(crate) fn open(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<Pdf, OpenError> {
-    craft_pdf::open_with_options(bytes, password, &open_options()).map_err(|error| match error {
+fn map_open_error(error: craft_pdf::OpenError, password: Option<&str>) -> OpenError {
+    match error {
         craft_pdf::OpenError::Load(LoadPdfError::Decryption(DecryptionError::PasswordProtected)) => {
             if password.is_some() {
                 OpenError::WrongPassword
@@ -25,7 +25,11 @@ pub(crate) fn open(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<Pdf, O
         craft_pdf::OpenError::Load(LoadPdfError::Invalid) => OpenError::Invalid("no readable page tree or cross-reference data was found".into()),
         craft_pdf::OpenError::BackendPanic => OpenError::Invalid("the parser crashed".into()),
         other => OpenError::Invalid(other.to_string()),
-    })
+    }
+}
+
+pub(crate) fn open(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<Pdf, OpenError> {
+    craft_pdf::open_with_options(bytes, password, &open_options()).map_err(|error| map_open_error(error, password))
 }
 
 #[cfg(test)]
@@ -37,5 +41,15 @@ mod tests {
         let size = (1usize << 30) + 1;
         assert!(craft_pdf::check_input_size(size).is_err());
         assert!(craft_pdf::check_input_size_with(size, &open_options()).is_ok());
+    }
+
+    #[test]
+    fn open_error_mapping_covers_panic_allocation_and_unsupported_encryption() {
+        assert!(matches!(map_open_error(craft_pdf::OpenError::BackendPanic, None), OpenError::Invalid(m) if m.contains("crashed")));
+        assert!(matches!(map_open_error(craft_pdf::OpenError::Allocation, None), OpenError::Invalid(_)));
+        assert!(matches!(
+            map_open_error(craft_pdf::OpenError::Load(LoadPdfError::Decryption(DecryptionError::UnsupportedAlgorithm)), None),
+            OpenError::Unsupported(m) if m.contains("UnsupportedAlgorithm")
+        ));
     }
 }

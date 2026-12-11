@@ -98,8 +98,12 @@ mod tests {
     #[test]
     fn shared_adapter_preserves_borrowing_and_error_variants() {
         let encoded = seq(&[&int(7), &octets(b"signed bytes")]);
-        let element = Tlv::parse_all(&encoded).unwrap();
+        let mut element = Tlv::parse_all(&encoded).expect("valid DER");
         assert_eq!(element.raw.as_ptr(), encoded.as_ptr());
+        let inner_mut: &mut shared::Tlv<'_> = &mut element;
+        assert_eq!(inner_mut.tag, tag::SEQUENCE);
+        assert!(matches!(app_error(craft_pkcs7::Error::WrongPassword), SignError::WrongPassword));
+        assert!(matches!(app_error(craft_pkcs7::Error::Crypto("bad".into())), SignError::Crypto(_)));
         let children = element.children().unwrap();
         let bytes = children[1].octets("payload").unwrap();
         assert!(matches!(bytes, Cow::Borrowed(_)));

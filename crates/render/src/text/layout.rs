@@ -591,3 +591,23 @@ fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first:
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
     (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode).then_some(p)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    fn g(text: &str, rect: [f32; 4]) -> TextGlyph {
+        let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+        TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }
+    }
+
+    #[test]
+    fn layout_handles_empty_input_and_competing_script_hosts() {
+        assert!(layout(Vec::new()).glyphs.is_empty());
+        // Script segment at x=105..109, y=20..26 fits as subscript on host 1 (y=13..25) and superscript on host 2 (y=22..34).
+        let page = layout(vec![g("2", [105.0, 20.0, 109.0, 26.0]), g("HostOne", [0.0, 13.0, 100.0, 25.0]), g("HostTwo", [0.0, 22.0, 100.0, 34.0])]);
+        let texts: Vec<&str> = page.glyphs.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(texts, ["HostOne", "2", "HostTwo"]);
+        assert_eq!(page.line_of, [0, 0, 1]);
+    }
+}

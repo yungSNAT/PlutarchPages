@@ -558,4 +558,35 @@ mod tests {
         // "After" reads first and is not flagged: the group's opacity ended with it.
         assert_eq!(flagged(&glyphs, Transparent), "Insidethegroup", "the group's opacity is 0 and its text is opaque inside it");
     }
+
+    #[test]
+    fn combine_clip_mode_pattern_and_oversized_redraw_cell_guard() {
+        assert_eq!(super::combine(Some(InvisibleOcrLayer), Some(Tiny)), Some(Tiny));
+        // Rendering mode 7 is clipping text (GlyphDrawMode::Clip): never flagged hidden.
+        let clip_glyphs = classified(&line(300, 7, "Clip"));
+        assert_eq!(clip_glyphs, [("C", None), ("l", None), ("i", None), ("p", None)].map(|(t, r)| (t.to_owned(), r)));
+
+        // Pattern-filled text exercises Paint::Pattern in Visibility::class.
+        let pattern_pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> /Pattern << /P1 6 0 R >> >> >>")
+            .stream("", b"/Pattern cs /P1 scn BT /F1 20 Tf 50 300 Td (Pat) Tj ET")
+            .stream("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>", b"0 0 10 10 re f")
+            .build();
+        let pdf = Pdf::new(std::sync::Arc::new(pattern_pdf)).unwrap();
+        let (text, hidden) = extract_page_hidden(&pdf, 0, &InterpreterSettings::default()).unwrap();
+        assert_eq!(text.glyphs.iter().map(|g| g.text.as_str()).collect::<Vec<_>>(), ["P", "a", "t"]);
+        assert_eq!(hidden, [None, None, None]);
+
+        // Oversized hidden glyph skips the redraw grid (> MAX_CELLS).
+        let mk = |rect: [f32; 4], reason| {
+            let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+            (0, [1.0, 0.0], crate::text::TextGlyph { text: "A".into(), rect, quad, direction: [1.0, 0.0] }, reason)
+        };
+        let mut glyphs = vec![mk([0.0, 0.0, 10.0, 10.0], None), mk([0.0, 0.0, 1e6, 1e6], Some(Invisible))];
+        super::cover_redrawn(&mut glyphs);
+        assert_eq!(glyphs[1].3, Some(Invisible));
+    }
 }

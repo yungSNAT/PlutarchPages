@@ -618,4 +618,42 @@ trailer << /Size 7 /Root 1 0 R >>
         assert!(f.embedded && f.subset, "{f:?}");
         assert_eq!((f.substitute.as_deref(), f.substitution.as_deref()), (None, None), "the document's own glyphs are shown");
     }
+
+    #[test]
+    fn resources_bounds_auto_state_layer_groups_order_and_attachment() {
+        use super::{Inspector, MAX_AUTO_STATE_GROUPS, MAX_LAYER_GROUP_ENTRIES};
+        use crate::inspect::AttachmentSource;
+        use lopdf::dictionary;
+
+        let doc = lopdf::Document::with_version("1.7");
+        let insp = Inspector::new(&doc);
+
+        let config = lopdf::dictionary! {
+            "AS" => vec![lopdf::Object::Dictionary(lopdf::dictionary! {
+                "Event" => "View",
+                "Category" => vec![lopdf::Object::Name(b"View".to_vec())],
+                "OCGs" => vec![lopdf::Object::Null; MAX_AUTO_STATE_GROUPS + 1],
+            })],
+            "Order" => lopdf::Object::Integer(1),
+            "RBGroups" => vec![
+                lopdf::Object::Array(vec![lopdf::Object::Reference((1, 0)); MAX_LAYER_GROUP_ENTRIES]),
+                lopdf::Object::Array(vec![lopdf::Object::Reference((2, 0)), lopdf::Object::Reference((3, 0))]),
+            ],
+        };
+        let catalog = lopdf::dictionary! {
+            "OCProperties" => lopdf::dictionary! { "D" => config },
+        };
+        assert!(insp.layer_order(&catalog, &[]).is_empty());
+        assert_eq!(insp.layer_groups(&catalog).len(), 1);
+        let mut layers = Vec::new();
+        insp.layers(&catalog, &mut layers);
+        assert!(layers.is_empty());
+
+        let spec = lopdf::Object::Dictionary(lopdf::dictionary! {
+            "EF" => lopdf::dictionary! { "F" => lopdf::Object::Integer(1) },
+        });
+        let mut budget = 64;
+        let att = insp.attachment(&spec, AttachmentSource::Document { key: "k".into() }, &mut budget, |_| None);
+        assert_eq!(att.size, None);
+    }
 }

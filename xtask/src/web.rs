@@ -165,8 +165,6 @@ mod tests {
         assert!(html.contains(&format!("<meta name=\"{META}\" content=\"./{}\" />", expected.loader)), "{html}");
 
         assert!(worker_link(&[dir.path().join("absent").to_string_lossy().into_owned()]).is_err());
-        if std::env::var_os("TRUNK_STAGING_DIR").is_none() {
-            assert!(worker_link(&[]).is_err());
-        }
+        assert!(std::env::var_os("TRUNK_STAGING_DIR").is_some() || worker_link(&[]).is_err());
     }
 }

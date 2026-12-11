@@ -112,9 +112,22 @@ pub fn test(_: &[String]) -> anyhow::Result<()> {
     run_args(&["test", "--workspace", "--doc"])
 }
 
+type CiStep = (&'static str, Box<dyn Fn() -> anyhow::Result<()>>);
+
+fn run_ci_steps(steps: &[CiStep]) -> anyhow::Result<()> {
+    for (i, (name, f)) in steps.iter().enumerate() {
+        eprintln!("\n=== ci: {name} ===");
+        if let Err(e) = f() {
+            println!("\nCI: {} passed, FAILED at `{name}`: {e:#}", i);
+            bail!("ci failed at `{name}`");
+        }
+    }
+    println!("\nCI: all {} steps passed", steps.len());
+    Ok(())
+}
+
 pub fn ci(_: &[String]) -> anyhow::Result<()> {
-    type Step = (&'static str, Box<dyn Fn() -> anyhow::Result<()>>);
-    let steps: Vec<Step> = vec![
+    let steps: Vec<CiStep> = vec![
         ("fmt", Box::new(|| run_args(&["fmt", "--all", "--", "--check"]))),
         ("pdf-deps", Box::new(|| crate::pdf_deps::run(&root()).map_err(anyhow::Error::msg))),
         ("clippy", Box::new(|| run_args(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]))),
@@ -131,15 +144,7 @@ pub fn ci(_: &[String]) -> anyhow::Result<()> {
         ("deny", Box::new(|| deny(&[]))),
         ("parity", Box::new(|| crate::parity::run(&[]))),
     ];
-    for (i, (name, f)) in steps.iter().enumerate() {
-        eprintln!("\n=== ci: {name} ===");
-        if let Err(e) = f() {
-            println!("\nCI: {} passed, FAILED at `{name}`: {e:#}", i);
-            bail!("ci failed at `{name}`");
-        }
-    }
-    println!("\nCI: all {} steps passed", steps.len());
-    Ok(())
+    run_ci_steps(&steps)
 }
 
 /// `cargo xtask i18n-report`: the strings each interface language has no translation for, as
@@ -208,18 +213,23 @@ fn run_args(args: &[&str]) -> anyhow::Result<()> {
     run(c, &format!("cargo {}", args.join(" ")))
 }
 
-pub fn check(args: &[String]) -> anyhow::Result<()> {
-    let update = args.iter().any(|a| a == "--update-baseline");
-    let corpus = crate::corpus::pdfs();
+fn verify_corpus_state(state: crate::corpus::State) -> anyhow::Result<()> {
     // The baseline in xtask/baselines/pdfjs.json describes one exact tree. Sweeping a different
     // one silently moves the numbers it is compared against, so verify the pin first.
-    match crate::corpus::state()? {
+    match state {
         crate::corpus::State::Absent => bail!("corpus missing: run `cargo xtask corpus` first"),
         crate::corpus::State::Mismatch { detail } => {
             bail!("corpus does not match the pin ({detail}); run `cargo xtask corpus` to repair it")
         }
         crate::corpus::State::Verified { files } => println!("corpus verified: {files} files at {}", crate::corpus::PDFJS_COMMIT),
     }
+    Ok(())
+}
+
+pub fn check(args: &[String]) -> anyhow::Result<()> {
+    let update = args.iter().any(|a| a == "--update-baseline");
+    let corpus = crate::corpus::pdfs();
+    verify_corpus_state(crate::corpus::state()?)?;
     run_args(&["build", "--release", "-p", "pdfcraft-cli"])?;
     sweep(&release_cli(), &corpus, &target_dir().join("check-pdfjs.json"), &root().join("xtask/baselines/pdfjs.json"), update)
 }
@@ -361,8 +371,12 @@ pub struct PrivateDir(PathBuf);
 impl PrivateDir {
     pub fn new(prefix: &str) -> anyhow::Result<Self> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        for attempt in 0..100u32 {
-            let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{attempt}", std::process::id()));
+        Self::new_in(&std::env::temp_dir(), prefix, nanos, 100)
+    }
+
+    fn new_in(base: &Path, prefix: &str, nanos: u32, max_attempts: u32) -> anyhow::Result<Self> {
+        for attempt in 0..max_attempts {
+            let path = base.join(format!("{prefix}-{}-{nanos}-{attempt}", std::process::id()));
             // Only Unix sets a mode on the builder.
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
@@ -896,5 +910,22 @@ mod tests {
             .find(|chunk| chunk.contains("com.adobe.pdf"))
             .expect("a document type for com.adobe.pdf")
             .to_string()
+    }
+
+    #[test]
+    fn ci_steps_check_states_and_private_dir_exhaustion_are_covered() {
+        let steps: Vec<super::CiStep> = vec![("pass", Box::new(|| Ok(())))];
+        super::run_ci_steps(&steps).expect("all steps pass");
+
+        let err = super::verify_corpus_state(crate::corpus::State::Absent).expect_err("absent");
+        assert!(err.to_string().contains("corpus missing"), "{err:#}");
+        let err = super::verify_corpus_state(crate::corpus::State::Mismatch { detail: "wrong".into() }).expect_err("mismatch");
+        assert!(err.to_string().contains("does not match the pin"), "{err:#}");
+        super::verify_corpus_state(crate::corpus::State::Verified { files: 3 }).expect("verified");
+
+        let base = PrivateDir::new("pdfcraft-exhaust").expect("base dir");
+        std::fs::create_dir(base.path().join(format!("taken-{}-0-0", std::process::id()))).expect("occupy slot");
+        let err = PrivateDir::new_in(base.path(), "taken", 0, 1).err().expect("exhausted");
+        assert!(err.to_string().contains("no unused temporary folder name"), "{err:#}");
     }
 }

@@ -547,53 +547,5 @@ pub fn write(id: &DigitalId, password: &str) -> Result<Vec<u8>, SignError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn one_budget_covers_every_derivation_in_a_file() {
-        let mut budget = Budget(OPEN_BUDGET);
-        // What a file from `write` needs: the MAC and two PBKDF2 derivations.
-        for _ in 0..3 {
-            assert_eq!(budget.spend(DigestAlg::Sha256, WRITE_ROUNDS.into(), 32).ok(), Some(WRITE_ROUNDS));
-        }
-        // Six million rounds fit once, but not twice.
-        assert!(budget.spend(DigestAlg::Sha256, 6_000_000, 32).is_ok());
-        assert!(budget.spend(DigestAlg::Sha256, 6_000_000, 32).is_err());
-        // Each output block repeats the rounds: 24 bytes of SHA-1 are two blocks.
-        let mut budget = Budget(OPEN_BUDGET);
-        assert!(budget.spend(DigestAlg::Sha1, 6_000_000, 24).is_err());
-        // Zero rounds still hashes once.
-        assert_eq!(budget.spend(DigestAlg::Sha1, 0, 20).ok(), Some(0));
-        assert_eq!(budget.0, OPEN_BUDGET - 1);
-    }
-
-    #[test]
-    fn key_and_kdf_buffers_are_zeroizing() {
-        let key = PrivateKey::generate_p256().unwrap();
-        let _: &Zeroizing<Vec<u8>> = &key.pkcs8;
-        let pw: Zeroizing<Vec<u8>> = bmp("secret12");
-        assert_eq!(&*pw, &[0, b's', 0, b'e', 0, b'c', 0, b'r', 0, b'e', 0, b't', 0, b'1', 0, b'2', 0, 0]);
-        let kdf: Zeroizing<Vec<u8>> = pkcs12_kdf(DigestAlg::Sha256, &pw, &[1, 2, 3, 4], 1, 1, 32);
-        assert_eq!(kdf.len(), 32);
-        let derived: Zeroizing<Vec<u8>> = pbkdf2(DigestAlg::Sha256, b"secret12", &[1, 2, 3, 4], 1, 32).unwrap();
-        assert_eq!(derived.len(), 32);
-    }
-
-    #[test]
-    fn verify_hmac_checks_mac_in_constant_time() {
-        let key = b"test-pkcs12-mac-key";
-        let data = b"authenticated-safe-bytes";
-        for alg in [DigestAlg::Sha1, DigestAlg::Sha224, DigestAlg::Sha256, DigestAlg::Sha384, DigestAlg::Sha512] {
-            let mac = hmac(alg, key, data).unwrap();
-            assert!(verify_hmac(alg, key, data, &mac).is_ok());
-
-            let mut flipped = mac.clone();
-            flipped[0] ^= 1;
-            assert!(matches!(verify_hmac(alg, key, data, &flipped), Err(SignError::WrongPassword)));
-
-            assert!(matches!(verify_hmac(alg, key, data, &mac[..mac.len() - 1]), Err(SignError::WrongPassword)));
-        }
-        assert!(matches!(verify_hmac(DigestAlg::Sha3_256, key, data, &[]), Err(SignError::Unsupported(_))));
-    }
-}
+#[path = "pkcs12_tests.rs"]
+mod tests;

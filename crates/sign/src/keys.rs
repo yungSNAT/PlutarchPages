@@ -708,30 +708,5 @@ impl PrivateKey {
 }
 
 #[cfg(test)]
-mod shared_verification_tests {
-    use super::*;
-
-    #[test]
-    fn adapters_preserve_all_hashes_and_pss_parameters() {
-        for alg in DigestAlg::ALL {
-            assert_eq!(shared_digest(alg).oid(), alg.oid());
-            for salt_len in [None, Some(0), Some(20), Some(usize::MAX)] {
-                assert_eq!(
-                    shared_scheme(Scheme::RsaPss(PssParams { mgf: alg, salt_len })),
-                    craft_pkcs7::keys::Scheme::RsaPss(craft_pkcs7::keys::PssParams { mgf: shared_digest(alg), salt_len }),
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn adapter_keeps_unsupported_distinct_from_invalid() {
-        let key = PublicKey::Unsupported { what: "unknown signature algorithm".into(), spki: vec![] };
-        assert!(
-            matches!(key.verify(Scheme::Ecdsa, DigestAlg::Sha256, &[], &[]), Err(SignError::Unsupported(s)) if s == "unknown signature algorithm")
-        );
-        assert!(matches!(PublicKey::P256(vec![]).verify(Scheme::Ecdsa, DigestAlg::Sha256, &[], &[]), Err(SignError::Malformed(_))));
-        assert!(matches!(PublicKey::Ed25519(vec![]).verify_message(Scheme::Ed25519, &[], &[]), Err(SignError::Malformed(_))));
-        assert!(matches!(PublicKey::P256(vec![]).verify_message(Scheme::Ed25519, &[], &[]), Ok(false)));
-    }
-}
+#[path = "keys_tests.rs"]
+mod shared_verification_tests;

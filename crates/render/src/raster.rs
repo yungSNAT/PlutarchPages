@@ -644,3 +644,23 @@ pub(crate) fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn tiny_page_box_and_out_of_range_text_with_hidden_report_errors() {
+        let huge = format!("1{}.0", "0".repeat(38));
+        let overflow = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {huge} {huge}] /UserUnit 75000 >>"))
+            .build();
+        let mut r = PageRenderer::new(Arc::new(overflow), RenderConfig::default());
+        let out = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("empty or invalid page box")), "{:?}", out.error);
+        let err = r.text_with_hidden(5).expect_err("page 6 does not exist");
+        assert!(err.contains("page 6 does not exist"), "{err}");
+    }
+}

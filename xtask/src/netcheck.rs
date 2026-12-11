@@ -136,15 +136,15 @@ fn parse_lockfile(text: &str) -> anyhow::Result<BTreeMap<String, BTreeSet<String
 }
 
 /// The shortest chain from `from` to `to` in the graph, both ends included. A walk past
-/// [`MAX_VISITED`] is an error: it has no answer, and "unreachable" would pass the gate.
-fn shortest_path(graph: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &str) -> anyhow::Result<Option<Vec<String>>> {
+/// `max_visited` is an error: it has no answer, and "unreachable" would pass the gate.
+fn shortest_path_capped(graph: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &str, max_visited: usize) -> anyhow::Result<Option<Vec<String>>> {
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     let mut queue: VecDeque<String> = VecDeque::from([from.to_owned()]);
     let mut visited = 0usize;
     while let Some(node) = queue.pop_front() {
         visited = visited.saturating_add(1);
-        if visited > MAX_VISITED {
-            bail!("walking from {from} to {to} visited more than {MAX_VISITED} packages; is {LOCKFILE} damaged?");
+        if visited > max_visited {
+            bail!("walking from {from} to {to} visited more than {max_visited} packages; is {LOCKFILE} damaged?");
         }
         if node == to {
             return Ok(Some(walk_back(&parents, node)));
@@ -158,6 +158,10 @@ fn shortest_path(graph: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &st
         }
     }
     Ok(None)
+}
+
+fn shortest_path(graph: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &str) -> anyhow::Result<Option<Vec<String>>> {
+    shortest_path_capped(graph, from, to, MAX_VISITED)
 }
 
 /// The chain from the start of the walk to `node`, following the discovery parents.
@@ -240,8 +244,12 @@ fn check_rows(rows: &[Row], reviewed: &[Row]) -> anyhow::Result<()> {
 }
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
+    run_in(&root(), args)
+}
+
+fn run_in(repo_root: &Path, args: &[String]) -> anyhow::Result<()> {
     let update = args.iter().any(|a| a == "--update-baseline");
-    let lockfile = root().join(LOCKFILE);
+    let lockfile = repo_root.join(LOCKFILE);
     let text = std::fs::read_to_string(&lockfile).with_context(|| format!("reading {}", lockfile.display()))?;
     let graph = parse_lockfile(&text)?;
     if let Some(package) = PACKAGES.iter().find(|name| !graph.contains_key(**name)) {
@@ -253,7 +261,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     for row in rows.iter().filter(|r| r.reachable) {
         println!("  {} -> {}: {}", row.package, row.name, row.path);
     }
-    let path = root().join(BASELINE);
+    let path = repo_root.join(BASELINE);
     let reviewed = if update {
         write_baseline(&path, &rows)?;
         rows.clone()
@@ -387,5 +395,31 @@ dependencies = ["leaf"]
 
         // Read-only run on the committed lockfile and baseline passes.
         run(&[]).unwrap();
+    }
+
+    #[test]
+    fn shortest_path_cap_missing_package_rootless_write_and_update_baseline_are_covered() {
+        let graph = parse_lockfile(SAMPLE).expect("the sample parses");
+        let err = shortest_path_capped(&graph, "root", "leaf", 1).expect_err("cap exceeded");
+        assert!(err.to_string().contains("visited more than 1 packages"), "{err:#}");
+
+        // A path with no parent skips `create_dir_all` and fails on write.
+        assert!(write_baseline(Path::new("/"), &[]).is_err());
+
+        let dir = crate::gates::PrivateDir::new("netcheck-run-in").expect("temp dir");
+        std::fs::write(dir.path().join(LOCKFILE), "[[package]]\nname = \"only-one\"\n").expect("write lockfile");
+        let err = run_in(dir.path(), &[]).expect_err("missing workspace member");
+        assert!(err.to_string().contains("is not in Cargo.lock"), "{err:#}");
+
+        let complete_lock = concat!(
+            "[[package]]\nname = \"pdfcraft-cli\"\ndependencies = [\"tokio\"]\n",
+            "[[package]]\nname = \"pdfcraft-automation\"\n",
+            "[[package]]\nname = \"pdfcraft-engine\"\n",
+            "[[package]]\nname = \"tokio\"\n",
+        );
+        std::fs::write(dir.path().join(LOCKFILE), complete_lock).expect("write full lockfile");
+        run_in(dir.path(), &["--update-baseline".into()]).expect("update baseline");
+        let saved = read_baseline(&dir.path().join(BASELINE)).expect("read updated baseline");
+        assert_eq!(saved.len(), 1);
     }
 }

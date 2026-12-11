@@ -49,18 +49,29 @@ fn report(root: &Path, upstream: &str) -> anyhow::Result<String> {
         bail!("git merge-tree: {}", String::from_utf8_lossy(&merged.stderr).trim());
     }
     let paths = conflict_paths(&merged.stdout)?;
-    if merged.status.success() && !paths.is_empty() {
+    format_report(&head, &upstream, [ahead, behind], [ahead_first, behind_first], merged.status.success(), &paths)
+}
+
+fn format_report(
+    head: &str,
+    upstream: &str,
+    [ahead, behind]: [usize; 2],
+    [ahead_first, behind_first]: [usize; 2],
+    clean: bool,
+    paths: &BTreeSet<&[u8]>,
+) -> anyhow::Result<String> {
+    if clean && !paths.is_empty() {
         bail!("git merge-tree status disagrees with its conflict paths");
     }
     let mut report = format!(
         "## Upstream drift\n\nFork: `{head}`\n\nUpstream: `{upstream}`\n\nAhead: {ahead} commits. Behind: {behind} commits.\n\nFirst-parent only (merged pull requests and direct commits): {ahead_first} ahead, {behind_first} behind.\n\nConflicted paths: {}.\n",
         paths.len()
     );
-    if merged.status.success() {
+    if clean {
         report.push_str("\nThe merge preview has no conflicts. This does not establish build or test compatibility.\n");
     } else {
         report.push_str("\nGit reports merge conflicts. The unmerged file list can be empty for some directory conflicts.\n\n");
-        for path in &paths {
+        for path in paths {
             // JSON quotes controls/newlines; encode Markdown/HTML delimiters too. Git paths are
             // upstream-controlled data, including when rendered in the standing issue.
             let display = match std::str::from_utf8(path) {
@@ -193,5 +204,23 @@ mod tests {
         let mut invalid = format!("{tree}\0").into_bytes();
         invalid.extend_from_slice(&[255, 0]);
         assert_eq!(conflict_paths(&invalid).unwrap(), BTreeSet::from([[255].as_slice()]));
+    }
+
+    #[test]
+    fn run_and_format_report_cover_cli_non_utf8_and_truncation() {
+        assert!(run(&["HEAD".into()]).is_ok());
+        assert!(run(&["a".into(), "b".into()]).is_err());
+        let _ = run(&[]);
+
+        let raw: &[u8] = &[0xff, b'a'];
+        let single = BTreeSet::from([raw]);
+        assert!(format_report("aaaa", "bbbb", [0, 0], [0, 0], true, &single).is_err());
+        let escaped = format_report("aaaa", "bbbb", [1, 2], [1, 1], false, &single).expect("non-utf8 path");
+        assert!(escaped.contains("\\\\xff\\\\x61"), "{escaped}");
+
+        let many_owned: Vec<Vec<u8>> = (0..700).map(|i| format!("conflict-path-{i:04}-{}", "x".repeat(90)).into_bytes()).collect();
+        let many: BTreeSet<&[u8]> = many_owned.iter().map(Vec::as_slice).collect();
+        let truncated = format_report("aaaa", "bbbb", [1, 1], [1, 1], false, &many).expect("truncated report");
+        assert!(truncated.contains("Path list truncated."), "{truncated}");
     }
 }

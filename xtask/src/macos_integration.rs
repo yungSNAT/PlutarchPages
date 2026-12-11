@@ -85,9 +85,12 @@ fn next_path<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str) -> anyho
 }
 
 fn os_version() -> String {
-    let probe = probe("sw_vers", &["-productVersion"]);
+    format_os_version(&probe("sw_vers", &["-productVersion"]))
+}
+
+fn format_os_version(probe: &Probe) -> String {
     if probe.status == Some(0) {
-        let value = combined_output(&probe).trim().to_owned();
+        let value = combined_output(probe).trim().to_owned();
         if !value.is_empty() {
             return value;
         }
@@ -160,14 +163,17 @@ fn write_tool_report(report: &mut String, label: &str, program: &str, args: &[&s
 }
 
 fn write_spotlight_report(report: &mut String, pdf: &Path) -> anyhow::Result<()> {
-    let probe = probe("mdimport", &["-t", "-d2", pdf.to_string_lossy().as_ref()]);
-    let status = if probe.status == Some(0) && useful_output(&probe).is_none_or(|o| o.contains("Nothing returned by server")) {
+    format_spotlight_report(report, &probe("mdimport", &["-t", "-d2", pdf.to_string_lossy().as_ref()]))
+}
+
+fn format_spotlight_report(report: &mut String, probe: &Probe) -> anyhow::Result<()> {
+    let status = if probe.status == Some(0) && useful_output(probe).is_none_or(|o| o.contains("Nothing returned by server")) {
         "no metadata returned".to_owned()
     } else {
-        probe_status(&probe, "test-import succeeded")
+        probe_status(probe, "test-import succeeded")
     };
     writeln!(report, "spotlight: {status}")?;
-    if let Some(output) = useful_output(&probe) {
+    if let Some(output) = useful_output(probe) {
         writeln!(report, "  output: {}", output.replace('\n', "\\n"))?;
     }
     Ok(())
@@ -342,5 +348,48 @@ mod tests {
         assert_eq!(plist_value(plist, "CFBundleIdentifier").as_deref(), Some("ai.storyteller.pdfcraft"));
         assert_eq!(plist_value(plist, "LSMinimumSystemVersion").as_deref(), Some("11.0"));
         assert_eq!(pdf_registration(plist), "com.adobe.pdf (role=Editor, rank=Alternate)");
+    }
+
+    #[test]
+    fn formats_os_version_spotlight_and_pdf_error_paths() {
+        let ok = super::Probe { status: Some(0), stdout: "15.1\n".into(), stderr: String::new(), error: None };
+        let empty = super::Probe { status: Some(0), stdout: "   \n".into(), stderr: String::new(), error: None };
+        let missing = super::Probe { status: None, stdout: String::new(), stderr: String::new(), error: Some("not found".into()) };
+        assert_eq!(super::format_os_version(&ok), "15.1");
+        assert_eq!(super::format_os_version(&empty), "unavailable");
+        assert_eq!(super::format_os_version(&missing), "unavailable");
+
+        let mut report = String::new();
+        let no_meta = super::Probe { status: Some(0), stdout: "Nothing returned by server\n".into(), stderr: String::new(), error: None };
+        super::format_spotlight_report(&mut report, &no_meta).expect("no-meta spotlight");
+        assert!(report.contains("spotlight: no metadata returned"), "{report}");
+        assert!(report.contains("  output: Nothing returned by server"), "{report}");
+
+        let dir = crate::gates::PrivateDir::new("macos-integration-pdf").expect("temp dir");
+        let huge = dir.path().join("huge.pdf");
+        let file = std::fs::File::create(&huge).expect("create sparse file");
+        file.set_len(super::MAX_PDF_BYTES + 1).expect("set sparse length");
+        drop(file);
+        let err = super::write_pdf_report(&mut String::new(), &huge).expect_err("oversized PDF");
+        assert!(err.to_string().contains("diagnostic limit"), "{err:#}");
+
+        // A page whose Contents stream has a bare `Tf` operator makes text extraction return Err.
+        use lopdf::dictionary;
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let content = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), b"Tf".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "Contents" => content,
+        });
+        doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }.into());
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let broken = dir.path().join("broken-contents.pdf");
+        doc.save(&broken).expect("save broken PDF");
+        let mut pdf_report = String::new();
+        super::write_pdf_report(&mut pdf_report, &broken).expect("report broken PDF");
+        assert!(pdf_report.contains("  text: unavailable ("), "{pdf_report}");
     }
 }

@@ -861,3 +861,67 @@ pub(super) fn same_line(p: &Seg, s: &Seg) -> bool {
     let gap = s.bbox[0] - p.bbox[2];
     (baseline(p) - baseline(s)).abs() < 0.2 * h && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    fn g(text: &str, rect: [f32; 4]) -> TextGlyph {
+        let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+        TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }
+    }
+
+    #[test]
+    fn order_edge_cases_and_dense_mark_collision_budget() {
+        let mut sc = Scratch { placed: vec![99], ..Default::default() };
+        measure_cluster_gaps(&[], &mut sc);
+        assert_eq!(sc.cluster_gap, vec![None]);
+        assert!(!redraws(&[], Run { start: 0, end: 1 }, Run { start: 0, end: 1 }));
+
+        let a = g("A", [0.0, 0.0, 10.0, 10.0]);
+        let b = g("B", [10.0, 0.0, 20.0, 10.0]);
+        let c = g("C", [10.0, 0.0, 20.0, 10.0]);
+        assert!(!restarts_run(&[&a, &a], 0, 1, 50.0));
+        assert!(!restarts_run(&[&a, &b, &a, &c], 0, 2, 50.0));
+
+        // Taken-back blank next to a neutral surrounded by > TAKEN_BACK_SCAN neutrals.
+        let mut tb_owned: Vec<TextGlyph> = vec![g("ש", [0.0, 0.0, 10.0, 10.0])];
+        for i in 0..=TAKEN_BACK_SCAN {
+            tb_owned.push(g("-", [12.0 + i as f32 * 5.0, 0.0, 16.0 + i as f32 * 5.0, 10.0]));
+        }
+        let sp_idx = tb_owned.len();
+        tb_owned.push(g(" ", [100.0, 0.0, 110.0, 10.0]));
+        let neu_idx = tb_owned.len();
+        tb_owned.push(g("-", [98.0, 0.0, 110.0, 10.0]));
+        let tb_refs: Vec<&TextGlyph> = tb_owned.iter().collect();
+        let mut placed: Vec<usize> = (0..sp_idx).collect();
+        placed.push(neu_idx);
+        placed.push(sp_idx);
+        let expected_placed = placed.clone();
+        keep_taken_back_blanks(&tb_refs, &mut placed);
+        assert_eq!(placed, expected_placed);
+
+        // W5 terminators before and after a number in an RTL line.
+        let w5_owned =
+            [g("$", [0.0, 0.0, 6.0, 10.0]), g("5", [6.0, 0.0, 12.0, 10.0]), g("%", [12.0, 0.0, 18.0, 10.0]), g("ש", [20.0, 0.0, 30.0, 10.0])];
+        let w5_refs: Vec<&TextGlyph> = w5_owned.iter().collect();
+        let mut idx = [0, 1, 2, 3];
+        let mut spaces = [false; 4];
+        reverse_rtl(&w5_refs, &[0, 1, 2, 3], &mut idx, &mut spaces);
+        assert_eq!(idx, [3, 0, 1, 2]);
+        assert_eq!(spaces, [false; 4]);
+
+        // Dense riding marks exhaust collide()'s budget inside `if rides(j)`.
+        let mut dense_owned: Vec<TextGlyph> = (0..17).map(|_| g("A", [0.0, 0.0, 100.0, 10.0])).collect();
+        dense_owned.push(g("B", [50.0, 0.0, 100.0, 10.0]));
+        for _ in 0..200 {
+            dense_owned.push(g("\u{0301}", [50.0, 0.0, 52.0, 10.0]));
+        }
+        let dense_refs: Vec<&TextGlyph> = dense_owned.iter().collect();
+        let mut text: Vec<Run> = (0..17).map(|i| Run { start: i, end: i + 1 }).collect();
+        text.push(Run { start: 17, end: dense_owned.len() });
+        let anchor: Vec<usize> = (0..18).chain(std::iter::repeat_n(17, 200)).collect();
+        let mut sc = Scratch { text, anchor, ..Default::default() };
+        assert!(collide(&dense_refs, &|_| 10.0, 10.0, &mut sc));
+    }
+}

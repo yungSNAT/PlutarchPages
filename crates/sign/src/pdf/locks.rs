@@ -697,8 +697,120 @@ endstream",
     #[test]
     fn too_many_locks_are_unchecked() {
         let doc = Document::new_empty();
-        let one = field_mdp("All", &[]).get(b"Reference").and_then(Object::as_array).cloned().unwrap();
+        let one = field_mdp("All", &[]).get(b"Reference").and_then(Object::as_array).cloned().expect("ref");
         let many = vec![one[0].clone(); MAX_RULES + 1];
         assert!(rules(&doc, &sig_field(None), &dict(vec![("Reference", Object::Array(many))])).is_err());
+    }
+
+    #[test]
+    fn lock_rules_form_fields_and_comparison_edge_cases() {
+        // exact_name for Name, Null /Lock, too many lock names, empty locked set.
+        assert_eq!(exact_name(&Object::name("Foo")).as_deref(), Some("Foo"));
+        let empty = Document::new_empty();
+        assert_eq!(rules(&empty, &sig_field(Some(Object::Null)), &dict(vec![])), Ok(Vec::new()));
+        let too_many_names = Object::Array(vec![Object::name("a"); MAX_LOCK_NAMES + 1]);
+        assert!(rule(&empty, &dict(vec![("Action", Object::name("Include")), ("Fields", too_many_names)])).is_err());
+        assert_eq!(locked_fields(&empty, &empty, &sig_field(lock(vec![("Action", Object::name("All"))])), &dict(vec![])), Locked::Kept);
+
+        // form_fields edge cases: Null/bad AcroForm, Null/bad Fields, depth cap, duplicate ref, unnamed node, overlong name.
+        let mut d_null_af = Document::new_empty();
+        let root = d_null_af.root().expect("root");
+        d_null_af.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Null)).expect("null af");
+        assert!(form_fields(&d_null_af).is_some());
+        d_null_af.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Int(1))).expect("bad af");
+        assert!(form_fields(&d_null_af).is_none());
+        d_null_af.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(dict(vec![("Fields", Object::Null)])))).expect("null fields");
+        assert!(form_fields(&d_null_af).is_some());
+        d_null_af.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(dict(vec![("Fields", Object::Int(1))])))).expect("bad fields");
+        assert!(form_fields(&d_null_af).is_none());
+
+        // Overlong field name -> None.
+        let mut d_long = Document::new_empty();
+        let long_field = d_long.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text(&"x".repeat(MAX_FIELD_NAME_BYTES + 1))))])));
+        let r = d_long.root().expect("root");
+        d_long
+            .update_dict(r, |c| c.set(b"AcroForm".to_vec(), Object::Dict(dict(vec![("Fields", Object::Array(vec![Object::Ref(long_field)]))]))))
+            .expect("set");
+        assert!(form_fields(&d_long).is_none());
+
+        // Depth > MAX_FIELD_DEPTH -> None.
+        let mut d_deep = Document::new_empty();
+        let mut cur = d_deep.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("leaf")))])));
+        for _ in 0..=MAX_FIELD_DEPTH {
+            cur = d_deep.add(Object::Dict(dict(vec![("Kids", Object::Array(vec![Object::Ref(cur)]))])));
+        }
+        let r = d_deep.root().expect("root");
+        d_deep
+            .update_dict(r, |c| c.set(b"AcroForm".to_vec(), Object::Dict(dict(vec![("Fields", Object::Array(vec![Object::Ref(cur)]))]))))
+            .expect("set");
+        assert!(form_fields(&d_deep).is_none());
+
+        // Duplicate ref, unnamed parent, separate widget, added child under unlocked & locked fields, NeedAppearances cap.
+        let mut old = Document::new_empty();
+        let w1 = old.add(Object::Dict(dict(vec![("Subtype", Object::name("Widget")), ("V", Object::Int(1))])));
+        let locked_f =
+            old.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("Locked"))), ("Kids", Object::Array(vec![Object::Ref(w1)]))])));
+        let unlocked_f = old.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("Free")))])));
+        let unnamed =
+            old.add(Object::Dict(dict(vec![("Kids", Object::Array(vec![Object::Ref(locked_f), Object::Ref(locked_f), Object::Ref(unlocked_f)]))])));
+        let r = old.root().expect("root");
+        old.update_dict(r, |c| {
+            c.set(
+                b"AcroForm".to_vec(),
+                Object::Dict(dict(vec![("Fields", Object::Array(vec![Object::Ref(unnamed)])), ("NeedAppearances", Object::Bool(false))])),
+            )
+        })
+        .expect("set");
+        let sig = sig_field(lock(vec![("Action", Object::name("Include")), ("Fields", names(&["Locked"]))]));
+        assert_eq!(locked_fields(&old, &old, &sig, &dict(vec![])), Locked::Kept);
+
+        // Add a new field under unlocked_f (allowed) and a grandchild under it (walks up parent chain).
+        let mut under_free = old.clone();
+        let gc = under_free.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("GrandChild")))])));
+        let child =
+            under_free.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("Child"))), ("Kids", Object::Array(vec![Object::Ref(gc)]))])));
+        under_free.update_dict(unlocked_f, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(child)]))).expect("add kid");
+        assert_eq!(locked_fields(&under_free, &old, &sig, &dict(vec![])), Locked::Kept);
+
+        // Add a new field under locked_f -> Changed.
+        let mut under_locked = old.clone();
+        let bad_child = under_locked.add(Object::Dict(dict(vec![("T", Object::String(PdfString::text("Sub")))])));
+        under_locked.update_dict(locked_f, |d| d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(w1), Object::Ref(bad_child)]))).expect("add");
+        assert_eq!(locked_fields(&under_locked, &old, &sig, &dict(vec![])), Locked::Changed);
+
+        // Separate widget count mismatch and widget content mismatch -> Changed.
+        let mut fewer_widgets = old.clone();
+        fewer_widgets.update_dict(locked_f, |d| d.set(b"Kids".to_vec(), Object::Array(vec![]))).expect("clear");
+        assert_eq!(locked_fields(&fewer_widgets, &old, &sig, &dict(vec![])), Locked::Changed);
+
+        let mut changed_widget = old.clone();
+        changed_widget.update_dict(w1, |d| d.set(b"Extra".to_vec(), Object::Int(2))).expect("mut widget");
+        assert_eq!(locked_fields(&changed_widget, &old, &sig, &dict(vec![])), Locked::Changed);
+
+        // NeedAppearances deeply nested array -> Unchecked.
+        let mut deep_na = old.clone();
+        let mut arr = Object::Bool(false);
+        for _ in 0..=MAX_FIELD_DEPTH {
+            arr = Object::Array(vec![arr]);
+        }
+        let mut old_deep = old.clone();
+        let deep_af = |val: Object| Object::Dict(dict(vec![("Fields", Object::Array(vec![Object::Ref(unnamed)])), ("NeedAppearances", val)]));
+        old_deep.update_dict(r, |c| c.set(b"AcroForm".to_vec(), deep_af(arr.clone()))).expect("set");
+        deep_na.update_dict(r, |c| c.set(b"AcroForm".to_vec(), deep_af(arr))).expect("set");
+        assert_eq!(locked_fields(&deep_na, &old_deep, &sig, &dict(vec![])), Locked::Unchecked);
+
+        // Direct Same::field / Same::objects checks: ancestor depth mismatch, cyclic refs, Int vs Real, Array len/elem mismatch.
+        let mut same = Same { old: &old, doc: &old, left: MAX_COMPARED, assumed: HashSet::new() };
+        let f_a = form_of(&["p", "p.c"]);
+        let f_b = form_of(&["p.c"]);
+        assert_eq!(same.field(&f_a, &Entry { node: 1, widgets: Vec::new() }, &f_b, &Entry { node: 0, widgets: Vec::new() }), Some(false));
+        let mut cyc = Document::new_empty();
+        let cyc_ref = cyc.add(Object::Null);
+        cyc.set(cyc_ref, Object::Array(vec![Object::Ref(cyc_ref)]));
+        let mut same_cyc = Same { old: &cyc, doc: &cyc, left: MAX_COMPARED, assumed: HashSet::new() };
+        assert_eq!(same_cyc.objects(&Object::Ref(cyc_ref), &Object::Ref(cyc_ref), 0), Some(true));
+        assert_eq!(same.objects(&Object::Int(5), &Object::Real(5.0), 0), Some(true));
+        assert_eq!(same.objects(&Object::Array(vec![Object::Int(1)]), &Object::Array(vec![Object::Int(1), Object::Int(2)]), 0), Some(false));
+        assert_eq!(same.objects(&Object::Array(vec![Object::Int(1)]), &Object::Array(vec![Object::Int(2)]), 0), Some(false));
     }
 }

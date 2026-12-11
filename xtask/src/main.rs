@@ -92,6 +92,10 @@ fn version_cmd(args: &[String]) -> anyhow::Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    dispatch(&args)
+}
+
+fn dispatch(args: &[String]) -> ExitCode {
     let Some(name) = args.first() else {
         print_help();
         return ExitCode::FAILURE;
@@ -120,4 +124,22 @@ fn print_help() {
         eprintln!("  {name:<12} {about}");
     }
     eprintln!("  {:<12} Show this list", "help");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::ExitCode;
+
+    use super::dispatch;
+
+    #[test]
+    fn dispatch_handles_help_unknown_and_read_only_commands() {
+        assert_eq!(dispatch(&[]), ExitCode::FAILURE);
+        assert_eq!(dispatch(&["help".into()]), ExitCode::SUCCESS);
+        assert_eq!(dispatch(&["--help".into()]), ExitCode::SUCCESS);
+        assert_eq!(dispatch(&["no-such-command".into()]), ExitCode::FAILURE);
+        assert_eq!(dispatch(&["version".into()]), ExitCode::SUCCESS);
+        assert_eq!(dispatch(&["version".into(), "bogus".into()]), ExitCode::FAILURE);
+        assert_eq!(dispatch(&["pdf-deps".into()]), ExitCode::SUCCESS);
+    }
 }

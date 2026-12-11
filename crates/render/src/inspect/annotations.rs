@@ -1103,4 +1103,99 @@ mod remediation_probes {
         assert!(info.links[..100].iter().all(|l| matches!(&l.target, LinkTarget::JavaScript(s) if s.is_empty())));
         assert!(matches!(&info.links[100].target, LinkTarget::JavaScript(s) if s == "app.alert(1);"), "{:?}", info.links[100].target);
     }
+
+    #[test]
+    fn annotation_helpers_cover_colors_callouts_actions_and_flags() {
+        let mut cache = RejectedJavaScript::default();
+        let stream = lopdf::Stream::new(dictionary! {}, vec![]);
+        let ptr = std::ptr::from_ref(&stream);
+        cache.insert(ptr);
+        cache.insert(ptr);
+        assert!(cache.contains(ptr));
+
+        assert_eq!(drawn_color(&[Object::Integer(1), Object::Integer(2)]), None);
+        assert_eq!(draw_flags(&Object::Real(16.0)), 16);
+        assert_eq!(draw_flags(&Object::Null), 0);
+
+        let doc = Document::with_version("1.7");
+        let insp = Inspector::new(&doc);
+        assert!(insp.is_fill_sign(&dictionary! { "Name" => "PCCheck" }, "Stamp"));
+        assert!(insp.is_fill_sign(&dictionary! { "Name" => "PCCustomSignature", "PCPictureImage" => true }, "Stamp"));
+
+        assert_eq!(insp.callout(&dictionary! { "CL" => 42 }, [0.0, 0.0, 100.0, 100.0]), None);
+        let tiny_tb =
+            dictionary! { "CL" => vec![0.into(), 0.into(), 10.into(), 10.into()], "RD" => vec![60.into(), 60.into(), 60.into(), 60.into()] };
+        assert_eq!(insp.callout(&tiny_tb, [0.0, 0.0, 100.0, 100.0]), None);
+
+        // Direct QuadPoints array larger than remaining text_budget.
+        let link_d = dictionary! {
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "A" => dictionary! { "S" => "URI", "URI" => Object::string_literal("a") },
+            "QuadPoints" => vec![0.into(), 0.into(), 10.into(), 0.into(), 10.into(), 10.into(), 0.into(), 10.into(), 20.into(), 0.into(), 30.into(), 0.into(), 30.into(), 10.into(), 20.into(), 10.into()],
+        };
+        let mut budget = std::mem::size_of::<[f32; 8]>() + 1;
+        let mut scripts = LinkScripts { remaining: 2, ..Default::default() };
+        let link = insp.link(0, 0, &link_d, None, &mut budget, &mut HashSet::new(), &mut scripts).unwrap();
+        assert!(link.quads.is_empty());
+        assert_eq!(insp.link_script(&dictionary! { "JS" => Object::string_literal("hello") }, &mut scripts), None);
+
+        assert_eq!(insp.remote_go_to(&dictionary! { "F" => Object::string_literal("a.pdf"), "D" => Object::Name(Vec::new()) }), None);
+        assert_eq!(insp.remote_go_to(&dictionary! { "F" => Object::string_literal("a.pdf"), "D" => 42 }), None);
+        assert_eq!(insp.action_file(&dictionary! { "F" => dictionary! { "FS" => "URL", "F" => Object::string_literal("http://x") } }), None);
+        assert_eq!(insp.action_file(&dictionary! { "F" => 42 }), None);
+        assert_eq!(insp.pdf_text(&Object::Integer(1), 64), None);
+        assert!(matches!(insp.layer_state(&dictionary! {}), LinkTarget::SetLayers { changes, .. } if changes.is_empty()));
+    }
+
+    #[test]
+    fn field_walk_covers_actions_budgets_cycles_and_widgets() {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let orphan_widget = doc.add_object(dictionary! { "Subtype" => "Widget" });
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "Annots" => vec![Object::Reference(orphan_widget), Object::Dictionary(dictionary! { "Subtype" => "Text" })],
+        });
+        doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }.into());
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", root);
+
+        let cyc = doc.new_object_id();
+        doc.objects.insert(cyc, dictionary! { "T" => Object::string_literal("c"), "Parent" => cyc, "Kids" => vec![Object::Reference(cyc)] }.into());
+        let parent_f = doc.add_object(dictionary! { "T" => Object::string_literal("p") });
+        let child_f = doc.add_object(dictionary! { "T" => Object::string_literal("k"), "Parent" => parent_f });
+
+        let insp = Inspector::new(&doc);
+        assert!(insp.parent_widgets().is_empty());
+        assert_eq!(insp.annotation_pages().len(), 1);
+        assert_eq!(insp.qualified_name(cyc), "c");
+        assert_eq!(insp.qualified_name(child_f), "p.k");
+        assert_eq!(insp.unlisted_field(cyc, &HashSet::new()), None);
+        assert!(!insp.has_action(&Object::Reference(cyc), 0));
+        assert!(!insp.has_action(&Object::Dictionary(dictionary! {}), 0));
+        assert!(insp.carries_action(&dictionary! { "AA" => vec![Object::Dictionary(dictionary! { "S" => "JavaScript" })] }));
+        assert!(!insp.carries_action(&dictionary! { "A" => 42 }));
+
+        let mut out = Vec::new();
+        let mut walk = FieldWalk::default();
+        let act_field = Object::Dictionary(dictionary! { "T" => Object::string_literal("toolong"), "A" => dictionary! { "S" => "JavaScript" } });
+        insp.field(&act_field, None, &mut out, &mut walk, 33);
+        insp.field_text.set(2);
+        insp.field(&act_field, None, &mut out, &mut walk, 0);
+        assert!(insp.field_actions.get());
+
+        insp.field_text.set(4);
+        let short_t = Object::Dictionary(dictionary! { "T" => Object::string_literal("ok") });
+        insp.field(&short_t, Some(("parent", None, None)), &mut out, &mut walk, 0);
+
+        insp.field_text.set(10);
+        let arr_val = Object::Dictionary(dictionary! {
+            "T" => Object::string_literal("f"),
+            "FT" => "Ch",
+            "V" => vec![Object::Name(b"Opt1".to_vec()), Object::string_literal("second_long_value")],
+        });
+        insp.field(&arr_val, None, &mut out, &mut walk, 0);
+        assert!(out.last().and_then(|f| f.value.as_deref()).is_some_and(|v| v.contains("Opt1, …")));
+    }
 }
