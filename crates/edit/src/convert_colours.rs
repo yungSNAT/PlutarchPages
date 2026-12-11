@@ -615,7 +615,11 @@ mod tests {
         assert_ne!(p0_a, shared_form);
         assert_eq!(p0_a, p0_b);
         let copy_bytes = String::from_utf8(stream_of(&doc, p0_a).expect("copy").decoded().expect("dec")).expect("utf8");
-        assert!(copy_bytes.contains(" g") && !copy_bytes.contains("rg"));
+        let tokens: Vec<&str> = copy_bytes.split_whitespace().collect();
+        assert_eq!(tokens.len(), 2, "unexpected rewritten stream: {copy_bytes}");
+        assert_eq!(tokens[1], "g");
+        let gray: f64 = tokens[0].parse().expect("grayscale operand");
+        assert!((gray - 0.299).abs() < 1e-3, "expected BT.601 luma ~0.299 for red, got {gray}");
         assert_eq!(p0_xo_after.get(b"Bad").and_then(Object::as_ref), Some(bad_form));
         assert_eq!(stream_of(&doc, bad_form).expect("bad").raw.as_ref(), b"garbage");
         assert_eq!(p0_xo_after.get(b"Plain").and_then(Object::as_ref), Some(plain_form));

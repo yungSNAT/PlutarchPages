@@ -626,12 +626,18 @@ mod cov_tests {
         let op = Op {
             op: b"BI".to_vec(),
             operands: vec![Object::Null, Object::Bool(true), Object::Bool(false), Object::Dict(d.clone()), Object::Ref(ObjRef::new(1, 0))],
-            inline: Some((d, b"img".to_vec())),
+            inline: Some((d.clone(), b"img".to_vec())),
             span: 0..0,
         };
-        assert_eq!(ops_hash(&[op]).len(), 32);
+        let op2 = Op { op: b"BI".to_vec(), operands: op.operands.clone(), inline: Some((d, b"im2".to_vec())), span: 0..0 };
+        let h1 = ops_hash(std::slice::from_ref(&op));
+        let h2 = ops_hash(&[op2]);
+        assert_ne!(h1, [0u8; 32]);
+        assert_eq!(h1, ops_hash(std::slice::from_ref(&op)));
+        assert_ne!(h1, h2);
         let mut h = Sha256::new();
         canonical(&Object::Null, &mut h, CANONICAL_DEPTH + 1);
+        assert_eq!(h.finalize(), Sha256::digest(b"~"));
 
         // scan with > SCAN_OPS entries.
         let too_many = doc_with(Some(Object::Array(vec![Object::Null; SCAN_OPS + 1])));

@@ -265,8 +265,8 @@ mod tests {
         let ocr_action = super::Action { name: "OCR".into(), description: String::new(), steps: vec![super::Step::RecognizeText], builtin: false };
         let expected_err = format!("Recognize text: {}", pdfcraft_ocr::OcrError::NoModels);
         let ocr = super::run_on(&ocr_action, "blank.pdf", bytes, true, |_, _| {});
-        if crate::ocr::engine_unavailable_reason(crate::ocr::EngineChoice::Ocrs).is_none() {
-            assert_eq!(ocr.expect("OCR on blank page should succeed when an engine is available").log, ["Recognize text: 0 words"]);
+        if crate::ocr::recognizers(&crate::ocr::OcrSettings::default()).is_ok() {
+            assert_eq!(ocr.expect("OCR on blank page should succeed when recognizers load").log, ["Recognize text: 0 words"]);
         } else {
             assert_eq!(ocr.expect_err("OCR without models should fail with NoModels"), expected_err);
         }
