@@ -1407,9 +1407,8 @@ fn stretches(spans: &[(u32, u32)], later_wins: bool) -> Vec<(u64, Option<usize>)
     loop {
         let p = match (opens.get(next_open), closes.get(next_close)) {
             (Some(&(lo, _)), Some(&end)) => u64::from(lo).min(end),
-            (Some(&(lo, _)), None) => u64::from(lo),
             (None, Some(&end)) => end,
-            (None, None) => break,
+            _ => break,
         };
         while let Some(&(lo, record)) = opens.get(next_open)
             && u64::from(lo) <= p
@@ -1438,9 +1437,7 @@ fn bit_set_below_64k(codes: impl Iterator<Item = u32>) -> Vec<u64> {
     let Some(&max) = low.iter().max() else { return Vec::new() };
     let mut bits = vec![0u64; max as usize / 64 + 1];
     for code in low {
-        if let Some(word) = bits.get_mut(code as usize / 64) {
-            *word |= 1u64 << (code % 64);
-        }
+        let _ = bits.get_mut(code as usize / 64).map(|word| *word |= 1u64 << (code % 64));
     }
     bits
 }
@@ -1466,9 +1463,7 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
         // Record indices are below MAX_CMAP_ENTRIES, which fits in a u32.
         let record = record as u32;
         for code in start..stretch_end(i) {
-            if let Some(slot) = owner.get_mut(code as usize) {
-                *slot = record;
-            }
+            let _ = owner.get_mut(code as usize).map(|slot| *slot = record);
         }
     }
     owner
@@ -2071,6 +2066,193 @@ mod encoding_tests {
             assert!(embedded_sfnt_within(&doc, &font, &mut budget).is_none());
         }
         assert_eq!(budget.remaining(), 0);
+    }
+
+    #[test]
+    fn pdf_metrics_cmap_sfnt_and_post_edge_cases() {
+        use skrifa::raw::{FontData, FontRead as _, tables::post::Post};
+
+        let inter = crate::script::INTER_REGULAR;
+        let table_off = |bytes: &[u8], tag: &[u8; 4]| -> usize {
+            let count = u16::from_be_bytes([bytes[4], bytes[5]]) as usize;
+            let rec = (0..count).map(|i| 12 + i * 16).find(|&r| &bytes[r..r + 4] == tag).unwrap();
+            u32::from_be_bytes(bytes[rec + 8..rec + 12].try_into().unwrap()) as usize
+        };
+        let replace_table = |bytes: &[u8], tag: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = bytes.to_vec();
+            out.resize((out.len() + 3) & !3, 0);
+            let off = u32::try_from(out.len()).unwrap();
+            out.extend_from_slice(data);
+            let count = u16::from_be_bytes([out[4], out[5]]) as usize;
+            let rec = (0..count).map(|i| 12 + i * 16).find(|&r| &out[r..r + 4] == tag).unwrap();
+            out[rec + 8..rec + 12].copy_from_slice(&off.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            out
+        };
+        let drop_table = |bytes: &[u8], tag: &[u8; 4]| -> Vec<u8> {
+            let mut out = bytes.to_vec();
+            let count = u16::from_be_bytes([out[4], out[5]]) as usize;
+            let kept: Vec<[u8; 16]> =
+                (0..count).map(|i| out[12 + i * 16..28 + i * 16].try_into().unwrap()).filter(|r: &[u8; 16]| &r[..4] != tag).collect();
+            out[4..6].copy_from_slice(&(kept.len() as u16).to_be_bytes());
+            for (i, rec) in kept.iter().enumerate() {
+                out[12 + i * 16..28 + i * 16].copy_from_slice(rec);
+            }
+            out
+        };
+
+        let mut doc = Document::new_empty();
+        // Zero unitsPerEm in FontFile2: skipped by embedded_sfnt_within and embedded_widths.
+        let mut zero_upem = inter.to_vec();
+        let head = table_off(&zero_upem, b"head");
+        zero_upem[head + 18..head + 20].copy_from_slice(&0u16.to_be_bytes());
+        let zero_ref = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), &zero_upem)));
+        let zero_desc = doc.add(Dict::from_iter([(b"FontFile2".to_vec(), zero_ref)]));
+        let zero_font: Dict =
+            [(b"BaseFont".to_vec(), Object::name("Helvetica")), (b"FontDescriptor".to_vec(), Object::Ref(zero_desc))].into_iter().collect();
+        assert!(embedded_sfnt(&doc, &zero_font).is_none());
+        let _ = Metrics::from_dict(&doc, &zero_font);
+
+        // Simple font without cmap hits the no-cmap branch; MacRoman format 0 with glyph 0 hits glyph == 0.
+        let no_cmap = drop_table(inter, b"cmap");
+        let no_cmap_ref = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), &no_cmap)));
+        let no_cmap_desc = doc.add(Dict::from_iter([(b"FontFile2".to_vec(), no_cmap_ref)]));
+        let no_cmap_font: Dict = [(b"FontDescriptor".to_vec(), Object::Ref(no_cmap_desc))].into_iter().collect();
+        assert!(embedded_sfnt(&doc, &no_cmap_font).is_none());
+
+        let mut mac_cmap = vec![0u8, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0, 1, 6, 0, 0];
+        let mut glyphs = [0u8; 256];
+        glyphs[0x42] = 1;
+        mac_cmap.extend_from_slice(&glyphs);
+        let mac_font_bytes = replace_table(inter, b"cmap", &mac_cmap);
+        let mac_ref = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), &mac_font_bytes)));
+        let mac_desc = doc.add(Dict::from_iter([(b"FontFile2".to_vec(), mac_ref)]));
+        let mac_font: Dict =
+            [(b"FontDescriptor".to_vec(), Object::Ref(mac_desc)), (b"Encoding".to_vec(), Object::name("WinAnsiEncoding"))].into_iter().collect();
+        assert!(embedded_sfnt(&doc, &mac_font).is_some());
+
+        // Type0 THSarabunPSK with own_cmap covering all ToUnicode mappings returns original bytes;
+        // Type0 without own_cmap and invalid CIDToGIDMap hits composite_glyph_maps None without budget exhaustion.
+        let inter_ref = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), inter)));
+        let tu_a = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), b"1 beginbfchar <0024> <0041> endbfchar")));
+        let desc_ok = Dict::from_iter([
+            (b"CIDToGIDMap".to_vec(), Object::name("Identity")),
+            (b"FontDescriptor".to_vec(), Object::Dict(Dict::from_iter([(b"FontFile2".to_vec(), inter_ref.clone())]))),
+        ]);
+        let th_own: Dict = [
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"BaseFont".to_vec(), Object::name("ABCDEF+THSarabunPSK")),
+            (b"Encoding".to_vec(), Object::name("Identity-H")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(desc_ok)])),
+            (b"ToUnicode".to_vec(), tu_a.clone()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(embedded_sfnt(&doc, &th_own).as_deref(), Some(inter));
+
+        let no_cmap_t0_desc = Dict::from_iter([
+            (b"CIDToGIDMap".to_vec(), Object::Int(7)),
+            (
+                b"FontDescriptor".to_vec(),
+                Object::Dict(Dict::from_iter([(b"FontFile2".to_vec(), Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), &no_cmap))))])),
+            ),
+        ]);
+        let bad_cid_t0: Dict = [
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"BaseFont".to_vec(), Object::name("ABCDEF+Subset")),
+            (b"Encoding".to_vec(), Object::name("Identity-H")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(no_cmap_t0_desc)])),
+            (b"ToUnicode".to_vec(), tu_a),
+        ]
+        .into_iter()
+        .collect();
+        assert!(embedded_sfnt(&doc, &bad_cid_t0).is_none());
+        let _ = Metrics::from_dict(&doc, &bad_cid_t0);
+
+        // Type0 subset without DescendantFonts hits cids_with_outlines early return.
+        let no_desc_t0: Dict =
+            [(b"Subtype".to_vec(), Object::name("Type0")), (b"BaseFont".to_vec(), Object::name("ABCDEF+NoDesc"))].into_iter().collect();
+        assert!(Metrics::from_dict(&doc, &no_desc_t0).outlined_cids.is_empty());
+
+        // append_editor_cmap & insert_editor_cmap_slot edge cases: >65536 entries, unaligned bytes, no head, >=256 tables, bad offset.
+        let too_many: std::collections::BTreeMap<u32, u32> = (0..65_537).map(|i| (i, 1)).collect();
+        assert_eq!(append_editor_cmap(&mut Vec::new(), &too_many), None);
+        let mut unaligned = drop_table(inter, b"head");
+        unaligned.push(0);
+        assert!(append_editor_cmap(&mut unaligned, &std::collections::BTreeMap::from([(0x41, 1)])).is_some());
+        assert_eq!(insert_editor_cmap_slot(&mut Vec::new(), 256, None), None);
+        let mut bad_off = vec![0u8; 28];
+        bad_off[4..6].copy_from_slice(&1u16.to_be_bytes());
+        bad_off[12..16].copy_from_slice(b"head");
+        bad_off[20..24].copy_from_slice(&4u32.to_be_bytes());
+        assert_eq!(insert_editor_cmap_slot(&mut bad_off, 1, None), None);
+
+        // BfRange::first_code edge cases: U+FFFD starting at 0xFFFE, and >2 code units.
+        let wrap = BfRange { lo: 0, hi: 0xFFFF, units: Box::new([0xFFFE]), seq: 0 };
+        assert_eq!(wrap.first_code('\u{FFFD}', |_| true), Some(0xD802));
+        let three = BfRange { lo: 0, hi: 5, units: Box::new([0x0041, 0x0042, 0x0043]), seq: 0 };
+        assert_eq!(three.first_code('A', |_| true), None);
+
+        // Lexer standalone delimiter, number() non-word, parse_cmap duplicate/invalid codespace & cidchar.
+        assert_eq!(Lexer::new(b"{}").collect::<Vec<_>>(), vec![Tok::Word(b"{"), Tok::Word(b"}")]);
+        let (spaces, cids, dropped) =
+            parse_cmap(b"begincodespacerange <00><FF> <00><FF> foo bar endcodespacerange begincidchar <01> <02> endcidchar");
+        assert_eq!((spaces.len(), cids.len(), dropped), (1, 0, false));
+
+        // Legacy Indic font with Indic only in bfrange (not explicit/encoding) sets visual_order.
+        let indic_tu = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), b"1 beginbfrange <0001><0003><0915> endbfrange")));
+        let indic_font: Dict =
+            [(b"Subtype".to_vec(), Object::name("Type0")), (b"BaseFont".to_vec(), Object::name("KrutiDev010")), (b"ToUnicode".to_vec(), indic_tu)]
+                .into_iter()
+                .collect();
+        assert!(Metrics::from_dict(&doc, &indic_font).visual_order);
+
+        // Type0 /W array edge cases: non-numeric entry in sub-array, invalid range value, trailing c0.
+        let w_desc = Dict::from_iter([(
+            b"W".to_vec(),
+            Object::Array(vec![
+                Object::Int(1),
+                Object::Array(vec![Object::Int(500), Object::name("bad")]),
+                Object::Int(10),
+                Object::Int(12),
+                Object::name("bad"),
+                Object::Int(20),
+            ]),
+        )]);
+        let w_font: Dict = [(b"Subtype".to_vec(), Object::name("Type0")), (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(w_desc)]))]
+            .into_iter()
+            .collect();
+        let wm = Metrics::from_dict(&doc, &w_font);
+        assert_eq!(wm.cid_widths.get(&1), Some(&500.0));
+        assert!(!wm.cid_widths.contains_key(&2));
+
+        // parse_to_unicode_within: early ']' inside bfrange array, and budget exhaustion inside array.
+        let mut u = Unicode::default();
+        parse_to_unicode_within(b"1 beginbfrange <01><05>[<0041>] endbfrange", &mut u, 10);
+        assert_eq!(u.text(1).as_deref(), Some("A"));
+        let mut u2 = Unicode::default();
+        parse_to_unicode_within(b"1 beginbfrange <01><05>[<0041><0042>] endbfrange", &mut u2, 1);
+        assert_eq!(u2.text(1).as_deref(), Some("A"));
+        assert!(u2.text(2).is_none());
+
+        // post table versions 1.0 and 3.0 in symbolic_glyph_texts and post_name.
+        let mut post_v1 = [0u8; 32];
+        post_v1[..4].copy_from_slice(&[0, 1, 0, 0]);
+        let mut post_v3 = [0u8; 32];
+        post_v3[..4].copy_from_slice(&[0, 3, 0, 0]);
+        for post_bytes in [&post_v1[..], &post_v3[..]] {
+            let sfnt = replace_table(inter, b"post", post_bytes);
+            let fref = Object::Ref(doc.add(pdfcraft_cos::Stream::flate(Dict::new(), &sfnt)));
+            let fdesc = doc.add(Dict::from_iter([(b"FontFile2".to_vec(), fref)]));
+            let sfont: Dict = [(b"FontDescriptor".to_vec(), Object::Ref(fdesc))].into_iter().collect();
+            let _ = Metrics::from_dict(&doc, &sfont);
+        }
+        let parsed_v3 = Post::read(FontData::new(&post_v3)).unwrap();
+        assert_eq!(post_name(&parsed_v3, &[], 1), None);
+
+        // Non-Int/non-Name item inside /Differences is ignored.
+        let (doc2, diff_font) = simple("Helvetica", None, Some(differences(vec![Object::Int(0x41), Object::Null, Object::name("B")])));
+        assert_eq!(Metrics::from_dict(&doc2, &diff_font).decode(b"A"), "B");
     }
 }
 

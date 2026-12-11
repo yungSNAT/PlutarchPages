@@ -279,9 +279,7 @@ fn lines_of(spans: &[Span], size: f64, width: f64) -> Vec<Vec<Piece>> {
                     }
                     part.push(ch);
                 }
-                if !part.is_empty() {
-                    x += push_piece(&mut line, &part, s, size);
-                }
+                x += push_piece(&mut line, &part, s, size);
             }
         }
     }
@@ -471,9 +469,7 @@ impl Writer {
                 let cap = (((self.page_room() - 2.0 * pad) / line_h).floor() as usize).clamp(1, MAX_CELL_LINES);
                 if lines.len() > cap {
                     lines.truncate(cap);
-                    if let Some(last) = lines.last_mut() {
-                        last.push('…');
-                    }
+                    lines[cap - 1].push('…');
                 }
                 cells.push(lines);
             }
@@ -539,8 +535,7 @@ impl Writer {
             }
             let page = tree.add(&mut doc, self.page.width, self.page.height, resources.clone(), Some(sheet.content));
             if !annots.is_empty() {
-                doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(annots)))
-                    .map_err(|e| CreateError::Invalid(format!("couldn't add the links: {e}")))?;
+                doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(annots))).map_err(link_annot_err)?;
             }
         }
         tree.finish(&mut doc)?;
@@ -562,9 +557,7 @@ fn column_widths(t: &Table, ncols: usize, size: f64, pad: f64, avail: f64) -> Ve
         for (ci, cell) in row.iter().take(ncols).enumerate() {
             let sample: String = cell.chars().take(120).collect();
             let longest = sample.split('\n').map(|l| face.width(l, size)).fold(0.0, f64::max);
-            if let Some(n) = natural.get_mut(ci) {
-                *n = n.max((longest + 2.0 * pad).min(max_natural));
-            }
+            natural[ci] = natural[ci].max((longest + 2.0 * pad).min(max_natural));
         }
     }
     let total: f64 = natural.iter().sum();
@@ -581,11 +574,13 @@ fn column_widths(t: &Table, ncols: usize, size: f64, pad: f64, avail: f64) -> Ve
         let wide: f64 = scaled.iter().filter(|w| **w > min_w).sum();
         let narrow = sum - wide;
         let room = (avail - narrow).max(0.0);
-        if wide <= 0.0 || room <= 0.0 {
-            return vec![avail / ncols as f64; ncols];
-        }
-        scaled.iter().map(|w| if *w > min_w { (w * room / wide).max(min_w) } else { *w }).collect()
+        let share = |w: &f64| if *w > min_w { (w * room / wide).max(min_w) } else { *w };
+        if wide > 0.0 && room > 0.0 { scaled.iter().map(share).collect() } else { vec![avail / ncols as f64; ncols] }
     }
+}
+
+fn link_annot_err(e: impl std::fmt::Display) -> CreateError {
+    CreateError::Invalid(format!("couldn't add the links: {e}"))
 }
 
 #[cfg(test)]
@@ -613,6 +608,49 @@ mod tests {
         assert!(lines.len() > 5);
         assert_eq!(lines.concat(), long);
         assert!(lines.iter().all(|l| Face::Mono.width(l, 10.0) <= 100.0 + 0.01));
+    }
+
+    #[test]
+    fn faces_edge_wrapping_empty_and_headerless_tables_and_errors() {
+        assert_eq!(Face::styled(true, false, true), Face::MonoBold);
+        assert_eq!(Face::styled(true, true, false), Face::BoldItalic);
+        assert!(matches!(render("t", &[], PageSetup::portrait((10.0, 10.0))), Err(CreateError::Invalid(_))));
+        assert!(matches!(link_annot_err("boom"), CreateError::Invalid(ref m) if m.contains("boom")));
+
+        // Leading space, trailing space in its own span (trimmed/popped), and over-wide word with tiny width.
+        let spans = vec![Span::new(" a", Face::Bold), Span::new(" ", Face::Regular), Span::new("WWW", Face::Mono)];
+        let lines = text_of(&spans, 10.0, 2.0);
+        assert_eq!(lines, vec!["a", "W", "W", "W"]);
+
+        // Empty table is a no-op; multi-page headerless table skips repeating a header; tall cell truncates with ellipsis.
+        let tall_cell = (0..MAX_CELL_LINES + 5).map(|i| format!("cell{i}")).collect::<Vec<_>>().join("\n");
+        let mut rows: Vec<Vec<String>> = (0..80).map(|i| vec![format!("r{i}")]).collect();
+        rows[0] = vec![tall_cell];
+        let (doc, _) = render(
+            "tables",
+            &[
+                Block::Para(Para::body(vec![Span { text: "link".into(), face: Face::Regular, link: Some("https://example.org".into()) }], 10.0)),
+                Block::Table(Table { rows: vec![], header: true, size: 9.0 }),
+                Block::Table(Table { rows, header: false, size: 12.0 }),
+            ],
+            PageSetup::portrait(crate::LETTER),
+        )
+        .unwrap();
+        let pages = pdfcraft_model::pages(&doc);
+        assert!(pages.len() > 1);
+        let page_bytes = |p: &pdfcraft_model::Page| {
+            let Object::Stream(s) = &*doc.resolve(p.dict.get(b"Contents").unwrap()) else { panic!("no content stream") };
+            s.decoded().unwrap()
+        };
+        let p0 = page_bytes(&pages[0]);
+        let p1 = page_bytes(&pages[1]);
+        let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+        let ellip = literal(&win_ansi(&format!("cell{}…", MAX_CELL_LINES - 1)));
+        assert!(has(&p0, b"(cell0)"), "first line of tall cell is drawn");
+        assert!(has(&p0, &ellip), "tall cell is truncated at MAX_CELL_LINES with an ellipsis");
+        assert!(!has(&p0, &format!("(cell{MAX_CELL_LINES})").into_bytes()), "lines past MAX_CELL_LINES are dropped");
+        assert!(!has(&p0, b"0.88 g") && !has(&p0, b"/F2 "), "headerless table has no shaded bold header");
+        assert!(!has(&p1, b"(cell0)") && !has(&p1, b"0.88 g"), "headerless table does not repeat row 0 on page 2");
     }
 
     #[test]

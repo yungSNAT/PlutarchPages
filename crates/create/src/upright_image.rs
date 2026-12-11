@@ -245,4 +245,51 @@ pub(crate) mod tests {
         assert_eq!(extended_xmp_chunks(&truncated_payload), 1);
         assert_eq!(without_extended_xmp(&truncated_payload), &[0xFF, 0xD8]);
     }
+
+    #[test]
+    fn big_endian_exif_invalid_order_orientation_3_and_no_jfif_are_handled() {
+        // Minimal big-endian ("MM") EXIF APP1 with Orientation = 6.
+        let mut be_exif = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22];
+        be_exif.extend_from_slice(b"Exif\0\0");
+        be_exif.extend_from_slice(b"MM\x00\x2A\x00\x00\x00\x08");
+        be_exif.extend_from_slice(&1u16.to_be_bytes());
+        be_exif.extend_from_slice(&0x0112u16.to_be_bytes()); // ORIENTATION
+        be_exif.extend_from_slice(&3u16.to_be_bytes()); // SHORT
+        be_exif.extend_from_slice(&1u32.to_be_bytes()); // count
+        be_exif.extend_from_slice(&6u16.to_be_bytes()); // value = 6
+        be_exif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        be_exif.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(jpeg_exif_orientation(&be_exif), 6);
+
+        // Invalid TIFF byte order ("XX") defaults to 1.
+        let mut bad_order = be_exif.clone();
+        bad_order[12..14].copy_from_slice(b"XX");
+        assert_eq!(jpeg_exif_orientation(&bad_order), 1);
+
+        // Orientation 3 (180°) does not swap DPI axes.
+        let flipped = phone_jpeg(3, 144);
+        let turned3 = upright(&flipped);
+        assert!(matches!(turned3, Cow::Owned(_)));
+        assert_eq!(jfif_density_dpi(&turned3), Some((144.0, 72.0)));
+
+        // Strip APP0 (JFIF) from an orientation-6 photo so `jfif_density_dpi` is None.
+        let photo = phone_jpeg(6, 144);
+        let mut no_jfif = vec![0xFF, 0xD8];
+        let mut i = 2;
+        while i + 4 <= photo.len() && photo[i] == 0xFF {
+            let m = photo[i + 1];
+            if m == 0xDA || m == 0xD9 {
+                no_jfif.extend_from_slice(&photo[i..]);
+                break;
+            }
+            let len = usize::from(u16::from_be_bytes([photo[i + 2], photo[i + 3]]));
+            let end = (i + 2 + len).min(photo.len());
+            if m != 0xE0 {
+                no_jfif.extend_from_slice(&photo[i..end]);
+            }
+            i = end;
+        }
+        assert_eq!(jfif_density_dpi(&no_jfif), None);
+        assert!(matches!(upright(&no_jfif), Cow::Owned(_)));
+    }
 }

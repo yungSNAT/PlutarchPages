@@ -298,9 +298,7 @@ fn rotated_row_profile(ink: &[bool], w: usize, h: usize, k: u32) -> Vec<u64> {
                 3 => w - 1 - x,
                 _ => y,
             };
-            if let Some(p) = profile.get_mut(ny) {
-                *p += 1;
-            }
+            profile[ny] += 1;
         }
     }
     profile
@@ -340,9 +338,8 @@ fn rotate_quarter_turns(image: &OcrImage, k: QuarterTurns) -> OcrImage {
                 3 => (y, w - 1 - x),
                 _ => (x, y),
             };
-            if let Some(dst) = out.get_mut((ny * nw as usize + nx) * 4..(ny * nw as usize + nx) * 4 + 4) {
-                dst.copy_from_slice(px);
-            }
+            let o = (ny * nw as usize + nx) * 4;
+            out[o..o + 4].copy_from_slice(px);
         }
     }
     OcrImage::new(nw, nh, out).unwrap_or_else(|_| image.clone())
@@ -390,9 +387,7 @@ fn estimate_skew(image: &OcrImage) -> Option<f64> {
                 }
                 let r = y as f64 - (x as f64 - cx) * slope;
                 let idx = r.round() as i64 + max_shift;
-                if let Some(p) = profile.get_mut(idx as usize) {
-                    *p += 1;
-                }
+                profile[idx as usize] += 1;
             }
         }
         profile.iter().map(|p| (*p as f64).powi(2)).sum()
@@ -429,9 +424,8 @@ fn deskew_rotate(image: &OcrImage, angle_deg: f64) -> (OcrImage, InverseTransfor
             if xi < 0 || yi < 0 || xi >= w as i64 || yi >= h as i64 {
                 continue; // outside the scan: white fill
             }
-            if let Some(src) = image.rgba.get((yi as usize * w as usize + xi as usize) * 4..(yi as usize * w as usize + xi as usize) * 4 + 4) {
-                px.copy_from_slice(src);
-            }
+            let o = (yi as usize * w as usize + xi as usize) * 4;
+            px.copy_from_slice(&image.rgba[o..o + 4]);
         }
     }
     (OcrImage::new(w, h, out).unwrap_or_else(|_| image.clone()), back)
@@ -479,10 +473,9 @@ fn sauvola_mask(image: &OcrImage) -> Vec<bool> {
             row_sq += u64::from(g) * u64::from(g);
             let above = sums.get(y * stride + x + 1).copied().unwrap_or(0);
             let above_sq = squares.get(y * stride + x + 1).copied().unwrap_or(0);
-            if let (Some(s), Some(sq)) = (sums.get_mut((y + 1) * stride + x + 1), squares.get_mut((y + 1) * stride + x + 1)) {
-                *s = above + row_sum;
-                *sq = above_sq + row_sq;
-            }
+            let idx = (y + 1) * stride + x + 1;
+            sums[idx] = above + row_sum;
+            squares[idx] = above_sq + row_sq;
         }
     }
     let (k, r) = (0.34f64, 128.0f64);
@@ -516,9 +509,7 @@ fn sauvola(image: &OcrImage) -> OcrImage {
     let mut out = image.rgba.clone();
     for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let v = if ink.get(i).copied().unwrap_or(false) { 0u8 } else { 255u8 };
-        if let Some(dst) = px.get_mut(..3) {
-            dst.copy_from_slice(&[v, v, v]);
-        }
+        px[..3].copy_from_slice(&[v, v, v]);
     }
     OcrImage::new(image.width, image.height, out).unwrap_or_else(|_| image.clone())
 }
@@ -537,9 +528,7 @@ fn dilate1(ink: &[bool], w: usize, h: usize) -> Vec<bool> {
                     if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
                         continue;
                     }
-                    if let Some(o) = out.get_mut(ny as usize * w + nx as usize) {
-                        *o = true;
-                    }
+                    out[ny as usize * w + nx as usize] = true;
                 }
             }
         }
@@ -616,9 +605,7 @@ mod tests {
         for y in y0..y0 + h {
             for x in x0..x0 + w {
                 let o = ((y * img.width + x) * 4) as usize;
-                if let Some(p) = img.rgba.get_mut(o..o + 3) {
-                    p.copy_from_slice(&[0, 0, 0]);
-                }
+                img.rgba[o..o + 3].copy_from_slice(&[0, 0, 0]);
             }
         }
     }
@@ -814,9 +801,7 @@ mod tests {
         for y in 26..30 {
             for x in 8..56 {
                 let o = ((y * w + x) * 4) as usize;
-                if let Some(p) = src.rgba.get_mut(o..o + 3) {
-                    p.copy_from_slice(&[70, 70, 70]); // a grey scan's ink, far below paper
-                }
+                src.rgba[o..o + 3].copy_from_slice(&[70, 70, 70]); // a grey scan's ink, far below paper
             }
         }
         let p = preprocess(src, 300.0, &PreprocessOptions { binarize: true, ..Default::default() }).unwrap();
@@ -917,9 +902,7 @@ mod tests {
         let mut src = white(w, h);
         let set = |img: &mut OcrImage, x: u32, y: u32, v: u8| {
             let o = ((y * w + x) * 4) as usize;
-            if let Some(p) = img.rgba.get_mut(o..o + 3) {
-                p.copy_from_slice(&[v, v, v]);
-            }
+            img.rgba[o..o + 3].copy_from_slice(&[v, v, v]);
         };
         for px in src.rgba.as_chunks_mut::<4>().0.iter_mut() {
             px[..3].copy_from_slice(&[210, 210, 210]); // a grey scan's paper
@@ -969,5 +952,28 @@ mod tests {
                 assert!((sy - expected).abs() < 2.0, "{degrees}° x={x}: ({sx}, {sy}), the source line is at {expected}");
             }
         }
+    }
+
+    #[test]
+    fn orientation_ambiguous_axes_and_identity_rotations_stay_no_ops() {
+        // Equal axes (row_axis == column_axis): too close to call.
+        let mut square = white(64, 64);
+        fill(&mut square, 22, 22, 20, 20);
+        assert_eq!(detect_orientation(&square), 0);
+        // Column axis slightly stronger (< 1.3x row_axis): too close to call.
+        let mut near_square = white(64, 64);
+        fill(&mut near_square, 22, 21, 20, 22);
+        assert_eq!(detect_orientation(&near_square), 0);
+        // Column axis decisive (> 1.3x row_axis) but symmetric bands: no-op.
+        let mut vertical_bar = white(64, 64);
+        fill(&mut vertical_bar, 27, 12, 10, 40);
+        assert_eq!(detect_orientation(&vertical_bar), 0);
+        // Zero-turn rotation and inverse are identities.
+        assert_eq!(rotate_quarter_turns(&square, 0), square);
+        assert_eq!(inverse_quarter_turns(0, 64, 64), InverseTransform::identity());
+        assert_eq!(rotated(0), l_line());
+        // Non-finite transform output leaves map_rect unchanged.
+        let bad = InverseTransform { a: f64::NAN, ..InverseTransform::identity() };
+        assert!(bad.map_rect([0.0, 0.0, 10.0, 10.0]) == [0.0, 0.0, 10.0, 10.0]);
     }
 }

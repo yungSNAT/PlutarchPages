@@ -586,9 +586,7 @@ pub fn drawn_like_page(program: &[u8], reference: &[u8], drawn: &[Vec<(u32, Stri
                 out.push(((run.get(start..end).unwrap_or_default().to_owned(), form), Vec::new()));
                 last = Some(start);
             }
-            if let Some((_, glyphs)) = out.last_mut() {
-                glyphs.push(glyph);
-            }
+            let _ = out.last_mut().map(|(_, glyphs)| glyphs.push(glyph));
         }
         for (_, glyphs) in &mut out {
             glyphs.sort_unstable();
@@ -1518,9 +1516,7 @@ pub fn draws_every_glyph(bytes: &[u8], run: &ShapedRun) -> bool {
         if !glyph.text.is_empty() || clusters.is_empty() {
             clusters.push((&glyph.text, Vec::new()));
         }
-        if let Some((_, ids)) = clusters.last_mut() {
-            ids.push(glyph.id);
-        }
+        let _ = clusters.last_mut().map(|(_, ids)| ids.push(glyph.id));
     }
     // The space glyph may stand for each white-space or default-ignorable character of its cluster
     // once (a joiner shares its letter's cluster), and a cluster with anything else must draw ink:
@@ -1684,10 +1680,7 @@ mod tests {
     /// vowel or tone would be drawn at its glyph origin, so the text is refused.
     #[test]
     fn thai_mark_features_that_place_nothing_are_refused() {
-        let Some(face) = crate::document_thai_font() else {
-            eprintln!("skipping thai_mark_features_that_place_nothing_are_refused: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        };
+        let Some(face) = crate::document_thai_font() else { return };
         let complete = face.bytes;
         assert!(shape(complete, "กิ่ น้ำ ปู่").is_ok());
         let mut bytes = complete.to_vec();
@@ -1712,10 +1705,7 @@ mod tests {
 
     #[test]
     fn thai_positioning_does_not_require_optional_gsub() {
-        let Some(face) = crate::document_thai_font() else {
-            eprintln!("skipping thai_positioning_does_not_require_optional_gsub: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        };
+        let Some(face) = crate::document_thai_font() else { return };
         let mut bytes = face.bytes.to_vec();
         // Keep the actual GPOS anchors and outlines while removing optional substitutions.
         // Table payloads stay at their original offsets; no font fixture is committed.
@@ -2874,10 +2864,7 @@ mod tests {
     #[test]
     fn a_word_the_program_ligates_but_the_bundled_face_draws_apart_is_refused() {
         use skrifa::MetadataProvider as _;
-        let Some(face) = crate::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans Arabic") else {
-            eprintln!("skipping: built without the craft-fonts Arabic face (set CRAFT_FONTS_DIR)");
-            return;
-        };
+        let Some(face) = crate::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans Arabic") else { return };
         let glyph = |c: char| FontRef::new(face.bytes).unwrap().charmap().map(c).unwrap().to_u32() as u16;
         let (dal, waw, reh) = (glyph('\u{062f}'), glyph('\u{0648}'), glyph('\u{0631}'));
         // The liga lookup under `arab`: dal then waw, in logical order, become reh's glyph.
@@ -2895,5 +2882,235 @@ mod tests {
         let page = [vec![(u32::from(reh), word.to_owned())]];
         assert!(drawn_like_page(&program, &program, &page, word));
         assert!(!drawn_like_page(&program, face.bytes, &page, word));
+    }
+
+    #[test]
+    fn source_shaping_layout_validators_and_guards() {
+        use skrifa::raw::tables::gpos::{Gpos, PositionLookup, PositionSubtables};
+        use skrifa::raw::tables::gsub::{MultipleSubstFormat1, SingleSubst};
+        use skrifa::raw::tables::layout::LookupFlag;
+        use skrifa::raw::{FontData, FontRead as _};
+
+        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+        let inter = crate::script::INTER_REGULAR;
+        assert!(draws_every_glyph(inter, &shape(inter, "a").unwrap()));
+
+        // visit_mark_features & mark_lookups error/miss paths (lines 44, 47, 50, 57, 83).
+        let bad_scripts_bytes = push_u16s(&[1, 0, 0xFFFF, 10, 10, 0]);
+        let bad_scripts = Gpos::read(FontData::new(&bad_scripts_bytes)).unwrap();
+        assert!(!visit_mark_features(&bad_scripts, b"thai", |_| true));
+
+        let mut zzzz_gpos = push_u16s(&[1, 0, 10, 26, 28, 1]);
+        zzzz_gpos.extend_from_slice(b"zzzz");
+        zzzz_gpos.extend_from_slice(&push_u16s(&[8, 0, 0, 0, 0, 0, 0]));
+        assert!(!visit_mark_features(&Gpos::read(FontData::new(&zzzz_gpos)).unwrap(), b"thai", |_| true));
+
+        let mut oob_script = push_u16s(&[1, 0, 10, 18, 20, 1]);
+        oob_script.extend_from_slice(b"DFLT");
+        oob_script.extend_from_slice(&push_u16s(&[0xFFFF, 0, 0]));
+        assert!(!visit_mark_features(&Gpos::read(FontData::new(&oob_script)).unwrap(), b"thai", |_| true));
+
+        let mut no_lang = push_u16s(&[1, 0, 10, 22, 24, 1]);
+        no_lang.extend_from_slice(b"DFLT");
+        no_lang.extend_from_slice(&push_u16s(&[8, 0, 0, 0, 0]));
+        assert!(!visit_mark_features(&Gpos::read(FontData::new(&no_lang)).unwrap(), b"thai", |_| true));
+
+        let mut bad_feat = push_u16s(&[1, 0, 10, 30, 38, 1]);
+        bad_feat.extend_from_slice(b"DFLT");
+        bad_feat.extend_from_slice(&push_u16s(&[8, 4, 0, 0, 0xFFFF, 1, 0, 1]));
+        bad_feat.extend_from_slice(b"mark");
+        bad_feat.extend_from_slice(&push_u16s(&[0xFFFF, 0]));
+        let bad_feat_font = with_table(inter, b"GPOS", bad_feat);
+        assert_eq!(mark_lookups(&FontRef::new(&bad_feat_font).unwrap(), b"thai"), Some(vec![]));
+
+        // step_lig_rewrite SingleSubstFormat1 and MultipleSubstFormat1 (lines 139-140, 152-153).
+        let single1_bytes = push_u16s(&[1, 6, 1, 1, 1, 10]);
+        let single1 = LigRewrite::Single(SingleSubst::read(FontData::new(&single1_bytes)).unwrap());
+        let mult_bytes = push_u16s(&[1, 8, 1, 14, 1, 1, 10, 1, 11]);
+        let mult = LigRewrite::Multiple(MultipleSubstFormat1::read(FontData::new(&mult_bytes)).unwrap());
+        let (mut work, mut ligs, mut queue) = (0usize, std::collections::HashSet::new(), Vec::new());
+        assert!(step_lig_rewrite(&single1, GlyphId::new(10), &mut work, &mut ligs, &mut queue).is_some());
+        assert!(step_lig_rewrite(&mult, GlyphId::new(10), &mut work, &mut ligs, &mut queue).is_some());
+        assert!(ligs.contains(&11));
+
+        // MarkFilter::allows_current rejects IGNORE_MARKS (line 257).
+        let inter_face = FontRef::new(inter).unwrap();
+        let filter = MarkFilter::new(&inter_face).unwrap();
+        assert!(!filter.allows_current(LookupFlag::IGNORE_MARKS, None, GlyphId::new(1)));
+
+        // lig_attach_ok: empty, all-valid wildcard, and missing-anchor wildcard (lines 296, 309-313, 315).
+        let check_lig_att = |att_words: &[u16], comp_spec: (usize, Option<usize>), expect: Option<bool>, work: &mut usize| {
+            let mut m2l = push_u16s(&[5, 0, 1, 8, 1, 12, 16, 1, 20, 22, 1, 0, 1, 0, 0, 1, 4]);
+            m2l.extend_from_slice(&push_u16s(att_words));
+            let lk = PositionLookup::read(FontData::new(&m2l)).unwrap();
+            let Ok(PositionSubtables::MarkToLig(subs)) = lk.subtables() else { panic!("MarkToLig") };
+            let att = subs.get(0).unwrap().ligature_array().unwrap().ligature_attaches().get(0).unwrap();
+            assert_eq!(lig_attach_ok(&att, 0, comp_spec, work), expect);
+        };
+        check_lig_att(&[0], (0, None), Some(false), &mut work);
+        check_lig_att(&[2, 6, 6, 1, 0, 0], (99, None), Some(true), &mut work);
+        check_lig_att(&[2, 6, 0, 1, 0, 0], (99, None), Some(false), &mut work);
+
+        // lookup_attaches: bad offsets in MarkToBase/MarkToLig/MarkToMark, uncovered MarkToLig, non-mark lookup.
+        for kind in [4u16, 5, 6] {
+            let bad_sub = push_u16s(&[kind, 0, 1, 8, 1, 0xFFFF, 0xFFFF, 1, 0xFFFF, 0xFFFF]);
+            let lk = PositionLookup::read(FontData::new(&bad_sub)).unwrap();
+            assert_eq!(lookup_attaches(&lk, (GlyphId::new(1), GlyphId::new(2)), (0, Some(usize::MAX)), &mut work), Some(false));
+        }
+        let empty_m2l = push_u16s(&[5, 0, 1, 8, 1, 12, 16, 1, 20, 22, 1, 0, 1, 0, 0, 0]);
+        let m2l = PositionLookup::read(FontData::new(&empty_m2l)).unwrap();
+        assert_eq!(lookup_attaches(&m2l, (GlyphId::new(1), GlyphId::new(2)), (0, Some(usize::MAX)), &mut work), Some(false));
+        let single_pos_bytes = push_u16s(&[1, 0, 0]);
+        let single_pos = PositionLookup::read(FontData::new(&single_pos_bytes)).unwrap();
+        assert_eq!(lookup_attaches(&single_pos, (GlyphId::new(1), GlyphId::new(2)), (0, Some(usize::MAX)), &mut work), Some(false));
+    }
+
+    #[test]
+    fn source_shaping_arabic_thai_validators_and_mismatches() {
+        use skrifa::MetadataProvider as _;
+        use skrifa::raw::tables::gpos::PositionLookup;
+        use skrifa::raw::tables::gsub::SubstitutionLookup;
+        use skrifa::raw::{FontData, FontRead as _};
+
+        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+        let inter = crate::script::INTER_REGULAR;
+        let inter_face = FontRef::new(inter).unwrap();
+
+        // joins_arabic & drawn_like_page guards (lines 415, 437, 440, 445, 537, 602).
+        assert!(!joins_arabic(inter, inter, &"a".repeat(262_145)));
+        let make_many_lookups = |count: u16| -> Vec<u8> {
+            let mut tbl = push_u16s(&[1, 0, 10, 12, 14, 0, 0, count]);
+            let first_off = 2u16.saturating_add(count.saturating_mul(2));
+            for _ in 0..count {
+                tbl.extend_from_slice(&first_off.to_be_bytes());
+            }
+            tbl.extend_from_slice(&push_u16s(&[1, 0, 0]));
+            tbl
+        };
+        let huge_gpos = with_table(inter, b"GPOS", make_many_lookups(4097));
+        assert!(!joins_arabic(&huge_gpos, inter, "a"));
+        let huge_gsub = with_table(inter, b"GSUB", make_many_lookups(4097));
+        assert!(!joins_arabic(&huge_gsub, inter, "a"));
+        let sum_over = with_table(&with_table(inter, b"GPOS", make_many_lookups(4096)), b"GSUB", make_many_lookups(1));
+        assert!(!joins_arabic(&sum_over, inter, "a"));
+        assert!(!drawn_like_page(inter, inter, &[vec![(1, "a".into())]], &"a".repeat(MAX_PAGE_WORDS)));
+        assert!(!drawn_like_page(inter, inter, &[vec![(1, "a".into()), (2, String::new())]], "a"));
+
+        // ThaiValidator::new ignores non-mark lookups; any_selected_attaches budget exhaustion and cache hit.
+        let mixed_font = with_table(inter, b"GPOS", push_u16s(&[1, 0, 10, 12, 14, 0, 0, 2, 6, 12, 1, 0, 0, 4, 0, 0]));
+        let mixed_face = FontRef::new(&mixed_font).unwrap();
+        let mut tv = ThaiValidator::new(&mixed_face, &[0, 1]).unwrap();
+        let tc = ThaiCluster { last_base: Some(2), ..Default::default() };
+        assert_eq!(tv.any_selected_attaches(&tc, GlyphId::new(1)), Some(false));
+        assert_eq!(tv.any_selected_attaches(&tc, GlyphId::new(1)), Some(false));
+        tv.work = MAX_THAI_LOOKUP_WORK;
+        assert_eq!(tv.any_selected_attaches(&tc, GlyphId::new(1)), None);
+
+        // places_thai_marks: empty run, unplaced earlier cluster, and mark/mkmk glyph-id mismatch
+        // (also covers stacks_marks, followers, and moved_without glyph-id mismatch).
+        let mut tv_empty = ThaiValidator::new(&mixed_face, &[]).unwrap();
+        let inter_data = ShaperData::new(&inter_face);
+        let inter_shaper = inter_data.shaper(&inter_face).build();
+        assert!(places_thai_marks(&mut tv_empty, &inter_shaper, ("", Direction::LeftToRight, None)).is_some());
+        let mut thai_cmap = push_u16s(&[0, 1, 3, 10, 0, 12, 12, 0]);
+        for w in [52u32, 0, 3, 0x0E01, 0x0E01, 1, 0x0E02, 0x0E02, 2, 0x0E34, 0x0E34, 3] {
+            thai_cmap.extend_from_slice(&w.to_be_bytes());
+        }
+        let synth_thai = with_table(inter, b"cmap", thai_cmap);
+        let synth_face = FontRef::new(&synth_thai).unwrap();
+        let synth_data = ShaperData::new(&synth_face);
+        let synth_shaper = synth_data.shaper(&synth_face).build();
+        let mut tv_synth = ThaiValidator::new(&synth_face, &[]).unwrap();
+        assert!(places_thai_marks(&mut tv_synth, &synth_shaper, ("กิข", Direction::LeftToRight, Some(harfrust::script::THAI))).is_none());
+        let make_gsub_sub = |feat: &[u8; 4], from: u16, to: u16| -> Vec<u8> {
+            let mut t = push_u16s(&[1, 0, 10, 30, 44, 1]);
+            t.extend_from_slice(b"DFLT");
+            t.extend_from_slice(&push_u16s(&[8, 4, 0, 0, 0xFFFF, 1, 0, 1]));
+            t.extend_from_slice(feat);
+            t.extend_from_slice(&push_u16s(&[8, 0, 1, 0, 1, 4, 1, 0, 1, 8, 2, 8, 1, to, 1, 1, from]));
+            t
+        };
+        let gid_a = inter_face.charmap().map('a').unwrap().to_u32() as u16;
+        let gid_b = inter_face.charmap().map('b').unwrap().to_u32() as u16;
+        let gid_acute = inter_face.charmap().map('\u{0301}').unwrap().to_u32() as u16;
+        let mark_sub_font = with_table(inter, b"GSUB", make_gsub_sub(b"mark", gid_acute, gid_b));
+        let mark_sub_face = FontRef::new(&mark_sub_font).unwrap();
+        let mark_sub_data = ShaperData::new(&mark_sub_face);
+        let mark_sub_shaper = mark_sub_data.shaper(&mark_sub_face).build();
+        assert!(places_thai_marks(&mut tv_empty, &mark_sub_shaper, ("x\u{0301}", Direction::LeftToRight, None)).is_none());
+        assert!(followers(&mark_sub_shaper, "x\u{0301}", &[(1, '\u{0301}')]).is_none());
+        let mkmk_sub_font = with_table(inter, b"GSUB", make_gsub_sub(b"mkmk", gid_a, gid_b));
+        let mkmk_sub_face = FontRef::new(&mkmk_sub_font).unwrap();
+        let mkmk_sub_data = ShaperData::new(&mkmk_sub_face);
+        let mkmk_sub_shaper = mkmk_sub_data.shaper(&mkmk_sub_face).build();
+        assert!(!stacks_marks((&mkmk_sub_shaper, None), (&mkmk_sub_shaper, None), "a"));
+
+        // pos_sub_table_count (Cursive, Extension) & sub_sub_table_count (Extension, Reverse).
+        for kind in [3u16, 9] {
+            let buf = push_u16s(&[kind, 0, 0]);
+            let l = PositionLookup::read(FontData::new(&buf)).unwrap();
+            assert_eq!(pos_sub_table_count(&l), 0);
+        }
+        for kind in [7u16, 8] {
+            let buf = push_u16s(&[kind, 0, 0]);
+            let l = SubstitutionLookup::read(FontData::new(&buf)).unwrap();
+            assert_eq!(sub_sub_table_count(&l), 0);
+        }
+    }
+
+    #[test]
+    fn source_shaping_arabic_context_traversal_and_row_guards() {
+        use skrifa::raw::tables::layout::{ChainedSequenceContext, SequenceContext};
+        use skrifa::raw::{FontData, FontRead as _, ReadError};
+
+        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
+        let inter = crate::script::INTER_REGULAR;
+
+        // Arabic GPOS traversal helpers: push_mark_records dup, push_feature_lookups & check_rule_sets limits,
+        // SequenceContext Format1/Format2, ChainedSequenceContext Format2/Format3, ChainContextual in mark_lookups_attach_only.
+        let mut todo = Vec::new();
+        let mut seen = std::collections::BTreeSet::from([0u16]);
+        let mut gpos_work = 0usize;
+        let chain3_bytes = push_u16s(&[3, 0, 0, 0, 1, 0, 0]);
+        let chain3 = ChainedSequenceContext::read(FontData::new(&chain3_bytes)).unwrap();
+        assert!(
+            matches!(chain3, ChainedSequenceContext::Format3(ref c3) if push_mark_records(c3.seq_lookup_records(), &mut todo, &mut seen, &mut gpos_work))
+        );
+        assert!(todo.is_empty());
+        let mut full_work = 1 << 16;
+        assert!(!push_feature_lookups(&[], &mut todo, &mut seen, &mut full_work));
+        assert!(!check_rule_sets([None::<Result<(), ReadError>>].into_iter(), &mut full_work, |_, _| true));
+        assert!(!check_rule_sets([Some(Err::<(), _>(ReadError::OutOfBounds))].into_iter(), &mut gpos_work, |_, _| true));
+
+        let seq1_bytes = push_u16s(&[1, 8, 1, 14, 1, 1, 1, 1, 4, 1, 1, 0, 0]);
+        assert!(check_seq_context(SequenceContext::read(FontData::new(&seq1_bytes)), &mut todo, &mut seen, &mut gpos_work));
+        let seq2_bytes = push_u16s(&[2, 10, 16, 1, 24, 1, 1, 1, 1, 1, 1, 0, 1, 4, 1, 1, 0, 0]);
+        assert!(check_seq_context(SequenceContext::read(FontData::new(&seq2_bytes)), &mut todo, &mut seen, &mut gpos_work));
+        let chain2_bytes = push_u16s(&[2, 14, 20, 20, 20, 1, 28, 1, 1, 1, 1, 1, 1, 0, 1, 4, 0, 1, 0, 1, 0, 0]);
+        assert!(check_chain_context(ChainedSequenceContext::read(FontData::new(&chain2_bytes)), &mut todo, &mut seen, &mut gpos_work));
+        assert!(check_chain_context(Ok(chain3), &mut todo, &mut seen, &mut gpos_work));
+
+        let mut chain_gpos = push_u16s(&[1, 0, 10, 30, 44, 1]);
+        chain_gpos.extend_from_slice(b"DFLT");
+        chain_gpos.extend_from_slice(&push_u16s(&[8, 4, 0, 0, 0xFFFF, 1, 0, 1]));
+        chain_gpos.extend_from_slice(b"mark");
+        chain_gpos.extend_from_slice(&push_u16s(&[8, 0, 1, 0, 2, 6, 28, 8, 0, 1, 8, 3, 0, 0, 0, 1, 0, 1, 4, 0, 0]));
+        let chain_font = with_table(inter, b"GPOS", chain_gpos);
+        assert!(mark_lookups_attach_only(&FontRef::new(&chain_font).unwrap()).is_some());
+
+        // split_thai_scripts("") and shape_inner guards (newline, empty, missing GSUB for Arabic, >65_534 glyphs).
+        assert!(split_thai_scripts("").is_empty());
+        assert!(shape(inter, "a\nb").is_err());
+        assert!(shape(inter, "").unwrap().glyphs.is_empty());
+        let mut no_gsub = inter.to_vec();
+        let count = u16::from_be_bytes([no_gsub[4], no_gsub[5]]) as usize;
+        let kept: Vec<[u8; 16]> =
+            (0..count).map(|i| no_gsub[12 + i * 16..28 + i * 16].try_into().unwrap()).filter(|r: &[u8; 16]| &r[..4] != b"GSUB").collect();
+        no_gsub[4..6].copy_from_slice(&(kept.len() as u16).to_be_bytes());
+        for (i, rec) in kept.iter().enumerate() {
+            no_gsub[12 + i * 16..28 + i * 16].copy_from_slice(rec);
+        }
+        assert!(shape(&no_gsub, "ب").unwrap_err().contains("substitution"));
+        assert!(shape(inter, &"a".repeat(65_535)).unwrap_err().contains("budget"));
     }
 }

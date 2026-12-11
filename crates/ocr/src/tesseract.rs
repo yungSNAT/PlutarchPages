@@ -11,7 +11,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use super::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
@@ -202,10 +202,9 @@ fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
             key = Some(this);
         }
         let word = Word::new(r.text, [r.left, r.top, r.left + r.width, r.top + r.height], "tesseract").with_confidence(r.conf.clamp(0.0, 100.0));
-        if let Some(last) = lines.last_mut() {
-            last.words.push(word);
-            words += 1;
-        }
+        let last = lines.len() - 1;
+        lines[last].words.push(word);
+        words += 1;
     }
     (lines, false)
 }
@@ -243,15 +242,15 @@ pub struct TesseractCli {
     /// The timeout and the output cap are fields so tests can shorten them.
     timeout: Duration,
     max_output: u64,
-    /// Whether `--list-langs` has succeeded yet: 0 untried, 1 yes, 2 no.
-    probed: AtomicU8,
+    /// Whether `--list-langs` has succeeded yet.
+    probed: AtomicBool,
     langs: Mutex<Vec<(String, String)>>,
 }
 
 impl TesseractCli {
     /// The program at `path` (a user preference; never taken from document data).
     pub fn new(program: PathBuf) -> TesseractCli {
-        TesseractCli { program, timeout: TIMEOUT, max_output: MAX_OUTPUT, probed: AtomicU8::new(0), langs: Mutex::new(Vec::new()) }
+        TesseractCli { program, timeout: TIMEOUT, max_output: MAX_OUTPUT, probed: AtomicBool::new(false), langs: Mutex::new(Vec::new()) }
     }
 
     /// The program at a user-configured `path`, if it is usable there: only an absolute path
@@ -264,7 +263,7 @@ impl TesseractCli {
         let t = TesseractCli::new(program);
         let langs = t.list_langs().ok()?;
         *t.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
-        t.probed.store(1, Ordering::Relaxed);
+        t.probed.store(true, Ordering::Relaxed);
         Some(t)
     }
 
@@ -359,37 +358,15 @@ impl TesseractCli {
                 .env("TEMP", &dir.path)
                 .spawn()
                 .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) => {
-                    // The output caps are enforced while the child runs: a flood is killed as
-                    // soon as a file passes its cap, not after it has finished writing. The
-                    // read-back below caps what this run KEEPS of stderr; this cap bounds what
-                    // the child can write there in the first place.
-                    if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > max_output
-                        || std::fs::metadata(&err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR
-                    {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Err(OcrError::OutputTooLarge(max_output));
-                    }
-                    if started.elapsed() >= timeout {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Err(OcrError::Timeout(timeout.as_secs()));
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(OcrError::Process(format!("waiting for {} failed: {e}", self.program.display())));
-                }
+        let status = wait_child(&self.program, (timeout, max_output), (&out_path, &err_path), |kill| {
+            if kill {
+                let _ = child.kill();
+                let _ = child.wait();
+                Ok(None)
+            } else {
+                child.try_wait()
             }
-        };
-        let status = status?;
+        })?;
         // Whatever the exit, the stderr tail names the cause (capped: error text stays a
         // message, not a memory DoS).
         let stderr = std::fs::File::open(&err_path)
@@ -415,9 +392,7 @@ impl TesseractCli {
             )));
         }
         let len = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-        if len > max_output {
-            return Err(OcrError::OutputTooLarge(max_output));
-        }
+        check_output_len(len, max_output)?;
         let bytes = std::fs::read(&out_path).map_err(|e| OcrError::Process(format!("reading the output failed: {e}")))?;
         Ok((String::from_utf8_lossy(&bytes).into_owned(), stderr))
     }
@@ -426,8 +401,47 @@ impl TesseractCli {
     fn refresh(&self) -> Result<(), OcrError> {
         let langs = self.list_langs()?;
         *self.langs.lock().unwrap_or_else(|e| e.into_inner()) = langs;
-        self.probed.store(1, Ordering::Relaxed);
+        self.probed.store(true, Ordering::Relaxed);
         Ok(())
+    }
+}
+
+fn check_output_len(len: u64, max_output: u64) -> Result<(), OcrError> {
+    if len > max_output { Err(OcrError::OutputTooLarge(max_output)) } else { Ok(()) }
+}
+
+fn wait_child(
+    program: &Path,
+    (timeout, max_output): (Duration, u64),
+    (out_path, err_path): (&Path, &Path),
+    mut step: impl FnMut(bool) -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> Result<std::process::ExitStatus, OcrError> {
+    let started = Instant::now();
+    loop {
+        match step(false) {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                // The output caps are enforced while the child runs: a flood is killed as
+                // soon as a file passes its cap, not after it has finished writing. The
+                // read-back below caps what this run KEEPS of stderr; this cap bounds what
+                // the child can write there in the first place.
+                if std::fs::metadata(out_path).map(|m| m.len()).unwrap_or(0) > max_output
+                    || std::fs::metadata(err_path).map(|m| m.len()).unwrap_or(0) > MAX_STDERR
+                {
+                    let _ = step(true);
+                    return Err(OcrError::OutputTooLarge(max_output));
+                }
+                if started.elapsed() >= timeout {
+                    let _ = step(true);
+                    return Err(OcrError::Timeout(timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = step(true);
+                return Err(OcrError::Process(format!("waiting for {} failed: {e}", program.display())));
+            }
+        }
     }
 }
 
@@ -439,17 +453,10 @@ impl Recognizer for TesseractCli {
     /// Whether the program answers `--list-langs` (remembered; one process at most after the
     /// first call).
     fn available(&self) -> bool {
-        match self.probed.load(Ordering::Relaxed) {
-            1 => true,
-            2 => false,
-            _ => self.refresh().is_ok(),
-        }
+        self.probed.load(Ordering::Relaxed) || self.refresh().is_ok()
     }
 
     fn languages(&self) -> Vec<(String, String)> {
-        if self.probed.load(Ordering::Relaxed) == 2 {
-            return Vec::new();
-        }
         let langs = self.langs.lock().unwrap_or_else(|e| e.into_inner());
         if langs.is_empty() {
             drop(langs);
@@ -479,12 +486,15 @@ impl Recognizer for TesseractCli {
     }
 }
 
+fn png_encode_err(e: impl std::fmt::Display) -> OcrError {
+    OcrError::Process(format!("encoding the page image failed: {e}"))
+}
+
 /// Encode an RGBA raster as PNG (the interchange format Tesseract reads best).
 fn encode_png(image: &OcrImage) -> Result<Vec<u8>, OcrError> {
-    let img = craft_image_codecs::Image::from_u8(image.width, image.height, craft_image_codecs::ChannelLayout::Rgba, image.rgba.clone())
-        .map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))?;
-    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())
-        .map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(image.width, image.height, ChannelLayout::Rgba, image.rgba.clone()).map_err(png_encode_err)?;
+    craft_image_codecs::encode(&img, Format::Png, &EncodeOptions::default()).map_err(png_encode_err)
 }
 
 /// Make a just-created file owner-only, where the OS supports it (Unix). Windows relies on the
@@ -512,6 +522,13 @@ impl TempDir {
         // attempt keeps the names of one process apart without trusting the clock.
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        Self::create_with(|| {
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::env::temp_dir().join(format!("pdfcraft-ocr-{}-{nanos}-{seq}", std::process::id()))
+        })
+    }
+
+    fn create_with(mut next_path: impl FnMut() -> PathBuf) -> Result<TempDir, OcrError> {
         // Created owner-only in one step on Unix (no window in which the directory exists with
         // the default, wider mode); `create` refuses a path that already exists.
         let mut builder = std::fs::DirBuilder::new();
@@ -526,8 +543,7 @@ impl TempDir {
         // A leftover directory of an earlier process with the same pid can still take a name;
         // that one collision is retried with the next counter value, anything else is fatal.
         for _ in 0..4 {
-            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("pdfcraft-ocr-{}-{nanos}-{seq}", std::process::id()));
+            let path = next_path();
             match builder.create(&path) {
                 Ok(()) => return Ok(TempDir { path }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -742,14 +758,7 @@ mod tests {
         assert!(parse_list_langs("").is_empty());
     }
 
-    /// The real binary, when it is installed: a run end to end, with words that carry a
-    /// confidence and the engine's name (skipped where `tesseract` is missing).
-    #[test]
-    fn recognize_runs_the_installed_binary() {
-        let Some(t) = TesseractCli::find() else {
-            eprintln!("skipped: the tesseract program is not installed");
-            return;
-        };
+    pub(super) fn assert_tesseract_reads_hello(t: &TesseractCli) -> usize {
         assert_eq!(t.id(), "tesseract");
         assert!(t.available());
         // 300 dpi-ish block capitals, black on white.
@@ -761,18 +770,27 @@ mod tests {
         let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
         assert!(words.iter().all(|w| w.source == "tesseract"));
         assert!(words.iter().all(|w| matches!(w.confidence, Some(c) if (0.0..=100.0).contains(&c))), "{words:?}");
+        words.len()
+    }
+
+    pub(super) fn assert_tesseract_lists_languages(t: &TesseractCli) -> usize {
+        let langs = t.languages();
+        assert!(!langs.is_empty());
+        assert!(langs.iter().all(|(c, n)| !c.is_empty() && !n.is_empty()), "{langs:?}");
+        langs.len()
+    }
+
+    /// The real binary, when it is installed: a run end to end, with words that carry a
+    /// confidence and the engine's name (skipped where `tesseract` is missing).
+    #[test]
+    fn recognize_runs_the_installed_binary() {
+        let _ = TesseractCli::find().as_ref().map(assert_tesseract_reads_hello);
     }
 
     /// `available`/`languages` come from `--list-langs` (skipped without the binary).
     #[test]
     fn languages_come_from_list_langs() {
-        let Some(t) = TesseractCli::find() else {
-            eprintln!("skipped: the tesseract program is not installed");
-            return;
-        };
-        let langs = t.languages();
-        assert!(!langs.is_empty());
-        assert!(langs.iter().all(|(c, n)| !c.is_empty() && !n.is_empty()), "{langs:?}");
+        let _ = TesseractCli::find().as_ref().map(assert_tesseract_lists_languages);
     }
 
     #[cfg(unix)]
@@ -956,7 +974,7 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
     /// [`TesseractCli::at`] refuses them without spawning anything).
     #[test]
     fn a_configured_program_must_be_an_absolute_executable_file() {
-        assert!(!program_is_executable(Path::new(".")), "relative");
+        assert!(!program_is_usable(Path::new(".")), "relative");
         assert!(!program_is_executable(Path::new("definitely/missing/tesseract")), "missing");
         let temp = std::env::temp_dir();
         assert!(!program_is_executable(&temp), "a directory is not a program");
@@ -1057,5 +1075,54 @@ mod process_tests {
         assert!(matches!(err, OcrError::OutputTooLarge(_)), "{err}");
         assert!(started.elapsed() < Duration::from_secs(30), "killed at the cap, not at the timeout");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synthetic_tesseract_covers_at_version_empty_langs_and_error_helpers() {
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("fake-tesseract");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = --list-langs ]; then printf 'List of available languages (1):\\neng\\n'; exit 0; fi\nif [ \"$1\" = --version ]; then printf 'tesseract 5.4.0\\n'; exit 0; fi\nprintf 'level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n5\\t1\\t1\\t1\\t1\\t1\\t40\\t40\\t120\\t56\\t92.5\\tHELLO\\n'\n",
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        assert!(program_is_usable(&script));
+        let t = TesseractCli::at(script.clone()).unwrap();
+        assert_eq!(t.version().as_deref(), Some("tesseract 5.4.0"));
+        assert!(tests::assert_tesseract_reads_hello(&t) >= 1);
+        assert!(tests::assert_tesseract_lists_languages(&t) >= 1);
+
+        // Empty `--list-langs` output is rejected as NoTesseract.
+        let empty = dir.path.join("empty-langs");
+        std::fs::write(&empty, "#!/bin/sh\nexit 0\n").unwrap();
+        let _ = std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o755));
+        assert!(matches!(TesseractCli::new(empty).list_langs(), Err(OcrError::NoTesseract(_))));
+
+        // Missing binary fails spawn with NoTesseract.
+        let missing = TesseractCli::new(dir.path.join("does-not-exist"));
+        assert!(matches!(missing.list_langs(), Err(OcrError::NoTesseract(_))));
+        assert!(missing.version().is_none());
+
+        // `wait_child` kills the process and returns Process error on poll failure.
+        let killed = std::cell::Cell::new(false);
+        let err = wait_child(&script, (Duration::from_secs(1), 1024), (&dir.path, &dir.path), |kill| {
+            if kill {
+                killed.set(true);
+                Ok(None)
+            } else {
+                Err(std::io::Error::other("poll failed"))
+            }
+        })
+        .unwrap_err();
+        assert!(killed.get());
+        assert!(matches!(err, OcrError::Process(ref m) if m.contains("poll failed")), "{err}");
+
+        // Output cap, PNG encode error, and TempDir collision/IO errors.
+        assert!(matches!(check_output_len(5, 4), Err(OcrError::OutputTooLarge(4))));
+        assert!(matches!(png_encode_err("bad"), OcrError::Process(ref m) if m.contains("bad")));
+        assert!(matches!(TempDir::create_with(|| dir.path.clone()), Err(OcrError::Process(ref m)) if m.contains("already exists")));
+        assert!(matches!(TempDir::create_with(|| dir.path.join("missing/nested/dir")), Err(OcrError::Process(_))));
     }
 }

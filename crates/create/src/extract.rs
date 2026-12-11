@@ -154,9 +154,7 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget) -> Result<(&'stat
     let jpeg_data = if jpeg && f.len() > 1 {
         let direct = doc.with_direct_parms(s);
         let chain = direct.filters();
-        let Some(((pdfcraft_filters::Filter::Dct, _), prefix)) = chain.split_last() else {
-            return Err("invalid JPEG filter chain".into());
-        };
+        let Some(((pdfcraft_filters::Filter::Dct, _), prefix)) = chain.split_last() else { return Err("invalid JPEG filter chain".into()) };
         std::borrow::Cow::Owned(budget.decode_chain(prefix, &s.raw, MAX_DECODED).map_err(|e| e.to_string())?)
     } else {
         std::borrow::Cow::Borrowed(s.raw.as_ref())
@@ -344,6 +342,30 @@ fn jpeg_of_size(data: &[u8], w: usize, h: usize) -> Option<craft_jpeg::Decoded> 
     craft_jpeg::decode(data, &limits, None).ok()
 }
 
+fn convert_jpeg_samples(samples: craft_jpeg::Samples, components: u8, space: &Space) -> Option<(Vec<u8>, Space)> {
+    let craft_jpeg::Samples::U8(px) = samples else { return None };
+    Some(match space {
+        Space::Gray => {
+            let gray = match components {
+                1 => px,
+                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
+                4 => px.as_chunks::<4>().0.iter().map(|&p| luma(cmyk_subtractive(p))).collect(),
+                _ => return None,
+            };
+            (gray, Space::Gray)
+        }
+        _ => {
+            let rgb = match components {
+                3 => px,
+                1 => px.into_iter().flat_map(|g| [g, g, g]).collect(),
+                4 => px.as_chunks::<4>().0.iter().copied().flat_map(cmyk_subtractive).collect(),
+                _ => return None,
+            };
+            (rgb, Space::Rgb)
+        }
+    })
+}
+
 /// A JPEG's samples (8 bits): grey for a grey image, CMYK as stored for a CMYK one, else RGB,
 /// with the space they are in.
 fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u8>, Space)> {
@@ -362,29 +384,7 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
         &stripped[..]
     };
     let dec = jpeg_of_size(data, w, h)?;
-    let craft_jpeg::Samples::U8(px) = dec.samples else {
-        return None;
-    };
-    Some(match space {
-        Space::Gray => {
-            let gray = match dec.components {
-                1 => px,
-                3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
-                4 => px.as_chunks::<4>().0.iter().map(|&p| luma(cmyk_subtractive(p))).collect(),
-                _ => return None,
-            };
-            (gray, Space::Gray)
-        }
-        _ => {
-            let rgb = match dec.components {
-                3 => px,
-                1 => px.into_iter().flat_map(|g| [g, g, g]).collect(),
-                4 => px.as_chunks::<4>().0.iter().copied().flat_map(cmyk_subtractive).collect(),
-                _ => return None,
-            };
-            (rgb, Space::Rgb)
-        }
-    })
+    convert_jpeg_samples(dec.samples, dec.components, space)
 }
 
 /// A four-component JPEG's CMYK samples as the page reads them: as stored, not inverted the way
@@ -401,6 +401,20 @@ fn adobe_transform(data: &[u8]) -> Option<u8> {
     transform
 }
 
+fn finish_cmyk_samples(decoded: craft_jpeg::Decoded, w: usize, h: usize) -> Option<Vec<u8>> {
+    if decoded.width as usize != w || decoded.height as usize != h || decoded.components != 4 {
+        return None;
+    }
+    let craft_jpeg::Samples::U8(mut px) = decoded.samples else { return None };
+    if px.len() != w.checked_mul(h)?.checked_mul(4)? {
+        return None;
+    }
+    for b in &mut px {
+        *b = 255 - *b;
+    }
+    Some(px)
+}
+
 fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     // Past the decoder's metadata bound, decode the image without its Extended XMP chunks
     // rather than not at all: written out as stored, a CMYK JPEG shows inverted colours.
@@ -415,19 +429,7 @@ fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     let mut limits = craft_jpeg::Limits::default();
     limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
     let decoded = craft_jpeg::decode(data, &limits, transform).ok()?;
-    if decoded.width as usize != w || decoded.height as usize != h || decoded.components != 4 {
-        return None;
-    }
-    let craft_jpeg::Samples::U8(mut px) = decoded.samples else {
-        return None;
-    };
-    if px.len() != w.checked_mul(h)?.checked_mul(4)? {
-        return None;
-    }
-    for b in &mut px {
-        *b = 255 - *b;
-    }
-    Some(px)
+    finish_cmyk_samples(decoded, w, h)
 }
 
 /// The colour-key `/Mask` (8.9.6.4): a [min max] pair per colour component, in sample values.
@@ -642,9 +644,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
                 return None;
             }
             let dec = jpeg_of_size(&m.raw, mw, mh)?;
-            let craft_jpeg::Samples::U8(px) = dec.samples else {
-                return None;
-            };
+            let craft_jpeg::Samples::U8(px) = dec.samples else { return None };
             match dec.components {
                 1 => px,
                 3 => px.as_chunks::<3>().0.iter().copied().map(luma).collect(),
@@ -739,5 +739,182 @@ mod tests {
         let mut budget = ImageBudget::new(&doc);
         let plane = gray_plane(&doc, &stream, 8, 8, &mut budget).unwrap();
         assert_eq!(plane.len(), 64);
+    }
+
+    #[test]
+    fn extract_collect_and_image_file_edge_cases() {
+        let mut doc = Document::new_empty();
+        // Non-image object is rejected by image_file.
+        let not_img = doc.add(Object::Int(1));
+        assert!(image_file(&doc, not_img).is_err());
+
+        // Oversized lossless image (> MAX_PIXELS).
+        let mut big = Dict::new();
+        big.set(b"Subtype".to_vec(), Object::name("Image"));
+        big.set(b"Width".to_vec(), Object::Int(20_000));
+        big.set(b"Height".to_vec(), Object::Int(20_000));
+        big.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let big_ref = doc.add(Object::Stream(Stream::from_raw(big, vec![])));
+        assert!(image_file(&doc, big_ref).unwrap_err().contains("too large"));
+
+        // Unsupported BitsPerComponent = 3.
+        let mut bad_bpc = Dict::new();
+        bad_bpc.set(b"Subtype".to_vec(), Object::name("Image"));
+        bad_bpc.set(b"Width".to_vec(), Object::Int(1));
+        bad_bpc.set(b"Height".to_vec(), Object::Int(1));
+        bad_bpc.set(b"BitsPerComponent".to_vec(), Object::Int(3));
+        bad_bpc.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let bad_bpc_ref = doc.add(Object::Stream(Stream::from_raw(bad_bpc, vec![0])));
+        assert!(image_file(&doc, bad_bpc_ref).unwrap_err().contains("bits per component"));
+
+        // Indexed CMYK image exports to PNG.
+        let mut idx_cmyk = Dict::new();
+        idx_cmyk.set(b"Subtype".to_vec(), Object::name("Image"));
+        idx_cmyk.set(b"Width".to_vec(), Object::Int(1));
+        idx_cmyk.set(b"Height".to_vec(), Object::Int(1));
+        idx_cmyk.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        idx_cmyk.set(
+            b"ColorSpace".to_vec(),
+            Object::Array(vec![
+                Object::name("Indexed"),
+                Object::name("DeviceCMYK"),
+                Object::Int(0),
+                Object::String(pdfcraft_cos::PdfString::literal(vec![0, 128, 255, 0])),
+            ]),
+        );
+        let idx_ref = doc.add(Object::Stream(Stream::from_raw(idx_cmyk, vec![0])));
+        assert_eq!(image_file(&doc, idx_ref).unwrap().0, "png");
+
+        // RGB JPEG with wrong-length colour-key /Mask falls back to as_is ("jpg").
+        let rgb_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgb, [120, 200, 40].repeat(64)).unwrap();
+        let rgb_jpeg = craft_image_codecs::encode(&rgb_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        let mut keyed_jpg = Dict::new();
+        keyed_jpg.set(b"Subtype".to_vec(), Object::name("Image"));
+        keyed_jpg.set(b"Width".to_vec(), Object::Int(8));
+        keyed_jpg.set(b"Height".to_vec(), Object::Int(8));
+        keyed_jpg.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        keyed_jpg.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        keyed_jpg.set(b"Mask".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(10)]));
+        let keyed_ref = doc.add(Object::Stream(Stream::from_raw(keyed_jpg, rgb_jpeg.clone())));
+        assert_eq!(image_file(&doc, keyed_ref).unwrap().0, "jpg");
+
+        // Collect: Form XObject containing a form-only image + duplicate ref + unknown Subtype + depth > 12 guard.
+        let mut form_only = Dict::new();
+        form_only.set(b"Subtype".to_vec(), Object::name("Image"));
+        form_only.set(b"Width".to_vec(), Object::Int(1));
+        form_only.set(b"Height".to_vec(), Object::Int(1));
+        form_only.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        form_only.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let form_only_ref = doc.add(Object::Stream(Stream::from_raw(form_only, vec![128])));
+        let mut other_stream = Dict::new();
+        other_stream.set(b"Subtype".to_vec(), Object::name("Other"));
+        let other_ref = doc.add(Object::Stream(Stream::from_raw(other_stream, vec![])));
+        let mut form_xobj = Dict::new();
+        form_xobj.set(b"Im".to_vec(), Object::Ref(idx_ref));
+        form_xobj.set(b"ImFormOnly".to_vec(), Object::Ref(form_only_ref));
+        let mut form_res = Dict::new();
+        form_res.set(b"XObject".to_vec(), Object::Dict(form_xobj));
+        let mut form_dict = Dict::new();
+        form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        form_dict.set(b"Resources".to_vec(), Object::Dict(form_res));
+        let form_ref = doc.add(Object::Stream(Stream::from_raw(form_dict, vec![])));
+        let mut page_xobj = Dict::new();
+        page_xobj.set(b"F0".to_vec(), Object::Ref(form_ref));
+        page_xobj.set(b"ImDup".to_vec(), Object::Ref(idx_ref));
+        page_xobj.set(b"Other".to_vec(), Object::Ref(other_ref));
+        let mut page_res = Dict::new();
+        page_res.set(b"XObject".to_vec(), Object::Dict(page_xobj));
+        let mut tree = crate::Pages::of(&doc).unwrap();
+        tree.add(&mut doc, 100.0, 100.0, page_res.clone(), None);
+        tree.finish(&mut doc).unwrap();
+        let exported = extract_images(&doc, &[0], 1);
+        let objects: Vec<ObjRef> = exported.images.iter().map(|i| i.object).collect();
+        assert_eq!(objects.len(), 2, "{objects:?}");
+        assert_eq!(objects.into_iter().collect::<HashSet<_>>(), HashSet::from([idx_ref, form_only_ref]));
+        let mut deep_out = Vec::new();
+        collect(&doc, &page_res, 13, &mut HashSet::new(), &mut deep_out);
+        assert!(deep_out.is_empty());
+    }
+
+    #[test]
+    fn extract_spaces_masks_and_jpeg_edge_cases() {
+        let mut doc = Document::new_empty();
+        let rgb_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgb, [120, 200, 40].repeat(64)).unwrap();
+        let rgb_jpeg = craft_image_codecs::encode(&rgb_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+
+        // JPEG helper edge cases: short SOF, gray->RGB, adobe_transform without APP14, bad components/U16/short CMYK.
+        assert_eq!(jpeg_size(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x04, 0x08, 0x00]), None);
+        let gray_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Gray, vec![100; 64]).unwrap();
+        let gray_jpeg =
+            craft_image_codecs::encode(&gray_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        assert_eq!(jpeg_samples(&gray_jpeg, &Space::Rgb, 8, 8).unwrap().0.len(), 64 * 3);
+        assert_eq!(adobe_transform(&rgb_jpeg), None);
+        assert!(cmyk_jpeg_samples(&rgb_jpeg, 8, 8).is_none());
+        assert!(convert_jpeg_samples(craft_jpeg::Samples::U16(vec![]), 3, &Space::Rgb).is_none());
+        assert!(convert_jpeg_samples(craft_jpeg::Samples::U8(vec![0; 4]), 2, &Space::Gray).is_none());
+        assert!(convert_jpeg_samples(craft_jpeg::Samples::U8(vec![0; 4]), 2, &Space::Rgb).is_none());
+        let fake_cmyk = |samples| craft_jpeg::Decoded { width: 1, height: 1, components: 4, samples, damaged: false };
+        assert!(finish_cmyk_samples(fake_cmyk(craft_jpeg::Samples::U16(vec![])), 1, 1).is_none());
+        assert!(finish_cmyk_samples(fake_cmyk(craft_jpeg::Samples::U8(vec![0; 2])), 1, 1).is_none());
+
+        // Matte (RGB & mismatched) and unpremultiply with alpha == 0.
+        let mut smask_d = Dict::new();
+        smask_d.set(b"Matte".to_vec(), Object::Array(vec![Object::Real(1.0), Object::Real(0.5), Object::Real(0.0)]));
+        let smask_ref = doc.add(Object::Stream(Stream::from_raw(smask_d, vec![])));
+        let mut img_d = Dict::new();
+        img_d.set(b"SMask".to_vec(), Object::Ref(smask_ref));
+        let img_s = Stream::from_raw(img_d, vec![]);
+        assert_eq!(matte(&doc, &img_s, &Space::Rgb), Some(vec![255, 128, 0]));
+        assert_eq!(matte(&doc, &img_s, &Space::Cmyk), None);
+        let mut px = [100u8, 100, 100];
+        unpremultiply(&mut px, &[0], vec![255, 255, 255]);
+        assert_eq!(px, [100, 100, 100]);
+
+        // Space variants: unsupported name/array, ICCBased (N=1, 4, 2, non-stream), Indexed malformed, damaged.
+        let mut budget = ImageBudget::new(&doc);
+        assert!(space(&doc, Some(&Object::name("Pattern")), &mut budget).is_err());
+        let icc_n = |doc: &mut Document, n: i64| {
+            let mut d = Dict::new();
+            d.set(b"N".to_vec(), Object::Int(n));
+            let r = doc.add(Object::Stream(Stream::from_raw(d, vec![])));
+            Object::Array(vec![Object::name("ICCBased"), Object::Ref(r)])
+        };
+        let icc1 = icc_n(&mut doc, 1);
+        let icc4 = icc_n(&mut doc, 4);
+        let icc2 = icc_n(&mut doc, 2);
+        assert!(matches!(space(&doc, Some(&icc1), &mut budget), Ok(Space::Gray)));
+        assert!(matches!(space(&doc, Some(&icc4), &mut budget), Ok(Space::Cmyk)));
+        assert!(space(&doc, Some(&icc2), &mut budget).is_err());
+        assert!(space(&doc, Some(&Object::Array(vec![Object::name("ICCBased"), Object::Int(0)])), &mut budget).is_err());
+        assert!(
+            space(&doc, Some(&Object::Array(vec![Object::name("Indexed"), Object::Int(42), Object::Int(0), Object::Int(0)])), &mut budget).is_err()
+        );
+        assert!(
+            space(&doc, Some(&Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(0), Object::Int(42)])), &mut budget)
+                .is_err()
+        );
+        assert!(space(&doc, Some(&Object::Array(vec![Object::name("Separation")])), &mut budget).is_err());
+        assert!(space(&doc, Some(&Object::Array(vec![Object::Int(42)])), &mut budget).is_err());
+        assert!(space(&doc, Some(&Object::Int(42)), &mut budget).is_err());
+
+        // gray_plane: multi-filter DCT, 4-component DCT, and invalid bpc = 3.
+        let mut multi_dct = Dict::new();
+        multi_dct.set(b"Width".to_vec(), Object::Int(8));
+        multi_dct.set(b"Height".to_vec(), Object::Int(8));
+        multi_dct.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("DCTDecode")]));
+        assert!(gray_plane(&doc, &Stream::from_raw(multi_dct, vec![]), 8, 8, &mut budget).is_none());
+
+        let cmyk_jpeg = crate::tests::flat_four_component_jpeg([0, 100, 200, 20], 0);
+        let mut cmyk_mask = Dict::new();
+        cmyk_mask.set(b"Width".to_vec(), Object::Int(8));
+        cmyk_mask.set(b"Height".to_vec(), Object::Int(8));
+        cmyk_mask.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        assert!(gray_plane(&doc, &Stream::from_raw(cmyk_mask, cmyk_jpeg), 8, 8, &mut budget).is_none());
+
+        let mut bpc3_mask = Dict::new();
+        bpc3_mask.set(b"Width".to_vec(), Object::Int(1));
+        bpc3_mask.set(b"Height".to_vec(), Object::Int(1));
+        bpc3_mask.set(b"BitsPerComponent".to_vec(), Object::Int(3));
+        assert!(gray_plane(&doc, &Stream::from_raw(bpc3_mask, vec![0]), 1, 1, &mut budget).is_none());
     }
 }

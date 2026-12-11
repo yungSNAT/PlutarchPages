@@ -470,15 +470,10 @@ mod tests {
 
     /// Empty glyph `gid`, as a subsetter drops it: its data is left as the previous glyph's padding.
     fn drop_glyph(program: &mut [u8], gid: usize) {
-        let long = program[table(program, b"head") + 51] == 1;
+        let stride = if program[table(program, b"head") + 51] == 1 { 4 } else { 2 };
         let loca = table(program, b"loca");
-        if long {
-            let next: [u8; 4] = program[loca + (gid + 1) * 4..][..4].try_into().unwrap();
-            program[loca + gid * 4..][..4].copy_from_slice(&next);
-        } else {
-            let next: [u8; 2] = program[loca + (gid + 1) * 2..][..2].try_into().unwrap();
-            program[loca + gid * 2..][..2].copy_from_slice(&next);
-        }
+        let next = program[loca + (gid + 1) * stride..loca + (gid + 2) * stride].to_vec();
+        program[loca + gid * stride..loca + (gid + 1) * stride].copy_from_slice(&next);
     }
 
     /// Inter's outlines standing in for a THSarabunPSK subset (no proprietary font is used): the
@@ -804,5 +799,45 @@ mod tests {
         font.set(b"BaseFont".to_vec(), Object::name("ABCDEF+THSarabunPSK"));
         doc.set(tu, Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"1 beginbfchar <00d9><0e04> endbfchar")));
         assert!(recovered_thai_map(&doc, &font).is_none(), "one plausible anchor cannot authorize guessing a map");
+    }
+
+    #[test]
+    fn legacy_thai_edge_cases_spaces_pua_and_guards() {
+        assert_eq!(super::legacy_glyph(0x0e3b), None);
+        let stripped = without_tables(&thai_ordered_program(), &[b"cmap", b"GSUB", b"GPOS"]);
+        let mut doc = Document::new_empty();
+        let file = Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &stripped))));
+
+        // Missing CIDToGIDMap defaults to Identity; non-Identity/non-stream is rejected.
+        let mut no_map_font = thai_font_over(&mut doc, file.clone(), Object::name("Identity"), INTACT);
+        let mut desc = doc.dict(no_map_font.get(b"DescendantFonts").unwrap().as_array().unwrap().first().unwrap()).unwrap();
+        desc.remove(b"CIDToGIDMap");
+        no_map_font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(desc)]));
+        let metrics = Metrics::from_dict(&doc, &no_map_font);
+        assert!(composite_glyph_maps(&doc, &no_map_font, &stripped, &metrics, &mut DecodeBudget::new(1 << 20, 0)).is_some());
+        let bad_map_font = thai_font_over(&mut doc, file.clone(), Object::Int(7), INTACT);
+        assert!(composite_glyph_maps(&doc, &bad_map_font, &stripped, &metrics, &mut DecodeBudget::new(1 << 20, 0)).is_none());
+
+        // A CIDToGIDMap stream omitting one outlined alternate gid leaves that alternate unmapped.
+        let partial_gids: Vec<u8> = (0u16..=360).flat_map(u16::to_be_bytes).collect();
+        let partial_map = Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &partial_gids))));
+        let partial_font = thai_font_over(&mut doc, file, partial_map, INTACT);
+        let partial_metrics = Metrics::from_dict(&doc, &partial_font);
+        let (partial_uni, _) = composite_glyph_maps(&doc, &partial_font, &stripped, &partial_metrics, &mut DecodeBudget::new(1 << 20, 0)).unwrap();
+        assert!(partial_uni.contains_key(&0xf70a) && !partial_uni.contains_key(&0xf718));
+
+        // Non-THSarabunPSK family returns Ok(None); invalid space width returns Err.
+        let mut other_family = thai_font(&mut doc, &stripped, INTACT);
+        other_family.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        assert!(LegacyThaiFont::from_pdf(&doc, &other_family, 0.25, &mut DecodeBudget::new(1 << 26, 0)).unwrap().is_none());
+        let valid_font = thai_font(&mut doc, &stripped, INTACT);
+        assert!(LegacyThaiFont::from_pdf(&doc, &valid_font, -0.5, &mut DecodeBudget::new(1 << 26, 0)).is_err());
+
+        // shape(): newline guard, leading/inter-word spaces, ascender PUA marks, and glyph budget.
+        let legacy = LegacyThaiFont::from_pdf(&doc, &valid_font, 0.25, &mut DecodeBudget::new(1 << 26, 0)).unwrap().unwrap();
+        assert!(legacy.shape("ก\nข").is_err());
+        let spaced = legacy.shape(" ปั ป็ ปํ ").unwrap();
+        assert_eq!(spaced.codes.iter().filter(|c| c.is_empty()).count(), 4);
+        assert!(legacy.shape(&" ".repeat(65_535)).err().unwrap().contains("budget"));
     }
 }
