@@ -536,15 +536,18 @@ fn tiff_samples<'a>(u8s: Option<&'a [u8]>, u16s: Option<Vec<u16>>) -> Result<std
     }
 }
 
-fn tiff_page_to_embedded(
-    name: &str,
+struct TiffPageSpec<'a> {
+    name: &'a str,
     layout: craft_image_codecs::ChannelLayout,
     bilevel: bool,
-    data: &[u8],
-    (w, h): (u32, u32),
+    data: &'a [u8],
+    px: (u32, u32),
     dpi: (f64, f64),
-) -> Result<Embedded, CreateError> {
+}
+
+fn tiff_page_to_embedded(spec: TiffPageSpec<'_>) -> Result<Embedded, CreateError> {
     use craft_image_codecs::ChannelLayout as L;
+    let TiffPageSpec { name, layout, bilevel, data, px: (w, h), dpi } = spec;
     let bad = |m: String| CreateError::Image(name.into(), m);
     Ok(match layout {
         L::Gray if bilevel => {
@@ -612,7 +615,7 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
         let dpi = img.meta.dpi.map(|(x, y)| (f64::from(x), f64::from(y))).filter(|&(x, y)| x > 0.0 && y > 0.0).unwrap_or((72.0, 72.0));
         let data_buf = tiff_samples(img.as_u8(), img.to_u16_samples()).map_err(|m| bad(m.into()))?;
         let bilevel = img.layout() == craft_image_codecs::ChannelLayout::Gray && tiff_page_is_bilevel(bytes, p.ifd_offset);
-        let page = tiff_page_to_embedded(name, img.layout(), bilevel, &data_buf, (w, h), dpi)?;
+        let page = tiff_page_to_embedded(TiffPageSpec { name, layout: img.layout(), bilevel, data: &data_buf, px: (w, h), dpi })?;
         kept = kept.saturating_add(page.data.len()).saturating_add(page.smask.as_ref().map_or(0, |(_, alpha)| alpha.len()));
         if kept > budget {
             return Err(bad(format!("the TIFF's pages take more than {} MiB together", budget >> 20)));

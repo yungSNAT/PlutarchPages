@@ -401,11 +401,11 @@ fn adobe_transform(data: &[u8]) -> Option<u8> {
     transform
 }
 
-fn finish_cmyk_samples(samples: craft_jpeg::Samples, (dw, dh, components): (u32, u32, u8), (w, h): (usize, usize)) -> Option<Vec<u8>> {
-    if dw as usize != w || dh as usize != h || components != 4 {
+fn finish_cmyk_samples(decoded: craft_jpeg::Decoded, w: usize, h: usize) -> Option<Vec<u8>> {
+    if decoded.width as usize != w || decoded.height as usize != h || decoded.components != 4 {
         return None;
     }
-    let craft_jpeg::Samples::U8(mut px) = samples else { return None };
+    let craft_jpeg::Samples::U8(mut px) = decoded.samples else { return None };
     if px.len() != w.checked_mul(h)?.checked_mul(4)? {
         return None;
     }
@@ -429,7 +429,7 @@ fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     let mut limits = craft_jpeg::Limits::default();
     limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
     let decoded = craft_jpeg::decode(data, &limits, transform).ok()?;
-    finish_cmyk_samples(decoded.samples, (decoded.width, decoded.height, decoded.components), (w, h))
+    finish_cmyk_samples(decoded, w, h)
 }
 
 /// The colour-key `/Mask` (8.9.6.4): a [min max] pair per colour component, in sample values.
@@ -843,8 +843,9 @@ mod tests {
         assert!(convert_jpeg_samples(craft_jpeg::Samples::U16(vec![]), 3, &Space::Rgb).is_none());
         assert!(convert_jpeg_samples(craft_jpeg::Samples::U8(vec![0; 4]), 2, &Space::Gray).is_none());
         assert!(convert_jpeg_samples(craft_jpeg::Samples::U8(vec![0; 4]), 2, &Space::Rgb).is_none());
-        assert!(finish_cmyk_samples(craft_jpeg::Samples::U16(vec![]), (1, 1, 4), (1, 1)).is_none());
-        assert!(finish_cmyk_samples(craft_jpeg::Samples::U8(vec![0; 2]), (1, 1, 4), (1, 1)).is_none());
+        let fake_cmyk = |samples| craft_jpeg::Decoded { width: 1, height: 1, components: 4, samples, damaged: false };
+        assert!(finish_cmyk_samples(fake_cmyk(craft_jpeg::Samples::U16(vec![])), 1, 1).is_none());
+        assert!(finish_cmyk_samples(fake_cmyk(craft_jpeg::Samples::U8(vec![0; 2])), 1, 1).is_none());
 
         // Matte (RGB & mismatched) and unpremultiply with alpha == 0.
         let mut smask_d = Dict::new();

@@ -3291,15 +3291,16 @@ fn pages_from_contents_icc_bilevel_png_pcx_and_tiff_edge_paths() {
     // tiff_samples & tiff_page_to_embedded (16-bit, unsupported sample, CMYK, RGBA, GrayA, CmykA).
     assert_eq!(tiff_samples(None, Some(vec![0x1234, 0xABCD])).unwrap().as_ref(), &[0x12, 0xAB]);
     assert!(tiff_samples(None, None).is_err());
-    let rgb = tiff_page_to_embedded("rgb.tif", craft_image_codecs::ChannelLayout::Rgb, false, &[1, 2, 3], (1, 1), (72.0, 72.0)).unwrap();
+    let spec = |name, layout, data| TiffPageSpec { name, layout, bilevel: false, data, px: (1, 1), dpi: (72.0, 72.0) };
+    let rgb = tiff_page_to_embedded(spec("rgb.tif", craft_image_codecs::ChannelLayout::Rgb, &[1, 2, 3])).unwrap();
     assert_eq!(rgb.dict.name(b"ColorSpace"), Some(&b"DeviceRGB"[..]));
-    let cmyk = tiff_page_to_embedded("c.tif", craft_image_codecs::ChannelLayout::Cmyk, false, &[1, 2, 3, 4], (1, 1), (72.0, 72.0)).unwrap();
+    let cmyk = tiff_page_to_embedded(spec("c.tif", craft_image_codecs::ChannelLayout::Cmyk, &[1, 2, 3, 4])).unwrap();
     assert_eq!(cmyk.dict.name(b"ColorSpace"), Some(&b"DeviceCMYK"[..]));
-    let rgba = tiff_page_to_embedded("r.tif", craft_image_codecs::ChannelLayout::Rgba, false, &[1, 2, 3, 128], (1, 1), (72.0, 72.0)).unwrap();
+    let rgba = tiff_page_to_embedded(spec("r.tif", craft_image_codecs::ChannelLayout::Rgba, &[1, 2, 3, 128])).unwrap();
     assert!(rgba.smask.is_some());
-    let graya = tiff_page_to_embedded("g.tif", craft_image_codecs::ChannelLayout::GrayA, false, &[100, 128], (1, 1), (72.0, 72.0)).unwrap();
+    let graya = tiff_page_to_embedded(spec("g.tif", craft_image_codecs::ChannelLayout::GrayA, &[100, 128])).unwrap();
     assert!(graya.smask.is_some());
-    assert!(tiff_page_to_embedded("x.tif", craft_image_codecs::ChannelLayout::CmykA, false, &[0; 5], (1, 1), (72.0, 72.0)).is_err());
+    assert!(tiff_page_to_embedded(spec("x.tif", craft_image_codecs::ChannelLayout::CmykA, &[0; 5])).is_err());
 
     // Multi-page TIFF with a ReducedResolution thumbnail page skipped.
     let mut tiff = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
