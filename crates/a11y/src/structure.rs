@@ -842,4 +842,21 @@ mod tests {
             assert_eq!(table.range, dense_range(&rows), "{rows:?}");
         }
     }
+
+    #[test]
+    fn kept_eq_eviction_and_loc_non_array() {
+        let a = Kept { index: 5, finding: Finding::plain(None, "x") };
+        let b = Kept { index: 5, finding: Finding::plain(None, "y") };
+        assert!(a == b);
+        let mut found = Found::default();
+        for i in (0..=(MAX_FINDINGS + 1)).rev() {
+            found.add(i, || Finding::plain(None, "x"));
+        }
+        let (items, total) = found.into_result();
+        assert_eq!(items.len(), MAX_FINDINGS);
+        assert_eq!(total, MAX_FINDINGS + 2);
+
+        let loc = Loc { owner: Arc::new(Object::Int(1)), path: vec![Step::Index(0)] };
+        assert!(loc.value().is_none());
+    }
 }

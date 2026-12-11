@@ -309,4 +309,33 @@ mod tests {
         assert!(nodes[0].dest.is_some());
         assert!(nodes[0].open);
     }
+
+    #[test]
+    fn exact_attachments_styled_outline_nodes_and_empty_marks() {
+        let mut doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        set_attachments_exact(&mut doc, vec![(b"a.txt".to_vec(), Object::Null), (b"a.txt".to_vec(), Object::Null)]).unwrap();
+        assert_eq!(attachment_keys(&doc), ["a.txt", "a.txt"]);
+
+        let parent = doc.add(Object::Dict(Dict::new()));
+        let node = OutlineNode {
+            title: None,
+            colour: Some(Object::Array(vec![Object::Real(1.0), Object::Real(0.0), Object::Real(0.0)])),
+            flags: Some(Object::Int(2)),
+            dest: None,
+            open: false,
+            children: Vec::new(),
+        };
+        let (first, _, count) = write_outline_level(&mut doc, parent, &[node]).unwrap().unwrap();
+        assert_eq!(count, 1);
+        let written = doc.get(first).as_dict().cloned().unwrap();
+        assert!(!written.contains(b"Title"));
+        assert!(written.contains(b"C"));
+        assert_eq!(written.int(b"F"), Some(2));
+
+        add_outline(&mut doc, &[]).unwrap();
+    }
 }

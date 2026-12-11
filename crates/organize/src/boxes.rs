@@ -153,3 +153,41 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{BoxSpec, PageBox, rect_of, set_page_box};
+    use crate::OrganizeError;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn page_box_names_keys_rect_of_and_invalid_specs() {
+        assert_eq!(PageBox::Bleed.key(), b"BleedBox");
+        assert_eq!(PageBox::Art.key(), b"ArtBox");
+        assert_eq!(PageBox::from_name("bleed"), Some(PageBox::Bleed));
+        assert_eq!(PageBox::from_name("trimbox"), Some(PageBox::Trim));
+        assert_eq!(PageBox::from_name("art"), Some(PageBox::Art));
+        assert_eq!(PageBox::from_name("other"), None);
+
+        let mut doc = Document::new_empty();
+        assert_eq!(rect_of(Some(&Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10)])), &doc), None);
+
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(300)]));
+        let p = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        assert!(matches!(
+            set_page_box(&mut doc, &[0], PageBox::Crop, BoxSpec::Rect([f64::NAN, 0.0, 100.0, 100.0])),
+            Err(OrganizeError::InvalidBox(_))
+        ));
+        assert!(matches!(set_page_box(&mut doc, &[0], PageBox::Crop, BoxSpec::Margins([-1.0, 0.0, 0.0, 0.0])), Err(OrganizeError::InvalidBox(_))));
+    }
+}

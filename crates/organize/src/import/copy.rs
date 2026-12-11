@@ -96,28 +96,39 @@ impl<'a> Copier<'a> {
     }
 
     pub(crate) fn copy_value(&mut self, dst: &mut Document, o: &Object, this: Option<ObjRef>) -> Result<Object, OrganizeError> {
-        if !matches!(o, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_)) {
-            return Ok(o.clone());
-        }
         if self.acts_on_none(o) {
             return Ok(Object::Null);
         }
-        self.descend()?;
         let copied = match o {
-            Object::Ref(r) => self.copy_ref(dst, *r).map(Object::Ref),
-            Object::Array(a) => a.iter().map(|x| self.copy_value(dst, x, None)).collect::<Result<Vec<_>, _>>().map(Object::Array),
-            Object::Dict(d) => self.copy_dict(dst, d, this).map(Object::Dict),
+            Object::Ref(r) => {
+                self.descend()?;
+                self.copy_ref(dst, *r).map(Object::Ref)
+            }
+            Object::Array(a) => {
+                self.descend()?;
+                a.iter().map(|x| self.copy_value(dst, x, None)).collect::<Result<Vec<_>, _>>().map(Object::Array)
+            }
+            Object::Dict(d) => {
+                self.descend()?;
+                self.copy_dict(dst, d, this).map(Object::Dict)
+            }
             // Opened without the password its embedded files need, the source holds their data
             // encrypted: copied into another document, it would read as the file.
-            Object::Stream(s) if self.src.reads_as_stored(s) => Err(OrganizeError::Invalid(
-                "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
-            )),
-            Object::Stream(s) => self.copy_dict(dst, &s.dict, None).map(|dict| {
-                let mut s = s.clone();
-                s.dict = dict;
-                Object::Stream(s)
-            }),
-            other => Ok(other.clone()),
+            Object::Stream(s) => {
+                self.descend()?;
+                if self.src.reads_as_stored(s) {
+                    Err(OrganizeError::Invalid(
+                        "an attached file is encrypted and the document was opened without its password: open it with the password to copy it".into(),
+                    ))
+                } else {
+                    self.copy_dict(dst, &s.dict, None).map(|dict| {
+                        let mut s = s.clone();
+                        s.dict = dict;
+                        Object::Stream(s)
+                    })
+                }
+            }
+            other => return Ok(other.clone()),
         };
         self.depth = self.depth.saturating_sub(1);
         copied
@@ -291,4 +302,41 @@ impl<'a> Copier<'a> {
 /// an object the copied pages already brought along (an ICC profile) is not stored twice.
 pub(crate) fn copy_object(dst: &mut Document, src: &Document, o: &Object, map: HashMap<ObjRef, ObjRef>) -> Result<Object, OrganizeError> {
     Copier::new(src, map, HashMap::new()).copy_value(dst, o, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Copier;
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+    use std::collections::HashMap;
+
+    #[test]
+    fn map_dest_and_fix_annotations_cover_indirect_named_dict_depth_and_non_dict_action() {
+        let mut src = Document::new_empty();
+        let src_page = src.add(Object::Dict(Dict::new()));
+        let dst_page = ObjRef::new(99, 0);
+        let dest_arr = Object::Array(vec![Object::Ref(src_page), Object::name("Fit")]);
+        let mut dest_dict = Dict::new();
+        dest_dict.set(b"D".to_vec(), dest_arr.clone());
+        let dest_dict_ref = src.add(Object::Dict(dest_dict));
+        let mut dests = Dict::new();
+        dests.set(b"ch1".to_vec(), Object::Ref(dest_dict_ref));
+        let root = src.root().unwrap();
+        src.update_dict(root, |c| c.set(b"Dests".to_vec(), Object::Dict(dests))).unwrap();
+
+        let mut copier = Copier::new(&src, HashMap::new(), HashMap::from([(src_page, dst_page)]));
+        assert_eq!(copier.map_dest_depth(&Object::Null, 5), None);
+        assert_eq!(copier.map_dest(&Object::Int(1)), None);
+        assert_eq!(copier.map_dest(&Object::name("ch1")), Some(Object::Array(vec![Object::Ref(dst_page), Object::name("Fit")])));
+
+        // fix_annotations with non-dict /A.
+        let mut dst = Document::new_empty();
+        let mut annot = Dict::new();
+        annot.set(b"Subtype".to_vec(), Object::name("Link"));
+        annot.set(b"A".to_vec(), Object::Int(42));
+        let annot_ref = dst.add(Object::Dict(annot));
+        copier.annots.push(annot_ref);
+        copier.fix_annotations(&mut dst, &HashMap::new()).unwrap();
+        assert_eq!(dst.get(annot_ref).as_dict().unwrap().get(b"A"), Some(&Object::Int(42)));
+    }
 }

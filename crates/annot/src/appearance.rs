@@ -1603,3 +1603,140 @@ fn draw_icon(context: &AppearanceContext<'_>, name: &str, fallback: Rgb, mut dra
     drawing.content.push_str(&content);
     Some(form([0.0, 0.0, NOTE_SIZE, NOTE_SIZE], drawing.content.as_bytes(), drawing.resources))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arr(nums: &[f64]) -> Object {
+        Object::Array(nums.iter().copied().map(Object::Real).collect())
+    }
+
+    fn base(subtype: &str, rect: [f64; 4]) -> Dict {
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name(subtype));
+        d.set(b"Rect".to_vec(), arr(&rect));
+        d
+    }
+
+    #[test]
+    fn line_end_color_da_border_and_reach_edge_cases() {
+        let mut c = String::new();
+        assert!(!line_end(&mut c, b"Bogus", (0.0, 0.0), (10.0, 0.0), 1.0));
+        assert!(!line_end(&mut c, b"OpenArrow", (f64::NAN, 0.0), (10.0, 0.0), 1.0));
+        assert!(!line_end(&mut c, b"OpenArrow", (0.0, 0.0), (f64::MAX, f64::MAX), 1.0));
+        assert!(line_end(&mut c, b"OpenArrow", (5.0, 5.0), (5.0, 5.0), 1.0));
+        assert!(!line_end(&mut c, b"OpenArrow", (0.0, 0.0), (10.0, 0.0), f64::INFINITY));
+
+        // Empty color array -> Some(None).
+        let mut d = Dict::new();
+        d.set(b"C".to_vec(), Object::Array(Vec::new()));
+        assert_eq!(color(&d, b"C"), Some(None));
+
+        // da_border: invalid RG, valid G, invalid G.
+        let mut d = Dict::new();
+        d.set(b"DA".to_vec(), PdfString::literal(b"0.5 G x y z RG x G".to_vec()));
+        assert_eq!(da_border(&d), Some([0.5, 0.5, 0.5]));
+
+        let doc = Document::new_empty();
+        // Cloudy border on Line -> None.
+        let mut line = base("Line", [0.0, 0.0, 50.0, 50.0]);
+        line.set(b"L".to_vec(), arr(&[0.0, 0.0, 50.0, 50.0]));
+        let mut be = Dict::new();
+        be.set(b"S".to_vec(), Object::name("C"));
+        be.set(b"I".to_vec(), Object::Real(1.0));
+        line.set(b"BE".to_vec(), Object::Dict(be));
+        assert!(build_on_page(&doc, &line, None).is_none());
+
+        // drawn_points / point_reach error cases.
+        let mut poly_short = base("Polygon", [0.0, 0.0, 50.0, 50.0]);
+        poly_short.set(b"Vertices".to_vec(), arr(&[0.0, 0.0]));
+        assert!(drawn_points(&doc, &poly_short).is_none());
+
+        let mut line_nan = base("Line", [0.0, 0.0, 50.0, 50.0]);
+        line_nan.set(b"L".to_vec(), arr(&[f64::NAN, 0.0, 10.0, 10.0]));
+        assert!(drawn_points(&doc, &line_nan).is_none());
+
+        let sq = base("Square", [0.0, 0.0, 50.0, 50.0]);
+        assert!(drawn_points(&doc, &sq).is_none());
+        assert!(point_reach(&doc, &sq, [f64::NAN; 4], [0.0, 0.0, 100.0, 100.0]).is_none());
+    }
+
+    #[test]
+    fn line_poly_stamp_and_freetext_appearance_edge_cases() {
+        let doc = Document::new_empty();
+
+        // finish_appearance with PCMeasureValue on Square (not Line/PolyLine/Polygon -> false branch).
+        let mut sq = base("Square", [0.0, 0.0, 50.0, 50.0]);
+        sq.set(b"C".to_vec(), arr(&[1.0, 0.0, 0.0]));
+        sq.set(b"PCMeasureValue".to_vec(), PdfString::text("10 mm"));
+        assert!(build_on_page(&doc, &sq, None).is_some());
+
+        // Line with huge coords -> line_end returns false -> None.
+        let mut bad_line = base("Line", [0.0, 0.0, 50.0, 50.0]);
+        bad_line.set(b"L".to_vec(), arr(&[0.0, 0.0, f64::MAX, f64::MAX]));
+        bad_line.set(b"LE".to_vec(), Object::Array(vec![Object::name("OpenArrow"), Object::name("None")]));
+        assert!(build_on_page(&doc, &bad_line, None).is_none());
+
+        // PolyLine with unknown /LE -> None.
+        let mut bad_le = base("PolyLine", [0.0, 0.0, 50.0, 50.0]);
+        bad_le.set(b"Vertices".to_vec(), arr(&[0.0, 0.0, 50.0, 50.0]));
+        bad_le.set(b"LE".to_vec(), Object::Array(vec![Object::name("Bogus"), Object::name("None")]));
+        assert!(build_on_page(&doc, &bad_le, None).is_none());
+
+        // Polygon with fill (/IC) and zero border width -> "f\n".
+        let mut fill_only = base("Polygon", [0.0, 0.0, 50.0, 50.0]);
+        fill_only.set(b"Vertices".to_vec(), arr(&[0.0, 0.0, 50.0, 0.0, 25.0, 50.0]));
+        fill_only.set(b"IC".to_vec(), arr(&[0.0, 1.0, 0.0]));
+        let mut bs0 = Dict::new();
+        bs0.set(b"W".to_vec(), Object::Real(0.0));
+        fill_only.set(b"BS".to_vec(), Object::Dict(bs0));
+        let s = build_on_page(&doc, &fill_only, None).unwrap();
+        assert!(String::from_utf8_lossy(&s.decoded().unwrap()).contains("\nf\n"));
+
+        // PolyLine with huge coords -> line_end fails -> None.
+        let mut bad_poly = base("PolyLine", [0.0, 0.0, 50.0, 50.0]);
+        bad_poly.set(b"Vertices".to_vec(), arr(&[0.0, 0.0, f64::MAX, f64::MAX]));
+        bad_poly.set(b"LE".to_vec(), Object::Array(vec![Object::name("OpenArrow"), Object::name("None")]));
+        assert!(build_on_page(&doc, &bad_poly, None).is_none());
+
+        // Typed signature stamp with a 2-point contour (v.len() < 6).
+        let mut sig = base("Stamp", [0.0, 0.0, 50.0, 20.0]);
+        sig.set(b"PCOutline".to_vec(), Object::Array(vec![arr(&[0.0, 0.0, 1.0, 1.0])]));
+        assert!(build_on_page(&doc, &sig, None).is_some());
+
+        // Turned Fill & Sign mark with rect < 1.0 -> None.
+        let mut tiny_mark = base("Stamp", [0.0, 0.0, 0.5, 10.0]);
+        tiny_mark.set(b"Name".to_vec(), Object::name("PCCheck"));
+        tiny_mark.set(b"PCStampRotate".to_vec(), Object::Int(90));
+        assert!(build_on_page(&doc, &tiny_mark, None).is_none());
+
+        // FreeText with PCBorderShape /Oval and no /RD (uses shape.inside), then with oversized /RD -> None.
+        let mut ft_oval = base("FreeText", [0.0, 0.0, 100.0, 60.0]);
+        ft_oval.set(b"Contents".to_vec(), PdfString::text("hi"));
+        ft_oval.set(b"DA".to_vec(), PdfString::literal(b"/Helv 12 Tf 0 g".to_vec()));
+        ft_oval.set(b"PCBorderShape".to_vec(), Object::name("Oval"));
+        assert!(build_on_page(&doc, &ft_oval, None).is_some());
+        ft_oval.set(b"RD".to_vec(), arr(&[60.0, 60.0, 60.0, 60.0]));
+        assert!(build_on_page(&doc, &ft_oval, None).is_none());
+
+        // Turned FreeText with rect < 1.0 -> None.
+        let mut ft_tiny = base("FreeText", [0.0, 0.0, 0.5, 20.0]);
+        ft_tiny.set(b"DA".to_vec(), PdfString::literal(b"/Helv 12 Tf 0 g".to_vec()));
+        ft_tiny.set(b"PCTextRotate".to_vec(), Object::Int(90));
+        assert!(build_on_page(&doc, &ft_tiny, None).is_none());
+
+        // Callout FreeText: oversized /RD -> None; unknown /LE -> None; huge /CL -> line_end fails -> None.
+        let mut callout = base("FreeText", [0.0, 0.0, 100.0, 60.0]);
+        callout.set(b"DA".to_vec(), PdfString::literal(b"/Helv 12 Tf 0 g".to_vec()));
+        callout.set(b"CL".to_vec(), arr(&[0.0, 0.0, 50.0, 30.0]));
+        callout.set(b"RD".to_vec(), arr(&[60.0, 60.0, 60.0, 60.0]));
+        assert!(build_on_page(&doc, &callout, None).is_none());
+        callout.set(b"RD".to_vec(), arr(&[10.0, 10.0, 10.0, 10.0]));
+        callout.set(b"LE".to_vec(), Object::name("Bogus"));
+        assert!(build_on_page(&doc, &callout, None).is_none());
+        callout.set(b"LE".to_vec(), Object::name("OpenArrow"));
+        callout.set(b"CL".to_vec(), arr(&[0.0, 0.0, f64::MAX, f64::MAX]));
+        assert!(build_on_page(&doc, &callout, None).is_none());
+    }
+}

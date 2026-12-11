@@ -332,3 +332,41 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     set_attachments(&mut out, attachments)?;
     Ok(CombineOutcome { doc: out, renamed_fields })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Combiner, SplitBy, combine_grouped, extract_pages, split_ranges};
+    use crate::OrganizeError;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(300)]));
+        let p = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn combine_edge_cases_cover_default_empty_split_bad_page_and_grouped_empty_run() {
+        assert!(split_ranges(0, &SplitBy::PageCount(1)).is_empty());
+
+        let doc = one_page_doc();
+        let mut c = Combiner::default();
+        assert!(matches!(c.add("Bad", &doc, Some(&[5])), Err(OrganizeError::NoSuchPage(5))));
+
+        let grouped_empty = combine_grouped(&[(0, "Empty", &doc, Some(&[]))]).unwrap();
+        assert_eq!(crate::page_count(&grouped_empty).unwrap(), 0);
+
+        let extracted = extract_pages(&doc, &[0]).unwrap();
+        assert_eq!(crate::page_count(&extracted).unwrap(), 1);
+    }
+}

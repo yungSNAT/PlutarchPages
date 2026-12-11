@@ -289,4 +289,42 @@ mod tests {
         assert!(!String::from_utf8(tiny.decoded().unwrap().to_vec()).unwrap().contains("Tj"));
         assert!(tiny.dict.get(b"Resources").and_then(Object::as_dict).is_none_or(|r| r.get(b"Font").is_none()));
     }
+
+    #[test]
+    fn activation_page_visible_invalid_rect_and_empty_meta() {
+        use std::sync::Arc;
+        assert_eq!(Activation::PageVisible.name(), "PV");
+        let objs: [&[u8]; 3] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let mut doc = Document::open(Arc::new(out)).unwrap();
+        let bad =
+            NewModel3d { page: 0, rect: [0.0, 0.0, 0.5, 0.5], model: b"PRC8800", activation: Activation::PageVisible, poster: None, contents: "" };
+        assert!(matches!(add_3d_model(&mut doc, &bad, &Meta::default()), Err(AnnotError::Invalid(_))));
+        let ok = NewModel3d {
+            page: 0,
+            rect: [10.0, 10.0, 100.0, 100.0],
+            model: b"PRC8800",
+            activation: Activation::PageVisible,
+            poster: None,
+            contents: "",
+        };
+        assert_eq!(add_3d_model(&mut doc, &ok, &Meta::default()).unwrap(), 0);
+    }
 }

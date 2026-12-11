@@ -260,9 +260,6 @@ pub(crate) fn remove_unused(doc: &mut Document, pages: &[ObjRef], progress: &mut
             Data::Picture => {}
             Data::Decoded(bytes) => {
                 decoded = decoded.saturating_add(bytes.len());
-                if decoded > DECODE_BUDGET {
-                    return Ok(0);
-                }
                 if decoded >= next_check {
                     next_check = decoded.saturating_add(CANCEL_CHECK);
                     if !progress(Stage::CleanUp) {
@@ -303,4 +300,110 @@ pub(crate) fn remove_unused(doc: &mut Document, pages: &[ObjRef], progress: &mut
         removed += gone.len();
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Data, Graph, data, own_xobjects, remove_unused};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    use std::collections::{HashMap, HashSet};
+
+    fn img_stream() -> Stream {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        Stream::from_raw(d, vec![0])
+    }
+
+    #[test]
+    fn own_xobjects_rejects_pages_node_with_kids() {
+        let mut doc = Document::new_empty();
+        let mut node = Dict::new();
+        node.set(b"Type".to_vec(), Object::name("Pages"));
+        node.set(b"Kids".to_vec(), Object::Array(vec![]));
+        let r = doc.add(Object::Dict(node));
+        assert!(own_xobjects(&doc, r, &HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn data_handles_encrypted_xref_bad_filter_and_decode_parms() {
+        let g = Graph { refs: HashMap::new(), not_picture: HashSet::new() };
+
+        let mut xref_dict = Dict::new();
+        xref_dict.set(b"Type".to_vec(), Object::name("XRef"));
+        let xref = Stream::from_raw(xref_dict, vec![]);
+        assert!(matches!(data(&xref, 1, &g, true, false, 1024), Data::Unknown));
+
+        let mut bad_filter_dict = Dict::new();
+        bad_filter_dict.set(b"Filter".to_vec(), Object::Int(42));
+        let bad_filter = Stream::from_raw(bad_filter_dict, vec![]);
+        assert!(matches!(data(&bad_filter, 2, &g, false, false, 1024), Data::Unknown));
+
+        let mut null_parms_stream = Stream::flate(Dict::new(), b"hello");
+        null_parms_stream.dict.set(b"DecodeParms".to_vec(), Object::Null);
+        assert!(matches!(data(&null_parms_stream, 3, &g, false, false, 1024), Data::Decoded(_)));
+
+        let mut arr_bad_parms = Stream::flate(Dict::new(), b"hello");
+        arr_bad_parms.dict.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode")]));
+        arr_bad_parms.dict.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Int(7)]));
+        assert!(matches!(data(&arr_bad_parms, 4, &g, false, false, 1024), Data::Unknown));
+
+        let mut scalar_parms = Stream::flate(Dict::new(), b"hello");
+        scalar_parms.dict.set(b"DecodeParms".to_vec(), Object::Int(7));
+        assert!(matches!(data(&scalar_parms, 5, &g, false, false, 1024), Data::Unknown));
+    }
+
+    #[test]
+    fn remove_unused_handles_own_in_resources_in_page_and_duplicate_pages() {
+        let mut doc = Document::new_empty();
+        let im1 = doc.add(Object::Stream(img_stream()));
+        let im2 = doc.add(Object::Stream(img_stream()));
+        let im3 = doc.add(Object::Stream(img_stream()));
+
+        // Page 1: own indirect /XObject dict.
+        let mut x1 = Dict::new();
+        x1.set(b"Im1".to_vec(), Object::Ref(im1));
+        let x1_ref = doc.add(Object::Dict(x1));
+        let mut res1 = Dict::new();
+        res1.set(b"XObject".to_vec(), Object::Ref(x1_ref));
+        let mut p1 = Dict::new();
+        p1.set(b"Type".to_vec(), Object::name("Page"));
+        p1.set(b"Resources".to_vec(), Object::Dict(res1));
+        let p1_ref = doc.add(Object::Dict(p1));
+
+        // Page 2: indirect /Resources with direct /XObject dict.
+        let mut x2 = Dict::new();
+        x2.set(b"Im2".to_vec(), Object::Ref(im2));
+        let mut res2 = Dict::new();
+        res2.set(b"XObject".to_vec(), Object::Dict(x2));
+        let res2_ref = doc.add(Object::Dict(res2));
+        let mut p2 = Dict::new();
+        p2.set(b"Type".to_vec(), Object::name("Page"));
+        p2.set(b"Resources".to_vec(), Object::Ref(res2_ref));
+        let p2_ref = doc.add(Object::Dict(p2));
+
+        // Page 3: direct /Resources with direct /XObject dict.
+        let mut x3 = Dict::new();
+        x3.set(b"Im3".to_vec(), Object::Ref(im3));
+        let mut res3 = Dict::new();
+        res3.set(b"XObject".to_vec(), Object::Dict(x3));
+        let mut p3 = Dict::new();
+        p3.set(b"Type".to_vec(), Object::name("Page"));
+        p3.set(b"Resources".to_vec(), Object::Dict(res3));
+        let p3_ref = doc.add(Object::Dict(p3));
+
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1_ref), Object::Ref(p2_ref), Object::Ref(p3_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(3));
+        })
+        .unwrap();
+
+        // Passing p1_ref twice exercises the duplicate-place guard.
+        let removed = remove_unused(&mut doc, &[p1_ref, p1_ref, p2_ref, p3_ref], &mut |_| true).unwrap();
+        assert_eq!(removed, 3);
+    }
 }

@@ -356,4 +356,34 @@ mod tests {
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
         assert_eq!((ty(&d, 5), ty(&d, 6)), (b"Div".to_vec(), b"Div".to_vec()));
     }
+
+    #[test]
+    fn edge_cases_attributes_inline_non_table_and_depth_limits() {
+        // Object 4: Table with /A single non-table dict; 5: TR with /A array of only Table attr;
+        // 6: TD with /A array of only Layout attr, /K [7 0 R << /S /P >>] (7 is an int, inline P stays);
+        // 8: TD with no /K at all.
+        let mut d = doc(
+            "",
+            &[
+                "<< /S /Document /K [4 0 R] >>",
+                "<< /S /Table /A << /O /Layout /BBox [0 0 10 10] >> /K [5 0 R] >>",
+                "<< /S /TR /A [<< /O /Table /Summary (x) >>] /K [6 0 R 8 0 R] >>",
+                "<< /S /TD /A [<< /O /Layout /SpaceAfter 4 >>] /K [7 0 R << /S /P /K 0 >>] >>",
+                "42",
+                "<< /S /TD >>",
+            ],
+        );
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(4));
+        assert!(dict(&d, 4).contains(b"A"));
+        assert!(!dict(&d, 5).contains(b"A"));
+        assert!(dict(&d, 6).contains(b"A"));
+        assert_eq!(ty(&d, 6), b"Div");
+        assert_eq!(ty(&d, 8), b"P");
+
+        // Depth limits on Retag helpers.
+        let mut retag = Retag { doc: &d, role_map: Dict::new(), queue: Vec::new(), changed: 0 };
+        assert!(!retag.has_tags(&Object::Int(0), MAX_DEPTH + 1));
+        assert_eq!(retag.convert(&Dict::new(), false, MAX_DEPTH + 1), Err(LayoutTableError::TooLarge));
+        assert_eq!(retag.convert_kids(&Object::Int(0), MAX_DEPTH + 1), Err(LayoutTableError::TooLarge));
+    }
 }

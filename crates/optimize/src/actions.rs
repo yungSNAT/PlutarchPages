@@ -5,8 +5,6 @@
 //! or launch a program, wherever they are (ISO 32000-2 §12.6.4). Upstream's `external_refs` takes
 //! them out of links and bookmarks first; form actions are upstream's `form_actions`.
 
-use std::collections::HashSet;
-
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::OptimizeError;
@@ -108,12 +106,8 @@ fn clean_dict(doc: &Document, d: &mut Dict, kinds: &[&[u8]], removed: &mut usize
 /// many were removed.
 pub(crate) fn discard(doc: &mut Document, kinds: &[&[u8]]) -> Result<usize, OptimizeError> {
     let mut removed = 0;
-    let mut seen = HashSet::new();
     for num in doc.object_numbers() {
         let r = ObjRef { num, generation: doc.generation(num) };
-        if !seen.insert(r) {
-            continue;
-        }
         let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
         let mut n = 0;
         if clean_dict(doc, &mut d, kinds, &mut n) {
@@ -176,6 +170,15 @@ mod tests {
         assert_eq!(discard(&mut doc, EXTERNAL_ACTIONS).unwrap(), 1);
         assert!(!doc.get(link).as_dict().unwrap().contains(b"A"), "the link to another file goes");
         assert!(doc.get(web).as_dict().unwrap().contains(b"A"), "web links are not cross-references");
+
+        // When every entry in /AA is removed, /AA itself is removed.
+        let mut only_aa = Dict::new();
+        let mut aa2 = Dict::new();
+        aa2.set(b"D".to_vec(), Object::Dict(action("SubmitForm")));
+        only_aa.set(b"AA".to_vec(), Object::Dict(aa2));
+        let only_aa = doc.add(only_aa);
+        assert_eq!(discard(&mut doc, FORM_ACTIONS).unwrap(), 1);
+        assert!(!doc.get(only_aa).as_dict().unwrap().contains(b"AA"));
     }
 
     #[test]

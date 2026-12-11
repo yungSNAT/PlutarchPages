@@ -484,11 +484,7 @@ fn artifact_marked_content(
     let mut spliced = spliced.into_iter();
     let mut next = Vec::with_capacity(streams.len());
     for (entry, stream) in streams {
-        let Some((stream, old, _)) = stream else {
-            next.push(entry);
-            continue;
-        };
-        let Some(new) = spliced.next() else {
+        let Some(((stream, old, _), new)) = stream.and_then(|s| Some((s, spliced.next()?))) else {
             next.push(entry);
             continue;
         };
@@ -635,4 +631,47 @@ fn clear_parent_tree(doc: &mut Document, key: i64, obj: ObjRef) -> Result<(), Al
     }
     doc.update_dict(pt, |d| d.set(b"Nums".to_vec(), Object::Array(nums)))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{pdf, stream};
+
+    #[test]
+    fn figure_bounds_ignore_malformed_path_ops() {
+        let doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+                stream("/Figure << /MCID 0 >> BDC 10 m 10 20 c 0 0 10 10 re f EMC"),
+                "<< /Type /StructTreeRoot /K [6 0 R] >>".into(),
+                "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 >>".into(),
+            ],
+            "",
+        );
+        let figs = figures(&doc);
+        assert_eq!(figs.len(), 1);
+        assert_eq!(figs[0].bbox, Some([0.0, 0.0, 10.0, 10.0]));
+    }
+
+    #[test]
+    fn mark_decorative_tolerates_missing_or_unmatched_parent_kids() {
+        let mut doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+                stream("/Figure << /MCID 0 >> BDC 0 0 10 10 re f EMC"),
+                "<< /Type /StructTreeRoot /K [6 0 R 7 0 R] >>".into(),
+                "<< /Type /StructElem /S /Figure /Pg 3 0 R /K 0 >>".into(),
+                "<< /Type /StructElem /S /Figure /P 8 0 R /Pg 3 0 R /K 0 >>".into(),
+                "<< /Type /StructElem /S /Div /K 0 >>".into(),
+            ],
+            "",
+        );
+        mark_decorative(&mut doc, ObjRef::new(6, 0)).unwrap();
+        mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    }
 }

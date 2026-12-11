@@ -532,3 +532,32 @@ pub(super) fn note_icon(name: &str, col: Rgb) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symbols_covers_stamp_opacity_entities_and_attach_icons() {
+        // display_stamp with opacity < 1.0 for unknown stamp (placeholder X) and known stamp.
+        let mut unknown = Dict::new();
+        unknown.set(b"Subtype".to_vec(), Object::name("Stamp"));
+        unknown.set(b"Rect".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(100.0), Object::Real(40.0)]));
+        unknown.set(b"Name".to_vec(), Object::name("CustomUnknown"));
+        unknown.set(b"CA".to_vec(), Object::Real(0.5));
+        let s1 = display_stamp(&unknown).unwrap();
+        assert!(String::from_utf8_lossy(&s1.decoded().unwrap()).contains("/GS0 gs"));
+
+        let mut known = unknown.clone();
+        known.set(b"Name".to_vec(), Object::name("Approved"));
+        let s2 = display_stamp(&known).unwrap();
+        assert!(String::from_utf8_lossy(&s2.decoded().unwrap()).contains("/GS0 gs"));
+
+        // rich_plain XML entities: &quot;, &apos;, decimal &#65;, and bare &.
+        assert_eq!(rich_plain("&quot;a&apos; &#65; & b"), "\"a' A & b");
+
+        // attach_icon Graph and Tag variants.
+        assert!(attach_icon("Graph", [0.0, 0.0, 0.0]).contains("13 3 3 13 re f"));
+        assert!(attach_icon("Tag", [0.0, 0.0, 0.0]).contains("3 10 m 8 15 l"));
+    }
+}

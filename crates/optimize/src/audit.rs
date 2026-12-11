@@ -493,9 +493,7 @@ mod tests {
 
         // A malformed reference pointing directly at the object stream itself must not count the
         // stream a second time alongside its members.
-        let Some(XrefEntry::InStream { stream: stm_num, .. }) = edited.xref_entry(outlines_ref.num) else {
-            panic!("expected outlines in an object stream");
-        };
+        let Some(XrefEntry::InStream { stream: stm_num, .. }) = edited.xref_entry(outlines_ref.num) else { panic!("outlines in ObjStm") };
         let mut self_ref = edited.clone();
         self_ref
             .update_dict(outlines_ref, |d| {
@@ -560,5 +558,44 @@ mod tests {
         let corrupted = Document::open(Arc::new(packed.clone())).unwrap();
         let audit = audit_space(&corrupted, packed.len() as u64);
         assert_eq!(audit.iter().map(|u| u.bytes).sum::<u64>(), packed.len() as u64);
+    }
+
+    #[test]
+    fn space_audit_handles_malformed_ap_struct_tree_annots_and_embedded_files() {
+        let (mut doc, page) = one_page_doc();
+        let mut ap = Dict::new();
+        let mut states = Dict::new();
+        states.set(b"Off".to_vec(), Object::Int(7));
+        ap.set(b"N".to_vec(), Object::Dict(states));
+        ap.set(b"R".to_vec(), Object::Int(9));
+        let mut annot = Dict::new();
+        annot.set(b"Subtype".to_vec(), Object::name("Text"));
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        let annot_ref = doc.add(Object::Dict(annot));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot_ref)]))).unwrap();
+
+        let mut struct_root = Dict::new();
+        struct_root.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
+        let struct_ref = doc.add(Object::Dict(struct_root));
+
+        let ef_ref = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![b'E'; 128])));
+        let mut ef_tree = Dict::new();
+        ef_tree.set(b"Names".to_vec(), Object::Array(vec![Object::Ref(ef_ref)]));
+        let mut names = Dict::new();
+        names.set(b"EmbeddedFiles".to_vec(), Object::Ref(doc.add(Object::Dict(ef_tree))));
+        let names_ref = doc.add(Object::Dict(names));
+
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| {
+            c.set(b"StructTreeRoot".to_vec(), Object::Ref(struct_ref));
+            c.set(b"Names".to_vec(), Object::Ref(names_ref));
+        })
+        .unwrap();
+
+        let audit = audit_space(&doc, 0);
+        let bytes_of = |c: SpaceCategory| audit.iter().find(|u| u.category == c).unwrap().bytes;
+        assert!(bytes_of(SpaceCategory::Comments) > 0);
+        assert!(bytes_of(SpaceCategory::StructureInfo) > 0);
+        assert!(bytes_of(SpaceCategory::EmbeddedFiles) > 128);
     }
 }

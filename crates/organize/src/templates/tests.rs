@@ -309,3 +309,78 @@ fn a_widget_that_joins_its_original_leaves_the_copied_group() {
     every_kid_names_its_parent(&doc);
     every_kid_names_its_parent(&reopen(&doc));
 }
+
+#[test]
+fn template_edge_cases_cover_visible_spawn_mismatched_trees_fields_and_write_tree() {
+    // Spawn a visible named page (already in the page tree, line 48).
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Pages 4 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Names [(Vis) 3 0 R] >>",
+    ]);
+    assert_eq!(spawn_template(&mut doc, "Vis", 1, false).unwrap(), 1);
+    assert_eq!(page_count(&doc).unwrap(), 2);
+
+    // /Pages entry whose target is NOT in the page tree -> error when hiding (line 90).
+    let mut doc_bad_hide = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Pages 5 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Template >>",
+        "<< /Names [(Ghost) 4 0 R] >>",
+    ]);
+    assert!(matches!(set_template_hidden(&mut doc_bad_hide, "Ghost", true), Err(OrganizeError::Invalid(_))));
+
+    // /Templates entry whose target IS already in the page tree -> error when showing (line 110).
+    let mut doc_bad_show = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates 4 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Names [(Already) 3 0 R] >>",
+    ]);
+    assert!(matches!(set_template_hidden(&mut doc_bad_show, "Already", false), Err(OrganizeError::Invalid(_))));
+
+    // rename_fields with non-Widget annot, empty tops, and duplicate top field; top_field cycle and depth limit.
+    let mut d = Document::new_empty();
+    let mut link = Dict::new();
+    link.set(b"Subtype".to_vec(), Object::name("Link"));
+    let link_ref = d.add(Object::Dict(link));
+    let mut page_no_widgets = Dict::new();
+    page_no_widgets.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(link_ref)]));
+    let p_no_w = d.add(Object::Dict(page_no_widgets));
+    rename_fields(&mut d, p_no_w, "P0", "T").unwrap();
+
+    let parent_f = d.add(Object::Dict(Dict::new()));
+    let mut w1 = Dict::new();
+    w1.set(b"Subtype".to_vec(), Object::name("Widget"));
+    w1.set(b"Parent".to_vec(), Object::Ref(parent_f));
+    let w1_ref = d.add(Object::Dict(w1.clone()));
+    let w2_ref = d.add(Object::Dict(w1));
+    let mut page_shared = Dict::new();
+    page_shared.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(w1_ref), Object::Ref(w2_ref)]));
+    let p_shared = d.add(Object::Dict(page_shared));
+    rename_fields(&mut d, p_shared, "P0", "T").unwrap();
+
+    let cyc = d.add(Object::Dict(Dict::new()));
+    d.update_dict(cyc, |x| x.set(b"Parent".to_vec(), Object::Ref(cyc))).unwrap();
+    assert_eq!(top_field(&d, cyc), None);
+
+    let mut deep = d.add(Object::Dict(Dict::new()));
+    for _ in 0..MAX_FIELD_DEPTH + 1 {
+        let mut child = Dict::new();
+        child.set(b"Parent".to_vec(), Object::Ref(deep));
+        deep = d.add(Object::Dict(child));
+    }
+    assert_eq!(top_field(&d, deep), None);
+
+    // write_tree with indirect /Names dict and with missing /Names.
+    let mut d_ind = Document::new_empty();
+    let names_ref = d_ind.add(Object::Dict(Dict::new()));
+    let root = d_ind.root().unwrap();
+    d_ind.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Ref(names_ref))).unwrap();
+    write_tree(&mut d_ind, b"Templates", vec![]).unwrap();
+
+    let mut d_none = Document::new_empty();
+    write_tree(&mut d_none, b"Templates", vec![]).unwrap();
+}

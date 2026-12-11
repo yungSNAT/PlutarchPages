@@ -308,5 +308,23 @@ mod tests {
         let s = image(&[("Width", Object::Int(4)), ("Height", Object::Int(4))], vec![0; 16]);
         let wrong = Samples { width: 4, height: 4, components: 1, data: vec![0; 15], jpeg: false, bilevel: false, inverted: false };
         assert!(encode_samples(&s, &wrong, 90).is_none());
+        // Bi-level with DCTDecode, non-identity/non-inverted decode, ambiguous RGB JPEG, bad pack_bits and 3-component bi-level.
+        assert_eq!(base(&[("BitsPerComponent", Object::Int(1)), ("Filter", Object::name("DCTDecode"))], vec![0; 8]), Err(NotDecoded::Corrupt));
+        assert_eq!(
+            base(&[("BitsPerComponent", Object::Int(1)), ("Decode", Object::Array(vec![Object::Real(0.5), Object::Real(1.0)]))], vec![0; 4]),
+            Err(NotDecoded::Decode)
+        );
+        let mut parms = Dict::new();
+        parms.set(b"ColorTransform".to_vec(), Object::Int(2));
+        assert_eq!(
+            base(
+                &[("ColorSpace", Object::name("DeviceRGB")), ("Filter", Object::name("DCTDecode")), ("DecodeParms", Object::Dict(parms)),],
+                vec![0xFF, 0xD8, 0xFF, 0xD9]
+            ),
+            Err(NotDecoded::Ambiguous)
+        );
+        assert!(pack_bits(&[0; 3], 2, 2, false).is_none());
+        let rgb_bilevel = Samples { width: 4, height: 4, components: 3, data: vec![0; 48], jpeg: false, bilevel: true, inverted: false };
+        assert!(encode_samples(&s, &rgb_bilevel, 90).is_none());
     }
 }

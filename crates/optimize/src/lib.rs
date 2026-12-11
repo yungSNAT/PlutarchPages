@@ -771,4 +771,74 @@ mod tests {
         assert_eq!(budget.work_left(), 0, "and the next stream isn't read");
         assert!(lzw_to_flate(&s, data.len(), &mut budget).is_none());
     }
+
+    #[test]
+    fn lzw_to_flate_handles_bad_decode_parms_array_and_multi_filter_parms() {
+        let data = b"0 0 m 612 792 l S\n".repeat(16);
+        let mut budget = ImageBudget::with_work(u64::MAX);
+
+        let mut bad_dict = Dict::new();
+        bad_dict.set(b"Filter".to_vec(), Object::Array(vec![Object::name("LZWDecode")]));
+        bad_dict.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Int(7)]));
+        assert!(lzw_to_flate(&Stream::from_raw(bad_dict, vec![]), 1024, &mut budget).is_none());
+
+        // Multi-filter chain [/LZWDecode /ASCIIHexDecode] with predictor parms on LZW and null on ASCIIHex.
+        let mut hex: Vec<u8> = data.iter().flat_map(|b| format!("{b:02X}").into_bytes()).collect();
+        hex.push(b'>');
+        let params = Params { predictor: 12, columns: 4, colors: 1, bits_per_component: 8, early_change: 1 };
+        let lzw_raw = pdfcraft_filters::encode(&Filter::Lzw, &params, &hex).unwrap();
+        let mut lzw_p = Dict::new();
+        lzw_p.set(b"Predictor".to_vec(), Object::Int(12));
+        lzw_p.set(b"Columns".to_vec(), Object::Int(4));
+        let mut dict = Dict::new();
+        dict.set(b"Filter".to_vec(), Object::Array(vec![Object::name("LZWDecode"), Object::name("ASCIIHexDecode")]));
+        dict.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Dict(lzw_p.clone()), Object::Null]));
+        let converted = lzw_to_flate(&Stream::from_raw(dict, lzw_raw), hex.len() * 2, &mut budget).unwrap();
+        assert_eq!(converted.dict.get(b"Filter"), Some(&Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")])));
+        assert_eq!(converted.dict.get(b"DecodeParms"), Some(&Object::Array(vec![Object::Dict(lzw_p), Object::Null])));
+        assert_eq!(converted.decoded_strict().unwrap(), data);
+    }
+
+    #[test]
+    fn optimize_covers_cancel_flags_tags_print_settings_and_search_index() {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        let page_ref = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        // Cancel on Stage::CleanUp.
+        let mut settings = Settings { discard_thumbnails: false, discard_alternate_images: false, ..Settings::default() };
+        let cancelled = optimize_with_progress(&mut doc.clone(), &settings, &mut |s| !matches!(s, Stage::CleanUp));
+        assert!(matches!(cancelled, Err(OptimizeError::Cancelled)));
+
+        // discard_tags on a page without /StructParents, plus false thumbnail/alternate flags.
+        doc.update_dict(root, |c| c.set(b"StructTreeRoot".to_vec(), Object::Dict(Dict::new()))).unwrap();
+        settings.discard_tags = true;
+        let rpt = optimize(&mut doc, &settings).unwrap();
+        assert!(rpt.tags_removed);
+
+        // discard_print_settings: missing, indirect /ViewerPreferences, direct /ViewerPreferences.
+        assert_eq!(discard_print_settings(&mut doc, root).unwrap(), 0);
+        let mut vp = Dict::new();
+        vp.set(b"NumCopies".to_vec(), Object::Int(2));
+        let vp_ref = doc.add(Object::Dict(vp.clone()));
+        doc.update_dict(root, |c| c.set(b"ViewerPreferences".to_vec(), Object::Ref(vp_ref))).unwrap();
+        assert_eq!(discard_print_settings(&mut doc, root).unwrap(), 1);
+        doc.update_dict(root, |c| c.set(b"ViewerPreferences".to_vec(), Object::Dict(vp))).unwrap();
+        assert_eq!(discard_print_settings(&mut doc, root).unwrap(), 1);
+
+        // discard_search_index: missing /PieceInfo, and /PieceInfo with no index keys.
+        assert_eq!(discard_search_index(&mut doc, root).unwrap(), 0);
+        let mut pi = Dict::new();
+        pi.set(b"AdobeInDesign".to_vec(), Object::Dict(Dict::new()));
+        doc.update_dict(root, |c| c.set(b"PieceInfo".to_vec(), Object::Dict(pi))).unwrap();
+        assert_eq!(discard_search_index(&mut doc, root).unwrap(), 0);
+    }
 }

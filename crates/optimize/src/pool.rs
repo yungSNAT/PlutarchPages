@@ -80,9 +80,7 @@ pub(crate) fn map<T: Sync, R: Send>(
             }
             match finished.recv_timeout(CANCEL_CHECK) {
                 Ok((i, result)) => {
-                    if let Some(slot) = out.get_mut(i) {
-                        *slot = result;
-                    }
+                    out[i] = result;
                     done += 1;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -147,6 +145,7 @@ mod tests {
         .unwrap();
         assert_eq!(*order.lock().unwrap(), [1, 2, 3]);
         assert_eq!(ticks, [0, 1, 2]);
+        assert!(matches!(map(&[1, 2, 3], 1, |i| *i, &mut |done| done < 1), Err(OptimizeError::Cancelled)));
     }
 
     #[test]
@@ -258,5 +257,23 @@ mod tests {
         assert_eq!(workers(Some(0)), 1, "never none");
         let picked = workers(None);
         assert!((1..=MAX_WORKERS).contains(&picked), "{picked}");
+    }
+
+    #[test]
+    fn workers_stop_when_receiver_disconnects() {
+        let ran = AtomicUsize::new(0);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let _ = map(
+                &[0; 200],
+                2,
+                |_| {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(20));
+                },
+                &mut |_| panic!("progress callback panicked"),
+            );
+        }));
+        assert!(panicked.is_err());
+        assert!(ran.load(Ordering::Relaxed) < 200, "workers stopped after receiver dropped");
     }
 }

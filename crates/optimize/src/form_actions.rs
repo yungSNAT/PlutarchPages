@@ -466,3 +466,95 @@ fn chain(doc: &Document, actions: Vec<Object>) -> Option<Object> {
         return Some(Object::Dict(head));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_DEPTH, Walk, chain, discard, holds_form_action, is_or_refers_to_form_action, refers_to_form_action};
+    use crate::OptimizeError;
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+    use std::collections::{HashMap, HashSet};
+
+    fn submit() -> Dict {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name("SubmitForm"));
+        d
+    }
+
+    fn uri() -> Dict {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name("URI"));
+        d
+    }
+
+    #[test]
+    fn discard_handles_indirect_non_dict_aa_deep_next_and_aa_chain_replacement() {
+        let mut doc = Document::new_empty();
+        // Indirect /AA pointing to a non-dict (Count::object line 99).
+        let bad_aa = doc.add(Object::Int(7));
+        let mut holder = Dict::new();
+        holder.set(b"AA".to_vec(), Object::Ref(bad_aa));
+        doc.add(Object::Dict(holder));
+
+        // Direct /AA trigger whose form action has a /Next URI (line 228).
+        let mut s = submit();
+        s.set(b"Next".to_vec(), Object::Dict(uri()));
+        let mut aa = Dict::new();
+        aa.set(b"D".to_vec(), Object::Dict(s));
+        let mut widget = Dict::new();
+        widget.set(b"AA".to_vec(), Object::Dict(aa));
+        let w_ref = doc.add(Object::Dict(widget));
+
+        assert_eq!(discard(&mut doc).unwrap(), 1);
+        let widget_obj = doc.get(w_ref);
+        let kept = widget_obj.as_dict().unwrap().get(b"AA").and_then(Object::as_dict).unwrap().get(b"D").and_then(Object::as_dict).unwrap();
+        assert_eq!(kept.name(b"S"), Some(&b"URI"[..]));
+
+        // Nested /Next arrays deeper than MAX_DEPTH hit Count::entry depth cap and ActionLimit.
+        let mut deep = Object::Null;
+        for _ in 0..=MAX_DEPTH + 1 {
+            deep = Object::Array(vec![deep]);
+        }
+        let mut deep_holder = Dict::new();
+        deep_holder.set(b"Next".to_vec(), deep);
+        doc.add(Object::Dict(deep_holder));
+        assert!(matches!(discard(&mut doc), Err(OptimizeError::ActionLimit(_))));
+    }
+
+    #[test]
+    fn helpers_cover_reaches_lists_holds_refers_and_chain_next() {
+        let mut doc = Document::new_empty();
+        let form_ref = doc.add(Object::Dict(submit()));
+        let int_ref = doc.add(Object::Int(9));
+
+        let mut walk = Walk {
+            this: ObjRef::new(1, 0),
+            changed: false,
+            steps: 0,
+            limit: 100,
+            exhausted: false,
+            chain: HashSet::new(),
+            looped: false,
+            writes: HashMap::new(),
+        };
+        assert!(walk.reaches_form_action(&doc, &[Object::Int(1), Object::Ref(form_ref)]));
+
+        walk.steps = walk.limit;
+        assert!(!walk.reaches_form_action(&doc, &[Object::Int(1)]));
+        assert!(walk.exhausted);
+
+        assert!(holds_form_action(&doc, &Object::Array(vec![Object::Dict(submit())])));
+        assert!(!is_or_refers_to_form_action(&doc, &Object::Int(5)));
+        assert!(!refers_to_form_action(&doc, &Object::Ref(int_ref)));
+
+        // chain with head having /Next as Array (line 460) and as Dict (line 461).
+        let mut h1 = uri();
+        h1.set(b"Next".to_vec(), Object::Array(vec![Object::Dict(uri())]));
+        let chained1 = chain(&doc, vec![Object::Dict(h1), Object::Dict(uri())]).unwrap();
+        assert_eq!(chained1.as_dict().unwrap().get(b"Next").and_then(Object::as_array).unwrap().len(), 2);
+
+        let mut h2 = uri();
+        h2.set(b"Next".to_vec(), Object::Dict(uri()));
+        let chained2 = chain(&doc, vec![Object::Dict(h2), Object::Dict(uri())]).unwrap();
+        assert_eq!(chained2.as_dict().unwrap().get(b"Next").and_then(Object::as_array).unwrap().len(), 2);
+    }
+}

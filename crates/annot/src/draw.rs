@@ -173,16 +173,9 @@ fn weight(o: &Object, limit: usize) -> Result<usize, usize> {
             Some(c) => c,
             None => return Err(spent),
         };
-        let inner = match o {
-            Object::Array(items) => items.len(),
-            Object::Dict(entries) => entries.len(),
-            _ => continue,
-        };
-        // Every value waiting is counted later, so more than `limit` in all is over it already.
-        if count.saturating_add(stack.len()).saturating_add(inner) > limit {
-            return Err(spent.saturating_add(1));
-        }
         match o {
+            Object::Array(items) if count.saturating_add(stack.len()).saturating_add(items.len()) > limit => return Err(spent.saturating_add(1)),
+            Object::Dict(entries) if count.saturating_add(stack.len()).saturating_add(entries.len()) > limit => return Err(spent.saturating_add(1)),
             Object::Array(items) => stack.extend(items.iter()),
             Object::Dict(entries) => stack.extend(entries.iter().map(|(_, v)| v)),
             _ => {}
@@ -420,4 +413,57 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
         }
     }
     copy
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn draw_helpers_cover_parent_cycle_weight_limit_zero_budget_and_cache_cap() {
+        let objs: [&[u8]; 4] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R >>",
+            b"<< /Parent 4 0 R >>",
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let doc = Document::open(Arc::new(out)).unwrap();
+
+        // Cyclic /Parent chain exits cleanly.
+        let inherited = page_with_inherited_boxes(&doc, ObjRef::new(4, 0));
+        assert_eq!(inherited.obj, ObjRef::new(4, 0));
+
+        // weight exceeding limit = 0, plus Array/Dict traversal and Dict limit overflow.
+        assert_eq!(weight(&Object::Int(1), 0), Err(1));
+        let mut small = Dict::new();
+        small.set(b"A".to_vec(), Object::Int(1));
+        assert_eq!(weight(&Object::Array(vec![Object::Dict(small.clone())]), 10), Ok(3));
+        assert_eq!(weight(&Object::Dict(small), 1), Err(2));
+
+        // direct_value with zero budget refuses to follow a reference.
+        let mut zero = 0usize;
+        assert_eq!(direct_value(&doc, &Object::Ref(ObjRef::new(4, 0)), 2, &mut zero), None);
+
+        // AppearanceCache over MAX_BYTES declines to insert.
+        let mut cache = AppearanceCache { bytes: AppearanceCache::MAX_BYTES, ..AppearanceCache::default() };
+        let built = Built::new(Stream::from_raw(Dict::new(), vec![0u8; 4]), &Dict::new());
+        cache.insert(ObjRef::new(4, 0), None, &built);
+        assert!(cache.get(ObjRef::new(4, 0), None).is_none());
+    }
 }

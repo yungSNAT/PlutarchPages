@@ -471,10 +471,34 @@ mod tests {
 
     #[test]
     fn css_round_trips_through_the_parser() {
-        for face in [Std14::Helvetica, Std14::TimesBold, Std14::CourierOblique, Std14::HelveticaBoldOblique, Std14::TimesBoldItalic] {
+        for face in [
+            Std14::Helvetica,
+            Std14::HelveticaBold,
+            Std14::HelveticaOblique,
+            Std14::HelveticaBoldOblique,
+            Std14::TimesRoman,
+            Std14::TimesBold,
+            Std14::TimesItalic,
+            Std14::TimesBoldItalic,
+            Std14::Courier,
+            Std14::CourierBold,
+            Std14::CourierOblique,
+            Std14::CourierBoldOblique,
+        ] {
             let (family, weight, style) = css(face);
             let ds = format!("font-family:{family};font-weight:{weight};font-style:{style}");
             assert_eq!(text_style(&dict("/Helv 9 Tf", Some(&ds)), None).face, face);
+            let res = resource_name(face);
+            assert_eq!(text_style(&dict(&format!("/{res} 9 Tf"), None), None).face, face);
         }
+        // Generic CSS families, invalid weight/style, shorthand small-caps, and percentage rgb().
+        assert_eq!(text_style(&dict("/Helv 9 Tf", Some("font-family: monospace")), None).face, Std14::Courier);
+        assert_eq!(text_style(&dict("/Helv 9 Tf", Some("font-family: sans-serif")), None).face, Std14::Helvetica);
+        let s = text_style(
+            &dict("/Helv 9 Tf", Some("font-weight: bogus; font-style: bogus; font: small-caps 10pt sans-serif; color: rgb(50%, 0%, 100%)")),
+            None,
+        );
+        assert_eq!(s.face, Std14::Helvetica);
+        assert!((s.color[0] - 0.5).abs() < 1e-6 && (s.color[2] - 1.0).abs() < 1e-6);
     }
 }

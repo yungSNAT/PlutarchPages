@@ -618,3 +618,85 @@ pub fn page_as_form(dst: &mut Document, src: &Document, page: usize) -> Result<(
     let size = if rotate == 90 || rotate == 270 { (h, w) } else { (w, h) };
     Ok((r, size))
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{import_pages, name_tree_entries, named_dest, page_as_form, register_layers, resources_with_ancestors};
+    use pdfcraft_cos::{Dict, Document, Object};
+    use std::collections::HashSet;
+
+    fn doc_with_page(page: Dict) -> Document {
+        let mut doc = Document::new_empty();
+        let p = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn import_helpers_cover_annots_resources_dests_layers_and_rotations() {
+        // Non-ref/non-dict annot skipped in import_pages_mapped (line 306).
+        let mut p = Dict::new();
+        p.set(b"Type".to_vec(), Object::name("Page"));
+        p.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(200)]));
+        p.set(b"Annots".to_vec(), Object::Array(vec![Object::Null]));
+        let src = doc_with_page(p);
+        let mut dst = Document::new_empty();
+        assert_eq!(import_pages(&mut dst, &src, &[0], 0).unwrap().len(), 1);
+
+        // resources_with_ancestors: same font name on parent & page (no addition, line 397) + ProcSet array (line 400).
+        let mut f_dict = Dict::new();
+        f_dict.set(b"F1".to_vec(), Object::Dict(Dict::new()));
+        let mut res = Dict::new();
+        res.set(b"Font".to_vec(), Object::Dict(f_dict));
+        res.set(b"ProcSet".to_vec(), Object::Array(vec![Object::name("PDF")]));
+        let mut d_res = Document::new_empty();
+        let mut parent = Dict::new();
+        parent.set(b"Resources".to_vec(), Object::Dict(res.clone()));
+        let parent_ref = d_res.add(Object::Dict(parent));
+        let mut page = Dict::new();
+        page.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        assert!(resources_with_ancestors(&d_res, &page).is_none());
+
+        // named_dest from legacy /Dests dict (lines 411, 413).
+        let mut dests = Dict::new();
+        dests.set(b"d1".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
+        let root = d_res.root().unwrap();
+        d_res.update_dict(root, |c| c.set(b"Dests".to_vec(), Object::Dict(dests))).unwrap();
+        assert!(named_dest(&d_res, b"d1").is_some());
+
+        // name_tree_entries with non-string key (line 457).
+        let mut nt = Dict::new();
+        nt.set(b"Names".to_vec(), Object::Array(vec![Object::Int(1), Object::Null]));
+        let mut out = Vec::new();
+        name_tree_entries(&d_res, &Object::Dict(nt), 0, &mut HashSet::new(), &mut out);
+        assert!(out.is_empty());
+
+        // register_layers with indirect /OCProperties and duplicate OCG (lines 486, 497, 509).
+        let ocg_src = d_res.add(Object::Dict(Dict::new()));
+        let mut dst_oc = Document::new_empty();
+        let ocg_dst = dst_oc.add(Object::Dict(Dict::new()));
+        let props_ref = dst_oc.add(Object::Dict(Dict::new()));
+        let dst_root = dst_oc.root().unwrap();
+        dst_oc.update_dict(dst_root, |c| c.set(b"OCProperties".to_vec(), Object::Ref(props_ref))).unwrap();
+        register_layers(&mut dst_oc, &d_res, &[(ocg_src, ocg_dst), (ocg_src, ocg_dst)]).unwrap();
+
+        // page_as_form with Rotate 180 and 270 (lines 611, 612).
+        for rot in [180i64, 270] {
+            let mut rp = Dict::new();
+            rp.set(b"Type".to_vec(), Object::name("Page"));
+            rp.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(200)]));
+            rp.set(b"Rotate".to_vec(), Object::Int(rot));
+            let rsrc = doc_with_page(rp);
+            let mut rdst = Document::new_empty();
+            let (_, size) = page_as_form(&mut rdst, &rsrc, 0).unwrap();
+            assert_eq!(size, if rot == 270 { (200.0, 100.0) } else { (100.0, 200.0) });
+        }
+    }
+}

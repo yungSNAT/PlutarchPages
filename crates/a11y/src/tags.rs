@@ -256,12 +256,7 @@ fn direct_marks(
             return Err(TagError::ContentLimit);
         }
         match &*item {
-            Object::Int(mcid) => {
-                if out.len() >= MAX_MARKS {
-                    return Err(TagError::ContentLimit);
-                }
-                out.push((page, *mcid));
-            }
+            Object::Int(mcid) => out.push((page, *mcid)),
             Object::Array(items) => {
                 if items.len() > remaining.saturating_sub(stack.len()) {
                     return Err(TagError::ContentLimit);
@@ -270,9 +265,6 @@ fn direct_marks(
             }
             Object::Dict(dict) if dict.get(b"Type").map(|t| doc.resolve(t)).as_deref().and_then(Object::as_name) == Some(b"MCR") => {
                 if let Some(mcid) = dict.get(b"MCID").map(|m| doc.resolve(m)).and_then(|m| m.as_int()) {
-                    if out.len() >= MAX_MARKS {
-                        return Err(TagError::ContentLimit);
-                    }
                     out.push((dict.get(b"Pg").and_then(Object::as_ref).or(page), mcid));
                 }
             }
@@ -346,20 +338,18 @@ fn set_table_attribute(doc: &mut Document, object: ObjRef, key: &[u8], value: Op
     let holding =
         |e: &(Object, Option<Object>, Option<Dict>)| e.2.as_ref().and_then(|d| d.get(key)).is_some_and(|v| !matches!(*doc.resolve(v), Object::Null));
     match value {
-        Some(v) => match entries.iter().position(holding).or_else(|| entries.iter().position(|e| e.2.is_some())) {
-            Some(i) => {
-                if let Some((o, _, Some(attributes))) = entries.get_mut(i) {
-                    attributes.set(key.to_vec(), v);
-                    *o = Object::Dict(attributes.clone());
-                }
-            }
-            None => {
+        Some(v) => {
+            let index = entries.iter().position(holding).or_else(|| entries.iter().position(|e| e.2.is_some()));
+            if let Some((o, _, Some(attributes))) = index.and_then(|i| entries.get_mut(i)) {
+                attributes.set(key.to_vec(), v);
+                *o = Object::Dict(attributes.clone());
+            } else {
                 let mut attributes = Dict::new();
                 attributes.set(b"O".to_vec(), Object::name("Table"));
                 attributes.set(key.to_vec(), v);
                 entries.push((Object::Dict(attributes), None, None));
             }
-        },
+        }
         None => {
             if !entries.iter().any(holding) {
                 // Nothing to clear.
@@ -594,5 +584,72 @@ mod tests {
         doc.update_dict(ObjRef::new(8, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(4, 0)))).unwrap();
         doc.update_dict(ObjRef::new(9, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(4, 0)))).unwrap();
         assert_eq!(move_tag(&mut doc, ObjRef::new(9, 0), ObjRef::new(8, 0), TagPlacement::Before), Err(TagError::NotSiblings));
+    }
+
+    #[test]
+    fn tag_property_from_id_covers_all_ids() {
+        assert_eq!(TagProperty::from_id("type"), Some(TagProperty::Type));
+        assert_eq!(TagProperty::from_id("title"), Some(TagProperty::Title));
+        assert_eq!(TagProperty::from_id("actual_text"), Some(TagProperty::ActualText));
+        assert_eq!(TagProperty::from_id("alternate_text"), Some(TagProperty::AlternateText));
+        assert_eq!(TagProperty::from_id("language"), Some(TagProperty::Language));
+        assert_eq!(TagProperty::from_id("summary"), Some(TagProperty::Summary));
+        assert_eq!(TagProperty::from_id("scope"), Some(TagProperty::Scope));
+        assert_eq!(TagProperty::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn move_tag_edge_cases_and_root_siblings() {
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /StructTreeRoot 2 0 R >>".into(),
+            "<< /Type /StructTreeRoot /K [3 0 R 4 0 R] >>".into(),
+            "<< /S /P /P 2 0 R >>".into(),
+            "<< /S /P /P 2 0 R >>".into(),
+            "<< /S /P /P 2 0 R >>".into(),
+        ]);
+        // Same object.
+        assert_eq!(move_tag(&mut doc, ObjRef::new(3, 0), ObjRef::new(3, 0), TagPlacement::Before), Err(TagError::NotSiblings));
+        // Unreachable anchor.
+        assert_eq!(move_tag(&mut doc, ObjRef::new(3, 0), ObjRef::new(5, 0), TagPlacement::Before), Err(TagError::NotSiblings));
+        // Valid move directly under StructTreeRoot.
+        move_tag(&mut doc, ObjRef::new(4, 0), ObjRef::new(3, 0), TagPlacement::Before).unwrap();
+        let root_k = doc.get(ObjRef::new(2, 0)).as_dict().unwrap().get(b"K").unwrap().as_array().unwrap().clone();
+        assert_eq!(root_k, vec![Object::Ref(ObjRef::new(4, 0)), Object::Ref(ObjRef::new(3, 0))]);
+
+        // Mismatched /P on anchor.
+        doc.update_dict(ObjRef::new(4, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(5, 0)))).unwrap();
+        assert_eq!(move_tag(&mut doc, ObjRef::new(3, 0), ObjRef::new(4, 0), TagPlacement::Before), Err(TagError::NotSiblings));
+
+        // Both have /P pointing to a non-root object while their tree parent is StructTreeRoot (None).
+        doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(5, 0)))).unwrap();
+        assert_eq!(move_tag(&mut doc, ObjRef::new(3, 0), ObjRef::new(4, 0), TagPlacement::Before), Err(TagError::NotSiblings));
+
+        // > 16 levels of indirect /K on StructTreeRoot leaves k_obj a Ref (non-array) -> AmbiguousChildren.
+        let mut outer = doc.add(Object::Array(vec![Object::Ref(ObjRef::new(3, 0)), Object::Ref(ObjRef::new(4, 0))]));
+        for _ in 0..17 {
+            outer = doc.add(Object::Ref(outer));
+        }
+        doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"K".to_vec(), Object::Ref(outer))).unwrap();
+        doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(2, 0)))).unwrap();
+        doc.update_dict(ObjRef::new(4, 0), |d| d.set(b"P".to_vec(), Object::Ref(ObjRef::new(2, 0)))).unwrap();
+        assert_eq!(move_tag(&mut doc, ObjRef::new(3, 0), ObjRef::new(4, 0), TagPlacement::Before), Err(TagError::AmbiguousChildren));
+    }
+
+    #[test]
+    fn tag_content_and_property_edge_cases() {
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /StructTreeRoot 2 0 R >>".into(),
+            "<< /Type /StructTreeRoot /K [3 0 R 4 0 R] >>".into(),
+            "<< /S /Table /P 2 0 R >>".into(),
+            "<< /S /P /P 2 0 R /K << /Type /MCR >> >>".into(),
+        ]);
+        // Tag with no /K and tag with MCR lacking /MCID both yield empty content.
+        assert!(tag_content(&doc, ObjRef::new(3, 0)).unwrap().is_empty());
+        assert!(tag_content(&doc, ObjRef::new(4, 0)).unwrap().is_empty());
+        // Clearing a table attribute that isn't present is a no-op.
+        set_tag_property(&mut doc, ObjRef::new(3, 0), TagProperty::Summary, None).unwrap();
+        // Value over 65_536 bytes is rejected.
+        let huge = "a".repeat(65_537);
+        assert_eq!(set_tag_property(&mut doc, ObjRef::new(3, 0), TagProperty::Title, Some(&huge)), Err(TagError::TooLong));
     }
 }

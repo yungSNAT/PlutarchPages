@@ -498,3 +498,132 @@ pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
     *doc = next;
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{pdf, stream};
+
+    const FONT: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+
+    fn one_page(page_extra: &str, contents: String, extra_objs: &[String]) -> Document {
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {page_extra} >> >>"),
+            contents,
+            FONT.into(),
+        ];
+        bodies.extend(extra_objs.iter().cloned());
+        pdf(&bodies, "")
+    }
+
+    #[test]
+    fn autotag_rejects_unsupported_pages_and_limits() {
+        // Non-stream /Contents.
+        let mut d = one_page("", "42".into(), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Page already has /StructParents.
+        let mut d = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /StructParents 0 /Contents 4 0 R >>".into(),
+                stream("BT (hi) Tj ET"),
+            ],
+            "",
+        );
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Page with non-empty /Annots array and non-array /Annots.
+        for annots in ["[5 0 R]", "42"] {
+            let mut d = pdf(
+                &[
+                    "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                    format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots {annots} /Contents 4 0 R >>"),
+                    stream("BT (hi) Tj ET"),
+                    "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] >>".into(),
+                ],
+                "",
+            );
+            assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+        }
+
+        // Malformed operator (skipped > 0).
+        let mut d = one_page("", stream("] BT /F1 12 Tf (hi) Tj ET"), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Unterminated BT and unterminated path.
+        let mut d = one_page("", stream("BT /F1 12 Tf (hi) Tj"), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+        let mut d = one_page("", stream("0 0 10 10 re"), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Do with non-stream XObject and non-dict /XObject resource.
+        let mut d = one_page("/XObject << /Im1 6 0 R >>", stream("/Im1 Do"), &["42".into()]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+        let mut d = one_page("/XObject 42", stream("/Im1 Do"), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Too many text objects (> MAX_TEXT_OBJECTS).
+        let many_bt = "BT (a) Tj ET ".repeat(MAX_TEXT_OBJECTS + 1);
+        let mut d = one_page("", stream(&many_bt), &[]);
+        assert!(matches!(autotag_text(&mut d), Err(AutoTagError::Unsupported { .. })));
+
+        // Empty BT ET (has_text == false) -> NoText.
+        let mut d = one_page("", stream("BT ET"), &[]);
+        assert_eq!(autotag_text(&mut d), Err(AutoTagError::NoText));
+    }
+
+    #[test]
+    fn autotag_rejects_too_many_pages_and_skips_blank_page() {
+        // More than MAX_PAGES pages -> TooManyPages.
+        let count = MAX_PAGES + 1;
+        let mut bodies = Vec::with_capacity(count + 2);
+        bodies.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+        let kids: String = (0..count).map(|i| format!("{} 0 R ", i + 3)).collect();
+        bodies.push(format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"));
+        for _ in 0..count {
+            bodies.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".into());
+        }
+        let mut too_many = pdf(&bodies, "");
+        assert_eq!(autotag_text(&mut too_many), Err(AutoTagError::TooManyPages));
+
+        // 2-page doc where page 2 is blank hits the empty-page skip in autotag_text.
+        let mut doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+                stream("BT /F1 12 Tf 20 120 Td (Hello) Tj ET"),
+                FONT.into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 7 0 R >>".into(),
+                stream(""),
+            ],
+            "",
+        );
+        let res = autotag_text(&mut doc).unwrap();
+        assert_eq!(res.pages, 1);
+        assert_eq!(res.paragraphs, 1);
+    }
+
+    #[test]
+    fn autotag_rejects_page_exceeding_max_page_bytes() {
+        let mut doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 5 0 R] >>".into(),
+                stream(""),
+                stream(""),
+            ],
+            "",
+        );
+        // First stream fills MAX_PAGE_BYTES so the second stream hits remaining == 0.
+        let big = vec![b' '; MAX_PAGE_BYTES];
+        doc.set(ObjRef::new(4, 0), Object::Stream(Stream::flate(Dict::new(), &big)));
+        assert!(matches!(autotag_text(&mut doc), Err(AutoTagError::Unsupported { .. })));
+    }
+}

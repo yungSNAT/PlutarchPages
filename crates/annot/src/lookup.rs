@@ -315,3 +315,61 @@ pub fn isolate_annotations(doc: &mut Document, page: usize, indices: &[usize]) -
     })?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn doc_with_annots(annots_str: &str) -> Document {
+        let objs: [Vec<u8>; 3] = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {annots_str} >>").into_bytes(),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(o);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn lookup_covers_walk_cap_inline_apple_markup_fill_sign_and_isolate_oob() {
+        let mut doc = doc_with_annots(
+            "[<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /Name /PCCheck /F 2 /AAPL:AKExtras << >> >> \
+              << /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /Name /PCCustomSignature /PCPictureImage true >>]",
+        );
+        // PageWalk safety limit.
+        let mut walk = PageWalk::new(&doc, ObjRef::new(2, 0));
+        walk.examined = 4_000_001;
+        assert_eq!(walk.next(), None);
+
+        // is_fill_sign for PCCheck and PCCustomSignature with PCPictureImage true;
+        // has_visible_fill_sign skips hidden /F 2 annotation then finds the second one.
+        let page = page_ref(&doc, 0).unwrap();
+        let list = annots(&doc, page);
+        assert!(is_fill_sign(&doc, list[0].as_dict().unwrap()));
+        assert!(is_fill_sign(&doc, list[1].as_dict().unwrap()));
+        assert!(has_visible_fill_sign(&doc));
+
+        // change_annots strips AAPL:AKExtras from inline annotation dicts.
+        change_annots(&mut doc, page, list).unwrap();
+        let updated = annots(&doc, page);
+        assert!(!updated[0].as_dict().unwrap().contains(APPLE_ANNOT_MARKUP));
+
+        // isolate_annotations out-of-range index returns NoSuchAnnotation.
+        assert_eq!(isolate_annotations(&mut doc, 0, &[99]), Err(AnnotError::NoSuchAnnotation { page: 0, index: 99 }));
+    }
+}

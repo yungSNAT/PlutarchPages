@@ -388,21 +388,16 @@ pub fn bookmark_page(doc: &Document, offset: usize, limit: usize) -> BookmarkPag
 /// The object of the bookmark at `path`, and its parent object (the outline root for top-level).
 fn resolve_path(doc: &Document, path: &[usize]) -> Result<(ObjRef, ObjRef)> {
     let root = outline_root(doc).ok_or_else(|| OutlineError::NoSuchBookmark(path.to_vec()))?;
-    if path.is_empty() {
-        return Err(OutlineError::NoSuchBookmark(Vec::new()));
-    }
+    let (&last, parents) = path.split_last().ok_or_else(|| OutlineError::NoSuchBookmark(Vec::new()))?;
     let mut parent = root;
     let mut seen = HashSet::from([root]);
-    for (depth, i) in path.iter().enumerate() {
+    for &i in parents {
         let kids = children_of(doc, parent, &mut seen);
-        let r = *kids.get(*i).ok_or_else(|| OutlineError::NoSuchBookmark(path.to_vec()))?;
-        if depth + 1 == path.len() {
-            return Ok((r, parent));
-        }
-        parent = r;
+        parent = *kids.get(i).ok_or_else(|| OutlineError::NoSuchBookmark(path.to_vec()))?;
     }
-    // The loop returns on the last index.
-    Err(OutlineError::NoSuchBookmark(path.to_vec()))
+    let kids = children_of(doc, parent, &mut seen);
+    let r = *kids.get(last).ok_or_else(|| OutlineError::NoSuchBookmark(path.to_vec()))?;
+    Ok((r, parent))
 }
 
 /// The object that holds children at `parent_path` (`[]` = the outline root, created if needed).
@@ -622,9 +617,8 @@ pub fn add_bookmark_tree(doc: &mut Document, parent_title: &str, entries: &[Outl
         while stack.len() > 1 && stack.last().is_some_and(|s| s.0 >= e.level) {
             done.extend(stack.pop().map(|(_, r, kids)| (r, kids)));
         }
-        if let Some(top) = stack.last_mut() {
-            top.2.push(item);
-        }
+        let last = stack.len() - 1;
+        stack[last].2.push(item);
         stack.push((e.level, item, Vec::new()));
     }
     done.extend(stack.into_iter().map(|(_, r, kids)| (r, kids)));
@@ -745,4 +739,80 @@ pub fn set_bookmark_open(doc: &mut Document, path: &[usize], open: bool) -> Resu
         recount(doc)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{
+        DEST_DEPTH, NAME_TREE_DEPTH, OutlineError, Targets, bookmark_page, children_of, describe, explicit_dest, name_key, name_tree,
+        page_of_explicit, resolve_path, set_bookmark_open, title_of,
+    };
+    use crate::OrganizeError;
+    use pdfcraft_cos::{CosError, Dict, Document, Object};
+    use std::collections::HashSet;
+
+    #[test]
+    fn outline_helpers_cover_cycles_name_tree_dests_titles_errors_and_open() {
+        let mut doc = Document::new_empty();
+        // children_of cycle (line 102).
+        let cyc = doc.add(Object::Dict(Dict::new()));
+        doc.update_dict(cyc, |d| {
+            d.set(b"First".to_vec(), Object::Ref(cyc));
+            d.set(b"Next".to_vec(), Object::Ref(cyc));
+        })
+        .unwrap();
+        assert_eq!(children_of(&doc, cyc, &mut HashSet::new()), vec![cyc]);
+
+        // name_tree: Kids, duplicate ref (line 213), depth > NAME_TREE_DEPTH (line 208), Name key (line 241), non-key (line 242).
+        let mut leaf = Dict::new();
+        leaf.set(b"Names".to_vec(), Object::Array(vec![Object::name("k1"), Object::Int(1), Object::Int(9), Object::Int(2)]));
+        let leaf_ref = doc.add(Object::Dict(leaf));
+        let mut deep = leaf_ref;
+        for _ in 0..=NAME_TREE_DEPTH + 1 {
+            let mut node = Dict::new();
+            node.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(deep)]));
+            deep = doc.add(Object::Dict(node));
+        }
+        let mut top_nt = Dict::new();
+        top_nt.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(leaf_ref), Object::Ref(leaf_ref), Object::Ref(deep)]));
+        let mut names = Dict::new();
+        names.set(b"Dests".to_vec(), Object::Dict(top_nt));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+        let nt = name_tree(&doc);
+        assert_eq!(nt.get(&b"k1"[..]), Some(&Object::Int(1)));
+        assert_eq!(name_key(&doc, &Object::Int(5)), None);
+
+        // explicit_dest depth limit (line 258) and non-dest (line 272); page_of_explicit non-ref/non-int (line 291).
+        let mut targets = Targets::new(&doc);
+        assert_eq!(explicit_dest(&doc, &mut targets, &Object::Null, DEST_DEPTH + 1), None);
+        assert_eq!(explicit_dest(&doc, &mut targets, &Object::Int(1), 0), None);
+        assert_eq!(page_of_explicit(&targets, &[Object::Null]), None);
+
+        // title_of Name (line 323) and missing (line 324); describe non-dict (line 333).
+        let mut d_name = Dict::new();
+        d_name.set(b"Title".to_vec(), Object::name("Sec1"));
+        assert_eq!(title_of(&doc, &d_name), "Sec1");
+        assert_eq!(title_of(&doc, &Dict::new()), "");
+        let null_ref = doc.add(Object::Null);
+        assert_eq!(describe(&doc, &mut targets, null_ref, vec![0]).title, "");
+
+        // bookmark_page offset past end (line 358), resolve_path empty path (line 392), set_bookmark_open no-op (line 746).
+        let mut item = Dict::new();
+        item.set(b"Title".to_vec(), Object::name("Only"));
+        let item_ref = doc.add(Object::Dict(item));
+        let mut outlines = Dict::new();
+        outlines.set(b"First".to_vec(), Object::Ref(item_ref));
+        outlines.set(b"Last".to_vec(), Object::Ref(item_ref));
+        let outlines_ref = doc.add(Object::Dict(outlines));
+        doc.update_dict(root, |c| c.set(b"Outlines".to_vec(), Object::Ref(outlines_ref))).unwrap();
+        assert!(bookmark_page(&doc, 5, 10).bookmarks.is_empty());
+        assert!(matches!(resolve_path(&doc, &[]), Err(OutlineError::NoSuchBookmark(p)) if p.is_empty()));
+        set_bookmark_open(&mut doc, &[0], true).unwrap();
+
+        // From<OutlineError> for OrganizeError (lines 451-457).
+        assert!(matches!(OrganizeError::from(OutlineError::Organize(OrganizeError::NoPageTree)), OrganizeError::NoPageTree));
+        assert!(matches!(OrganizeError::from(OutlineError::Cos(CosError::NotPdf)), OrganizeError::Cos(_)));
+        assert!(matches!(OrganizeError::from(OutlineError::EmptyTitle), OrganizeError::Invalid(_)));
+    }
 }

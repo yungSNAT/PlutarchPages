@@ -105,13 +105,11 @@ impl Pruner<'_> {
                     }
                     pending.extend(array);
                 }
-                Object::Dict(_) | Object::Stream(_) => {
-                    if let Some(dict) = object.as_dict() {
-                        if !self.glyph_work(dict.len()) {
-                            return;
-                        }
-                        pending.extend(dict.iter().map(|(_, value)| value));
+                Object::Dict(dict) | Object::Stream(pdfcraft_cos::Stream { dict, .. }) => {
+                    if !self.glyph_work(dict.len()) {
+                        return;
                     }
+                    pending.extend(dict.iter().map(|(_, value)| value));
                 }
                 _ => {}
             }
@@ -377,4 +375,128 @@ pub(crate) fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, Organiz
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_GLYPH_RESOURCE_WORK, Owner, Pruner, XKey, filter_at, resolve_resources};
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+    use std::collections::{HashMap, HashSet};
+
+    fn new_pruner(doc: &Document, glyph_work_left: usize) -> Pruner<'_> {
+        Pruner {
+            doc,
+            used: HashMap::new(),
+            unsure: HashSet::new(),
+            glyph_budget_exhausted: false,
+            too_deep: false,
+            glyph_work_left,
+            glyph_seen: HashSet::new(),
+            glyph_fonts: HashSet::new(),
+            forms_seen: HashSet::new(),
+            partly_read: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn pruner_handles_glyph_budgets_unread_form_resources_and_filter_at_guards() {
+        let mut doc = Document::new_empty();
+        let owner = Owner::Page(ObjRef::new(1, 0));
+
+        // distrust without /XObject (line 69).
+        let mut p = new_pruner(&doc, 10);
+        p.distrust(&Dict::new(), owner);
+        assert!(p.unsure.is_empty());
+
+        // protect_glyph_tree budget exhausted at entry (line 87) and on Dict (line 111).
+        let mut p0 = new_pruner(&doc, 0);
+        p0.protect_glyph_tree(&Object::Null, &mut Vec::new());
+        assert!(p0.glyph_budget_exhausted);
+        p0.protect_type3_resources(&Dict::new(), owner); // line 136
+
+        let mut d2 = Dict::new();
+        d2.set(b"A".to_vec(), Object::Int(1));
+        d2.set(b"B".to_vec(), Object::Int(2));
+        let mut p1 = new_pruner(&doc, 1);
+        p1.protect_glyph_tree(&Object::Dict(d2.clone()), &mut Vec::new());
+        assert!(p1.glyph_budget_exhausted);
+
+        // fonts.len() > MAX_GLYPH_RESOURCE_WORK (lines 143-144).
+        let mut huge_fonts = Dict::new();
+        for i in 0..=MAX_GLYPH_RESOURCE_WORK {
+            huge_fonts.set(format!("F{i}").into_bytes(), Object::Null);
+        }
+        let mut huge_res = Dict::new();
+        huge_res.set(b"Font".to_vec(), Object::Dict(huge_fonts));
+        let mut p_huge = new_pruner(&doc, MAX_GLYPH_RESOURCE_WORK);
+        p_huge.protect_type3_resources(&huge_res, owner);
+        assert!(p_huge.glyph_budget_exhausted);
+
+        // Two Type3 fonts: first exhausts budget, second hits line 148; and Type3 without /Resources hits line 167.
+        let mut t3_with_res = Dict::new();
+        t3_with_res.set(b"Subtype".to_vec(), Object::name("Type3"));
+        t3_with_res.set(b"Resources".to_vec(), Object::Dict(d2));
+        let mut fonts2 = Dict::new();
+        fonts2.set(b"F1".to_vec(), Object::Dict(t3_with_res.clone()));
+        fonts2.set(b"F2".to_vec(), Object::Dict(t3_with_res));
+        let mut res2 = Dict::new();
+        res2.set(b"Font".to_vec(), Object::Dict(fonts2));
+        let mut p_mid = new_pruner(&doc, 1);
+        p_mid.protect_type3_resources(&res2, owner);
+        assert!(p_mid.glyph_budget_exhausted);
+
+        let mut t3_no_res = Dict::new();
+        t3_no_res.set(b"Subtype".to_vec(), Object::name("Type3"));
+        let mut fonts_no_res = Dict::new();
+        fonts_no_res.set(b"F1".to_vec(), Object::Dict(t3_no_res));
+        let mut res_no_res = Dict::new();
+        res_no_res.set(b"Font".to_vec(), Object::Dict(fonts_no_res));
+        let mut p_nr = new_pruner(&doc, 0);
+        p_nr.protect_type3_resources(&res_no_res, owner);
+        assert!(p_nr.glyph_budget_exhausted);
+
+        // unread twice on same owner (line 220).
+        let mut res_xo = Dict::new();
+        res_xo.set(b"XObject".to_vec(), Object::Dict(Dict::new()));
+        let mut p_un = new_pruner(&doc, 100);
+        p_un.unread(&res_xo, owner, 0);
+        p_un.unread(&res_xo, owner, 0);
+
+        // form with non-dict indirect /Resources (line 242) and direct non-dict /Resources (line 247).
+        let bad_res_ref = doc.add(Object::Int(7));
+        let mut f1 = Dict::new();
+        f1.set(b"Subtype".to_vec(), Object::name("Form"));
+        f1.set(b"Resources".to_vec(), Object::Ref(bad_res_ref));
+        let f1_ref = doc.add(Object::Stream(Stream::from_raw(f1, vec![])));
+        let mut f2 = Dict::new();
+        f2.set(b"Subtype".to_vec(), Object::name("Form"));
+        f2.set(b"Resources".to_vec(), Object::Int(7));
+        let f2_ref = doc.add(Object::Stream(Stream::from_raw(f2, vec![])));
+        let mut xo = Dict::new();
+        xo.set(b"F1".to_vec(), Object::Ref(f1_ref));
+        xo.set(b"F2".to_vec(), Object::Ref(f2_ref));
+        let mut p_f = new_pruner(&doc, 100);
+        p_f.form(&xo, b"F1", &Dict::new(), owner, 0);
+        p_f.form(&xo, b"F2", &Dict::new(), owner, 0);
+
+        // resolve_resources non-ref non-dict (line 287).
+        assert!(resolve_resources(&doc, &Object::Int(1), ObjRef::new(1, 0)).is_none());
+
+        // filter_at guards: lines 312, 325, 330.
+        let xo_ref = doc.add(Object::Dict(Dict::new()));
+        let mut res_ind_xo = Dict::new();
+        res_ind_xo.set(b"XObject".to_vec(), Object::Ref(xo_ref));
+        let res_ref = doc.add(Object::Dict(res_ind_xo.clone()));
+        assert_eq!(filter_at(&mut doc, XKey::Resources(res_ref), &HashSet::new()).unwrap(), 0);
+
+        let mut page_ind_res = Dict::new();
+        page_ind_res.set(b"Resources".to_vec(), Object::Ref(res_ref));
+        let p_ind_res = doc.add(Object::Dict(page_ind_res));
+        assert_eq!(filter_at(&mut doc, XKey::Page(p_ind_res), &HashSet::new()).unwrap(), 0);
+
+        let mut page_ind_xo = Dict::new();
+        page_ind_xo.set(b"Resources".to_vec(), Object::Dict(res_ind_xo));
+        let p_ind_xo = doc.add(Object::Dict(page_ind_xo));
+        assert_eq!(filter_at(&mut doc, XKey::Page(p_ind_xo), &HashSet::new()).unwrap(), 0);
+    }
 }

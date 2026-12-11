@@ -655,4 +655,41 @@ mod tests {
         assert_eq!((found[0].chars, found[0].extent), (30, None));
         assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
     }
+
+    #[test]
+    fn font_limit_vertical_encoding_and_malformed_text_ops() {
+        let doc = crate::tests::pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+                "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R >>".into(),
+                "<< /WMode 1 /Length 0 >>\nstream\n\nendstream".into(),
+                "<< /Type /Font /Subtype /Type0 >>".into(),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            ],
+            "",
+        );
+        // Fonts::get returns None once MAX_FONTS is reached.
+        let mut fonts = Fonts { measured: MAX_FONTS, ..Fonts::default() };
+        assert!(fonts.get(&doc, &Object::Ref(ObjRef::new(6, 0))).is_none());
+
+        // vertical handles stream /WMode 1 and missing /Encoding.
+        assert!(vertical(&doc, &Object::Ref(ObjRef::new(3, 0))));
+        assert!(!vertical(&doc, &Object::Ref(ObjRef::new(5, 0))));
+
+        // Malformed operators, unmatched Q, > MAX_SAVED nested q/Q, and text outside any span.
+        let deep_q = "q ".repeat(MAX_SAVED + 2);
+        let deep_close = "Q ".repeat(MAX_SAVED + 3);
+        let content =
+            format!("Q {deep_q}{deep_close} 1 0 cm BT /F1 12 Tf 10 Td 1 0 0 1 Tm 123 Tj 123 TJ (out) Tj T* (a) ' ET BT /F1 12 Tf (in) Tj ET");
+        let mut resources = Dict::new();
+        resources.set(b"F1".to_vec(), Object::Ref(ObjRef::new(6, 0)));
+        let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+        let bt: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.op == b"BT").map(|(i, _)| i).collect();
+        let et: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.op == b"ET").map(|(i, _)| i).collect();
+        // Pass only the second BT..ET as a span so the first runs with object = None.
+        let found = evidence(&doc, &mut Fonts::default(), &resources, &ops, &[(bt[1], et[1])]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "in");
+    }
 }
