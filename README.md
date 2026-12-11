@@ -126,8 +126,9 @@ from public specifications like the rest of PdfCraft.
   streams in paint order. It fails on text in a tiling pattern or a Type3 glyph procedure, which it
   does not read, rather than report the page clean.
   In the [26-fixture PDF redaction audit benchmark](docs/redaction-audit-benchmark.md),
-  source revision `324f4c3a` flagged 19/19 unsafe PDFs and passed 7/7 safe PDFs, against
-  10/19 unsafe and 6/7 safe for PdfCraft v0.22.0.
+  source revision `37eec63b` flagged 19/19 unsafe PDFs and passed 7/7 safe PDFs on 12 December 2026,
+  against 10/19 unsafe and 6/7 safe for PdfCraft v0.23.2 (matching the 28 November 2026 replay
+  against PdfCraft v0.22.0).
 - **Crypt filters.** A crypt filter named by a reference that can't be read never counts as
   `/Identity`, so a stream isn't saved in the clear in a file meant to be encrypted: the stream takes
   the document's filter, and a file whose `/Encrypt` dictionary can't say what protects it doesn't
