@@ -1262,8 +1262,9 @@ mod recolour_tests {
                 .obj("<< /Type /Page /Parent 2 0 R >>")
                 .build(),
         );
+        let salt = bytes.len() as u64;
         let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
-        let mut cx = EditCtx::new(None, 0);
+        let mut cx = EditCtx::new(None, salt);
         assert!(run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop([f64::NAN, 0.0, 1.0, 1.0]) }, &mut cx).is_err());
         assert!(run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Delete }, &mut cx).is_err());
         assert!(run_edit(&mut cos, &Edit::PasteComments { xfdf: "<xfdf/>".into(), page: 0, offset: Some([0.0, 0.0]) }, &mut cx).is_err());
