@@ -321,3 +321,16 @@ pub struct MarkerScan {
     pub marks: Vec<MarkKind>,
     pub added: Vec<Added>,
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::Family;
+
+    #[test]
+    fn family_label_and_from_base_courier() {
+        assert_eq!(Family::Helvetica.label(), "Helvetica");
+        assert_eq!(Family::Times.label(), "Times");
+        assert_eq!(Family::Courier.label(), "Courier");
+        assert_eq!(Family::from_base(b"Courier-Bold"), (Family::Courier, true, false));
+    }
+}

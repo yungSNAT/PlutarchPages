@@ -138,3 +138,45 @@ impl Automation {
         rendered_content(&out, page)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Automation, Content, ToolError};
+
+    fn one_page_pdf(media_box: &str) -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox {media_box} >>"))
+            .build()
+    }
+
+    #[test]
+    fn command_run_batch_and_render_preview_edge_cases() {
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, Arc::new(one_page_pdf("[0 0 200 200]")), None).unwrap();
+
+        // Missing params (line 32) and non-object params (line 34)
+        a.call("command_run", &json!({ "id": "view.stop_reading" })).unwrap();
+        let err = a.call("command_run", &json!({ "id": "view.stop_reading", "params": 42 })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("params must be an object")));
+
+        // Unknown param merged into existing `warnings` array from `text_find` (line 54)
+        let first = a.call("command_run", &json!({ "id": "edit.find", "params": { "doc": doc.0, "query": "x", "bogus_key": 1 } })).unwrap().remove(0);
+        assert!(matches!(first, Content::Json(res) if res["warnings"].as_array().is_some_and(|w| !w.is_empty())));
+
+        // Batch step with non-object params (line 77)
+        let err = a.call("command_batch", &json!({ "steps": [{ "id": "view.stop_reading", "params": "bad" }] })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("step params must be an object")));
+
+        // render_preview with single open doc (doc omitted, line 117) and bad max_side (line 124)
+        let preview = a.call("render_preview", &json!({ "max_side": 64 })).unwrap();
+        assert!(matches!(preview.first(), Some(Content::Png { .. })));
+        let err = a.call("render_preview", &json!({ "doc": doc.0, "max_side": 0 })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("max_side")));
+    }
+}

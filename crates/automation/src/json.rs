@@ -387,17 +387,15 @@ fn outline(i: &pdfcraft_render::DocInfo, items: &[pdfcraft_render::OutlineItem])
                     "title": o.title, "page": o.page.map(|p| p + 1),
                     "action": o.action.as_ref().map(|a| link_target(i, a)), "children": outline(i, &o.children),
                 });
-                if let Some(m) = v.as_object_mut() {
-                    if let Some([r, g, b]) = o.color {
-                        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        m.insert("color".into(), json!(format!("#{:02X}{:02X}{:02X}", byte(r), byte(g), byte(b))));
-                    }
-                    if o.bold {
-                        m.insert("bold".into(), json!(true));
-                    }
-                    if o.italic {
-                        m.insert("italic".into(), json!(true));
-                    }
+                if let Some([r, g, b]) = o.color {
+                    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    v["color"] = json!(format!("#{:02X}{:02X}{:02X}", byte(r), byte(g), byte(b)));
+                }
+                if o.bold {
+                    v["bold"] = json!(true);
+                }
+                if o.italic {
+                    v["italic"] = json!(true);
                 }
                 v
             })
@@ -446,5 +444,53 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "new_window": new_window,
         }),
         pdfcraft_render::LinkTarget::Other(o) => json!({ "other": o }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{DestView, LayerOp, LinkTarget, PageInfo, RemoteDestination};
+    use serde_json::json;
+
+    use super::{destination, link_target, parse_style_ranges};
+    use crate::Automation;
+
+    #[test]
+    fn style_ranges_destinations_and_link_targets() {
+        assert!(parse_style_ranges(Some(&json!([{ "range": [1] }]))).is_err());
+        assert!(parse_style_ranges(Some(&json!([{ "range": [-1, 2] }]))).is_err());
+        assert!(parse_style_ranges(Some(&json!([{ "range": [0, -1] }]))).is_err());
+        assert!(parse_style_ranges(Some(&json!([{ "range": [0, 1], "font": "bogus" }]))).is_err());
+        let ok = parse_style_ranges(Some(&json!([
+            { "range": [0, 1], "font": "helvetica", "bold": true },
+            { "range": [1, 2], "font": "times", "italic": true },
+            { "range": [2, 3], "font": "courier" }
+        ])))
+        .unwrap();
+        assert_eq!(ok.len(), 3);
+
+        let page = PageInfo { width: 200.0, height: 300.0, label: "1".into(), crop: [0.0, 0.0, 200.0, 300.0], rotation: 0 };
+        assert!(destination(&DestView::Top, &page).is_none());
+        assert_eq!(destination(&DestView::FitV { left: Some(0.5) }, &page).unwrap()["fit"], "FitV");
+        assert_eq!(destination(&DestView::FitR { rect: [10.0, 20.0, 100.0, 200.0] }, &page).unwrap()["fit"], "FitR");
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let id = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+        let info = &a.session.get(id).unwrap().info;
+        let on = link_target(info, &LinkTarget::SetLayers { changes: vec![(LayerOp::On, (1, 0))], preserve_rb: false });
+        assert_eq!(on["layers"][0]["state"], "on");
+        let named = link_target(
+            info,
+            &LinkTarget::RemoteGoTo { launch: false, file: "b.pdf".into(), destination: RemoteDestination::Named("sec1".into()), new_window: None },
+        );
+        assert_eq!(named["destination"]["kind"], "named");
+        assert_eq!(link_target(info, &LinkTarget::Other("Sound".into()))["other"], "Sound");
     }
 }

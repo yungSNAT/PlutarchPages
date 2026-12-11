@@ -129,4 +129,23 @@ mod tests {
         assert_eq!(image_dimensions(&[]), None);
         assert_eq!(image_dimensions(b"not an image"), None);
     }
+
+    #[test]
+    fn fit_picture_and_non_jpeg_dimensions_cover_all_formats() {
+        assert!(fit_picture([f64::NAN, 0.0, 10.0, 10.0], 10.0, 10.0)[0].is_nan());
+        assert_eq!(fit_picture([0.0, 0.0, 0.0, 10.0], 10.0, 10.0), [0.0, 0.0, 0.0, 10.0]);
+
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
+        png.extend_from_slice(&12u32.to_be_bytes());
+        png.extend_from_slice(&34u32.to_be_bytes());
+        assert_eq!(image_dimensions(&png), Some((12, 34)));
+        let bad_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dXXXX\x00\x00\x00\x0c\x00\x00\x00\x22";
+        assert_eq!(image_dimensions(bad_png), None);
+
+        let img = craft_image_codecs::Image::from_u8(8, 6, craft_image_codecs::ChannelLayout::Rgb, vec![0u8; 8 * 6 * 3]).unwrap();
+        let tiff = craft_image_codecs::encode(&img, craft_image_codecs::Format::Tiff, &Default::default()).unwrap();
+        assert_eq!(image_dimensions(&tiff), Some((8, 6)));
+        let bmp = craft_image_codecs::encode(&img, craft_image_codecs::Format::Bmp, &Default::default()).unwrap();
+        assert_eq!(image_dimensions(&bmp), Some((8, 6)));
+    }
 }

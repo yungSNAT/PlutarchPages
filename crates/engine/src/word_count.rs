@@ -340,4 +340,41 @@ mod tests {
         assert_eq!(Counts::of("ä b").characters, 3);
         assert_eq!(Counts::of("ä b").characters_without_spaces, 2);
     }
+
+    #[test]
+    fn cancel_and_struct_edge_cases_are_handled() {
+        let src = source(&["BT /F1 12 Tf 10 200 Td (Hello world) Tj ET"], "");
+        assert!(count(src.clone(), &[0], Options::default(), |_| false).is_err());
+        assert!(count(src, &[0], Options::default(), |done| done == 0).is_err());
+
+        let opts = Options { exclude_tables: true, ..Options::default() };
+        // Self-mapping RoleMap, Stm entry, invalid negative MCID, empty dict, and non-dict/array K.
+        let root = "/StructTreeRoot << /RoleMap << /Self /Self >> /K [ \
+            << /S /Self /K << /Stm 4 0 R >> >> \
+            << /S /Table /K -1 >> \
+            << /S /P >> \
+            (ignored) \
+        ] >>";
+        let weird = source(&["BT /F1 12 Tf 10 200 Td (Hi) Tj ET"], root);
+        let report = count(weird, &[0], opts, |_| true).unwrap();
+        assert!(report.unclassified_structure);
+
+        // Depth > 128 via indirect objects triggers unclassified_structure without exceeding COS parser nesting.
+        let mut deep_src = source(&["BT /F1 12 Tf 10 200 Td (Hi) Tj ET"], "");
+        let mut doc = pdfcraft_cos::Document::open(deep_src.bytes.clone()).unwrap();
+        let mut child = Object::Int(0);
+        for _ in 0..132 {
+            let mut d = Dict::new();
+            d.set(b"K".to_vec(), child);
+            child = Object::Ref(doc.add(Object::Dict(d)));
+        }
+        let mut tree = Dict::new();
+        tree.set(b"K".to_vec(), child);
+        let tree_ref = doc.add(Object::Dict(tree));
+        let root_ref = doc.root().unwrap();
+        doc.update_dict(root_ref, |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(tree_ref))).unwrap();
+        deep_src.bytes = std::sync::Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+        let deep_report = count(deep_src, &[0], opts, |_| true).unwrap();
+        assert!(deep_report.unclassified_structure);
+    }
 }

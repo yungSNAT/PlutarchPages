@@ -252,4 +252,50 @@ mod tests {
         assert!(images_refused_note(1).is_some_and(|note| note.contains("1 image(s)")));
         assert!(images_refused_note(3).is_some_and(|note| note.contains("3 image(s)")));
     }
+
+    #[test]
+    fn step_helpers_and_action_runs_cover_edge_branches() {
+        let mut no_arg = super::Step::RecognizeText;
+        assert!(no_arg.arg_mut().is_none());
+        assert_eq!(super::Step::from_id("recognize_text", "ignored"), Some(super::Step::RecognizeText));
+
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let ocr_action = super::Action { name: "OCR".into(), description: String::new(), steps: vec![super::Step::RecognizeText], builtin: false };
+        let _ = super::run_on(&ocr_action, "blank.pdf", bytes.clone(), true, |_, _| {});
+
+        let action = super::Action {
+            name: "Coverage".into(),
+            description: String::new(),
+            steps: vec![
+                super::Step::DetectFormFields,
+                super::Step::RunJavaScript("throw new Error('boom')".into()),
+                super::Step::RemoveHiddenInformation,
+            ],
+            builtin: false,
+        };
+        let res = super::run_on(&action, "blank.pdf", bytes.clone(), true, |_, _| {}).unwrap();
+        assert!(res.log.iter().any(|l| l.starts_with("Detect form fields:")));
+        assert!(res.log.iter().any(|l| l.starts_with("Run a JavaScript:")));
+        assert!(res.log.iter().any(|l| l.contains("nothing to remove")));
+
+        // Read-only (encrypted with restricted permissions) document is refused by run_on.
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        cos.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: 0,
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        let locked = pdfcraft_cos::write_full(&cos, &Default::default()).unwrap();
+        assert!(super::run_on(&action, "locked.pdf", std::sync::Arc::new(locked), false, |_, _| {}).is_err());
+    }
 }

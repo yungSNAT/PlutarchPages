@@ -481,4 +481,55 @@ mod tests {
         assert_eq!(res["failed"], 1);
         assert!(res["files"][0]["error"].as_str().unwrap().contains("512 MiB safety limit"));
     }
+
+    #[test]
+    fn bates_number_validation_and_duplicate_probe_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let good_bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let good = dir.path().join("good.pdf");
+        std::fs::write(&good, &good_bytes).unwrap();
+        let empty_pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj("<< /Type /Pages /Kids [] /Count 0 >>").build();
+        let empty = dir.path().join("empty.pdf");
+        std::fs::write(&empty, &empty_pdf).unwrap();
+        let existing = dir.path().join("exists.pdf");
+        std::fs::write(&existing, b"taken").unwrap();
+
+        let mut auto = crate::Automation::new();
+        // Missing output path (line 65)
+        let err = auto.call("doc_bates_multi", &serde_json::json!({ "files": [{ "input": good.to_string_lossy(), "output": "" }] })).unwrap_err();
+        assert!(err.to_string().contains("non-empty output path"));
+
+        // Existing output path (line 69)
+        let err = auto
+            .call("doc_bates_multi", &serde_json::json!({ "files": [{ "input": good.to_string_lossy(), "output": existing.to_string_lossy() }] }))
+            .unwrap_err();
+        assert!(err.to_string().contains("output already exists"));
+
+        // Missing parent directory (line 73)
+        let missing_dir = dir.path().join("no_such_dir").join("out.pdf");
+        let err = auto
+            .call("doc_bates_multi", &serde_json::json!({ "files": [{ "input": good.to_string_lossy(), "output": missing_dir.to_string_lossy() }] }))
+            .unwrap_err();
+        assert!(err.to_string().contains("output directory does not exist"));
+
+        // Zero-page PDF (rejected at preflight)
+        let out_zero = dir.path().join("zero_out.pdf");
+        assert!(
+            auto.call(
+                "doc_bates_multi",
+                &serde_json::json!({ "files": [{ "input": empty.to_string_lossy(), "output": out_zero.to_string_lossy() }] })
+            )
+            .is_err()
+        );
+
+        // Duplicate outputs in non-dry-run probe (lines 226-227)
+        let dup = dir.path().join("same.pdf");
+        let targets = vec![("a.pdf".into(), dup.clone()), ("b.pdf".into(), dup)];
+        let err = check_unique_outputs(&targets, false).unwrap_err();
+        assert!(err.to_string().contains("same output path"));
+    }
 }

@@ -322,4 +322,43 @@ mod tests {
         assert_eq!(passes(&[layer(1, false), layer(2, false)]), [vec![], vec![true, true]]);
         assert_eq!(passes(&[layer(1, true), layer(2, false)]), [vec![], vec![true, true], vec![false, false]]);
     }
+
+    #[test]
+    fn print_categories_ocmd_policies_and_visibility_expressions_work() {
+        assert_eq!(print_category(b"Export"), Some((b"Export".as_slice(), b"ExportState".as_slice())));
+
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj(
+                    "<< /Type /Catalog /Pages 2 0 R /OCProperties << \
+                     /OCGs [5 0 R 6 0 R] \
+                     /D << /BaseState /OFF /ON [5 0 R] /RBGroups [[5 0 R 99 0 R]] \
+                     /AS [ << /Event /Print /Category 123 /OCGs [5 0 R] >> \
+                           << /Event /Print /Category /Print /OCGs [5 0 R] >> ] >> >> >>",
+                )
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /Properties << /M1 7 0 R /M2 8 0 R /M3 9 0 R /M4 10 0 R /M5 11 0 R /M6 12 0 R >> >> >>")
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .obj("<< /Type /OCG /Name (On) /Usage << /Print << /PrintState /INVALID >> >> >>")
+                .obj("<< /Type /OCG /Name (Off) >>")
+                .obj("<< /Type /OCMD /OCGs 6 0 R /P /AnyOff >>")
+                .obj("<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AllOff >>")
+                .obj("<< /Type /OCMD /P /AnyOn >>")
+                .obj("<< /Type /OCMD /VE [/And 5 0 R] >>")
+                .obj("<< /Type /OCMD /VE [/And 123] >>")
+                .obj("<< /Type /OCMD /OCGs [5 0 R] /P /AnyOff >>")
+                .build(),
+        );
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let mut layers = vec![
+            Layer { id: (5, 0), name: "On".into(), visible: false, initial: true },
+            Layer { id: (6, 0), name: "Off".into(), visible: false, initial: false },
+        ];
+        let _ = print_layer_states(&cos, &layers);
+        let mut vis = ViewLayers::new(&cos, &layers);
+        for obj_num in 7..=12 {
+            let _ = vis.hides(pdfcraft_cos::ObjRef::new(obj_num, 0));
+        }
+        assert!(apply_layer_state(&mut layers, &[vec![(5, 0), (99, 0)]], &[(LayerOp::On, (5, 0))], true));
+    }
 }

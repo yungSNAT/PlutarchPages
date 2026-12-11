@@ -226,9 +226,7 @@ fn apply(
         if right.is_none() && !change.text.is_empty() {
             return Err(EditError::Invalid("the new words were not drawn".into()));
         }
-        if let Some(slot) = rights.get_mut(at) {
-            *slot = right;
-        }
+        rights[at] = right;
     }
     Ok((rights, substituted))
 }
@@ -432,5 +430,50 @@ mod tests {
         let mut redrawn = BTreeSet::from([1]);
         let planned = changes(&counts, &kept_words(&old, &new).unwrap(), &new, &mut redrawn);
         assert_eq!(planned, [Change { runs: 0..2, words: 0..2, text: "x b".to_owned(), squeeze: None }]);
+    }
+
+    #[test]
+    fn rewrite_changed_words_rejects_turned_and_split_letter_ocr_and_drawn_right_detects_moved_text() {
+        use pdfcraft_cos::{Dict, Object, Stream};
+        let make_ocr = |content: &[u8]| {
+            let mut doc = Document::new_empty();
+            let helv = Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Font")),
+                (b"Subtype".to_vec(), Object::name("Type1")),
+                (b"BaseFont".to_vec(), Object::name("Helvetica")),
+            ]);
+            let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.to_vec())));
+            let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(helv))])))]);
+            let p = doc.add(Object::Dict(Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Page")),
+                (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+                (b"Resources".to_vec(), Object::Dict(res)),
+                (b"Contents".to_vec(), Object::Ref(s)),
+            ])));
+            let pages = doc.add(Object::Dict(Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Pages")),
+                (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+                (b"Count".to_vec(), Object::Int(1)),
+            ])));
+            doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+            let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+            doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+            doc
+        };
+        let style = BlockStyle { changed_words_only: true, ..Default::default() };
+
+        // Rotated invisible OCR text -> !line.upright() returns None.
+        let mut doc_rot = make_ocr(b"BT /F1 12 Tf 3 Tr 0 1 -1 0 50 50 Tm (one) Tj 25 0 Td (two) Tj ET");
+        let (lines, blocks) = crate::text_lines_and_blocks(&doc_rot, 0).expect("rot");
+        assert!(rewrite_changed_words(&mut doc_rot, 0, &blocks[0], &lines, "one three", &style, 64).is_none());
+
+        // Per-letter runs forming one word -> editor_text words != old words returns None.
+        let mut doc_split = make_ocr(b"BT /F1 12 Tf 3 Tr 1 0 0 1 10 100 Tm (a) Tj 6 0 Td (b) Tj ET");
+        let (lines2, blocks2) = crate::text_lines_and_blocks(&doc_split, 0).expect("split");
+        assert!(rewrite_changed_words(&mut doc_split, 0, &blocks2[0], &lines2, "xy", &style, 64).is_none());
+
+        // drawn_right returns Err when an untouched line disappears from `after`.
+        let wlines = word_lines(&doc_split, 0).expect("wlines");
+        assert!(drawn_right(&wlines, &[0], &[]).is_err());
     }
 }

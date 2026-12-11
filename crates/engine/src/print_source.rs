@@ -131,3 +131,36 @@ impl PrintSource {
         self.cos().map_or_else(|_| Vec::new(), |cos| pdfcraft_print::type3_pages(&cos, pages, content))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, ExportSource, PrintSource, StatusCaptions, print};
+
+    fn minimal_pdf() -> Arc<Vec<u8>> {
+        Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        )
+    }
+
+    #[test]
+    fn cos_opens_from_bytes_and_low_res_skips_type3() {
+        let bytes = minimal_pdf();
+        let source = PrintSource {
+            export: ExportSource { bytes: bytes.clone(), config: Default::default(), pages: 1, sizes: vec![(200.0, 200.0)] },
+            working: None,
+            bytes,
+            password: None,
+            layers: Vec::new(),
+            layers_changed: false,
+            low_resolution_only: true,
+            signatures: Arc::default(),
+            captions: Arc::new(StatusCaptions { valid: String::new(), unknown: String::new(), invalid: String::new() }),
+        };
+        assert!(source.cos().is_ok());
+        assert!(source.type3_pages(&[0], print::Content::Document).is_empty());
+    }
+}

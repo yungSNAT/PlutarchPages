@@ -263,5 +263,24 @@ mod tests {
         let far = [[-1e9, -1e9], [1e9, -1e9], [1e9, 1e9], [-1e9, 1e9]];
         let out = warp(&src, 10, 10, far).unwrap();
         assert!((out.width as f64) * (out.height as f64) <= MAX_PIXELS);
+
+        let huge = [[-1e308, -1e308], [1e308, -1e308], [1e308, 1e308], [-1e308, 1e308]];
+        assert!(warp(&src, 10, 10, huge).is_err());
+
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("cam.pdf", None, bytes, None).unwrap();
+        s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
+        assert!(s.detect_camera_corners(id, 0).is_none());
+        let quad = [[10.0, 10.0], [190.0, 10.0], [190.0, 190.0], [10.0, 190.0]];
+        assert!(s.enhance_camera_page(id, 0, quad).is_err());
+        s.doc_mut(id).unwrap().read_only_reason = Some("locked".into());
+        assert!(matches!(s.enhance_camera_page(id, 0, quad), Err(EditError::ReadOnly(_))));
     }
 }

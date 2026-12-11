@@ -338,3 +338,16 @@ fn pdfcraft_organize_boxes(doc: &Document, page: usize) -> Result<[[f64; 4]; 5],
     let (bleed, trim, art) = (rect(b"BleedBox").map(clip), rect(b"TrimBox").map(clip), rect(b"ArtBox").map(clip));
     Ok([media, crop, bleed.unwrap_or(crop), trim.unwrap_or(crop), art.unwrap_or(crop)])
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::PrinterMarks;
+
+    #[test]
+    fn printer_marks_reach_and_content_with_all_flags_disabled() {
+        let none = PrinterMarks { trim: false, bleed: false, registration: false, color_bars: false, page_info: false, ..Default::default() };
+        assert_eq!(none.reach(), 0.0);
+        let content = none.content([0.0, 0.0, 100.0, 100.0], [0.0, 0.0, 100.0, 100.0], 1, 1);
+        assert!(content.contains("/PCReg"));
+    }
+}

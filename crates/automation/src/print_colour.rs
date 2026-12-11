@@ -88,3 +88,21 @@ impl Automation {
         Ok(json!({ "count": list.len(), "profiles": list }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::file_access::AutomationRoots;
+    use crate::{Args, Automation};
+
+    #[test]
+    fn printer_profile_without_read_authority_surfaces_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = AutomationRoots::new(None, Some(dir.path())).unwrap();
+        let a = Automation::new().with_automation_roots(roots);
+        let args = json!({ "color_management": "app", "color_profile": "sRGB" });
+        let err = a.managed_colour(&Args(&args)).unwrap_err().to_string();
+        assert!(err.contains("read authority is absent"), "{err}");
+    }
+}

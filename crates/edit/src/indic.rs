@@ -255,4 +255,25 @@ mod tests {
             assert_eq!(to_visual(s), s);
         }
     }
+
+    #[test]
+    fn zwj_final_halant_vowel_modifier_and_orphan_pre_base_vowel() {
+        // Virama + ZWJ + consonant cluster with pre-base vowel.
+        let logical_zwj = "\u{0915}\u{094D}\u{200D}\u{0937}\u{093F}";
+        let visual_zwj = "\u{093F}\u{0915}\u{094D}\u{200D}\u{0937}";
+        assert_eq!(to_logical(visual_zwj), logical_zwj);
+        assert_eq!(to_visual(logical_zwj), visual_zwj);
+
+        // Word-final virama not followed by a consonant.
+        assert_eq!(to_visual("\u{0915}\u{094D}"), "\u{0915}\u{094D}");
+
+        // Vowel modifier (anusvara) attached to pre-base vowel.
+        let logical_mod = "\u{0915}\u{093F}\u{0902}";
+        let visual_mod = "\u{093F}\u{0902}\u{0915}";
+        assert_eq!(to_logical(visual_mod), logical_mod);
+        assert_eq!(to_visual(logical_mod), visual_mod);
+
+        // Standalone pre-base vowel without a following consonant.
+        assert_eq!(to_logical("\u{093F} "), "\u{093F} ");
+    }
 }

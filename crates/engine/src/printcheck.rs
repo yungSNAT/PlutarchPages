@@ -490,4 +490,77 @@ mod tests {
         assert!(report.images.iter().all(|image| image.ppi.is_finite()), "{:?}", report.images);
         assert!(!report.findings.iter().any(|f| f.id == "image-ppi"), "{:?}", report.findings);
     }
+
+    #[test]
+    fn text_report_editorless_screen_intent_warn_ppi_and_form_images_are_covered() {
+        let clean = PrintReadiness {
+            pages: Vec::new(),
+            images: Vec::new(),
+            output_intents: vec!["sRGB IEC61966-2.1".into()],
+            fonts_not_embedded: Vec::new(),
+            pdfa_issues: Vec::new(),
+            findings: Vec::new(),
+            resolution_unknown: 1,
+        };
+        let txt = clean.text();
+        assert!(txt.contains("Output intent: sRGB IEC61966-2.1"));
+        assert!(txt.contains("Images with unknown resolution: 1"));
+        assert!(txt.contains("no problems found by the structural check"));
+        assert!(txt.contains("no stop for image resolution or bleed"));
+
+        let mut doc = Document::new_empty();
+        // 200x200 image drawn at 72x72 pt => 200 ppi (triggers WARN_PPI < 300).
+        let warn_img = image(&mut doc, 200, 200);
+        // Zero-width image drawn at 72x72 pt => placed_ppi returns NaN (triggers image-ppi-unknown).
+        let zero_img = image(&mut doc, 0, 10);
+        // Form XObject drawing another image (covers placed_ppi None and effective_resolutions).
+        let inner_img = image(&mut doc, 400, 400);
+        let mut form_res = pdfcraft_cos::Dict::new();
+        let mut form_xobj = pdfcraft_cos::Dict::new();
+        form_xobj.set(b"Inner".to_vec(), Object::Ref(inner_img));
+        form_res.set(b"XObject".to_vec(), Object::Dict(form_xobj));
+        let mut form_dict = pdfcraft_cos::Dict::new();
+        form_dict.set(b"Type".to_vec(), Object::name("XObject"));
+        form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        form_dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 72.into(), 72.into()]));
+        form_dict.set(b"Resources".to_vec(), Object::Dict(form_res));
+        let form = doc.add(pdfcraft_cos::Stream::from_raw(form_dict, b"q 72 0 0 72 0 0 cm /Inner Do Q".to_vec()));
+
+        let p = page(&mut doc, "Im", warn_img, "q 72 0 0 72 0 0 cm /Im Do Q q 72 0 0 72 0 100 cm /Zero Do Q q 72 0 0 72 100 0 cm /Fm Do Q");
+        doc.update_dict(p, |d| {
+            let mut xobj = pdfcraft_cos::Dict::new();
+            xobj.set(b"Im".to_vec(), Object::Ref(warn_img));
+            xobj.set(b"Zero".to_vec(), Object::Ref(zero_img));
+            xobj.set(b"Fm".to_vec(), Object::Ref(form));
+            let mut res = pdfcraft_cos::Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            d.set(b"Resources".to_vec(), Object::Dict(res));
+        })
+        .unwrap();
+        let mut intent = pdfcraft_cos::Dict::new();
+        intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+        intent.set(b"S".to_vec(), Object::name("GTS_PDFA1"));
+        intent.set(b"OutputConditionIdentifier".to_vec(), Object::String(pdfcraft_cos::PdfString::text("sRGB IEC61966-2.1")));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |d| d.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]))).unwrap();
+
+        let report = inspect(&doc);
+        assert!(report.findings.iter().any(|f| f.id == "image-ppi" && f.severity == "warn"));
+        assert!(report.findings.iter().any(|f| f.id == "output-intent"));
+        assert!(report.findings.iter().any(|f| f.id == "image-ppi-unknown"));
+
+        // Editorless document returns the info finding.
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("noed.pdf", None, bytes, None).unwrap();
+        s.doc_mut(id).unwrap().editor = None;
+        let r = s.get(id).unwrap().print_readiness();
+        assert!(r.findings.iter().any(|f| f.id == "document"));
+    }
 }

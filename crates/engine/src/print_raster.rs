@@ -162,3 +162,26 @@ pub(crate) fn over_white(rgba: &mut [u8], grayscale: bool) {
 
 #[cfg(test)]
 mod fork_tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{Arc, ExportSource, Raster, pictures};
+
+    #[test]
+    fn pictures_handles_empty_and_duplicate_pages() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let cos = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+        let src = ExportSource { bytes, config: Default::default(), pages: 1, sizes: vec![(100.0, 100.0)] };
+        let raster = Raster { dpi: 72.0, grayscale: false, colour: None };
+        let empty = pictures(&src, &[], &cos, &[], &raster).unwrap();
+        assert!(empty.is_empty());
+        let deduped = pictures(&src, &[], &cos, &[0, 0], &raster).unwrap();
+        assert_eq!(deduped.len(), 1);
+    }
+}

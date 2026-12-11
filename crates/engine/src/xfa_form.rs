@@ -329,3 +329,17 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
     let Ok(results) = pdfcraft_forms::set_values(doc, &updates) else { return Ok(Vec::new()) };
     Ok(updates.into_iter().zip(results).filter(|(_, r)| r.is_ok()).map(|((name, _), _)| name).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_data_file, image_content_type, is_xfa_data_file};
+
+    #[test]
+    fn data_decoding_doctype_skip_and_jpeg_type_work() {
+        assert!(decode_data_file(b"%FDF-1.2\n").is_none());
+        let latin = decode_data_file(b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><data>caf\xe9</data>");
+        assert!(matches!(latin, Some(Ok(ref s)) if s.contains("caf\u{e9}")));
+        assert!(is_xfa_data_file("<!DOCTYPE xdp><xdp/>"));
+        assert_eq!(image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+    }
+}

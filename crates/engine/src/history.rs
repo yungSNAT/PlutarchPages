@@ -271,3 +271,19 @@ pub(crate) fn keys_after(edit: &Edit) -> Option<Keys> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Label, PageTextCache};
+
+    #[test]
+    fn page_text_cache_clones_and_label_handles_missing_hole() {
+        let cache = PageTextCache::default();
+        let cloned = cache.clone();
+        assert!(cloned.0.lock().is_ok());
+
+        let label = Label::with("Edit {item}", "Name");
+        assert_eq!(label.said("Plain text"), "Plain text");
+        assert_eq!(label.said("Reversed }{"), "Reversed }{");
+    }
+}

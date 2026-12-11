@@ -271,11 +271,8 @@ fn kept_run_follows(ops: &[Op], drop: &std::collections::HashSet<usize>) -> Vec<
         } else if op.is("Q")
             && let Some(q) = open.pop()
         {
-            for at in [q, i] {
-                if let Some(slot) = paired.get_mut(at) {
-                    *slot = true;
-                }
-            }
+            paired[q] = true;
+            paired[i] = true;
         }
     }
     let mut out = vec![false; ops.len()];
@@ -283,9 +280,7 @@ fn kept_run_follows(ops: &[Op], drop: &std::collections::HashSet<usize>) -> Vec<
     // What followed each `Q` still open (read backwards), restored at its `q`.
     let mut after_restore: Vec<bool> = Vec::new();
     for (i, op) in ops.iter().enumerate().rev() {
-        if let Some(slot) = out.get_mut(i) {
-            *slot = follows;
-        }
+        out[i] = follows;
         let pairs = paired.get(i).copied().unwrap_or(false);
         match op.op.as_slice() {
             b"Q" if pairs => {
@@ -464,14 +459,13 @@ fn fill_color(fill: &[Op]) -> [f64; 3] {
             op.operands.get(1).and_then(Object::as_f64).unwrap_or(0.0).clamp(0.0, 1.0),
             op.operands.get(2).and_then(Object::as_f64).unwrap_or(0.0).clamp(0.0, 1.0),
         ],
-        b"k" => {
+        _ => {
             let c = op.operands.first().and_then(Object::as_f64).unwrap_or(0.0);
             let m = op.operands.get(1).and_then(Object::as_f64).unwrap_or(0.0);
             let y = op.operands.get(2).and_then(Object::as_f64).unwrap_or(0.0);
             let k = op.operands.get(3).and_then(Object::as_f64).unwrap_or(0.0);
             [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)]
         }
-        _ => [0.0, 0.0, 0.0],
     }
 }
 
@@ -825,7 +819,7 @@ impl FormBudget {
 /// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
 /// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
 pub(crate) struct FormCall {
-    pub(crate) obj: Option<pdfcraft_cos::ObjRef>,
+    pub(crate) obj: pdfcraft_cos::ObjRef,
     pub(crate) data: Vec<u8>,
     /// The form, and its `/Resources` when they are an object of their own, which is what
     /// [`FormCall::resources`] reads.
@@ -887,8 +881,8 @@ pub(crate) fn form_call(
     let mut held = None;
     let o = resource_dict(doc, resources, b"XObject", &mut held)?.get(name)?;
     // Only a reference can name a stream, so nothing else needs reading, or copying.
-    let obj = Some(o.as_ref()?);
-    if obj.is_some_and(|r| path.contains(&r)) {
+    let obj = o.as_ref()?;
+    if path.contains(&obj) {
         budget.skipped = true;
         return None;
     }
@@ -1042,18 +1036,14 @@ impl<'a> FormWalk<'a> {
         let mut carry = Carry { ts: Ts { ctm: form.ctm, clip, ..ts }, text_left: *text_left, advance_gaps, saved_outside: saved, ..Carry::new() };
         let stream = self.next_stream;
         self.next_stream = self.next_stream.saturating_add(1);
-        if let Some(r) = form.obj {
-            self.path.push(r);
-        }
+        self.path.push(form.obj);
         self.calls.push(at);
         // A form with no resources of its own uses those it was drawn with, and their fonts.
-        let (resources, resources_of) = form.own_resources().map_or((resources, resources_of), |own| (own, form.obj));
+        let (resources, resources_of) = form.own_resources().map_or((resources, resources_of), |own| (own, Some(form.obj)));
         self.walk(&ops, resources, resources_of, &mut carry, &|_| stream)?;
         self.calls.pop();
         *text_left = carry.text_left;
-        if form.obj.is_some() {
-            self.path.pop();
-        }
+        self.path.pop();
         Ok(())
     }
 }
@@ -1088,4 +1078,90 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     }
     lines.retain(|l| !l.text.trim().is_empty());
     Ok((lines, w.budget.truncated))
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        ContentStream, DecodeBudget, Dict, Document, FormBudget, Matrix, Object, Op, Pieces, Read, Stream, dict_in_place, dropped_advances,
+        fill_color, form_call, reading_lines, rewritten_contents, splice, text_lines,
+    };
+
+    #[test]
+    fn lines_helpers_cover_splice_fill_color_dict_in_place_and_forms() {
+        // fill_color for sc with 1, 4, and 2 operands.
+        assert_eq!(fill_color(&[Op::new("sc", vec![Object::Real(0.5)])]), [0.5, 0.5, 0.5]);
+        assert_eq!(fill_color(&[Op::new("sc", vec![Object::Int(0), Object::Int(0), Object::Int(0), Object::Int(1)])]), [0.0, 0.0, 0.0]);
+        assert_eq!(fill_color(&[Op::new("sc", vec![Object::Int(0), Object::Int(1)])]), [0.0, 0.0, 0.0]);
+
+        // splice inserting before an op whose preceding byte is non-whitespace.
+        let pieces = Pieces::join(&[b"BT(a)Tj ET"]);
+        let ops = pieces.parse().ops;
+        let out = splice(&pieces, &ops, |i| if i == 1 { (vec![Op::new("q", Vec::new())], true) } else { (Vec::new(), true) });
+        assert!(String::from_utf8_lossy(&out[0]).contains("\nq\n"));
+
+        // rewritten_contents with unchanged stream and with non-stream entry.
+        let mut doc = Document::new_empty();
+        let cs = ContentStream { entry: Object::Null, data: b"q".to_vec(), read: Read::Whole };
+        assert_eq!(rewritten_contents(&mut doc, std::slice::from_ref(&cs), vec![b"q".to_vec()]).expect("same"), Object::Null);
+        assert!(rewritten_contents(&mut doc, &[cs], vec![b"Q".to_vec()]).is_ok());
+
+        // dict_in_place with non-dict/non-ref.
+        let mut held = None;
+        assert!(dict_in_place(&doc, &Object::Null, &mut held).is_none());
+
+        // form_call with undecodable form (hits budget.skipped = true).
+        let bad_form = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Subtype".to_vec(), Object::name("Form")), (b"Filter".to_vec(), Object::name("FlateDecode"))]),
+            b"bad".to_vec(),
+        )));
+        let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(bad_form))])))]);
+        let mut fb = FormBudget::new(DecodeBudget::page());
+        fb.strict = true;
+        let call = form_call(&doc, &res, b"F", Matrix::IDENTITY, &[], &mut fb);
+        assert!(call.is_some() && fb.skipped);
+
+        // dropped_advances with non-finite adjustment (Tc 1e308).
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let f_res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font.clone()))])))]);
+        let da_ops = pdfcraft_content::parse(b"BT /F1 12 Tf 1e308 Tc (a) Tj (b) Tj ET").ops;
+        let drop = std::collections::HashSet::from([3]);
+        assert!(dropped_advances(&doc, &da_ops, &f_res, &drop).is_empty());
+
+        // Multi-stream reading_lines + spaced runs in form + gs /Font unreadable_mode joining.
+        let mut doc2 = Document::new_empty();
+        let f_ref = doc2.add(Object::Dict(font));
+        let gs = Dict::from_iter([(b"Font".to_vec(), Object::Array(vec![Object::Ref(f_ref), Object::Int(12)]))]);
+        let form_r = doc2.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Subtype".to_vec(), Object::name("Form"))]),
+            b"BT /F1 12 Tf 10 100 Td (a) Tj 20 0 Td (b) Tj ET".to_vec(),
+        )));
+        let s1 = doc2.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /G1 gs 10 50 Td (x) Tj (y) Tj ET".to_vec())));
+        let s2 = doc2.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 10 80 Td (z) Tj ET /Fm Do".to_vec())));
+        let p_res = Dict::from_iter([
+            (b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(f_ref))]))),
+            (b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"G1".to_vec(), Object::Dict(gs))]))),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Fm".to_vec(), Object::Ref(form_r))]))),
+        ]);
+        let p_ref = doc2.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(p_res)),
+            (b"Contents".to_vec(), Object::Array(vec![Object::Ref(s1), Object::Ref(s2)])),
+        ])));
+        let pages_ref = doc2.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p_ref)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc2.update_dict(p_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("p");
+        let cat = doc2.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages_ref))])));
+        doc2.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        assert!(!text_lines(&doc2, 0).expect("tl").is_empty());
+        assert!(!reading_lines(&doc2, 0).expect("rl").0.is_empty());
+    }
 }

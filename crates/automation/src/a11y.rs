@@ -647,4 +647,40 @@ mod review_html_tests {
         assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;.pdf"));
         assert!(!html.contains("<script>"));
     }
+
+    #[test]
+    fn review_decisions_sidecar_warnings_and_compare_all() {
+        let err = review_decisions(&json!([{ "rule": "primary-language", "decision": "accepted", "extra": 1 }]), 1).unwrap_err();
+        assert!(err.to_string().contains("unknown decision property"));
+        let err = review_decisions(&json!([{ "rule": "primary-language", "decision": "maybe" }]), 1).unwrap_err();
+        assert!(err.to_string().contains("accepted, needs_work or skipped"));
+        let err = review_decisions(&json!([{ "rule": "primary-language", "decision": "accepted", "page": 5 }]), 2).unwrap_err();
+        assert!(err.to_string().contains("outside the document"));
+        let long = "x".repeat(4097);
+        let err = review_decisions(&json!([{ "rule": "primary-language", "decision": "accepted", "note": long }]), 1).unwrap_err();
+        assert!(err.to_string().contains("4096"));
+
+        let hash = "a".repeat(64);
+        assert!(parse_review_sidecar(json!({ "schema": 1, "sha256": hash, "pages": 0, "decisions": [] }).to_string().as_bytes()).is_err());
+        assert!(parse_review_sidecar(json!({ "schema": 2, "sha256": hash, "pages": 1, "decisions": [] }).to_string().as_bytes()).is_err());
+
+        let merged = with_warnings(json!({ "warnings": ["first"] }), vec!["second".into()]);
+        assert_eq!(merged["warnings"], json!(["first", "second"]));
+        assert_eq!(with_warnings(json!([1]), vec!["ignored".into()]), json!([1]));
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let d1 = a.session.open("a.pdf", None, std::sync::Arc::new(bytes.clone()), None).unwrap();
+        let d2 = a.session.open("b.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+        let cmp = a.review_record_value(&Args(&json!({ "before": d1.0, "after": d2.0, "all": true }))).unwrap();
+        assert!(cmp["rules"].as_array().is_some_and(|r| !r.is_empty()));
+
+        // Placement "after" parsed before applying the move
+        let err = a.accessibility_move_tag(&Args(&json!({ "doc": d1.0, "object": 99, "anchor": 100, "placement": "after" }))).unwrap_err();
+        assert!(!err.to_string().contains("placement must be"));
+    }
 }

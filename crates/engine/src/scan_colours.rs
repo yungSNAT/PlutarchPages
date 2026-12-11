@@ -82,3 +82,47 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
     Some((paper, ink))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, PageInfo, TextBlock, sample};
+
+    fn block(rect: [f64; 4], invisible: bool) -> TextBlock {
+        TextBlock {
+            text: "x".into(),
+            rect,
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: Vec::new(),
+            rows: Vec::new(),
+            editor_text: "x".into(),
+            reflow_text: "x".into(),
+            spans: Vec::new(),
+            invisible,
+        }
+    }
+
+    #[test]
+    fn sample_rejects_invalid_and_handles_empty_ink() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let info = PageInfo { width: 200.0, height: 200.0, label: "1".into(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
+
+        assert!(sample(&cos, &info, 0, &block([10.0, 10.0, 40.0, 24.0], false)).is_none());
+        assert!(sample(&cos, &info, 0, &block([f64::NAN, 10.0, 40.0, 24.0], true)).is_none());
+        assert!(sample(&cos, &info, 0, &block([500.0, 500.0, 520.0, 520.0], true)).is_none());
+        assert!(sample(&cos, &info, 9, &block([10.0, 10.0, 40.0, 24.0], true)).is_none());
+        let sampled = sample(&cos, &info, 0, &block([10.0, 10.0, 10.05, 10.05], true));
+        assert!(matches!(sampled, Some((_, ink)) if ink == [0.0; 3]));
+    }
+}

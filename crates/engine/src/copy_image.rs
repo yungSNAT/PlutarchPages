@@ -189,3 +189,32 @@ fn collect(cos: &Cos, res: &Dict, depth: usize, seen: &mut HashSet<ObjRef>, best
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Dict, HashSet, MAX_FORM_DEPTH, ObjRef, collect, is_picture, picture_in_form, resources};
+    use std::sync::Arc;
+
+    #[test]
+    fn generation_mismatch_form_recursion_and_depth_limit_are_handled() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Sub 5 0 R /Dup 5 0 R /Other 6 0 R >> >>", b"")
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Img 7 0 R >> >>", b"")
+                .stream("/Type /XObject /Subtype /PS", b"")
+                .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\x00\x00\x00\x00")
+                .build(),
+        );
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        assert!(!is_picture(&cos, ObjRef::new(7, 1), b""));
+        assert!(resources(&cos, ObjRef::new(1, 0)).is_none());
+        let mut seen = HashSet::new();
+        let mut best = None;
+        collect(&cos, &Dict::new(), MAX_FORM_DEPTH + 1, &mut seen, &mut best);
+        assert!(best.is_none());
+        assert_eq!(picture_in_form(&cos, ObjRef::new(4, 0)), Some(ObjRef::new(7, 0)));
+    }
+}

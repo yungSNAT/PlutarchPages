@@ -603,19 +603,18 @@ fn positioned_tracking(shown: &mut [Shown]) {
             }
             end = end.saturating_add(1);
         }
-        if let Some(run) = shown.get_mut(start..end) {
-            let mut gaps: Vec<f64> = run
-                .windows(2)
-                .filter_map(|pair| {
-                    let [prev, next] = pair else { return None };
-                    (!prev.text.trim().is_empty() && !next.text.trim().is_empty()).then(|| Pen::after(prev).continues(next, 0.0).1)
-                })
-                .collect();
-            let limit = run.first().map_or(0.0, |s| s.size * s.state.scale.abs() * 0.5);
-            let tracking = typical_tracking(&mut gaps, limit);
-            for s in run.iter_mut().skip(1) {
-                s.tracking = tracking;
-            }
+        let run = &mut shown[start..end];
+        let mut gaps: Vec<f64> = run
+            .windows(2)
+            .filter_map(|pair| {
+                let [prev, next] = pair else { return None };
+                (!prev.text.trim().is_empty() && !next.text.trim().is_empty()).then(|| Pen::after(prev).continues(next, 0.0).1)
+            })
+            .collect();
+        let limit = run.first().map_or(0.0, |s| s.size * s.state.scale.abs() * 0.5);
+        let tracking = typical_tracking(&mut gaps, limit);
+        for s in run.iter_mut().skip(1) {
+            s.tracking = tracking;
         }
         start = end;
     }
@@ -1381,4 +1380,117 @@ pub(super) fn interpret(
     carry.layer_scopes = marked.layer_scopes;
     positioned_tracking(&mut out);
     Ok(out)
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        AdvanceGap, Carry, Dict, Document, Gs, HashMap, MAX_CLIP_PARTS, MAX_GS, Matrix, Object, Op, TextState, clip_within, interpret, region,
+        select_gs,
+    };
+
+    #[test]
+    fn interp_covers_paint_gs_clips_actual_text_malformed_and_gap_cap() {
+        // paint_ops when self.stroke is empty and current.stroke is non-empty.
+        let mut cur = TextState::initial();
+        cur.stroke = vec![Op::new("G", vec![Object::Real(0.5)])];
+        let ops = TextState::initial().paint_ops(&cur, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert!(ops.iter().any(|o| o.is("G")));
+
+        // Gs::apply with non-name BM, ref SMask, and inline non-dict/non-name SMask.
+        let mut doc = Document::new_empty();
+        let smask_ref = doc.add(Object::Dict(Dict::new()));
+        let mut gs = Gs::default();
+        gs.apply(&doc, &Dict::from_iter([(b"BM".to_vec(), Object::Int(1)), (b"SMask".to_vec(), Object::Ref(smask_ref))]));
+        assert!(gs.soft_mask.is_some());
+        gs.apply(&doc, &Dict::from_iter([(b"SMask".to_vec(), Object::Null)]));
+        assert!(gs.soft_mask.is_none());
+
+        // clip_within exceeding MAX_CLIP_PARTS.
+        let part = region(&Matrix::IDENTITY, [0.0, 0.0, 10.0, 10.0]).expect("region");
+        let many = vec![part; 5];
+        assert_eq!(clip_within(&many, &many).len(), 1);
+
+        // select_gs exceeding MAX_GS.
+        let mut list = Vec::new();
+        for i in 0..=MAX_GS {
+            select_gs(&mut list, format!("G{i}").as_bytes(), None);
+        }
+        assert_eq!(list.len(), MAX_GS);
+
+        // interpret: 17 re's, bad re, non-finite re + W n, bad cm, bad Tf, missing gs, empty gs, bad Td, bad Tm,
+        // non-string ActualText, empty ActualText, ActualText spanning oc=0 and oc!=0, TJ with Null.
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        let ocg = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCG"))])));
+        let res = Dict::from_iter([
+            (b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))]))),
+            (b"Properties".to_vec(), Object::Dict(Dict::from_iter([(b"L1".to_vec(), Object::Ref(ocg))]))),
+        ]);
+        let props = res.get(b"Properties").and_then(Object::as_dict).cloned().unwrap_or_default();
+
+        let mut test_ops = Vec::new();
+        for _ in 0..=MAX_CLIP_PARTS {
+            test_ops.push(Op::new("re", vec![Object::Int(0), Object::Int(0), Object::Int(50), Object::Int(50)]));
+        }
+        test_ops.push(Op::new("re", vec![Object::Int(0)]));
+        test_ops.push(Op::new("n", Vec::new()));
+        test_ops.push(Op::new("re", vec![Object::Real(f64::INFINITY), Object::Int(0), Object::Int(10), Object::Int(10)]));
+        test_ops.push(Op::new("W", Vec::new()));
+        test_ops.push(Op::new("n", Vec::new()));
+        test_ops.push(Op::new("cm", vec![Object::Int(1), Object::Int(2)]));
+        test_ops.push(Op::new("gs", vec![Object::name("Missing")]));
+        test_ops.push(Op::new("gs", Vec::new()));
+        test_ops.push(Op::new("BT", Vec::new()));
+        test_ops.push(Op::new("Tf", vec![Object::Int(12)]));
+        test_ops.push(Op::new("Td", vec![Object::Int(1)]));
+        test_ops.push(Op::new("Tm", vec![Object::Int(1), Object::Int(2)]));
+        test_ops.push(Op::new("Tf", vec![Object::name("F1"), Object::Int(12)]));
+        test_ops.push(Op::new(
+            "TJ",
+            vec![Object::Array(vec![
+                Object::String(pdfcraft_cos::PdfString::text("a")),
+                Object::Null,
+                Object::String(pdfcraft_cos::PdfString::text("b")),
+            ])],
+        ));
+        test_ops.push(Op::new("BDC", vec![Object::name("Span"), Object::Dict(Dict::from_iter([(b"ActualText".to_vec(), Object::Null)]))]));
+        test_ops.push(Op::new("EMC", Vec::new()));
+        test_ops.push(Op::new(
+            "BDC",
+            vec![
+                Object::name("Span"),
+                Object::Dict(Dict::from_iter([(b"ActualText".to_vec(), Object::String(pdfcraft_cos::PdfString::text("empty")))])),
+            ],
+        ));
+        test_ops.push(Op::new("EMC", Vec::new()));
+        test_ops.push(Op::new(
+            "BDC",
+            vec![
+                Object::name("Span"),
+                Object::Dict(Dict::from_iter([(b"ActualText".to_vec(), Object::String(pdfcraft_cos::PdfString::text("ab")))])),
+            ],
+        ));
+        test_ops.push(Op::new("Tj", vec![Object::String(pdfcraft_cos::PdfString::text("a"))]));
+        test_ops.push(Op::new("BDC", vec![Object::name("OC"), Object::name("L1")]));
+        test_ops.push(Op::new("Tj", vec![Object::String(pdfcraft_cos::PdfString::text("b"))]));
+        test_ops.push(Op::new("EMC", Vec::new()));
+        test_ops.push(Op::new("EMC", Vec::new()));
+        test_ops.push(Op::new("ET", Vec::new()));
+        let shown = interpret(&doc, &test_ops, &res, None, &mut HashMap::new(), &mut Carry::new(), None, Some(&props)).expect("interpret");
+        assert!(!shown.is_empty());
+
+        // 100_000 advance_gaps cap.
+        let mut carry = Carry::new();
+        carry.advance_gaps = Some((0..100_000).map(|op| AdvanceGap { op, from: (0.0, 0.0), to: (1.0, 0.0) }).collect());
+        let gap_ops = vec![
+            Op::new("BT", Vec::new()),
+            Op::new("Tf", vec![Object::name("F1"), Object::Int(12)]),
+            Op::new("TJ", vec![Object::Array(vec![Object::Int(-500)])]),
+            Op::new("ET", Vec::new()),
+        ];
+        assert!(interpret(&doc, &gap_ops, &res, None, &mut HashMap::new(), &mut carry, None, None).is_err());
+    }
 }

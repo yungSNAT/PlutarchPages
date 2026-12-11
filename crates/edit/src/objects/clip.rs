@@ -275,3 +275,29 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
 #[cfg(test)]
 #[path = "clip_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{BTreeSet, HashMap, MAX_NESTING, Matrix, Object, Op, replay};
+
+    #[test]
+    fn replay_covers_nesting_cap_quote_and_td_ops() {
+        let mut deep: Vec<Op> = (0..=MAX_NESTING).map(|_| Op::new("q", Vec::new())).collect();
+        deep.push(Op::new("Do", vec![Object::name("X")]));
+        let keep = BTreeSet::from([deep.len() - 1]);
+        assert!(replay(&deep, &keep, &HashMap::new()).is_err());
+
+        let ops = vec![
+            Op::new("BT", Vec::new()),
+            Op::new("TD", vec![Object::Real(0.0), Object::Real(-14.0)]),
+            Op::new("\"", vec![Object::Real(1.0), Object::Real(2.0), Object::String(pdfcraft_cos::PdfString::text("hi"))]),
+            Op::new("ET", Vec::new()),
+        ];
+        let keep = BTreeSet::from([2]);
+        let shows = HashMap::from([(2, (Matrix::IDENTITY, 0))]);
+        let out = replay(&ops, &keep, &shows).expect("replay");
+        assert!(out.iter().any(|op| op.is("TL")));
+        assert!(out.iter().any(|op| op.is("Tw")));
+        assert!(out.iter().any(|op| op.is("Tc")));
+    }
+}

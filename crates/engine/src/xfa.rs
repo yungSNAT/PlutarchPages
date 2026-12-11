@@ -1863,4 +1863,16 @@ mod tests {
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
         assert!(relayout_changed_text(&mut doc, None, &before).is_err());
     }
+
+    #[test]
+    fn tree_walks_stop_at_depth_limit() {
+        let node = FormNode::default();
+        let mut soms = HashSet::new();
+        field_soms(&node, &mut soms, 65);
+        assert!(soms.is_empty());
+        assert!(find_container(&node, "x", 65).is_none());
+        let mut collected = Vec::new();
+        collect_fields(&node, &mut collected, 65);
+        assert!(collected.is_empty());
+    }
 }

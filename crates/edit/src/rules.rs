@@ -144,3 +144,48 @@ fn thin_bar(q: &[(f64, f64); 4]) -> Option<[f64; 4]> {
     let (w, h) = (r[2] - r[0], r[3] - r[1]);
     (r.iter().all(|v| v.is_finite()) && w.min(h) <= THIN && w.max(h) > THIN).then_some(r)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{MAX_RULES, page_rules};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    fn doc_with(content: &[u8]) -> Document {
+        let mut doc = Document::new_empty();
+        let stream = doc.add(Object::Stream(Stream::flate(Dict::new(), content)));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)]));
+        page.set(b"Contents".to_vec(), Object::Ref(stream));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn page_rules_covers_saves_curves_close_malformed_rotated_and_cap() {
+        let ops = format!(
+            "{} {} Q 1 2 cm 10 10 l 0 0 1 1 10 10 c 1 1 10 10 v h 0 0 re 0 0 m 20 0 l 20 20 l h S 0 0 m 20 0 l 20 20 l s 0 0 m 20 0 l n q 0.707 0.707 -0.707 0.707 0 0 cm 0 0 100 1 re f Q",
+            "q ".repeat(66),
+            "Q ".repeat(66)
+        );
+        let rules = page_rules(&doc_with(ops.as_bytes()), 0).expect("ops");
+        assert!(!rules.is_empty());
+
+        let many_rects = format!("{} n", "0 0 20 1 re ".repeat(MAX_RULES + 2));
+        assert!(page_rules(&doc_with(many_rects.as_bytes()), 0).expect("rect cap").is_empty());
+
+        let many_strokes = "0 0 m 20 0 l S ".repeat(MAX_RULES + 2);
+        assert_eq!(page_rules(&doc_with(many_strokes.as_bytes()), 0).expect("rule cap").len(), MAX_RULES);
+    }
+}

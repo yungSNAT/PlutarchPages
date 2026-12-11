@@ -223,3 +223,29 @@ impl Automation {
         Ok(with_warnings(json!({ "comments": n }), out.errors))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation};
+
+    #[test]
+    fn print_readiness_lists_embedded_images() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>")
+            .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8", [0u8; 12])
+            .stream("", b"q 100 0 0 100 10 10 cm /Im0 Do Q")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("img.pdf", None, Arc::new(bytes), None).unwrap();
+        let res = a.print_readiness(&Args(&json!({ "doc": doc.0 }))).unwrap();
+        let images = res["images"].as_array().unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0]["name"], "Im0");
+    }
+}

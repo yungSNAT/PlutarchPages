@@ -2263,4 +2263,31 @@ mod icon_mixed_review_tests {
             assert!(changes(&[before.clone()], &[before], &Default::default()).is_empty());
         }
     }
+
+    #[test]
+    fn js_helpers_and_guard_branches_are_covered() {
+        assert!(validate_reset_work(&[], &[], &[]).is_ok());
+        assert_eq!(kind(pdfcraft_forms::FieldKind::Signature), pdfcraft_js::FieldType::Signature);
+        assert_eq!(DocumentScriptEvent::CatalogOpen.trigger(), pdfcraft_forms::DocumentTrigger::Open);
+
+        let mut s = Session::new();
+        assert!(matches!(s.run_sign_event(DocId(999), "sig", SignEvent::Before), Err(EditError::NoDocument)));
+        s.set_javascript_view(DocId(999), 100.0, false, 0);
+        s.set_javascript(false);
+        assert_eq!(s.field_focus_target(DocId(999), "f", None, 0, FieldFocus::Enter), Ok(false));
+        assert!(s.start_javascript_target(DocId(999), "1+1", None, None).is_err());
+
+        // Non-JS link returns an error from link_javascript_job.
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Link /Rect [0 0 50 50] /A << /S /URI /URI (https://example.org) >> >>")
+                .build(),
+        );
+        s.set_javascript(true);
+        let id = s.open("uri.pdf", None, bytes, None).unwrap();
+        assert!(s.link_job(id, 0, 0).is_err());
+    }
 }

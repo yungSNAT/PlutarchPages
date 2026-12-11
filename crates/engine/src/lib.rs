@@ -246,6 +246,33 @@ fn display_config(config: &pdfcraft_render::RenderConfig) -> pdfcraft_render::Re
 pub const MAX_STAMP_LINE: usize = 200;
 
 #[cfg(test)]
+mod conversion_notes_tests {
+    use super::{conversion_notes_csv, conversion_notes_email};
+
+    #[test]
+    fn csv_and_email_notes_report_dropped_items() {
+        let csv = pdfcraft_create::CsvReport { rows: 10, columns: 4, rows_dropped: 3, columns_dropped: 2, replaced_characters: 1 };
+        let notes = conversion_notes_csv(&csv);
+        assert_eq!(notes.len(), 3);
+        assert!(notes[1].contains("3 row(s) past the first 10"));
+        assert!(notes[2].contains("2 column(s) past the first 4"));
+
+        let email = pdfcraft_create::EmailReport {
+            subject: "Hi".into(),
+            attachments: vec!["a.pdf".into()],
+            attachments_left_out: 4,
+            bodies_left_out: 2,
+            embedded: false,
+            replaced_characters: 0,
+        };
+        let notes = conversion_notes_email(&email);
+        assert_eq!(notes.len(), 3);
+        assert!(notes[1].contains("4 attachment(s) past the first 1"));
+        assert!(notes[2].contains("2 text part(s)"));
+    }
+}
+
+#[cfg(test)]
 mod document_actions_tests;
 #[cfg(test)]
 mod link_javascript_tests;

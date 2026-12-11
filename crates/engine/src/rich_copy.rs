@@ -386,4 +386,26 @@ mod tests {
         let err = s.get(id).unwrap().rich_copy(0, &text, &[]).unwrap_err();
         assert!(matches!(err, crate::EditError::NotPermitted(_)), "{err:?}");
     }
+
+    #[test]
+    fn hyphenated_wrap_truncation_and_nested_step_caps_are_handled() {
+        let mut s = Session::new();
+        let bytes = page_with(b"BT /F2 12 Tf 20 200 Td (hy-) Tj ET BT /F2 12 Tf 20 186 Td (phen) Tj ET");
+        let id = s.open("hyphen.pdf", None, Arc::new(bytes), None).unwrap();
+        let text = page_text(&s, id);
+        let all: Vec<usize> = (0..text.glyphs.len()).collect();
+        let doc = s.get(id).unwrap();
+        let copy = doc.rich_copy(0, &text, &all).unwrap();
+        assert!(copy.html.contains("hy-phen"));
+
+        let many = vec![0; (2 << 20) + 16];
+        let capped = doc.rich_copy(0, &text, &many).unwrap();
+        assert!(capped.truncated);
+
+        let blocks = vec![super::StyledBlock { rect: [0.0, 0.0, 100.0, 100.0], style: ClipStyle::default() }];
+        let mut zero_steps = 0;
+        assert!(super::holds_smaller(&blocks, &mut [None], 0, &mut zero_steps));
+        let mut steps = 10;
+        assert!(!super::holds_smaller(&blocks, &mut [], 0, &mut steps));
+    }
 }

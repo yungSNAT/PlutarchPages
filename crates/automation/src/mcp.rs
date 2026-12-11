@@ -345,9 +345,7 @@ fn tool_content(name: &str, content: Vec<Content>) -> Value {
             _ => false,
         });
     let mut result = call_result(content);
-    if let Some(object) = result.as_object_mut() {
-        object.insert("isError".into(), json!(failed));
-    }
+    result["isError"] = json!(failed);
     result
 }
 
@@ -648,5 +646,30 @@ mod tests {
         assert_eq!(replies[1]["error"]["code"], -32600);
         assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
         assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+    }
+
+    #[test]
+    fn blank_line_unknown_uri_png_batch_and_large_doc_resources() {
+        let mut server = McpServer::new(Automation::new());
+        assert!(server.handle_line("   \n").is_none());
+        assert_eq!(parse_uri("pdfcraft://doc/1/unknown"), None);
+
+        let png = crate::Content::Png { data: vec![1, 2, 3], width: 1, height: 1 };
+        let res = super::tool_content("doc_batch", vec![png]);
+        assert_eq!(res["isError"], false);
+
+        let arr = super::call_result(vec![crate::Content::Json(json!([1, 2]))]);
+        assert!(arr.get("structuredContent").is_none());
+
+        // A 51-page document omits per-page image resources from `resource_list`.
+        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        let kids: Vec<String> = (0..51).map(|i| format!("{} 0 R", 3 + i)).collect();
+        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count 51 /MediaBox [0 0 100 100] >>", kids.join(" ")));
+        for _ in 0..51 {
+            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
+        }
+        server.automation.session.open("big.pdf", None, std::sync::Arc::new(pdf.build()), None).unwrap();
+        let list = server.resource_list();
+        assert!(!list.iter().any(|r| r["uri"].as_str().is_some_and(|u| u.contains("/page/"))));
     }
 }

@@ -583,3 +583,57 @@ impl Automation {
         Ok(json!({ "files": files }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    fn blank_pages(n: usize) -> Vec<u8> {
+        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
+        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 200] >>", kids.join(" ")));
+        for _ in 0..n {
+            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
+        }
+        pdf.build()
+    }
+
+    #[test]
+    fn assemble_validation_and_split_branches() {
+        let mut a = Automation::new();
+        assert!(matches!(a.doc_create(&Args(&json!({ "from": "text" }))), Err(ToolError::InvalidArgs(_))));
+        assert!(matches!(a.doc_create(&Args(&json!({ "from": "csv" }))), Err(ToolError::InvalidArgs(_))));
+
+        let doc = a.session.open("two.pdf", None, Arc::new(blank_pages(2)), None).unwrap();
+
+        // page_transition_set dimension, motion, direction
+        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "horizontal", "motion": "inward" })))
+            .unwrap();
+        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "vertical" }))).unwrap();
+        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "diag" }))).is_err());
+        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "motion": "side" }))).is_err());
+        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Wipe", "direction": "bad" }))).is_err());
+
+        // page_set_box margins + rect conflict
+        assert!(a.page_set_box(&Args(&json!({ "doc": doc.0, "page": 1, "margins": [1, 1, 1, 1], "rect": [0, 0, 100, 100] }))).is_err());
+
+        // insert_blank invalid dimensions
+        assert!(a.insert_blank(&Args(&json!({ "doc": doc.0, "width": 0.0, "height": 100.0 }))).is_err());
+
+        // doc_create_multiple mismatched pages array
+        assert!(a.doc_create_multiple(&Args(&json!({ "paths": ["a.pdf"], "pages": "bad" }))).is_err());
+
+        // doc_split error branches and `before` split
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().to_string_lossy().into_owned();
+        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "max_mb": 0.0 }))).is_err());
+        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "bookmarks": true }))).is_err());
+        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "every": 0 }))).is_err());
+        let split = a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "before": [2] }))).unwrap();
+        assert_eq!(split["files"].as_array().unwrap().len(), 2);
+    }
+}

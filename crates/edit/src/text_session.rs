@@ -62,3 +62,30 @@ impl TextSession {
         rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Document, TextSession};
+    use pdfcraft_cos::{Dict, Object};
+
+    #[test]
+    fn open_errors_when_paragraph_index_missing() {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        assert!(TextSession::open(&doc, 0, 0).is_err());
+    }
+}

@@ -156,3 +156,23 @@ pub(crate) fn unrestricted(p: &pdfcraft_cos::Permissions) -> bool {
     const ALL: i32 = 0b1111_0011_1100; // bits 3–6 and 9–12
     p.owner || p.bits & ALL == ALL
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Changes, Printing, Protection};
+
+    #[test]
+    fn permission_bits_toggle_accessibility() {
+        let with_a11y = Protection {
+            permissions_password: Some("owner".into()),
+            printing: Printing::None,
+            changes: Changes::None,
+            copy: false,
+            accessibility: true,
+            ..Protection::default()
+        };
+        let without_a11y = Protection { accessibility: false, ..with_a11y.clone() };
+        assert_eq!(with_a11y.permission_bits(), 1 << 9);
+        assert_eq!(without_a11y.permission_bits(), 0);
+    }
+}

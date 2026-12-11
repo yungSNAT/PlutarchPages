@@ -686,4 +686,120 @@ mod tests {
         let fixed = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere).unwrap();
         assert_eq!(fixed, 1);
     }
+
+    #[test]
+    fn hairlines_covers_rewrite_shared_forms_resources_and_limits() {
+        let mut doc = Document::new_empty();
+        let null_ref = doc.add(Object::Null);
+        assert!(stream_of(&doc, null_ref).is_none());
+
+        // rewrite: >512 q, unmatched Q, bad cm, bad w, double m, unknown Do, stroke without path, stroke with path from prior stream.
+        let ops = format!("{} {} Q 1 2 cm w 0 0 m 1 1 m S /NoSuch Do 0 w S", "q ".repeat(514), "Q ".repeat(514));
+        let h = Hairlines::default();
+        let mut st = State::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
+        let mut forms = Vec::new();
+        let (out, n_fixed) = rewrite(ops.as_bytes(), &mut st, &h, None, &doc, &mut forms, &Renames::new());
+        assert!(out.is_some() && n_fixed >= 1);
+        let mut st_in_path = State { in_path: true, ..State::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0.0) };
+        let (out2, _) = rewrite(b"S", &mut st_in_path, &h, None, &doc, &mut forms, &Renames::new());
+        assert!(out2.is_none());
+
+        // fresh_name collision loop.
+        let mut xo_names = Dict::new();
+        xo_names.set(b"F_hl1".to_vec(), Object::Null);
+        assert_eq!(fresh_name(&xo_names, b"F"), b"F_hl2");
+
+        // fix_form: depth > MAX_DEPTH, matrix, outer form unchanged with copied inner form, repeated fix_form.
+        let inner_form = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"Matrix".to_vec(), Object::Array([1, 0, 0, 1, 0, 0].into_iter().map(Object::Int).collect())),
+            ]),
+            b"0 w 0 0 m 10 0 l S".to_vec(),
+        )));
+        let plain_form = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Type".to_vec(), Object::name("XObject")), (b"Subtype".to_vec(), Object::name("Form"))]),
+            b"5 w 0 0 m 10 0 l S".to_vec(),
+        )));
+        let outer_form = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (
+                    b"Resources".to_vec(),
+                    Object::Dict(Dict::from_iter([(
+                        b"XObject".to_vec(),
+                        Object::Dict(Dict::from_iter([(b"In".to_vec(), Object::Ref(inner_form))])),
+                    )])),
+                ),
+            ]),
+            b"/In Do".to_vec(),
+        )));
+        let mut run =
+            Run { done: HashMap::new(), shared: HashSet::from([inner_form]), used: HashMap::new(), original: HashMap::new(), budget: MAX_FORMS };
+        let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        assert_eq!(fix_form(&mut doc, &mut run, &h, inner_form, id, 1.0, MAX_DEPTH + 1), (inner_form, 0));
+        let (outer_to, outer_fixed) = fix_form(&mut doc, &mut run, &h, outer_form, id, 1.0, 0);
+        assert_eq!((outer_to, outer_fixed), (outer_form, 1));
+        assert_eq!(fix_form(&mut doc, &mut run, &h, outer_form, id, 1.0, 0), (outer_form, 0));
+
+        // fix_context: same form drawn twice at same scale (chosen hit) and at two scales both unchanged.
+        let mut ctx_res = Dict::new();
+        ctx_res.set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"P".to_vec(), Object::Ref(plain_form))])));
+        let _ = fix_context(&mut doc, &mut run, &h, &[b"/P Do /P Do 2 0 0 2 0 0 cm /P Do".to_vec()], &State::new(id, 1.0), Some(&ctx_res), 0);
+
+        // drawn_elsewhere with Type3 CharProcs, duplicate XObject ref, null XObject ref, null annot.
+        let glyph_thick = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"500 w 0 0 m 10 0 l S".to_vec())));
+        let mut t3_font = Dict::new();
+        t3_font.set(b"Subtype".to_vec(), Object::name("Type3"));
+        t3_font
+            .set(b"CharProcs".to_vec(), Object::Dict(Dict::from_iter([(b"a".to_vec(), Object::Ref(glyph_thick)), (b"bad".to_vec(), Object::Null)])));
+        let mut t3_empty = Dict::new();
+        t3_empty.set(b"Subtype".to_vec(), Object::name("Type3"));
+        let mut t1_font = Dict::new();
+        t1_font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        let pat2 = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(2))]), Vec::new())));
+        let p_res = Dict::from_iter([
+            (
+                b"Font".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"F1".to_vec(), Object::Dict(t3_font)),
+                    (b"F2".to_vec(), Object::Dict(t3_empty)),
+                    (b"F3".to_vec(), Object::Dict(t1_font)),
+                ])),
+            ),
+            (b"Pattern".to_vec(), Object::Dict(Dict::from_iter([(b"P2".to_vec(), Object::Ref(pat2))]))),
+            (
+                b"XObject".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"A".to_vec(), Object::Ref(plain_form)),
+                    (b"B".to_vec(), Object::Ref(plain_form)),
+                    (b"N".to_vec(), Object::Ref(null_ref)),
+                ])),
+            ),
+        ]);
+        let p0 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(p_res.clone())),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Null])),
+        ])));
+        let pages_ref = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p0, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages_ref))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let elsewhere_set = drawn_elsewhere(&doc, &[]);
+        assert!(elsewhere_set.contains(&glyph_thick));
+        assert!(!resources_below(&doc, Some(&p_res)).is_empty());
+
+        let mut done = HashSet::new();
+        let mut elsewhere_count = 0;
+        let h_all = Hairlines { type3: true, patterns: true, ..Default::default() };
+        assert_eq!(fix_in_resources(&mut doc, Some(&p_res), &h_all, &mut done, &elsewhere_set, &mut elsewhere_count).expect("res"), 0);
+    }
 }

@@ -1241,4 +1241,41 @@ mod recolour_tests {
             assert!(recolour(&doc, &stream, target).is_none());
         }
     }
+
+    #[test]
+    fn permission_and_run_edit_error_branches_are_covered() {
+        use super::{Edit, EditCtx, EditError, ImageEdit, check_permission, listed_names, run_edit};
+        use std::sync::Arc;
+
+        let no_perm = pdfcraft_cos::Permissions { owner: false, bits: 0, revision: 6 };
+        assert!(matches!(check_permission(&Edit::BookmarksFromTextStyles { levels: Vec::new() }, &no_perm), Err(EditError::NotPermitted(_))));
+        let fill_only = pdfcraft_cos::Permissions { owner: false, bits: 1 << 8, revision: 6 };
+        assert!(check_permission(&Edit::ResetForm { names: None }, &fill_only).is_ok());
+
+        let names: Vec<String> = (0..7).map(|i| format!("n{i}")).collect();
+        assert!(listed_names(&names).ends_with("and 2 more"));
+
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let mut cx = EditCtx::new(None, 0);
+        assert!(run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop([f64::NAN, 0.0, 1.0, 1.0]) }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Delete }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::PasteComments { xfdf: "<xfdf/>".into(), page: 0, offset: Some([0.0, 0.0]) }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::FixHairlines { pages: vec![0], settings: Default::default() }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::ApplyScriptChanges { changes: Vec::new() }, &mut cx).is_ok());
+        assert!(run_edit(&mut cos, &Edit::ResetForm { names: None }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::SetCalculationOrder { names: Vec::new() }, &mut cx).is_ok());
+        assert!(run_edit(&mut cos, &Edit::ReplaceImage { page: 0, index: 0, name: "a.png".into(), bytes: Arc::new(Vec::new()) }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::AddLinks { links: Vec::new(), style: Default::default() }, &mut cx).is_err());
+        assert!(run_edit(&mut cos, &Edit::ImportData { name: "bad.xfdf".into(), bytes: Arc::new(b"not xfdf".to_vec()) }, &mut cx).is_err());
+        assert!(
+            run_edit(&mut cos, &Edit::ImportData { name: "bad.pdf".into(), bytes: Arc::new(b"junk %PDF-1.7 broken".to_vec()) }, &mut cx).is_err()
+        );
+    }
 }

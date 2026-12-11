@@ -411,3 +411,60 @@ impl Automation {
         Ok(json!({ "trusted": self.session.trusted_certificates().iter().map(cert_json).collect::<Vec<_>>() }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::{appearance_arg, labels_arg};
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn appearance_labels_key_rect_certify_and_duplicate_trust() {
+        let app = appearance_arg(&json!({ "name": false, "date": false, "distinguished_name": true })).unwrap();
+        assert!(!app.name && !app.date && app.distinguished_name);
+        let lbl = labels_arg(&json!({ "distinguished_name": "DN" })).unwrap();
+        assert_eq!(lbl.distinguished_name, "DN");
+
+        let dir = tempfile::tempdir().unwrap();
+        let p12 = dir.path().join("id.p12");
+        let mut a = Automation::new();
+
+        // Unknown key type
+        let err = a
+            .sign_id_create(&Args(&json!({ "name": "Test", "password": "test-password-123", "path": p12.to_string_lossy(), "key": "ed25519" })))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown key")));
+
+        // Create a fast P-256 identity, then trust it twice to hit duplicate dedup.
+        a.sign_id_create(&Args(&json!({ "name": "Test", "path": p12.to_string_lossy(), "key": "p256", "password": "test-password-123" }))).unwrap();
+        let trusted =
+            a.sign_trust(&Args(&json!({ "paths": [p12.to_string_lossy(), p12.to_string_lossy()], "password": "test-password-123" }))).unwrap();
+        assert_eq!(trusted["trusted"].as_array().unwrap().len(), 1);
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // Too-small signature rectangle
+        let err = a
+            .sign_document(&Args(
+                &json!({ "doc": doc.0, "page": 1, "rect": [10, 10, 12, 12], "id": p12.to_string_lossy(), "password": "test-password-123" }),
+            ))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("too small")), "{err}");
+
+        // Certify string levels (valid ID; fails right after parsing certify because `path` is missing)
+        for level in ["no_changes", "form_fill", "comments"] {
+            let err = a
+                .sign_document(&Args(&json!({ "doc": doc.0, "certify": level, "id": p12.to_string_lossy(), "password": "test-password-123" })))
+                .unwrap_err();
+            assert!(!err.to_string().contains("unknown certify"), "{level}: {err}");
+        }
+    }
+}

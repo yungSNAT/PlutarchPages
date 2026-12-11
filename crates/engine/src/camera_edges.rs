@@ -504,5 +504,13 @@ mod tests {
         assert_eq!(detect_document(&[0; 40], 10, 1), None);
         assert_eq!(detect_document(&[0; 64 * 64 * 4], 64, 63), None);
         assert_eq!(detect_document(&vec![255; 64 * 64 * 4], 64, 64), None);
+
+        assert!(intersect(Line { theta: 0.0, rho: 1.0 }, Line { theta: 0.0, rho: 2.0 }).is_none());
+        assert_eq!(support([0.0, 0.0], [0.5, 0.0], &[], 10, 10), 0.0);
+        assert_eq!(support([0.0, 0.0], [5.0, 0.0], &vec![None; 100], 10, 10), 0.0);
+        let tiny = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        assert!(refine(tiny, &vec![None; 100], 10, 10).is_none());
+        let sparse = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
+        assert!(refine(sparse, &vec![None; 100], 10, 10).is_none());
     }
 }

@@ -188,3 +188,18 @@ impl Document {
         })?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, RenderConfig, UnmarkedPages, render_one};
+
+    #[test]
+    fn render_rejects_bad_scale_and_corrupt_bytes() {
+        let bad = Arc::new(b"not a pdf".to_vec());
+        let mut unmarked = UnmarkedPages { bytes: bad.clone(), config: RenderConfig::default(), parsed: None, builds: 0 };
+        assert!(unmarked.render_page(0, 0.0).is_err());
+        assert!(unmarked.render_page(0, f32::NAN).is_err());
+        assert!(render_one(&bad, &RenderConfig::default(), 0, -1.0).is_err());
+        assert!(render_one(&bad, &RenderConfig::default(), 0, 1.0).is_err());
+    }
+}

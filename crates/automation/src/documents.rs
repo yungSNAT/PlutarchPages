@@ -876,4 +876,70 @@ mod export_dpi_tests {
         let res = auto.export("doc_export_images", &Args(&export_args)).unwrap();
         assert!(res["lower_dpi"].as_array().is_some_and(|a| !a.is_empty()), "{res}");
     }
+
+    #[test]
+    fn initial_view_variants_and_errors() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("v.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+
+        for nav in ["page", "bookmarks", "attachments", "layers"] {
+            a.doc_initial_view(&Args(&json!({ "doc": doc.0, "navigation": nav }))).unwrap();
+        }
+        assert!(a.doc_initial_view(&Args(&json!({ "doc": doc.0, "navigation": "bogus" }))).is_err());
+
+        for lay in ["default", "single", "continuous", "two_up_continuous", "two_up_cover", "two_up_continuous_cover"] {
+            a.doc_initial_view(&Args(&json!({ "doc": doc.0, "layout": lay }))).unwrap();
+        }
+        for mag in ["default", "actual", "fit_page", "fit_width", "fit_height", "fit_visible"] {
+            a.doc_initial_view(&Args(&json!({ "doc": doc.0, "magnification": mag }))).unwrap();
+        }
+        assert!(a.doc_initial_view(&Args(&json!({ "doc": doc.0, "magnification": "bogus" }))).is_err());
+        assert!(a.doc_initial_view(&Args(&json!({ "doc": doc.0, "magnification": true }))).is_err());
+
+        a.doc_initial_view(&Args(&json!({ "doc": doc.0, "binding": "left" }))).unwrap();
+        assert!(a.doc_initial_view(&Args(&json!({ "doc": doc.0, "binding": "up" }))).is_err());
+    }
+
+    #[test]
+    fn optimize_marks_protect_and_both_roots_branches() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("stamp.pdf");
+        std::fs::write(&pdf_path, &bytes).unwrap();
+
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+
+        // doc_optimize mono compression ccitt_g4 and non-array discard error
+        let opt_out = dir.path().join("opt.pdf").to_string_lossy().into_owned();
+        a.doc_optimize(&Args(&json!({ "doc": doc.0, "path": opt_out, "monochrome": { "compression": "ccitt_g4" } }))).unwrap();
+        assert!(a.doc_optimize(&Args(&json!({ "doc": doc.0, "path": opt_out, "discard": "bad" }))).is_err());
+
+        // marks header/footer font_size, Times, start_number, and watermark from file
+        a.marks("doc_header_footer", &Args(&json!({ "doc": doc.0, "header_center": "p", "font": "Times", "font_size": 10.0, "start_number": 2 })))
+            .unwrap();
+        a.marks("doc_watermark", &Args(&json!({ "doc": doc.0, "file": pdf_path.to_string_lossy() }))).unwrap();
+
+        // doc_protect printing/changes/compatibility variants & errors
+        for (printing, compat) in [("none", "aes-128"), ("high", "rc4-128"), ("high", "rc4-40")] {
+            a.doc_protect(&Args(&json!({
+                "doc": doc.0,
+                "permissions_password": "pw",
+                "printing": printing,
+                "compatibility": compat
+            })))
+            .unwrap();
+        }
+        assert!(a.doc_protect(&Args(&json!({ "doc": doc.0, "permissions_password": "pw", "printing": "bogus" }))).is_err());
+        assert!(a.doc_protect(&Args(&json!({ "doc": doc.0, "permissions_password": "pw", "changes": "bogus" }))).is_err());
+    }
 }

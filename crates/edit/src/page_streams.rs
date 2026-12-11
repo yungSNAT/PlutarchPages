@@ -67,3 +67,17 @@ impl PageStreams {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Dict, Document, Object, PageStreams};
+
+    #[test]
+    fn read_returns_none_when_contents_ref_is_not_stream() {
+        let mut doc = Document::new_empty();
+        let non_stream = doc.add(Object::Null);
+        let mut page = Dict::new();
+        page.set(b"Contents".to_vec(), Object::Ref(non_stream));
+        assert!(PageStreams::read(&doc, &page).is_none());
+    }
+}

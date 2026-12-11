@@ -46,9 +46,7 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     // Page numbers count up from start_number, so the last selected page needs the most room.
     // Refuse the whole run before drawing anything: headers applied to some pages and then a
     // failed page number would leave the document half changed.
-    let last_number = u64::from(hf.start_number)
-        .checked_add(pages.len().saturating_sub(1) as u64)
-        .ok_or_else(|| EditError::Invalid("the header page numbers are too large".into()))?;
+    let last_number = u64::from(hf.start_number).saturating_add(pages.len().saturating_sub(1) as u64);
     if last_number > u64::from(u32::MAX) {
         return Err(EditError::Invalid(format!(
             "the header start number {} leaves no room for {} pages (page numbers stop at {})",
@@ -359,4 +357,69 @@ pub fn remove_marks(doc: &mut Document, pages: &[usize], kind: MarkKind) -> Resu
 /// Which kinds of marks the document has (for enabling Update/Remove).
 pub fn marks_present(doc: &Document) -> Vec<MarkKind> {
     added::scan_markers(doc).marks
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::super::place::{WRAP_CLOSE, WRAP_OPEN, tagged};
+    use super::{Context, Document, HeaderFooter, MarkKind, Object, Watermark, add_header_footer, add_watermark, remove_marks};
+    use pdfcraft_cos::{Dict, Stream};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)]));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn header_footer_and_watermark_validation_underline_and_wrapper_strip() {
+        let mut doc = one_page_doc();
+        let cx = Context::default();
+
+        let bad_thai_hf = HeaderFooter {
+            text: ["\u{0E3B}".into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+            ..Default::default()
+        };
+        assert!(add_header_footer(&mut doc, &[0], &bad_thai_hf, false, &cx).is_err());
+
+        let bad_size_hf = HeaderFooter {
+            text: ["hi".into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+            font_size: 0.0,
+            ..Default::default()
+        };
+        assert!(add_header_footer(&mut doc, &[0], &bad_size_hf, false, &cx).is_err());
+
+        let ul_hf = HeaderFooter {
+            text: ["hi".into(), String::new(), String::new(), String::new(), String::new(), String::new()],
+            underline: true,
+            ..Default::default()
+        };
+        add_header_footer(&mut doc, &[0], &ul_hf, false, &cx).expect("underline header");
+
+        let bad_thai_wm = Watermark { text: "\u{0E3B}".into(), ..Default::default() };
+        assert!(add_watermark(&mut doc, &[0], &bad_thai_wm, false).is_err());
+
+        // Adjacent empty wrapper pair [open, close] followed by a mark exercises discarded.contains(&close).
+        let mut doc2 = one_page_doc();
+        let open = Object::Ref(doc2.add(Object::Stream(Stream::from_raw(tagged("Wrap"), WRAP_OPEN.to_vec()))));
+        let close = Object::Ref(doc2.add(Object::Stream(Stream::from_raw(tagged("Wrap"), WRAP_CLOSE.to_vec()))));
+        let mark = Object::Ref(doc2.add(Object::Stream(Stream::flate(tagged(MarkKind::HeaderFooter.tag()), b""))));
+        let p = pdfcraft_model::pages(&doc2)[0].obj;
+        doc2.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Array(vec![open, close, mark]))).expect("contents");
+        assert_eq!(remove_marks(&mut doc2, &[0], MarkKind::HeaderFooter).expect("remove"), 1);
+    }
 }

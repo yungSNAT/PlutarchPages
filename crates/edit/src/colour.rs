@@ -228,3 +228,46 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
         Space::Pattern => [0.0, 0.0, 0.0],
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Space, rgb, space_of};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    #[test]
+    fn space_of_components_and_rgb_cover_edge_variants() {
+        let doc = Document::new_empty();
+        let cs = Dict::new();
+
+        assert_eq!(space_of(&doc, &Object::name("DeviceRGB"), &cs, 5), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::name("Pattern"), &cs, 0), Space::Pattern);
+        assert_eq!(space_of(&doc, &Object::name("UnknownCS"), &cs, 0), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::Null, &cs, 0), Space::Gray);
+
+        // ICCBased with non-stream and with N=1.
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Null]), &cs, 0), Space::Rgb);
+        let mut icc1 = Dict::new();
+        icc1.set(b"N".to_vec(), Object::Int(1));
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Stream(Stream::flate(icc1, b""))]), &cs, 0), Space::Gray);
+
+        // Indexed with non-string/stream table and with missing table.
+        let idx_null = space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Null]), &cs, 0);
+        assert_eq!(idx_null.components(), 1);
+        let idx_short = space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1)]), &cs, 0);
+        assert_eq!(idx_short.components(), 1);
+
+        // Separation with non-dict/stream transform.
+        let sep =
+            space_of(&doc, &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceGray"), Object::Null]), &cs, 0);
+        assert_eq!(sep.components(), 1);
+
+        // Array-form device spaces and unknown array family.
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceGray")]), &cs, 0), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceRGB")]), &cs, 0), Space::Rgb);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceCMYK")]), &cs, 0), Space::Cmyk);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("Other")]), &cs, 0), Space::Gray);
+
+        assert_eq!(Space::Pattern.components(), 0);
+        assert_eq!(rgb(&Space::Pattern, &[]), [0.0, 0.0, 0.0]);
+    }
+}

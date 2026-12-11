@@ -351,3 +351,47 @@ fn drop_fonts(doc: &Document, res: &mut Dict, names: &[Vec<u8>]) {
     }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{AddedImage, AddedText, Content, Dict, Document, ObjRef, Object, Stream, TAG, scan_markers, validate};
+
+    #[test]
+    fn validate_rejects_invalid_geometry_and_metrics() {
+        let base = AddedText { rect: [0.0, 0.0, 100.0, 40.0], text: "hi".into(), ..Default::default() };
+        assert!(validate(&Content::Text(AddedText { rect: [f64::NAN, 0.0, 10.0, 10.0], ..base.clone() })).is_err());
+        assert!(validate(&Content::Text(AddedText { size: 0.5, ..base.clone() })).is_err());
+        assert!(validate(&Content::Text(AddedText { char_spacing: 501.0, ..base.clone() })).is_err());
+        assert!(validate(&Content::Text(AddedText { rect: [0.0, 0.0, 0.5, 10.0], ..base })).is_err());
+        assert!(validate(&Content::Image(AddedImage::new([0.0, 0.0, 0.5, 10.0], ObjRef::new(1, 0)))).is_err());
+    }
+
+    #[test]
+    fn scan_markers_ignores_unknown_added_kind() {
+        let mut doc = Document::new_empty();
+        let mut params = Dict::new();
+        params.set(b"Kind".to_vec(), Object::name("Other"));
+        params.set(b"Rect".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(10.0), Object::Real(10.0)]));
+        let mut sd = Dict::new();
+        sd.set(b"PCMark".to_vec(), Object::name(TAG));
+        sd.set(b"PCAdded".to_vec(), Object::Dict(params));
+        let stream = doc.add(Object::Stream(Stream::flate(sd, b"")));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        page.set(b"Contents".to_vec(), Object::Ref(stream));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        assert!(scan_markers(&doc).added.is_empty());
+    }
+}

@@ -344,3 +344,54 @@ fn at(
 mod rewrite_order_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{MAX_REFUSALS, Replace, Replacement, Skip, Which, refused};
+    use crate::Session;
+    use std::sync::Arc;
+
+    #[test]
+    fn skip_wordings_keys_refusal_cap_and_noop_replace_are_covered() {
+        for skip in [Skip::SpansParagraphs, Skip::ScannedText, Skip::MissingGlyphs, Skip::Refused, Skip::NotEditable] {
+            assert!(!skip.wording().is_empty());
+            assert!(!skip.key().is_empty());
+        }
+        let mut rep = Replacement::default();
+        for i in 0..=MAX_REFUSALS {
+            refused(&mut rep, 1, i, "err".into());
+        }
+        assert_eq!(rep.refusals.len(), MAX_REFUSALS);
+
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", b"BT /F1 12 Tf 20 150 Td (Hello) Tj ET")
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("same.pdf", None, bytes.clone(), None).unwrap();
+        let query = Replace { find: "Hello".into(), with: "Hello".into(), case_sensitive: true, whole_words: false };
+        let plan = s.get(id).unwrap().plan_replace(&[0], &query, Which::All, None).unwrap();
+        assert_eq!(plan.replaced, 1);
+
+        // Permission check on encrypted document with no edit rights.
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        cos.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: 0,
+            encrypt_metadata: true,
+            seed: [9; 32],
+        })
+        .unwrap();
+        let locked = pdfcraft_cos::write_full(&cos, &Default::default()).unwrap();
+        let lid = s.open("locked.pdf", None, Arc::new(locked), None).unwrap();
+        let query = Replace { find: "Hello".into(), with: "World".into(), case_sensitive: true, whole_words: false };
+        assert!(s.get(lid).unwrap().plan_replace(&[0], &query, Which::All, None).is_err());
+    }
+}

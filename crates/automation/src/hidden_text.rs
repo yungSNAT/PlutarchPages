@@ -78,9 +78,7 @@ impl Characters {
         self.entries.1 = self.entries.1.saturating_add(1);
         if self.entries.0.len() < MAX_ENTRIES {
             let mut value = entry(reason, &text, rect);
-            if let Some(object) = value.as_object_mut() {
-                object.insert("text_truncated".into(), truncated.into());
-            }
+            value["text_truncated"] = truncated.into();
             self.entries.0.push(value);
         }
     }
@@ -311,9 +309,7 @@ pub(crate) fn block_entries(block: &TextBlock, lines: &[Entries]) -> Entries {
         count = count.saturating_add(*n);
         for e in listed.iter().take(MAX_ENTRIES.saturating_sub(entries.len())) {
             let mut e = e.clone();
-            if let Some(o) = e.as_object_mut() {
-                o.insert("line".into(), l.saturating_add(1).into());
-            }
+            e["line"] = l.saturating_add(1).into();
             entries.push(e);
         }
     }
@@ -870,6 +866,33 @@ mod tests {
         ];
         let stripped: Vec<String> = outputs.into_iter().map(|v| without_hidden(v).to_string()).collect();
         assert_eq!(stripped, BEFORE, "the output before hidden-text reporting, as captured from fc84bc54");
+    }
+
+    #[test]
+    fn stroke_transparent_clip_mode_and_character_entry_cap() {
+        assert_eq!(super::run_class(1, false, (1.0, 0.0)), Some(pdfcraft_render::HiddenReason::Transparent));
+        assert_eq!(super::run_class(7, false, (0.0, 0.0)), None);
+
+        let mut non_obj = Value::Null;
+        super::attach(&mut non_obj, (Vec::new(), 0));
+        assert_eq!(non_obj, Value::Null);
+
+        let mut chars = super::Characters::default();
+        for i in 0..=super::MAX_ENTRIES + 2 {
+            chars.push("\u{200b}", [i as f64, 0.0, (i + 1) as f64, 10.0]);
+            chars.flush();
+        }
+        let (entries, count) = chars.finish();
+        assert_eq!(entries.len(), super::MAX_ENTRIES);
+        assert!(count > super::MAX_ENTRIES);
+
+        // Adjacent hidden runs with a space between them on one line
+        let content = "BT /F1 20 Tf 3 Tr 50 200 Td (alpha) Tj 20 0 Td (beta) Tj ET";
+        let mut a = Automation::new();
+        let doc = open(&mut a, content);
+        let lines = call(&mut a, "text_lines", json!({ "doc": doc, "page": 1 }));
+        let hidden = lines["lines"][0]["hidden_text"].as_array().unwrap();
+        assert!(!hidden.is_empty());
     }
 
     /// `existing_fields_and_values_are_unchanged`'s outputs from the tools before this module.

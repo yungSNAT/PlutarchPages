@@ -1627,3 +1627,154 @@ fn draws(metrics: &Metrics, ch: char) -> bool {
 fn is_cjk(ch: char) -> bool {
     matches!(u32::from(ch), 0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        BlockStyle, Dict, Document, FontInputs, Object, Op, TextBlock, choose_font, matching_emc, paragraph_gaps, reveal_ops, stroke_twin,
+        translate_blocks, vertical_advance, vertical_encoding,
+    };
+    use pdfcraft_cos::Stream;
+
+    fn one_page(content: &[u8], fonts: Dict) -> Document {
+        let mut doc = Document::new_empty();
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.to_vec())));
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        doc
+    }
+
+    #[test]
+    fn rewrite_helpers_cover_emc_font_stroke_reveal_vertical_and_translate() {
+        assert_eq!(matching_emc(&[Op::new("BMC", vec![Object::name("P")])], 0), None);
+
+        for (from, to) in [("g", "G"), ("k", "K"), ("cs", "CS"), ("sc", "SC"), ("scn", "SCN")] {
+            assert_eq!(stroke_twin(&Op::new(from, Vec::new())).op, to.as_bytes());
+        }
+
+        let block = TextBlock {
+            text: "a".into(),
+            rect: [0.0, 0.0, 20.0, 12.0],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: vec![0],
+            rows: vec![vec![0]],
+            editor_text: "a".into(),
+            reflow_text: "a".into(),
+            spans: vec![(0..1, 0)],
+            invisible: true,
+        };
+        assert!(
+            paragraph_gaps(
+                (&block, &[]),
+                "a\nb",
+                &[None, Some(1)],
+                &BlockStyle { paragraph_spacing: Some(f64::NAN), ..Default::default() },
+                (1.0, 12.0)
+            )
+            .is_err()
+        );
+
+        let inputs = FontInputs {
+            source: None,
+            type3: None,
+            font_name: "F1",
+            flat: "\u{03B1}",
+            source_base_font: "Helvetica",
+            family: crate::added::Family::Helvetica,
+            bold: false,
+            italic: false,
+            family_requested: false,
+        };
+        assert!(choose_font(&inputs, &mut Dict::new()).is_err());
+
+        assert!(reveal_ops(&block, &[], &BlockStyle { cover: Some([2.0, 0.0, 0.0]), ..Default::default() }, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+
+        // vertical_advance and vertical_encoding edge cases.
+        let mut doc = Document::new_empty();
+        let desc = doc.add(Object::Dict(Dict::from_iter([(b"DW2".to_vec(), Object::Array(vec![Object::Int(880), Object::Int(-900)]))])));
+        let v_font = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"Encoding".to_vec(), Object::name("Identity-V")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(desc)])),
+        ]);
+        assert_eq!(vertical_advance(&doc, &v_font).expect("va"), Some(-0.9));
+
+        let wm0 = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"WMode".to_vec(), Object::Int(0))]), b"/WMode 0 def".to_vec())));
+        let f_wm0 = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Ref(wm0))]);
+        assert!(!vertical_encoding(&doc, &f_wm0).expect("wm0"));
+
+        let wm_bad = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"WMode".to_vec(), Object::Int(2))]), Vec::new())));
+        assert!(
+            vertical_encoding(&doc, &Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Ref(wm_bad))]))
+                .is_err()
+        );
+
+        let wm_undec =
+            doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("NoSuchFilter"))]), b"bad".to_vec())));
+        assert!(
+            vertical_encoding(&doc, &Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Ref(wm_undec))]))
+                .is_err()
+        );
+
+        let wm_def_bad = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/WMode 2 def".to_vec())));
+        assert!(
+            vertical_encoding(
+                &doc,
+                &Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Ref(wm_def_bad))])
+            )
+            .is_err()
+        );
+
+        assert!(
+            vertical_encoding(&doc, &Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Int(5))]))
+                .is_err()
+        );
+
+        // 9 chained UseCMap streams -> nested too deeply.
+        let mut chain = doc.add(Object::Stream(Stream::from_raw(Dict::new(), Vec::new())));
+        for _ in 0..9 {
+            chain = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(chain))]), Vec::new())));
+        }
+        assert!(
+            vertical_encoding(&doc, &Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"Encoding".to_vec(), Object::Ref(chain))]))
+                .is_err()
+        );
+
+        // translate_blocks: missing font, zero Tz, huge shift, invalid quote spacing.
+        let mut doc_nofont = one_page(b"BT /Missing 12 Tf 10 100 Td (hi) Tj ET", Dict::new());
+        assert!(translate_blocks(&mut doc_nofont, 0, &[0], [5.0, 0.0]).is_err());
+
+        let helv = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let f_dict = Dict::from_iter([(b"F1".to_vec(), Object::Dict(helv))]);
+        let mut doc_zero_tz = one_page(b"BT /F1 12 Tf 0 Tz 10 100 Td (hi) Tj ET", f_dict.clone());
+        assert!(translate_blocks(&mut doc_zero_tz, 0, &[0], [5.0, 0.0]).is_err());
+
+        let mut doc_huge = one_page(b"BT /F1 12 Tf 10 100 Td (hi) Tj ET", f_dict.clone());
+        assert!(translate_blocks(&mut doc_huge, 0, &[0], [1e12, 0.0]).is_err());
+
+        let mut doc_bad_q = one_page(b"BT /F1 12 Tf 10 100 Td /bad 0 (hi) \" ET", f_dict);
+        assert!(translate_blocks(&mut doc_bad_q, 0, &[0], [5.0, 0.0]).is_err());
+    }
+}

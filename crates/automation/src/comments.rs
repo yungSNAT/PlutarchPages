@@ -943,4 +943,41 @@ mod tests {
         assert_eq!(point(&json!([1.0, 2.0])), Some([1.0, 2.0]));
         assert_eq!(point(&json!([1.0])), None);
     }
+
+    #[test]
+    fn extra_colours_endings_and_comment_add_branches() {
+        assert_eq!(parse_color("orange").unwrap(), parse_color("#FF8A00").unwrap());
+        assert_eq!(parse_color("pink").unwrap(), parse_color("#FF5FA2").unwrap());
+        assert_eq!(parse_color("grey").unwrap(), parse_color("#808080").unwrap());
+        assert!(line_endings(&Args(&json!({ "endings": [] }))).is_err());
+        assert!(ending_pair("line", Some(&[LineEnding::None])).is_err());
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("c.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+
+        // Unknown comment target
+        assert!(a.comment_delete(&Args(&json!({ "doc": doc.0, "page": 1, "index": 99 }))).is_err());
+
+        // comment_image_preview bad layer
+        assert!(a.comment_image_preview(&Args(&json!({ "doc": doc.0, "page": 1, "index": 1, "layer": "bogus" }))).is_err());
+
+        // underline & squiggly with quads, missing find/quads, oval, opacity, bad note icon
+        let quad = [[10.0, 10.0, 50.0, 10.0, 10.0, 25.0, 50.0, 25.0]];
+        a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "underline", "quads": quad, "opacity": 0.5 }))).unwrap();
+        a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "squiggly", "quads": quad }))).unwrap();
+        assert!(a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "highlight" }))).is_err());
+        assert!(a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "note", "at": [10, 10], "icon": "bogus" }))).is_err());
+        a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "oval", "rect": [10, 10, 80, 60] }))).unwrap();
+
+        // fill_sign_add cross, dot, unknown type; comments_hide no-change
+        a.fill_sign_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "cross", "at": [20, 20] }))).unwrap();
+        a.fill_sign_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "dot", "at": [40, 40] }))).unwrap();
+        assert!(a.fill_sign_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "bogus", "at": [20, 20] }))).is_err());
+        a.comments_hide(&Args(&json!({ "doc": doc.0, "hidden": false }))).unwrap();
+    }
 }

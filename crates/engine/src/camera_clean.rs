@@ -350,8 +350,7 @@ fn background(px: &[u8], n: usize, w: usize, h: usize) -> Background {
 fn despeckle(px: &mut [u8], n: usize, w: usize, h: usize) {
     let lum = |p: &[u8]| match p {
         [r, g, b] => (*r as u32 * 299 + *g as u32 * 587 + *b as u32 * 114) / 1000,
-        [v, ..] => *v as u32,
-        [] => 255,
+        _ => p.first().copied().unwrap_or(255) as u32,
     };
     let dark: Vec<bool> = px.chunks_exact(n.max(1)).map(|p| lum(p) < 128).collect();
     let is_dark = |x: isize, y: isize| {
@@ -494,9 +493,9 @@ mod tests {
         }
         assert_eq!(bw[13 * w + w / 2 + 1], 0, "text");
         // The level moves the threshold: more black at the top than at the bottom.
-        let black = |level| match apply(&img, w as u32, h as u32, Look::BlackWhite, level) {
-            Some(Pixels::Grey(g)) => g.iter().filter(|&&v| v == 0).count(),
-            _ => 0,
+        let black = |level| {
+            apply(&img, w as u32, h as u32, Look::BlackWhite, level)
+                .map_or(0, |pixels| if let Pixels::Grey(g) = pixels { g.iter().filter(|&&v| v == 0).count() } else { 0 })
         };
         assert!(black(0) <= black(50) && black(50) <= black(100), "{} {} {}", black(0), black(50), black(100));
         for look in Look::ALL {

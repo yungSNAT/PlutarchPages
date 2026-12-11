@@ -394,4 +394,13 @@ mod expand_tests {
         assert_eq!(expand("<< <<1>>", 3, 9, 1, &cx), "<< 3");
         assert_eq!(expand("<<x>> <<1>>", 3, 9, 1, &cx), "<<x>> 3");
     }
+
+    #[test]
+    fn expand_date_tokens_and_degenerate_shrink_matrix() {
+        let cx = Context { date: (2026, 4, 9) };
+        assert_eq!(expand("<<m/d>> <<m/d/yy>> <<mm/dd/yy>> <<mm/dd/yyyy>>", 1, 1, 1, &cx), "4/9 4/9/26 04/09/26 04/09/2026");
+        assert_eq!(expand("<<d/m/yy>> <<d/m/yyyy>> <<dd/mm/yyyy>>", 1, 1, 1, &cx), "9/4/26 9/4/2026 09/04/2026");
+        let hf = HeaderFooter { text: ["H".into(), String::new(), String::new(), String::new(), String::new(), String::new()], ..Default::default() };
+        assert!(shrink_matrix(&hf, (612.0, 792.0), [0.0; 6]).is_err());
+    }
 }

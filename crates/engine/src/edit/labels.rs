@@ -395,3 +395,29 @@ fn add_annotation(s: &Shape) -> &'static str {
 fn plural(one: &'static str, many: &'static str, n: usize) -> Label {
     Label::of(if n == 1 { one } else { many })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Edit, FillMark, ImageEdit, ReviewState, Shape, add_annotation};
+
+    #[test]
+    fn labels_cover_remaining_edit_and_shape_variants() {
+        assert_eq!(Edit::SetInfo { key: "Keywords".into(), value: String::new() }.label().as_str(), "Change Keywords");
+        assert_eq!(
+            Edit::SetAnnotationStatus { page: 0, index: 0, state: ReviewState::Cancelled, author: String::new() }.label().as_str(),
+            "Set status Cancelled"
+        );
+        assert_eq!(Edit::EraseInk { page: 0, index: 0, path: Vec::new(), radius: 1.0 }.label().as_str(), "Erase");
+        assert_eq!(Edit::ApplyScriptChanges { changes: Vec::new() }.label().as_str(), "Run JavaScript");
+        assert_eq!(
+            Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Arrange(pdfcraft_edit::ArrangeOrder::BringForward) }.label().as_str(),
+            "Bring forward"
+        );
+        assert_eq!(
+            Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Arrange(pdfcraft_edit::ArrangeOrder::SendBackward) }.label().as_str(),
+            "Send backward"
+        );
+        assert_eq!(add_annotation(&Shape::Mark { rect: [0.0; 4], mark: FillMark::Cross }), "Add cross");
+        assert_eq!(add_annotation(&Shape::Mark { rect: [0.0; 4], mark: FillMark::Dot }), "Add dot");
+    }
+}

@@ -632,4 +632,38 @@ mod tests {
             assert_eq!(sent, source);
         }
     }
+
+    #[test]
+    fn greyed_recolours_rgb_images_to_grey() {
+        let mut doc = Document::new_empty();
+        let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+        let mut image = Dict::new();
+        image.set("Type", Object::name("XObject"));
+        image.set("Subtype", Object::name("Image"));
+        image.set("Width", Object::Int(4));
+        image.set("Height", Object::Int(4));
+        image.set("ColorSpace", Object::name("DeviceRGB"));
+        image.set("BitsPerComponent", Object::Int(8));
+        let samples: Vec<u8> = [255u8, 0, 0].repeat(16);
+        let image = doc.add(Object::Stream(Stream::flate(image, &samples)));
+        let mut xobjects = Dict::new();
+        xobjects.set("Im", Object::Ref(image));
+        let mut resources = Dict::new();
+        resources.set("XObject", Object::Dict(xobjects));
+        let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q 72 0 0 72 0 0 cm /Im Do Q")));
+        let mut page = Dict::new();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", Object::Ref(pages));
+        page.set("MediaBox", Object::Array(vec![0.into(), 0.into(), 72.into(), 72.into()]));
+        page.set("Resources", Object::Dict(resources));
+        page.set("Contents", Object::Ref(contents));
+        let page = doc.add(Object::Dict(page));
+        doc.update_dict(pages, |d| {
+            d.set("Kids", Object::Array(vec![Object::Ref(page)]));
+            d.set("Count", Object::Int(1));
+        })
+        .unwrap();
+        let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+        assert!(matches!(greyed(Arc::new(bytes)), Some(Some(_))));
+    }
 }

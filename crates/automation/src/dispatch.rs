@@ -1067,3 +1067,70 @@ impl Automation {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::PageInfo;
+    use serde_json::json;
+
+    use super::view_transform_to_user;
+    use crate::{Automation, ToolError};
+
+    fn portrait_text_pdf() -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", b"BT /F1 18 Tf 20 150 Td (Hello world) Tj ET")
+            .build()
+    }
+
+    #[test]
+    fn view_transform_and_dispatch_validation_branches() {
+        let zero = PageInfo { width: 0.0, height: 0.0, label: "1".into(), crop: [0.0, 0.0, 0.0, 0.0], rotation: 0 };
+        assert!(view_transform_to_user(&zero, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+        let ok_page = PageInfo { width: 200.0, height: 300.0, label: "1".into(), crop: [0.0, 0.0, 200.0, 300.0], rotation: 0 };
+        assert!(view_transform_to_user(&ok_page, [1.0, 0.0, 0.0, 1.0, 1e308, 0.0]).is_err());
+
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, Arc::new(portrait_text_pdf()), None).unwrap();
+
+        // Unknown tool
+        assert!(matches!(a.call("no_such_tool", &json!({})), Err(ToolError::UnknownTool(_))));
+
+        // page_rotate subset/orientation variants & empty filter match
+        a.call("page_rotate", &json!({ "doc": doc.0, "degrees": 90, "subset": "odd", "orientation": "portrait" })).unwrap();
+        assert!(a.call("page_rotate", &json!({ "doc": doc.0, "degrees": 90, "subset": "bogus" })).is_err());
+        assert!(a.call("page_rotate", &json!({ "doc": doc.0, "degrees": 90, "orientation": "bogus" })).is_err());
+        // Now landscape after 90-degree rotation, so portrait filter matches nothing.
+        assert!(a.call("page_rotate", &json!({ "doc": doc.0, "degrees": 90, "orientation": "portrait" })).is_err());
+        a.call("page_rotate", &json!({ "doc": doc.0, "degrees": 90, "orientation": "landscape" })).unwrap();
+
+        // page_enhance_camera unknown mode
+        assert!(
+            a.call("page_enhance_camera", &json!({ "doc": doc.0, "page": 1, "corners": [[0, 0], [100, 0], [100, 100], [0, 100]], "mode": "bogus" }))
+                .is_err()
+        );
+
+        // page_number style variants
+        for style in ["lower-roman", "upper-alpha", "lower-alpha", "none"] {
+            a.call("page_number", &json!({ "doc": doc.0, "from": 1, "to": 1, "style": style })).unwrap();
+        }
+
+        // text_edit font courier, bogus font, aligns (paragraph branch)
+        assert!(a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Hi", "font": "bogus" })).is_err());
+        a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Hi", "font": "courier", "align": "left" })).unwrap();
+
+        // attachment_edit missing key
+        assert!(a.call("attachment_edit", &json!({ "doc": doc.0, "key": "missing", "description": "d" })).is_err());
+
+        // standards_remove_id pdfx
+        let _ = a.call("standards_remove_id", &json!({ "doc": doc.0, "standard": "pdfx" }));
+
+        // text_script invalid range length
+        assert!(a.call("text_script", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "script": "superscript", "range": [1] })).is_err());
+    }
+}

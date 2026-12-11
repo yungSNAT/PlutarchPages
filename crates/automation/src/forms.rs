@@ -914,3 +914,112 @@ impl Automation {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_engine::form_scripts::{CalcOp, Format};
+    use serde_json::{Value, json};
+
+    use super::{calculate_arg, format_arg, format_json, look_arg, validate_arg, value_for};
+    use crate::{Args, Automation};
+
+    #[test]
+    fn format_look_validate_and_calculate_parsers() {
+        assert!(matches!(format_arg(&json!("none")).unwrap(), Format::None));
+        assert!(matches!(format_arg(&json!({ "type": "none" })).unwrap(), Format::None));
+        for spec in [
+            json!({ "type": "percent", "decimals": 1 }),
+            json!({ "type": "date" }),
+            json!({ "type": "time" }),
+            json!({ "type": "zip" }),
+            json!({ "type": "zip4" }),
+            json!({ "type": "phone" }),
+            json!({ "type": "ssn" }),
+            json!({ "type": "mask", "mask": "AAA" }),
+        ] {
+            let f = format_arg(&spec).unwrap();
+            let _ = format_json(&f);
+        }
+        assert_eq!(format_json(&Format::None), Value::Null);
+
+        assert!(look_arg(&json!({ "border": 123 })).is_err());
+        for style in ["solid", "dashed", "beveled", "inset"] {
+            assert!(look_arg(&json!({ "style": style })).is_ok());
+        }
+        for font in ["helvetica", "times"] {
+            assert!(look_arg(&json!({ "font": font })).is_ok());
+        }
+        assert!(look_arg(&json!({ "font": "bogus" })).is_err());
+
+        assert!(validate_arg(&json!("none")).is_ok());
+        assert!(validate_arg(&json!({})).is_err());
+
+        assert!(calculate_arg(&json!("none")).is_ok());
+        assert!(matches!(
+            calculate_arg(&json!({ "op": "minimum", "fields": ["a"] })).unwrap(),
+            pdfcraft_engine::form_scripts::Calculate::Simple { op: CalcOp::Minimum, .. }
+        ));
+        assert!(matches!(
+            calculate_arg(&json!({ "op": "maximum", "fields": ["a"] })).unwrap(),
+            pdfcraft_engine::form_scripts::Calculate::Simple { op: CalcOp::Maximum, .. }
+        ));
+        assert!(calculate_arg(&json!({ "op": "sum", "fields": [] })).is_err());
+    }
+
+    #[test]
+    fn form_field_props_tab_calc_and_export_branches() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // form_fill invalid values
+        assert!(a.call("form_fill", &json!({ "doc": doc.0, "values": 42 })).is_err());
+
+        // form_add_field date + empty rect
+        a.call("form_add_field", &json!({ "doc": doc.0, "page": 1, "type": "date", "rect": [10, 10, 100, 30], "name": "D" })).unwrap();
+        assert!(a.call("form_add_field", &json!({ "doc": doc.0, "page": 1, "type": "text", "rect": [10, 10, 10, 10], "name": "Z" })).is_err());
+        a.call(
+            "form_add_field",
+            &json!({ "doc": doc.0, "page": 1, "type": "radio", "rect": [10, 40, 30, 60], "name": "R", "group": "R", "export": "A" }),
+        )
+        .unwrap();
+
+        // value_for Radio + Null, and Text + Bool
+        let form = &a.session.get(doc).unwrap().form;
+        let radio = form.iter().find(|f| f.name == "R").unwrap();
+        assert!(value_for(radio, &Value::Null).is_ok());
+        let date_field = form.iter().find(|f| f.name == "D").unwrap();
+        assert!(value_for(date_field, &json!(true)).is_ok());
+
+        // form_set_props align, max_length error, and flag variants
+        assert!(a.call("form_set_props", &json!({ "doc": doc.0, "field": "D", "max_length": -1 })).is_err());
+        assert!(a.call("form_set_props", &json!({ "doc": doc.0, "field": "D", "align": "bogus" })).is_err());
+        a.call(
+            "form_set_props",
+            &json!({
+                "doc": doc.0,
+                "field": "D",
+                "align": "left",
+                "flags": { "scroll": true, "rich_text": false, "password": false, "file_select": false }
+            }),
+        )
+        .unwrap();
+        a.call("form_set_props", &json!({ "doc": doc.0, "field": "D", "align": "right" })).unwrap();
+
+        // form_tab_order move later / bad move / bad order
+        a.form_tab_order(&Args(&json!({ "doc": doc.0, "field": "D", "move": "later" }))).unwrap();
+        assert!(a.form_tab_order(&Args(&json!({ "doc": doc.0, "field": "D", "move": "sideways" }))).is_err());
+        assert!(a.form_tab_order(&Args(&json!({ "doc": doc.0, "page": 1, "order": "bogus" }))).is_err());
+
+        // doc_export_data unknown what
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("d.xfdf").to_string_lossy().into_owned();
+        assert!(a.call("doc_export_data", &json!({ "doc": doc.0, "path": out, "what": "bogus" })).is_err());
+    }
+}
