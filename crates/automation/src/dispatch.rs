@@ -1127,8 +1127,17 @@ mod tests {
         // attachment_edit missing key
         assert!(a.call("attachment_edit", &json!({ "doc": doc.0, "key": "missing", "description": "d" })).is_err());
 
-        // standards_remove_id pdfx
-        let _ = a.call("standards_remove_id", &json!({ "doc": doc.0, "standard": "pdfx" }));
+        // standards_remove_id pdfx removes the PDF/X identifier and leaves none behind
+        let pdfx_bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .obj("<< /GTS_PDFXVersion (PDF/X-1:2001) >>")
+            .trailer_entry("/Info 4 0 R")
+            .build();
+        let pdfx = a.session.open("pdfx.pdf", None, Arc::new(pdfx_bytes), None).unwrap();
+        a.call("standards_remove_id", &json!({ "doc": pdfx.0, "standard": "pdfx" })).unwrap();
+        assert!(a.call("standards_remove_id", &json!({ "doc": pdfx.0, "standard": "pdfx" })).is_err());
 
         // text_script invalid range length
         assert!(a.call("text_script", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "script": "superscript", "range": [1] })).is_err());

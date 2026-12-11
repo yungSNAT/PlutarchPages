@@ -449,7 +449,7 @@ mod tests {
             .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
             .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
             .build();
-        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes.clone()), None).unwrap();
 
         // Too-small signature rectangle
         let err = a
@@ -459,12 +459,22 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("too small")), "{err}");
 
-        // Certify string levels (valid ID; fails right after parsing certify because `path` is missing)
-        for level in ["no_changes", "form_fill", "comments"] {
-            let err = a
-                .sign_document(&Args(&json!({ "doc": doc.0, "certify": level, "id": p12.to_string_lossy(), "password": "test-password-123" })))
-                .unwrap_err();
-            assert!(!err.to_string().contains("unknown certify"), "{level}: {err}");
+        // Certify string levels map to PDF certification permission levels 1, 2, 3
+        for (level, expected) in [("no_changes", 1), ("form_fill", 2), ("comments", 3)] {
+            let fresh = a.session.open(format!("{level}.pdf"), None, Arc::new(bytes.clone()), None).unwrap();
+            let out_path = dir.path().join(format!("signed_{level}.pdf"));
+            a.sign_document(&Args(&json!({
+                "doc": fresh.0,
+                "certify": level,
+                "id": p12.to_string_lossy(),
+                "password": "test-password-123",
+                "out": out_path.to_string_lossy()
+            })))
+            .unwrap();
+            let signed_bytes = std::fs::read(&out_path).unwrap();
+            let reopened = a.session.open(format!("signed_{level}.pdf"), None, Arc::new(signed_bytes), None).unwrap();
+            let sigs = a.sign_list(&Args(&json!({ "doc": reopened.0 }))).unwrap();
+            assert_eq!(sigs["signatures"][0]["certify"], expected, "{level}: {sigs}");
         }
     }
 }

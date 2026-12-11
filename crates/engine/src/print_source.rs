@@ -136,31 +136,34 @@ impl PrintSource {
 mod tests {
     use super::{Arc, ExportSource, PrintSource, StatusCaptions, print};
 
-    fn minimal_pdf() -> Arc<Vec<u8>> {
+    fn type3_pdf() -> Arc<Vec<u8>> {
         Arc::new(
             pdfcraft_testkit::Pdf::new()
                 .obj("<< /Type /Catalog /Pages 2 0 R >>")
                 .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
-                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> >>")
+                .obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /Encoding << /Type /Encoding >> /FirstChar 0 /LastChar 0 /Widths [0] >>")
                 .build(),
         )
     }
 
     #[test]
     fn cos_opens_from_bytes_and_low_res_skips_type3() {
-        let bytes = minimal_pdf();
-        let source = PrintSource {
+        let bytes = type3_pdf();
+        let mut source = PrintSource {
             export: ExportSource { bytes: bytes.clone(), config: Default::default(), pages: 1, sizes: vec![(200.0, 200.0)] },
             working: None,
             bytes,
             password: None,
             layers: Vec::new(),
             layers_changed: false,
-            low_resolution_only: true,
+            low_resolution_only: false,
             signatures: Arc::default(),
             captions: Arc::new(StatusCaptions { valid: String::new(), unknown: String::new(), invalid: String::new() }),
         };
         assert!(source.cos().is_ok());
+        assert_eq!(source.type3_pages(&[0], print::Content::Document), vec![0]);
+        source.low_resolution_only = true;
         assert!(source.type3_pages(&[0], print::Content::Document).is_empty());
     }
 }

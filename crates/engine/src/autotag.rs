@@ -116,8 +116,11 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("blank.pdf", None, page_pdf(b"BT /F1 0 Tf 10 100 Td (x) Tj ET"), None).unwrap();
         let doc = s.get(id).unwrap();
-        assert!(doc.autotag_preview(5).is_err());
-        let _ = doc.autotag_preview(0);
+        assert_eq!(doc.autotag_preview(5), Err("page 6 is outside the document".into()));
+        assert_eq!(
+            doc.autotag_preview(0),
+            Ok(super::Preview { candidates: Vec::new(), unclassified_images: 0, unclassified_text_blocks: 1, existing_structure: false }),
+        );
 
         let mut many = String::new();
         for i in 0..2_050 {
@@ -126,6 +129,6 @@ mod tests {
         }
         let big_id = s.open("many.pdf", None, page_pdf(many.as_bytes()), None).unwrap();
         let big_doc = s.get(big_id).unwrap();
-        assert!(big_doc.autotag_preview(0).is_err());
+        assert_eq!(big_doc.autotag_preview(0), Err("page 1 has too many text blocks to preview (maximum 2048)".into()));
     }
 }

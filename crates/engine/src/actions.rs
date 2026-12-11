@@ -254,6 +254,25 @@ mod tests {
     }
 
     #[test]
+    fn recognize_text_action_reports_words_or_missing_models() {
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let ocr_action = super::Action { name: "OCR".into(), description: String::new(), steps: vec![super::Step::RecognizeText], builtin: false };
+        let expected_err = format!("Recognize text: {}", pdfcraft_ocr::OcrError::NoModels);
+        let ocr = super::run_on(&ocr_action, "blank.pdf", bytes, true, |_, _| {});
+        if crate::ocr::engine_unavailable_reason(crate::ocr::EngineChoice::Ocrs).is_none() {
+            assert_eq!(ocr.expect("OCR on blank page should succeed when an engine is available").log, ["Recognize text: 0 words"]);
+        } else {
+            assert_eq!(ocr.expect_err("OCR without models should fail with NoModels"), expected_err);
+        }
+    }
+
+    #[test]
     fn step_helpers_and_action_runs_cover_edge_branches() {
         let mut no_arg = super::Step::RecognizeText;
         assert!(no_arg.arg_mut().is_none());
@@ -266,8 +285,6 @@ mod tests {
                 .obj("<< /Type /Page /Parent 2 0 R >>")
                 .build(),
         );
-        let ocr_action = super::Action { name: "OCR".into(), description: String::new(), steps: vec![super::Step::RecognizeText], builtin: false };
-        let _ = super::run_on(&ocr_action, "blank.pdf", bytes.clone(), true, |_, _| {});
 
         let action = super::Action {
             name: "Coverage".into(),
@@ -276,13 +293,19 @@ mod tests {
                 super::Step::DetectFormFields,
                 super::Step::RunJavaScript("throw new Error('boom')".into()),
                 super::Step::RemoveHiddenInformation,
+                super::Step::SetTitle("After JS".into()),
             ],
             builtin: false,
         };
         let res = super::run_on(&action, "blank.pdf", bytes.clone(), true, |_, _| {}).unwrap();
-        assert!(res.log.iter().any(|l| l.starts_with("Detect form fields:")));
-        assert!(res.log.iter().any(|l| l.starts_with("Run a JavaScript:")));
-        assert!(res.log.iter().any(|l| l.contains("nothing to remove")));
+        assert_eq!(res.log.len(), 4, "{:?}", res.log);
+        assert_eq!(res.log[0], "Detect form fields: 0");
+        assert!(res.log[1].starts_with("Run a JavaScript:") && res.log[1].contains("boom"), "{}", res.log[1]);
+        assert_eq!(res.log[2], "Remove hidden information: nothing to remove");
+        assert_eq!(res.log[3], "Set document title");
+        let mut reopened = crate::Session::new();
+        let reopened_id = reopened.open("out.pdf", None, res.bytes, None).unwrap();
+        assert_eq!(reopened.get(reopened_id).unwrap().info.title.as_deref(), Some("After JS"));
 
         // Read-only (encrypted with restricted permissions) document is refused by run_on.
         let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();

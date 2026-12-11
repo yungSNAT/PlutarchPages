@@ -622,8 +622,10 @@ mod tests {
         // doc_convert_colours to rgb
         a.convert_colours(&Args(&json!({ "doc": doc.0, "to": "rgb" }))).unwrap();
 
-        // printer_papers with "default"
-        let _ = a.printer_papers(&Args(&json!({ "printer": "default" })));
+        // printer_papers with "default" returns a well-formed payload regardless of host printers
+        let papers = a.printer_papers(&Args(&json!({ "printer": "default" }))).unwrap();
+        assert_eq!(papers["printer"], "default");
+        assert_eq!(papers["count"], papers["papers"].as_array().unwrap().len());
 
         // doc_print subset, layout custom/multiple/booklet, orientation errors & valid arms
         a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "subset": "odd", "layout": "custom", "scale": 80.0 }))).unwrap();

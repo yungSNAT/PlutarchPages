@@ -661,15 +661,27 @@ mod tests {
         let arr = super::call_result(vec![crate::Content::Json(json!([1, 2]))]);
         assert!(arr.get("structuredContent").is_none());
 
-        // A 51-page document omits per-page image resources from `resource_list`.
-        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
-        let kids: Vec<String> = (0..51).map(|i| format!("{} 0 R", 3 + i)).collect();
-        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count 51 /MediaBox [0 0 100 100] >>", kids.join(" ")));
-        for _ in 0..51 {
-            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
-        }
-        server.automation.session.open("big.pdf", None, std::sync::Arc::new(pdf.build()), None).unwrap();
+        let blank_pages = |count: usize| {
+            let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+            let kids: Vec<String> = (0..count).map(|i| format!("{} 0 R", 3 + i)).collect();
+            pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count {count} /MediaBox [0 0 100 100] >>", kids.join(" ")));
+            for _ in 0..count {
+                pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
+            }
+            pdf.build()
+        };
+
+        // A 51-page document omits per-page image resources while keeping info and text;
+        // a 50-page document retains all 50 per-page image resources.
+        let d51 = server.automation.session.open("big51.pdf", None, std::sync::Arc::new(blank_pages(51)), None).unwrap();
+        let d50 = server.automation.session.open("ok50.pdf", None, std::sync::Arc::new(blank_pages(50)), None).unwrap();
         let list = server.resource_list();
-        assert!(!list.iter().any(|r| r["uri"].as_str().is_some_and(|u| u.contains("/page/"))));
+        let uris: Vec<&str> = list.iter().filter_map(|r| r["uri"].as_str()).collect();
+        assert!(uris.contains(&format!("pdfcraft://doc/{}/info", d51.0).as_str()));
+        assert!(uris.contains(&format!("pdfcraft://doc/{}/text", d51.0).as_str()));
+        assert!(!uris.iter().any(|u| u.starts_with(&format!("pdfcraft://doc/{}/page/", d51.0))));
+        assert!(uris.contains(&format!("pdfcraft://doc/{}/page/1/image", d50.0).as_str()));
+        assert!(uris.contains(&format!("pdfcraft://doc/{}/page/50/image", d50.0).as_str()));
+        assert_eq!(uris.iter().filter(|u| u.starts_with(&format!("pdfcraft://doc/{}/page/", d50.0))).count(), 50);
     }
 }

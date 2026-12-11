@@ -747,7 +747,12 @@ mod tests {
         // fix_context: same form drawn twice at same scale (chosen hit) and at two scales both unchanged.
         let mut ctx_res = Dict::new();
         ctx_res.set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"P".to_vec(), Object::Ref(plain_form))])));
-        let _ = fix_context(&mut doc, &mut run, &h, &[b"/P Do /P Do 2 0 0 2 0 0 cm /P Do".to_vec()], &State::new(id, 1.0), Some(&ctx_res), 0);
+        let (new_streams, fixed_count, repointed) =
+            fix_context(&mut doc, &mut run, &h, &[b"/P Do /P Do 2 0 0 2 0 0 cm /P Do".to_vec()], &State::new(id, 1.0), Some(&ctx_res), 0);
+        assert_eq!((new_streams, fixed_count, repointed), (vec![None], 0, None));
+        assert_eq!(stream_of(&doc, plain_form).expect("plain").decoded().expect("dec"), b"5 w 0 0 m 10 0 l S");
+        assert_eq!(run.done.get(&(plain_form, key_of(id, 1.0))), Some(&plain_form));
+        assert_eq!(run.done.get(&(plain_form, key_of([2.0, 0.0, 0.0, 2.0, 0.0, 0.0], 1.0))), Some(&plain_form));
 
         // drawn_elsewhere with Type3 CharProcs, duplicate XObject ref, null XObject ref, null annot.
         let glyph_thick = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"500 w 0 0 m 10 0 l S".to_vec())));

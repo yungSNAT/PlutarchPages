@@ -494,8 +494,8 @@ mod tests {
         assert_eq!(bw[13 * w + w / 2 + 1], 0, "text");
         // The level moves the threshold: more black at the top than at the bottom.
         let black = |level| {
-            apply(&img, w as u32, h as u32, Look::BlackWhite, level)
-                .map_or(0, |pixels| if let Pixels::Grey(g) = pixels { g.iter().filter(|&&v| v == 0).count() } else { 0 })
+            let Some(Pixels::Grey(g)) = apply(&img, w as u32, h as u32, Look::BlackWhite, level) else { panic!("bw at level {level}") };
+            g.iter().filter(|&&v| v == 0).count()
         };
         assert!(black(0) <= black(50) && black(50) <= black(100), "{} {} {}", black(0), black(50), black(100));
         for look in Look::ALL {

@@ -929,18 +929,18 @@ mod tests {
     fn format_look_validate_and_calculate_parsers() {
         assert!(matches!(format_arg(&json!("none")).unwrap(), Format::None));
         assert!(matches!(format_arg(&json!({ "type": "none" })).unwrap(), Format::None));
-        for spec in [
-            json!({ "type": "percent", "decimals": 1 }),
-            json!({ "type": "date" }),
-            json!({ "type": "time" }),
-            json!({ "type": "zip" }),
-            json!({ "type": "zip4" }),
-            json!({ "type": "phone" }),
-            json!({ "type": "ssn" }),
-            json!({ "type": "mask", "mask": "AAA" }),
+        for (spec, expected) in [
+            (json!({ "type": "percent", "decimals": 1 }), json!({ "type": "percent", "decimals": 1 })),
+            (json!({ "type": "date" }), json!({ "type": "date", "pattern": "mm/dd/yyyy" })),
+            (json!({ "type": "time" }), json!({ "type": "time", "pattern": "HH:MM" })),
+            (json!({ "type": "zip" }), json!({ "type": "zip" })),
+            (json!({ "type": "zip4" }), json!({ "type": "zip4" })),
+            (json!({ "type": "phone" }), json!({ "type": "phone" })),
+            (json!({ "type": "ssn" }), json!({ "type": "ssn" })),
+            (json!({ "type": "mask", "mask": "AAA" }), json!({ "type": "mask", "mask": "AAA" })),
         ] {
             let f = format_arg(&spec).unwrap();
-            let _ = format_json(&f);
+            assert_eq!(format_json(&f), expected, "{spec}");
         }
         assert_eq!(format_json(&Format::None), Value::Null);
 

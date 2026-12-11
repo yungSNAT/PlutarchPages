@@ -597,6 +597,40 @@ mod tests {
 
         let settings = ConvertColours { target: ColourTarget::Gray, annotations: true, ..Default::default() };
         let res = convert_colours(&mut doc, &[0], &settings, &mut |_, _, _| None).expect("convert");
-        assert_eq!(res.pages, 1);
+        assert_eq!((res.pages, res.colours), (1, 1));
+
+        let xobjects_of = |page_ref| {
+            doc.get(page_ref)
+                .as_dict()
+                .and_then(|d| d.get(b"Resources"))
+                .and_then(|r| doc.resolve(r).as_dict().cloned())
+                .and_then(|r| r.get(b"XObject").cloned())
+                .and_then(|x| doc.resolve(&x).as_dict().cloned())
+                .expect("xobjects")
+        };
+        let p0_xo_after = xobjects_of(p0);
+        let p1_xo_after = xobjects_of(p1);
+        let p0_a = p0_xo_after.get(b"A").and_then(Object::as_ref).expect("p0 A");
+        let p0_b = p0_xo_after.get(b"B").and_then(Object::as_ref).expect("p0 B");
+        assert_ne!(p0_a, shared_form);
+        assert_eq!(p0_a, p0_b);
+        let copy_bytes = String::from_utf8(stream_of(&doc, p0_a).expect("copy").decoded().expect("dec")).expect("utf8");
+        assert!(copy_bytes.contains(" g") && !copy_bytes.contains("rg"));
+        assert_eq!(p0_xo_after.get(b"Bad").and_then(Object::as_ref), Some(bad_form));
+        assert_eq!(stream_of(&doc, bad_form).expect("bad").raw.as_ref(), b"garbage");
+        assert_eq!(p0_xo_after.get(b"Plain").and_then(Object::as_ref), Some(plain_form));
+        assert_eq!(stream_of(&doc, plain_form).expect("plain").decoded().expect("dec"), b"0 0 m 10 10 l S");
+        let outer_s = stream_of(&doc, outer_form)
+            .expect("outer")
+            .dict
+            .get(b"Resources")
+            .and_then(|r| doc.resolve(r).as_dict().cloned())
+            .and_then(|r| r.get(b"XObject").cloned())
+            .and_then(|x| doc.resolve(&x).as_dict().cloned())
+            .and_then(|x| x.get(b"S").and_then(Object::as_ref));
+        assert_eq!(outer_s, Some(p0_a));
+        assert_eq!(p1_xo_after.get(b"A").and_then(Object::as_ref), Some(shared_form));
+        assert_eq!(stream_of(&doc, shared_form).expect("orig").decoded().expect("dec"), b"1 0 0 rg");
+        assert_eq!(stream_of(&doc, shared_ap).expect("ap").decoded().expect("dec"), b"1 0 0 rg");
     }
 }

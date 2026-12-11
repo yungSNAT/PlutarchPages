@@ -679,8 +679,12 @@ mod review_html_tests {
         let cmp = a.review_record_value(&Args(&json!({ "before": d1.0, "after": d2.0, "all": true }))).unwrap();
         assert!(cmp["rules"].as_array().is_some_and(|r| !r.is_empty()));
 
-        // Placement "after" parsed before applying the move
-        let err = a.accessibility_move_tag(&Args(&json!({ "doc": d1.0, "object": 99, "anchor": 100, "placement": "after" }))).unwrap_err();
-        assert!(!err.to_string().contains("placement must be"));
+        // Placement "after" with valid generation arguments reaches the engine move (fails on untagged doc)
+        let err = a
+            .accessibility_move_tag(&Args(
+                &json!({ "doc": d1.0, "object": 99, "generation": 0, "anchor": 100, "anchor_generation": 0, "placement": "after" }),
+            ))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Failed(_)), "{err}");
     }
 }
