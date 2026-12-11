@@ -254,3 +254,94 @@ fn maps_past_limit(data: &[u8]) -> bool {
         _ => false,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    use super::*;
+
+    fn build(objs: &[&str], trailer_extra: &str) -> Document {
+        let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        Document::open(Arc::new(out)).unwrap()
+    }
+
+    fn all_four_ops() -> Vec<u8> {
+        let long_str = "a".repeat(MAX_STRING + 1);
+        let long_name = "n".repeat(MAX_NAME + 1);
+        format!("9999999999 1e39 ({long_str}) /{long_name} op 0 0 m").into_bytes()
+    }
+
+    #[test]
+    fn limits_short_circuits_and_cmap_edge_cases() {
+        // `Exceeded::content` early return once all four limits are exceeded.
+        let mut ex = Exceeded { table: PDF_1_7, ..Exceeded::default() };
+        ex.content(&all_four_ops());
+        assert!(ex.all());
+
+        // `exceeded` early return in object scan when trailer already exceeds all four.
+        let long_str = "a".repeat(MAX_STRING + 1);
+        let long_name = "n".repeat(MAX_NAME + 1);
+        let trailer = format!("/I 9999999999 /R 1e39 /S ({long_str}) /{long_name} 1");
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], &trailer);
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
+
+        // `exceeded` early return on second page when page 1 content exceeds all four.
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        doc.add(Object::Stream(Stream::flate(Dict::new(), &all_four_ops())));
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
+
+        // `exceeded` early break in non-page content stream scan.
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        doc.add(Object::Stream(Stream::flate(form.clone(), &all_four_ops())));
+        doc.add(Object::Stream(Stream::flate(form, b"0 0 m")));
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
+
+        // `maps_past_limit`: non-string/non-int operand in `endcidrange`.
+        assert!(!maps_past_limit(b"1 begincidrange\n<00> <01> /Bad\nendcidrange"));
+
+        // `cid_over_limit`: exhausting `MAX_CMAP_BYTES` stops before decoding the next CMap.
+        let mut doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "");
+        let cmap2 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 begincidchar\n<00> 70000\nendcidchar")));
+        let mut cmap1_dict = Dict::new();
+        cmap1_dict.set(b"UseCMap".to_vec(), Object::Ref(cmap2));
+        let cmap1 = doc.add(Object::Stream(Stream::flate(cmap1_dict, &vec![b' '; MAX_CMAP_BYTES])));
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type0"));
+        font.set(b"Encoding".to_vec(), Object::Ref(cmap1));
+        doc.add(Object::Dict(font));
+        assert!(!cid_over_limit(&doc, &crate::objects(&doc)));
+    }
+}

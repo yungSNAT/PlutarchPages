@@ -642,11 +642,7 @@ fn mark_cs_object(doc: &Document, cs: &Object, used: &mut DeviceColour, depth: u
             }
             match kind.as_deref().and_then(Object::as_name) {
                 Some(n) if a.len() == 1 => used.mark(n, false),
-                Some(b"I" | b"Indexed" | b"Pattern") => {
-                    if let Some(base) = a.get(1) {
-                        mark_cs_object(doc, base, used, depth + 1);
-                    }
-                }
+                Some(b"I" | b"Indexed" | b"Pattern") => mark_cs_object(doc, &a[1], used, depth + 1),
                 Some(b"Separation" | b"DeviceN") => {
                     if let Some(alt) = a.get(2) {
                         mark_cs_object(doc, alt, used, depth + 1);

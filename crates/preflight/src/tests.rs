@@ -2488,3 +2488,114 @@ fn iso_19005_2_6_5_1_the_action_a_key_holds_is_checked_whatever_its_other_keys()
 fn messages_of(issues: &[Issue], clause: &str) -> Vec<String> {
     issues.iter().filter(|i| i.clause == clause).map(|i| i.message.clone()).collect()
 }
+
+#[test]
+fn preflight_lib_edge_cases_coverage() {
+    // Non-stream /Metadata and non-dict /OutputIntents entry in `declared`.
+    let doc =
+        build(&["<< /Type /Catalog /Pages 2 0 R /Metadata /NotAStream /OutputIntents [/NotADict] >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "");
+    let dec = declared(&doc);
+    assert_eq!(dec.pdfa, None);
+    assert!(dec.output_intents.is_empty());
+
+    // `pdfa_intent_components`: skip non-PDF/A intent, read GRAY header without /N, and unknown space.
+    let gray_icc = b"0123456789abcdefGRAY";
+    let xyz_icc = b"0123456789abcdefXYZ ";
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /S /GTS_PDFX >> << /S /GTS_PDFA1 /DestOutputProfile 3 0 R >>] >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+        ],
+        "",
+    );
+    let r_gray = doc.add(Object::Stream(Stream::flate(Dict::new(), gray_icc)));
+    assert_eq!(r_gray, ObjRef::new(3, 0));
+    assert_eq!(pdfa_intent_profile(&doc), Some(Some(1)));
+    doc.set(r_gray, Object::Stream(Stream::flate(Dict::new(), xyz_icc)));
+    assert_eq!(pdfa_intent_profile(&doc), Some(None));
+
+    // `content_colour`: non-name `cs`, inline `/RGB` and inline `/I` with non-name base.
+    let mut used = DeviceColour::default();
+    let ops = b"0 cs BI /W 1 /H 1 /BPC 8 /CS /RGB ID \x00\x00\x00 EI BI /W 1 /H 1 /BPC 8 /CS [/I 0] ID \x00 EI";
+    content_colour(ops, &mut used);
+    assert!(used.rgb);
+    assert!(!used.gray && !used.cmyk);
+
+    // `referenced_fonts` with non-dict `/Font`, and `uses_device_colour` skipping `/DefaultRGB`.
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font /NotADict /ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >> >> >>",
+        ],
+        "",
+    );
+    let objs = objects(&doc);
+    assert!(drawing_fonts(&doc, &objs).is_empty());
+    let colour = uses_device_colour(&doc, &objs);
+    assert!(!colour.rgb && !colour.gray && !colour.cmyk);
+
+    // `mark_cs_object`: depth guard, cyclic indirect name ref, short Separation array, and non-CS object.
+    let cyc_doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "3 0 R"], "");
+    let mut used = DeviceColour::default();
+    mark_cs_object(&cyc_doc, &Object::name("DeviceRGB"), &mut used, MAX_DIRECT_DEPTH + 1);
+    mark_cs_object(&cyc_doc, &Object::Array(vec![Object::Ref(ObjRef::new(3, 0))]), &mut used, 0);
+    mark_cs_object(&cyc_doc, &Object::Array(vec![Object::name("Separation"), Object::name("Spot")]), &mut used, 0);
+    mark_cs_object(&cyc_doc, &Object::Int(0), &mut used, 0);
+    assert!(!used.rgb && !used.gray && !used.cmyk);
+
+    // Zero-area annotation without /AP, image with /OPI, Type0 font with /DescendantFonts, and `walk_chain` depth guard.
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /Resources << /XObject << /Im 5 0 R >> /Font << /F0 6 0 R >> >> >>",
+            "<< /Type /Annot /Subtype /Text /Rect [10 10 10 10] /F 4 >>",
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /OPI << >> /Length 1 >>\nstream\n\u{0}\nendstream",
+            "<< /Type /Font /Subtype /Type0 /BaseFont /F0 /DescendantFonts [7 0 R] >>",
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /F0 /FontDescriptor << /Type /FontDescriptor >> >>",
+        ],
+        "",
+    );
+    let issues = verify(&doc, Level::A2b);
+    assert!(messages_of(&issues, "6.3.3").is_empty());
+    assert!(messages_of(&issues, "6.2.8").iter().any(|m| m.contains("OPI")));
+    assert!(messages_of(&issues, "6.2.11.4").iter().any(|m| m.contains("F0")));
+    let mut read = MAX_ACTION_CHAIN;
+    assert_eq!(
+        walk_chain(&doc, &Dict::new(), part2_forbidden, &mut read, &mut std::collections::HashSet::new(), &mut Vec::new()).as_deref(),
+        Some("too deeply chained")
+    );
+
+    // `convert`: indirect /AcroForm with NeedAppearances, plus 2-page `remove_from_pages` where page 1 has no removed annots.
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 7 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /F 4 >>",
+            "<< /Type /Annot /Subtype /Movie /Rect [0 0 10 10] /F 4 >>",
+            "<< /NeedAppearances true >>",
+        ],
+        "",
+    );
+    let report = convert(&mut doc, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Cleared NeedAppearances"));
+
+    // Second convert on same doc: indirect /AcroForm without NeedAppearances (`changed == false`).
+    let report2 = convert(&mut doc, Level::A2b).unwrap();
+    assert!(!report2.fixed.iter().any(|f| f == "Cleared NeedAppearances"));
+
+    // Direct /AcroForm dict with NeedAppearances.
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /NeedAppearances true >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "",
+    );
+    let report3 = convert(&mut doc, Level::A2b).unwrap();
+    assert!(report3.fixed.iter().any(|f| f == "Cleared NeedAppearances"));
+}

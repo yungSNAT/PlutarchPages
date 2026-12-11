@@ -358,4 +358,42 @@ mod tests {
         assert!(!same_number(0, f64::INFINITY));
         assert!(!same_number(0, f64::NEG_INFINITY));
     }
+
+    #[test]
+    fn compare_edge_cases_depth_dict_len_and_stream_filters() {
+        use std::collections::HashSet;
+
+        use pdfcraft_cos::{DecodeBudget, Stream};
+
+        use super::{Compare, MAX_COMPARE_BYTES, MAX_COMPARE_DEPTH, MAX_COMPARE_STEPS};
+
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"]);
+        let mut cmp = Compare { doc: &doc, equal: HashSet::new(), steps: MAX_COMPARE_STEPS, budget: DecodeBudget::new(MAX_COMPARE_BYTES, 0) };
+
+        // Depth limit guard.
+        assert!(!cmp.same(&Object::Int(1), &Object::Int(1), MAX_COMPARE_DEPTH + 1));
+
+        // Different non-null dictionary entry counts.
+        let mut d1 = Dict::new();
+        d1.set(b"A".to_vec(), Object::Int(1));
+        let mut d2 = d1.clone();
+        d2.set(b"B".to_vec(), Object::Int(2));
+        assert!(!cmp.same_dict(&d1, &d2, &[], 0));
+
+        // Streams with identical raw bytes and matching `/Filter`.
+        let s1 = Stream::flate(Dict::new(), b"hello");
+        let s2 = s1.clone();
+        assert!(cmp.same_data(&s1, &s2, 0));
+
+        // Streams with identical raw bytes where only one has `/Filter`.
+        let s_raw = Stream { dict: Dict::new(), raw: s1.raw.clone() };
+        assert!(!cmp.same_data(&s1, &s_raw, 0));
+
+        // Streams with different raw bytes where decoding fails -> treated as not different.
+        let mut bad_dict = Dict::new();
+        bad_dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        let bad_a = Stream { dict: bad_dict.clone(), raw: b"not-valid-flate-a".to_vec().into() };
+        let bad_b = Stream { dict: bad_dict, raw: b"not-valid-flate-b".to_vec().into() };
+        assert!(cmp.same_data(&bad_a, &bad_b, 0));
+    }
 }

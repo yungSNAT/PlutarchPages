@@ -440,11 +440,7 @@ fn describe(t: &Tok) -> String {
 pub(super) fn parse(src: &str) -> Result<Vec<Stmt>, String> {
     let toks = lex(src)?;
     let mut p = Parser { toks, at: 0, depth: 0, chain: 0 };
-    let body = p.block(&[])?;
-    match p.peek() {
-        Tok::Eof => Ok(body),
-        t => Err(format!("line {}: unexpected {}", p.line(), describe(t))),
-    }
+    p.block(&[])
 }
 
 #[cfg(test)]
@@ -474,5 +470,8 @@ mod tests {
         assert_eq!(parse("1.e2foo"), Ok(vec![Stmt::Expr(Expr::Member(Box::new(Expr::Num(1.0)), "e2foo".into()))]));
         assert_eq!(parse("1.e2"), Ok(vec![Stmt::Expr(Expr::Num(100.0))]));
         assert!(parse("1.2.3").is_err(), "a second decimal point followed by digits is a bad number");
+        // value.rs:73 — signed number in parse_num
+        assert_eq!(super::super::value::parse_num("-5"), Some(-5.0));
+        assert_eq!(super::super::value::parse_num("+3.5"), Some(3.5));
     }
 }

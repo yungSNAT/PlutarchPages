@@ -304,4 +304,16 @@ mod tests {
         let found = check(&doc);
         assert_eq!(found, Findings { untyped: true, missing_transfer: BTreeSet::from(["Spot".to_string()]), ..Findings::default() });
     }
+
+    #[test]
+    fn type5_halftone_non_dict_primary_colorant_skips_missing_transfer() {
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /G << /HT << /HalftoneType 5 /Default 4 0 R /Cyan /Default >> >> >> >> >>",
+            "<< /HalftoneType 1 /Frequency 60 /Angle 45 /SpotFunction /Round >>",
+        ]);
+        let found = check(&doc);
+        assert_eq!(found, Findings { untyped: true, ..Findings::default() });
+    }
 }

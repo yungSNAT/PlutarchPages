@@ -207,12 +207,31 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) call: Option<JsObject>,
 }
 
+/// Run `script` in `built`, preserving `event.value` and `event.change` if context creation failed.
+fn run_built<E: std::fmt::Display>(
+    built: Result<Context, E>,
+    script: &str,
+    event: &Event,
+    doc: &DocInfo,
+    fields: Arc<Vec<FieldState>>,
+    setup: ScriptSetup<'_>,
+    limits: Limits,
+) -> Outcome {
+    match built {
+        Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
+        Err(e) => Outcome {
+            rc: true,
+            value: event.value.clone(),
+            change: event.change.clone(),
+            error: Some(format!("the script engine could not start: {e}")),
+            ..Default::default()
+        },
+    }
+}
+
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
-    match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
-        Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
-        Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
-    }
+    run_built(Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build(), script, event, doc, fields, setup, limits)
 }
 
 /// Replace per-event host state, optionally initialize document scripts, and collect results within runtime limits.
@@ -325,7 +344,7 @@ pub(crate) fn run_in_context(
     }
     doc_errors.sort_by_key(|(i, _)| *i);
     out.doc_errors = doc_errors.into_iter().map(|(_, e)| e).collect();
-    if let Some(h) = ctx.remove_data::<Shared>() {
+    let _ = ctx.remove_data::<Shared>().map(|h| {
         let mut h = h.into_inner();
         out.reset_limit_exceeded = h.reset_limit_exceeded;
         out.calculation_limit_exceeded = h.calculation_limit_exceeded;
@@ -343,14 +362,52 @@ pub(crate) fn run_in_context(
             out.console.push(format!("the script's messages, console lines and requests passed their limits; {} more were left out", h.dropped));
         }
         ctx.insert_data(RefCell::new(h));
-    }
+    });
     out.timers = crate::timers::report(ctx);
     out
 }
 
 #[cfg(test)]
 mod chain_budget_tests {
-    use super::refuse;
+    use super::{DocInfo, Event, FieldState, Limits, ScriptSetup, refuse, run_built, run_shared};
+    use crate::FieldType;
+    #[test]
+    fn context_init_failure_preserves_event_value_and_change() {
+        let mut ev = Event::field("Keystroke", "amount", "42");
+        ev.change = "5".into();
+        let setup = ScriptSetup {
+            doc_scripts: &[],
+            skipped: &[],
+            calculations: &[],
+            initialize: false,
+            reset_calls: 0,
+            calculation_evaluations: 0,
+            calculation_limit_exceeded: false,
+            call: None,
+        };
+        let out = run_built(Err("init failed"), "1+1", &ev, &DocInfo::default(), std::sync::Arc::new(Vec::new()), setup, Limits::default());
+        assert!(out.rc);
+        assert_eq!(out.value, "42");
+        assert_eq!(out.change, "5");
+        assert_eq!(out.error.as_deref(), Some("the script engine could not start: init failed"));
+    }
+    #[test]
+    fn cov_check_box_and_printx_skip() {
+        let ev = Event::doc("Open");
+        // document.rs:273 — checkThisBox(0, false) when box 0 is not checked
+        let mut cb = FieldState::new("cb", FieldType::CheckBox, vec![]);
+        cb.options = vec![("Yes".into(), "Yes".into())];
+        let out = run_shared(
+            "getField('cb').checkThisBox(0, false); util.printx('999', 'a1b2c3')",
+            &ev,
+            &DocInfo::default(),
+            std::sync::Arc::new(vec![cb]),
+            &[],
+            Limits::default(),
+        );
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("123"));
+    }
     /// Shift assignments remain right-associative while comparison tokens consume no chain budget.
     #[test]
     fn comparisons_and_shift_assignments_are_distinguished() {

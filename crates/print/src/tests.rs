@@ -2007,3 +2007,119 @@ fn texts_read_up_answers_many_pages_from_one_walk() {
     assert!(up.iter().all(|u| !u), "upright text, and no page 3000");
     assert_eq!(up[1], text_reads_up(&doc, 1));
 }
+
+#[test]
+fn print_imposition_sheets_settings_edge_cases() {
+    // `Layout::multiple(6)` grid.
+    assert_eq!(
+        Layout::multiple(6),
+        Layout::Multiple { cols: 2, rows: 3, per_sheet: 6, order: PageOrder::Horizontal, border: false, auto_rotate: true, custom: false }
+    );
+
+    // `decoded_contents` ignores undecodable stream while budget remains, and `appearance` returns None for non-stream/non-dict /N.
+    let mut doc = fixture(1);
+    let mut bad_dict = Dict::new();
+    bad_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+    let bad_stream = doc.add(Object::Stream(Stream { dict: bad_dict.clone(), raw: b"bad".to_vec().into() }));
+    let page0 = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page0, |d| {
+        d.set(b"Contents".to_vec(), Object::Ref(bad_stream));
+        d.set(b"Group".to_vec(), Object::Dict([(b"S".to_vec(), Object::name("Transparency"))].into_iter().collect()));
+    })
+    .unwrap();
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(imposition::decoded_contents(&doc, &pages[0].dict, &mut DecodeBudget::page()), Some(Vec::new()));
+    let mut annot = Dict::new();
+    annot.set(b"AP".to_vec(), Object::Dict([(b"N".to_vec(), Object::Int(0))].into_iter().collect()));
+    assert_eq!(imposition::appearance(&doc, &annot), None);
+
+    // `page_form` preserves `/Group`, and `impose` draws borders for Multiple layout.
+    let form = imposition::page_form(&mut doc, &pages, 0, Content::default(), &mut Default::default()).unwrap();
+    let Object::Stream(s) = &*doc.get(form) else { panic!("form stream") };
+    assert!(s.dict.get(b"Group").is_some());
+    let bordered = impose(
+        &doc,
+        &Settings {
+            pages: vec![0],
+            layout: Layout::Multiple { cols: 2, rows: 1, per_sheet: 2, order: PageOrder::Horizontal, border: true, auto_rotate: true, custom: false },
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let bordered_doc = Document::open(Arc::new(bordered)).unwrap();
+    let bordered_pages = pdfcraft_model::pages(&bordered_doc);
+    assert_eq!(bordered_pages.len(), 1);
+    let content =
+        String::from_utf8(imposition::decoded_contents(&bordered_doc, &bordered_pages[0].dict, &mut DecodeBudget::page()).unwrap()).unwrap();
+    assert!(content.contains("q 0 G 0.5 w\n") && content.contains(" re S\nQ\n"), "border stroke missing: {content}");
+
+    // `page_form` returns Invalid when page content exceeds `DecodeBudget::page()`.
+    let mut huge_doc = fixture(1);
+    let limit = DecodeBudget::page().remaining();
+    let huge = huge_doc.add(Object::Stream(Stream::flate(Dict::new(), &vec![b' '; limit + 1])));
+    let p0 = pdfcraft_model::pages(&huge_doc)[0].obj;
+    huge_doc.update_dict(p0, |d| d.set(b"Contents".to_vec(), Object::Ref(huge))).unwrap();
+    assert!(matches!(impose(&huge_doc, &Settings { pages: vec![0], ..Settings::default() }), Err(PrintError::Invalid(_))));
+
+    // `text_direction`: `cm` operator, non-Form XObject skipped, and corrupt Form stream skipped.
+    let mut td_doc = fixture(1);
+    let mut img_d = Dict::new();
+    img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+    let img_ref = td_doc.add(Object::Stream(Stream { dict: img_d, raw: Vec::new().into() }));
+    let mut bad_form_d = bad_dict;
+    bad_form_d.set(b"Subtype".to_vec(), Object::name("Form"));
+    let bad_form_ref = td_doc.add(Object::Stream(Stream { dict: bad_form_d, raw: b"not-flate".to_vec().into() }));
+    let mut xobjs = Dict::new();
+    xobjs.set(b"Im".to_vec(), Object::Ref(img_ref));
+    xobjs.set(b"BadForm".to_vec(), Object::Ref(bad_form_ref));
+    let mut res = Dict::new();
+    res.set(b"XObject".to_vec(), Object::Dict(xobjs));
+    let mut score = 0;
+    sheets::text_direction(
+        &td_doc,
+        b"0 1 -1 0 0 0 cm BT (Hi) Tj ET /Im Do /BadForm Do",
+        &res,
+        Matrix::IDENTITY,
+        0,
+        &mut score,
+        &mut DecodeBudget::page(),
+    );
+    assert!(score > 0);
+
+    // `layout` error and branch cases: Custom(0), invalid paper, reversed orders, BackOnly booklet, Poster invalid & no cut marks.
+    let sizes = [(612.0, 792.0), (612.0, 792.0)];
+    let base = Settings { pages: vec![0, 1], ..Settings::default() };
+    assert!(matches!(layout(&sizes, &Settings { layout: Layout::Size(SizeMode::Custom(0.0)), ..base.clone() }), Err(PrintError::Invalid(_))));
+    assert!(matches!(layout(&sizes, &Settings { paper: (10.0, 10.0), ..base.clone() }), Err(PrintError::Invalid(_))));
+    for order in [PageOrder::HorizontalReversed, PageOrder::VerticalReversed] {
+        let s = layout(
+            &sizes,
+            &Settings {
+                layout: Layout::Multiple { cols: 2, rows: 1, per_sheet: 2, order, border: false, auto_rotate: true, custom: false },
+                ..base.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(s.len(), 1);
+        assert_eq!(sheet_pages(&s), [vec![0, 1]]);
+        assert!(s[0].placed[0].matrix.0[4] > s[0].placed[1].matrix.0[4], "{order:?} should place page 0 to the right of page 1");
+    }
+    let back =
+        layout(&sizes, &Settings { layout: Layout::Booklet { subset: BookletSubset::BackOnly, binding: Binding::Left, creep: 0.0 }, ..base.clone() })
+            .unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(sheet_pages(&back), [vec![1]]);
+    assert!(back[0].placed[0].matrix.0[4] < back[0].size.0 / 2.0, "BackOnly left-bound page 2 lands on the left half");
+    assert!(matches!(
+        layout(&sizes, &Settings { layout: Layout::Poster { scale: 0.0, overlap: 0.0, cut_marks: false }, ..base }),
+        Err(PrintError::Invalid(_))
+    ));
+    let poster = layout(
+        &[(612.0, 792.0)],
+        &Settings { pages: vec![0], layout: Layout::Poster { scale: 200.0, overlap: 0.0, cut_marks: false }, ..Settings::default() },
+    )
+    .unwrap();
+    assert_eq!(poster.len(), 9, "3 × 3 tiles for a 200% Letter page with 18 pt margins");
+    assert!(poster.iter().all(|s| s.size == (612.0, 792.0) && s.placed.len() == 1 && s.placed[0].page == 0 && s.lines.is_empty()));
+    assert_eq!(poster[0].placed[0].clip, [0.0, 414.0, 288.0, 792.0]);
+}

@@ -311,13 +311,16 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
         h.calculate_depth += 1;
         h.calculations.clone()
     };
+    let dec_depth = |ctx: &Context| {
+        let _ = host(ctx).map(|s| {
+            let mut h = s.borrow_mut();
+            h.calculate_depth = h.calculate_depth.saturating_sub(1);
+        });
+    };
     let previous_event = match ctx.global_object().get(js_string!("event"), ctx) {
         Ok(event) => event,
         Err(error) => {
-            if let Ok(shared) = host(ctx) {
-                let mut h = shared.borrow_mut();
-                h.calculate_depth = h.calculate_depth.saturating_sub(1);
-            }
+            dec_depth(ctx);
             return Err(error);
         }
     };
@@ -373,20 +376,15 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             let value = text(&value, ctx)?;
             let shared = host(ctx)?;
             let mut h = shared.borrow_mut();
-            if index < h.fields.len() {
-                let target = Arc::make_mut(&mut h.fields).get_mut(index).ok_or_else(|| error("the field is no longer available"))?;
-                super::host::set_value(target, vec![value]);
-                h.changed.insert(index);
-                h.formatted.insert(index);
-            }
+            let target = Arc::make_mut(&mut h.fields).get_mut(index).ok_or_else(|| error("the field is no longer available"))?;
+            super::host::set_value(target, vec![value]);
+            h.changed.insert(index);
+            h.formatted.insert(index);
         }
         Ok(JsValue::undefined())
     })();
     let restored = ctx.global_object().set(js_string!("event"), previous_event, true, ctx).map(|_| JsValue::undefined());
-    if let Ok(shared) = host(ctx) {
-        let mut h = shared.borrow_mut();
-        h.calculate_depth = h.calculate_depth.saturating_sub(1);
-    }
+    dec_depth(ctx);
     result.and(restored)
 }
 
@@ -643,11 +641,16 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
 }
 
 pub(crate) fn platform() -> &'static str {
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         "MAC"
-    } else if cfg!(target_os = "windows") {
+    }
+    #[cfg(target_os = "windows")]
+    {
         "WIN"
-    } else {
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
         "UNIX"
     }
 }

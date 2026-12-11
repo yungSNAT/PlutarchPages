@@ -333,7 +333,44 @@ mod tests {
         assert_eq!(iso_date("D:20240105093000+01'00'").as_deref(), Some("2024-01-05T09:30:00+01:00"));
         assert_eq!(iso_date("D:20240105").as_deref(), Some("2024-01-05T00:00:00Z"));
         assert_eq!(iso_date("D:20240105120000Z").as_deref(), Some("2024-01-05T12:00:00Z"));
+        assert_eq!(iso_date("D:20240105120000X").as_deref(), Some("2024-01-05T12:00:00Z"));
         assert_eq!(iso_date("junk"), None);
+    }
+
+    #[test]
+    fn xmp_edge_cases_and_full_packet_info() {
+        // Fallback prefix lookup for unknown namespace returns None.
+        assert_eq!(identifier("<bad", "http://example.com/other/", "part"), None);
+        // Undeclared attribute prefix on unprefixed element triggers fallback.
+        assert_eq!(identifier(r#"<root foo:bar="1"/>"#, PDFA_ID, "part"), None);
+        // `xml_limits_ok` skips CDATA and `<!...>` declarations.
+        assert!(xml_limits_ok("<!DOCTYPE root><root><![CDATA[x]]></root>"));
+
+        // `packet` emits Author, Subject, Keywords and Creator from trailer /Info.
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(b"xref\n0 3\n0000000000 65535 f \n");
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size 3 /Root 1 0 R /Info << /Title (T) /Author (A) /Subject (S) /Keywords (K) /Producer (P) /Creator (C) /CreationDate (D:20240105Z) /ModDate (D:20240105Z) >> >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::open(std::sync::Arc::new(out)).unwrap();
+        let xmp = packet(&doc, crate::Level::A2b);
+        assert!(xmp.contains("<dc:creator><rdf:Seq><rdf:li>A</rdf:li></rdf:Seq></dc:creator>"));
+        assert!(xmp.contains("<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">S</rdf:li></rdf:Alt></dc:description>"));
+        assert!(xmp.contains("<pdf:Keywords>K</pdf:Keywords>"));
+        assert!(xmp.contains("<xmp:CreatorTool>C</xmp:CreatorTool>"));
     }
 }
 

@@ -127,16 +127,21 @@ pub struct InstalledProfile {
 /// The folders the system keeps colour profiles in, those that exist.
 pub fn profile_folders() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         dirs.push(root.join("System32").join("spool").join("drivers").join("color"));
-    } else if cfg!(target_os = "macos") {
+    }
+    #[cfg(target_os = "macos")]
+    {
         dirs.push("/System/Library/ColorSync/Profiles".into());
         dirs.push("/Library/ColorSync/Profiles".into());
         if let Some(home) = std::env::var_os("HOME") {
             dirs.push(PathBuf::from(home).join("Library/ColorSync/Profiles"));
         }
-    } else {
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
         dirs.push("/usr/share/color/icc".into());
         dirs.push("/usr/local/share/color/icc".into());
         if let Some(home) = std::env::var_os("HOME") {
@@ -328,6 +333,49 @@ mod tests {
         assert!(find_installed(&found, "matte").is_some_and(|p| p.gray), "by file stem");
         assert!(find_installed(&found, "office.icc").is_some_and(|p| !p.gray), "by file name");
         assert!(find_installed(&found, "press").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colour_edge_cases_coverage() {
+        // Source-only profile (no kTRC -> cannot be destination).
+        let mut no_trc = Builtin::SGray.profile().to_bytes().to_vec();
+        let pos = no_trc.windows(4).position(|w| w == b"kTRC").expect("kTRC tag");
+        no_trc[pos..pos + 4].copy_from_slice(b"XXXX");
+        assert!(PrinterProfile::from_bytes(&no_trc).is_err_and(|e| e.contains("source")));
+
+        // Oversized regular file rejected before reading.
+        let dir = std::env::temp_dir().join(format!("pdfcraft-print-colour-edge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let huge = dir.join("huge.icc");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_PROFILE_BYTES + 1).unwrap();
+        drop(f);
+        assert!(PrinterProfile::read(&huge).is_err_and(|e| e.contains("MB")));
+
+        // `ManagedColour::convert` error when cached transform cannot be created.
+        let mut broken = Builtin::SGray.profile().clone();
+        broken.gray_trc = None;
+        let managed = ManagedColour {
+            profile: PrinterProfile { profile: Arc::new(broken), name: String::new() },
+            intent: Intent::RelativeColorimetric,
+            black_point: false,
+        };
+        assert!(managed.convert(&mut [0, 0, 0, 255]).is_err());
+
+        // `installed_profiles` and `profile_folders`.
+        let folders = profile_folders();
+        assert!(folders.iter().all(|d| d.is_dir()));
+        let system = installed_profiles();
+        assert_eq!(system, installed_profiles_in(&folders));
+        assert!(system.iter().all(|p| !p.name.is_empty() && p.path.is_file()));
+        assert!(system.windows(2).all(|w| (w[0].name.to_lowercase(), &w[0].path) <= (w[1].name.to_lowercase(), &w[1].path)));
+
+        // `collect` stops immediately once `MAX_LISTED` is reached.
+        let mut files = vec![PathBuf::new(); MAX_LISTED];
+        collect(&dir, 0, &mut files);
+        assert_eq!(files.len(), MAX_LISTED);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

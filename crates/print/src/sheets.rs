@@ -457,3 +457,14 @@ fn layout_labels(sizes: &[(f64, f64)], pages: &[usize], paper: (f64, f64), orien
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn place_crop_half_turn() {
+        let placed = place_crop(0, [0.0, 0.0, 100.0, 200.0], [0.0, 0.0, 100.0, 200.0], 1.0, 2);
+        assert_eq!(placed.matrix.0, [-1.0, 0.0, 0.0, -1.0, 100.0, 200.0]);
+    }
+}

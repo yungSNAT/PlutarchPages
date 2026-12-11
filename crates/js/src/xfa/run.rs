@@ -169,12 +169,12 @@ pub(crate) fn run_here(
     if let Err(e) = result {
         out.error = Some(e.to_string());
     }
-    if let Some(h) = ctx.remove_data::<Shared>() {
+    let _ = ctx.remove_data::<Shared>().map(|h| {
         let h = h.into_inner();
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
-    }
+    });
     clip_result(&mut out);
     out
 }

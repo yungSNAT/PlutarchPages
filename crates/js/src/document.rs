@@ -508,9 +508,7 @@ pub(crate) fn template_object(ctx: &mut Context, name: &str) -> JsObject {
         let name = name.to_std_string_escaped();
         let mut h = host(c)?.borrow_mut();
         // The script reads back what it set.
-        if let Some(t) = h.doc.templates.iter_mut().find(|(n, _)| *n == name) {
-            t.1 = hidden;
-        }
+        let _ = h.doc.templates.iter_mut().find(|(n, _)| *n == name).map(|t| t.1 = hidden);
         h.request(Request::SetTemplateHidden { name, hidden });
         Ok(JsValue::undefined())
     }

@@ -131,9 +131,7 @@ fn renumber(h: &mut XHost, idx: usize, depth: usize) {
         (parent_som, n.name.clone(), n.index, n.children.clone())
     };
     let som = child_som(parent_som, &name, index);
-    if let Some(n) = h.nodes.get_mut(idx) {
-        n.som = som.into();
-    }
+    let _ = h.nodes.get_mut(idx).map(|n| n.som = som.into());
     for k in kids.iter().copied() {
         renumber(h, k, depth + 1);
     }
@@ -212,9 +210,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
             copied.push(ci);
         }
     }
-    if let Some(n) = h.nodes.get_mut(idx) {
-        n.children = copied.into();
-    }
+    let _ = h.nodes.get_mut(idx).map(|n| n.children = copied.into());
     Some(idx)
 }
 
@@ -252,16 +248,14 @@ impl XHost {
         }
         let new = clone_subtree(h, first, Some(parent), 0)?;
         let last = live.last().copied().unwrap_or(first);
-        if let Some(n) = h.nodes.get_mut(new) {
-            n.index = live.len();
-        }
+        let _ = h.nodes.get_mut(new).map(|n| n.index = live.len());
         // Keep instances together: right after the last one.
-        if let Some(p) = h.nodes.get_mut(parent) {
+        let _ = h.nodes.get_mut(parent).map(|p| {
             let mut kids = p.children.to_vec();
             let pos = kids.iter().position(|&c| c == last).map_or(kids.len(), |i| i + 1);
             kids.insert(pos, new);
             p.children = kids.into();
-        }
+        });
         renumber(h, new, 0);
         h.added += 1;
         h.record(XfaEffect::AddInstance { som });
@@ -304,14 +298,10 @@ impl XHost {
         if !h.reserve(&XfaEffect::RemoveInstance { som: String::new() }, som.len()) {
             return;
         }
-        if let Some(n) = h.nodes.get_mut(gone) {
-            n.gone = true;
-        }
+        let _ = h.nodes.get_mut(gone).map(|n| n.gone = true);
         // Later instances move down one.
         for (k, &inst) in live.iter().enumerate().skip(i + 1) {
-            if let Some(n) = h.nodes.get_mut(inst) {
-                n.index = k - 1;
-            }
+            let _ = h.nodes.get_mut(inst).map(|n| n.index = k - 1);
             renumber(h, inst, 0);
         }
         h.record(XfaEffect::RemoveInstance { som });

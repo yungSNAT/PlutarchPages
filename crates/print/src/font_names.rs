@@ -386,3 +386,79 @@ fn spelling(platform: u16, encoding: u16) -> Option<Text> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+
+    fn empty_doc() -> Document {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let o1 = out.len();
+        out.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let o2 = out.len();
+        out.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn font_names_edge_cases_opentype_and_descendants() {
+        let mut doc = empty_doc();
+
+        // `rename_first` on empty slice.
+        rename_first(&mut [], "X");
+
+        // `program` with no FontFile2 or FontFile3.
+        assert_eq!(program(&doc, &Dict::new()), None);
+
+        // OpenType `/FontFile3` without `/Length1`.
+        let mut otf_dict = Dict::new();
+        otf_dict.set(b"Subtype".to_vec(), Object::name("OpenType"));
+        let otf_ref = doc.add(Object::Stream(Stream::flate(otf_dict, INTER)));
+        let mut desc = Dict::new();
+        desc.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+        desc.set(b"FontName".to_vec(), Object::name("Inter"));
+        desc.set(b"FontFile3".to_vec(), Object::Ref(otf_ref));
+        let desc_ref = doc.add(Object::Dict(desc));
+        let mut otf_font = Dict::new();
+        otf_font.set(b"Type".to_vec(), Object::name("Font"));
+        otf_font.set(b"Subtype".to_vec(), Object::name("TrueType"));
+        otf_font.set(b"BaseFont".to_vec(), Object::name("Inter"));
+        otf_font.set(b"FontDescriptor".to_vec(), Object::Ref(desc_ref));
+        let otf_font_ref = doc.add(Object::Dict(otf_font));
+
+        // Type0 font with inline CIDFont lacking an embedded program, and Type0 with non-Ref/non-Dict descendant.
+        let mut cid = Dict::new();
+        cid.set(b"Type".to_vec(), Object::name("Font"));
+        cid.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+        let mut t0_inline = Dict::new();
+        t0_inline.set(b"Type".to_vec(), Object::name("Font"));
+        t0_inline.set(b"Subtype".to_vec(), Object::name("Type0"));
+        t0_inline.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]));
+        let t0_inline_ref = doc.add(Object::Dict(t0_inline));
+
+        let mut t0_bad = Dict::new();
+        t0_bad.set(b"Type".to_vec(), Object::name("Font"));
+        t0_bad.set(b"Subtype".to_vec(), Object::name("Type0"));
+        t0_bad.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Int(0)]));
+        let t0_bad_ref = doc.add(Object::Dict(t0_bad));
+
+        // Keep all three fonts reachable from the catalog so `write_full` preserves them.
+        doc.update_dict(ObjRef::new(1, 0), |d| {
+            d.set(b"TestFonts".to_vec(), Object::Array(vec![Object::Ref(otf_font_ref), Object::Ref(t0_inline_ref), Object::Ref(t0_bad_ref)]));
+        })
+        .unwrap();
+
+        let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+        let renamed = distinct(&bytes).unwrap().expect("OpenType program should be renamed");
+        assert!(!renamed.is_empty());
+    }
+}

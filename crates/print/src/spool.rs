@@ -40,20 +40,17 @@ thread_local! {
 
 /// The first print DLL this Windows installation lacks. `None` when all are there, and when the
 /// system folder is unknown (the loader then decides, as before).
+#[cfg(windows)]
 fn missing_print_dll() -> Option<&'static str> {
-    #[cfg(windows)]
-    {
-        #[cfg(test)]
-        if let Some(dir) = SYSTEM32_FOR_TEST.with(|d| d.borrow().clone()) {
-            return missing_print_dll_in(&dir);
-        }
-        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
-        missing_print_dll_in(&std::path::Path::new(&root).join("System32"))
+    #[cfg(test)]
+    if let Some(dir) = SYSTEM32_FOR_TEST.with(|d| d.borrow().clone()) {
+        return missing_print_dll_in(&dir);
     }
-    #[cfg(not(windows))]
-    None
+    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
+    missing_print_dll_in(&std::path::Path::new(&root).join("System32"))
 }
 
+#[cfg(windows)]
 fn unavailable(dll: &str) -> crate::PrintError {
     crate::PrintError::Spool(format!("printing needs {dll}, which this Windows installation lacks; use Save as PDF instead"))
 }
@@ -73,6 +70,7 @@ pub(crate) fn print_ticket_provider() -> std::sync::MutexGuard<'static, ()> {
 
 /// The system's printers; none on a Windows installation without the print DLLs.
 pub fn printers() -> Vec<Printer> {
+    #[cfg(windows)]
     if missing_print_dll().is_some() {
         return Vec::new();
     }
@@ -86,6 +84,7 @@ pub fn printers() -> Vec<Printer> {
 /// The system's print queues without asking any driver, so a Print dialog's list never waits on
 /// a printer (#2192); none on a Windows installation without the print DLLs, as [`printers`].
 pub fn printer_queues() -> Vec<Printer> {
+    #[cfg(windows)]
     if missing_print_dll().is_some() {
         return Vec::new();
     }
@@ -98,6 +97,7 @@ pub fn printer_queues() -> Vec<Printer> {
 /// rendering filter); `Some(false)` for a GDI driver, `None` when it can't be read, on a Windows
 /// installation without the print DLLs, and on other systems. See [`gdi_driver`].
 pub fn xps_driver(printer: &str) -> Option<bool> {
+    #[cfg(windows)]
     if missing_print_dll().is_some() {
         return None;
     }
@@ -118,6 +118,7 @@ pub fn gdi_driver(printer: &str) -> bool {
 /// on the device, so call it off the UI thread. Unknown on a Windows installation without the
 /// print DLLs: reading it goes through them.
 pub fn two_sided(printer: &str) -> Option<bool> {
+    #[cfg(windows)]
     if missing_print_dll().is_some() {
         return None;
     }
@@ -168,12 +169,40 @@ pub(crate) fn output_within(command: &mut std::process::Command, limit: std::tim
     use std::io::Read as _;
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-    let stop = |child: &mut std::process::Child| {
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    let Some(mut stdout) = child.stdout.take() else {
-        stop(&mut child);
+    collect_output(
+        &mut child,
+        |c| c.stdout.take(),
+        |c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        },
+        |mut stdout, tx| {
+            std::thread::Builder::new()
+                .name("command output".into())
+                .spawn(move || {
+                    let mut out = Vec::new();
+                    let read = (&mut stdout).take(OUTPUT_CAP).read_to_end(&mut out);
+                    let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+                    let _ = tx.send(read.map(|_| out));
+                })
+                .map(|_| ())
+        },
+        |c| c.try_wait().map(|s| s.map(|_| ())),
+        limit,
+    )
+}
+
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
+fn collect_output<C, S>(
+    child: &mut C,
+    take_stdout: impl FnOnce(&mut C) -> Option<S>,
+    mut stop: impl FnMut(&mut C),
+    spawn_reader: impl FnOnce(S, std::sync::mpsc::Sender<std::io::Result<Vec<u8>>>) -> std::io::Result<()>,
+    mut try_wait: impl FnMut(&mut C) -> std::io::Result<Option<()>>,
+    limit: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
+    let Some(stdout) = take_stdout(child) else {
+        stop(child);
         return Err(std::io::Error::other("the command's output could not be read"));
     };
     // Read on a thread of its own, so a full pipe never holds the command while the deadline is
@@ -183,21 +212,15 @@ pub(crate) fn output_within(command: &mut std::process::Command, limit: std::tim
     // the wait for the output must end at the deadline too. Such a reader is left to finish on
     // its own when that process closes the pipe.
     let (tx, rx) = std::sync::mpsc::channel();
-    let reader = std::thread::Builder::new().name("command output".into()).spawn(move || {
-        let mut out = Vec::new();
-        let read = (&mut stdout).take(OUTPUT_CAP).read_to_end(&mut out);
-        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-        let _ = tx.send(read.map(|_| out));
-    });
-    if let Err(e) = reader {
-        stop(&mut child);
+    if let Err(e) = spawn_reader(stdout, tx) {
+        stop(child);
         return Err(e);
     }
     let timed_out = || std::io::Error::new(std::io::ErrorKind::TimedOut, format!("the command did not answer within {limit:?}"));
     let deadline = std::time::Instant::now() + limit;
     loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
+        match try_wait(child) {
+            Ok(Some(())) => {
                 // A moment's grace, so output written just before an exit at the deadline counts.
                 let left = deadline.saturating_duration_since(std::time::Instant::now()).max(std::time::Duration::from_millis(100));
                 return match rx.recv_timeout(left) {
@@ -207,12 +230,12 @@ pub(crate) fn output_within(command: &mut std::process::Command, limit: std::tim
                 };
             }
             Ok(None) if std::time::Instant::now() >= deadline => {
-                stop(&mut child);
+                stop(child);
                 return Err(timed_out());
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(e) => {
-                stop(&mut child);
+                stop(child);
                 return Err(e);
             }
         }
@@ -438,6 +461,7 @@ fn spooled(job: &Job) -> Job {
 
 /// Submit a PDF to the system print spooler for the configured `job`.
 pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
+    #[cfg(windows)]
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -454,6 +478,7 @@ pub fn submit(pdf: &[u8], job: &Job) -> Result<String, crate::PrintError> {
 /// [`submit`], told `(sent, sheets)` as each sheet reaches the spooler (Windows; CUPS takes the
 /// whole PDF at once and reports nothing).
 pub fn submit_with_progress(pdf: &[u8], job: &Job, progress: &mut dyn FnMut(usize, usize)) -> Result<String, crate::PrintError> {
+    #[cfg(windows)]
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -752,6 +777,7 @@ pub fn printer_default_paper(printer: &str) -> Option<Paper> {
 
 /// Reads the supported paper sizes and the default paper size configured for `printer`.
 pub fn printer_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
+    #[cfg(windows)]
     if missing_print_dll().is_some() {
         return (Vec::new(), None);
     }
@@ -778,6 +804,7 @@ pub fn printer_paper_info(printer: &str) -> (Vec<Paper>, Option<Paper>) {
 /// settings (such as tray or quality) are not captured; general driver settings should
 /// be configured through [`open_printer_preferences`] (Properties…).
 pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<Option<Paper>, crate::PrintError> {
+    #[cfg(windows)]
     if let Some(dll) = missing_print_dll() {
         return Err(unavailable(dll));
     }
@@ -888,6 +915,88 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
             if let Some(t) = choices.get(&(o.key.clone(), choice.clone())) {
                 *label = t.clone();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spool_edge_cases_coverage() {
+        let limit = std::time::Duration::from_millis(20);
+        let mut stopped = 0usize;
+        let stop = |s: &mut usize| *s += 1;
+        let take = |present: bool| move |_: &mut usize| present.then_some(());
+        let spawn = |mode: u8| {
+            move |_: (), tx: std::sync::mpsc::Sender<std::io::Result<Vec<u8>>>| match mode {
+                0 => Err(std::io::Error::other("spawn failed")),
+                1 => {
+                    drop(tx);
+                    Ok(())
+                }
+                _ => {
+                    let _keep = tx;
+                    Ok(())
+                }
+            }
+        };
+        let wait = |fail: bool| move |_: &mut usize| if fail { Err(std::io::Error::other("wait failed")) } else { Ok(Some(())) };
+
+        let err = collect_output(&mut stopped, take(false), stop, spawn(0), wait(false), limit).unwrap_err();
+        assert!(err.to_string().contains("output could not be read"));
+        assert_eq!(stopped, 1);
+
+        let err = collect_output(&mut stopped, take(true), stop, spawn(0), wait(false), limit).unwrap_err();
+        assert!(err.to_string().contains("spawn failed"));
+        assert_eq!(stopped, 2);
+
+        let err = collect_output(&mut stopped, take(true), stop, spawn(1), wait(false), limit).unwrap_err();
+        assert!(err.to_string().contains("output was lost"));
+
+        let err = collect_output(&mut stopped, take(true), stop, spawn(2), wait(true), limit).unwrap_err();
+        assert!(err.to_string().contains("wait failed"));
+        assert_eq!(stopped, 3);
+
+        #[cfg(all(unix, not(target_arch = "wasm32")))]
+        {
+            assert_eq!(lpoptions_name_label("Duplex/   "), ("Duplex", "Duplex"));
+            let opts = parse_lpoptions_list("ColorModel/Color: Auto Auto Gray\n");
+            assert_eq!(opts.len(), 1);
+            assert_eq!(opts[0].default, "Auto");
+            assert_eq!(opts[0].choices.len(), 2);
+        }
+
+        let ppd = "*PaperDimension LetterA/   : \"200 300\"\n";
+        let papers = parse_ppd_papers(ppd);
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].label, "LetterA");
+
+        assert_eq!(ppd_languages("zh-hans"), vec!["zh_CN", "zh"]);
+        assert_eq!(ppd_languages("zh-hant"), vec!["zh_TW", "zh"]);
+
+        let mut opts = vec![PrinterOption {
+            key: "ColorModel".into(),
+            label: "Color".into(),
+            group: "General".into(),
+            choices: vec![("Auto".into(), "Auto".into())],
+            default: "Auto".into(),
+        }];
+        localize(&mut opts, b"*en.Translation ColorModel/Color: \"\"\n", "en");
+        assert_eq!(opts[0].label, "Color");
+
+        let malformed =
+            b"*OpenGroup: General\n*fr.NoColon\n*fr.NoSpace: \"\"\n*fr.Translation NoSlash: \"\"\n*fr.Translation ColorModel/Couleur: \"\"\n";
+        localize(&mut opts, malformed, "fr");
+        assert_eq!(opts[0].label, "Couleur");
+
+        #[cfg(not(windows))]
+        {
+            let job = Job { printer: Some("PdfCraft test: no such printer".into()), ..Job::default() };
+            assert!(submit(b"%PDF-1.7", &job).is_err());
+            assert!(open_printer_preferences("PdfCraft test: no such printer").is_err());
+            assert_eq!(show_printer_properties("PdfCraft test: no such printer", None).unwrap(), None);
         }
     }
 }

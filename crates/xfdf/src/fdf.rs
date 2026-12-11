@@ -128,7 +128,8 @@ impl<'a> FdfCopy<'a> {
         let Some(value) = dict.get(b"Type") else { return Ok(false) };
         let mut value = FdfValue::Borrowed(value);
         let mut seen = HashSet::new();
-        for hops in 0..=MAX_DEPTH {
+        let mut hops = 0;
+        loop {
             match value.object() {
                 Object::Name(name) => return Ok(matches!(name.as_slice(), b"Page" | b"Pages")),
                 Object::Ref(reference) => {
@@ -138,12 +139,12 @@ impl<'a> FdfCopy<'a> {
                     if hops == MAX_DEPTH {
                         return Err(DataError::ExportLimit("64 Type reference levels"));
                     }
+                    hops += 1;
                     value = FdfValue::Indirect(self.doc.get(*reference));
                 }
                 _ => return Ok(false),
             }
         }
-        Err(DataError::ExportLimit("64 Type reference levels"))
     }
 
     fn copy(&mut self, value: &Object, depth: usize) -> Result<Object, DataError> {
@@ -294,12 +295,8 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
         copy.numbers = numbers.clone();
         let count = picked.len();
         for (index, (_, pi, ai)) in picked.into_iter().enumerate() {
-            let annotation = arrays
-                .get(pi)
-                .and_then(Option::as_ref)
-                .and_then(|owner| owner.object().as_array())
-                .and_then(|values| values.get(ai))
-                .ok_or_else(|| DataError::Malformed("FDF annotation slot is missing".into()))?;
+            let owner = arrays.get(pi).and_then(Option::as_ref).and_then(|o| o.object().as_array());
+            let annotation = owner.and_then(|v| v.get(ai)).ok_or_else(|| DataError::Malformed("FDF annotation slot is missing".into()))?;
             let value = FdfValue::resolve(doc, annotation);
             let d = value.object().as_dict().ok_or_else(|| DataError::Malformed("FDF comment is not a dictionary".into()))?;
             // A reply points at its parent's object in this FDF; a parent that isn't exported
@@ -543,10 +540,14 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
         // Only a comment of a known type on a page of this document is copied in: its streams
         // become objects of the document.
-        let on_page = src.get(b"Page").and_then(|p| fdf.resolve(p).as_int()).and_then(|p| usize::try_from(p).ok()).is_some_and(|p| p < pages.len());
+        let Some(page) =
+            src.get(b"Page").and_then(|p| fdf.resolve(p).as_int()).and_then(|p| usize::try_from(p).ok()).and_then(|p| pages.get(p).copied())
+        else {
+            continue;
+        };
         let known =
             src.get(b"Subtype").map(|s| fdf.resolve(s)).is_some_and(|s| s.as_name().is_some_and(|s| SUBTYPES.iter().any(|(x, _)| x.as_bytes() == s)));
-        if !on_page || !known {
+        if !known {
             continue;
         }
         // The parent is another comment: link it below rather than copying it in.
@@ -570,12 +571,6 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
         copied_streams = target.streams;
         let Object::Dict(mut d) = copy? else { continue };
-        let Some(page) = d.get(b"Page").and_then(Object::as_int).and_then(|p| usize::try_from(p).ok()).and_then(|p| pages.get(p).copied()) else {
-            continue;
-        };
-        if !d.name(b"Subtype").is_some_and(|s| SUBTYPES.iter().any(|(x, _)| x.as_bytes() == s)) {
-            continue;
-        }
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
         let r = place(doc, page, d)?;
@@ -602,4 +597,153 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     }
     apply_values(doc, &values, &mut report);
     Ok(report)
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn minimal_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let root = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut p = Dict::new();
+        p.set(b"Type".to_vec(), Object::name("Page"));
+        p.set(b"Parent".to_vec(), Object::Ref(root));
+        p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+        let pr = doc.add(p);
+        doc.update_dict(root, |d| {
+            d.set(b"Count".to_vec(), Object::Int(1));
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(pr)]));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn fdf_copy_and_deep_edge_cases() {
+        let doc = minimal_doc();
+        // FdfCopy::slot limit (line 72)
+        let mut copy = FdfCopy::new(&doc);
+        copy.objects = vec![Object::Null; MAX_FDF_OBJECTS];
+        assert!(matches!(copy.slot(), Err(DataError::ExportLimit("100,000 objects"))));
+
+        // FdfCopy::dict limit (line 84)
+        let mut copy = FdfCopy::new(&doc);
+        copy.nodes = 0;
+        let mut d = Dict::new();
+        d.set(b"A".to_vec(), Object::Int(1));
+        assert!(matches!(copy.dict(&d, 0), Err(DataError::ExportLimit("100,000 values"))));
+
+        // is_source_page with non-Name/Ref /Type (line 143)
+        let mut non_name = Dict::new();
+        non_name.set(b"Type".to_vec(), Object::Int(42));
+        assert!(!copy.is_source_page(&non_name).unwrap());
+
+        // FdfCopy::copy with direct stream (line 185)
+        let mut copy = FdfCopy::new(&doc);
+        let stream = Object::Stream(pdfcraft_cos::Stream { dict: Dict::new(), raw: Vec::new().into() });
+        assert!(matches!(copy.copy(&stream, 0), Err(DataError::Malformed(_))));
+
+        // FdfCopy::finish with MissingObject (line 200) and non-MissingObject CosError (line 201)
+        let mut raw_pdf = b"%PDF-1.5\n".to_vec();
+        let mut offs = Vec::new();
+        for obj in [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>\nendobj\n",
+            "5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /UnknownFilter /Length 9 >>\nstream\nnot-flate\nendstream\nendobj\n",
+        ] {
+            offs.push(raw_pdf.len() as u16);
+            raw_pdf.extend_from_slice(obj.as_bytes());
+        }
+        // Object 6 is an unreadable InFile entry (offset points to garbage -> MissingObject)
+        let bad_in_file_off = raw_pdf.len() as u16;
+        raw_pdf.extend_from_slice(b"6 0 obj\n<< /Bad\nendobj\n");
+        let xref_off = raw_pdf.len() as u16;
+        let mut xref_data = Vec::new();
+        // 0: free, 1..=3: InFile, 4: InStream(objstm=5, idx=0), 5: InFile(objstm), 6: InFile(broken), 7: InFile(xref)
+        xref_data.extend_from_slice(&[0, 0, 0, 255]);
+        for &o in &offs[..3] {
+            xref_data.extend_from_slice(&[1, (o >> 8) as u8, o as u8, 0]);
+        }
+        xref_data.extend_from_slice(&[2, 0, 5, 0]);
+        xref_data.extend_from_slice(&[1, (offs[3] >> 8) as u8, offs[3] as u8, 0]);
+        xref_data.extend_from_slice(&[1, (bad_in_file_off >> 8) as u8, bad_in_file_off as u8, 0]);
+        xref_data.extend_from_slice(&[1, (xref_off >> 8) as u8, xref_off as u8, 0]);
+        let _ = write!(raw_pdf, "7 0 obj\n<< /Type /XRef /Size 8 /Root 1 0 R /W [1 2 1] /Length {} >>\nstream\n", xref_data.len());
+        raw_pdf.extend_from_slice(&xref_data);
+        let _ = write!(raw_pdf, "\nendstream\nendobj\nstartxref\n{xref_off}\n%%EOF\n");
+        let broken = Document::open(Arc::new(raw_pdf)).unwrap();
+        // Object 6 -> CosError::MissingObject(6) -> Null (line 200)
+        let mut copy = FdfCopy::new(&broken);
+        let _ = copy.copy(&Object::Ref(ObjRef::new(6, 0)), 0).unwrap();
+        copy.finish(&broken).unwrap();
+        assert_eq!(copy.objects[0], Object::Null);
+        // Object 4 -> InStream(5) -> CosError::Filter on invalid Flate -> Err (line 201)
+        let mut copy = FdfCopy::new(&broken);
+        let _ = copy.copy(&Object::Ref(ObjRef::new(4, 0)), 0).unwrap();
+        assert!(copy.finish(&broken).is_err());
+
+        // deep() with shared stream (line 409) and direct stream (line 438)
+        let mut src = minimal_doc();
+        let sref = src.add(Object::Stream(pdfcraft_cos::Stream { dict: Dict::new(), raw: b"hi".to_vec().into() }));
+        let mut dst = minimal_doc();
+        let mut target = DeepTarget { doc: &mut dst, streams: HashMap::new() };
+        let mut budget = ImportBudget::new();
+        let arr = Object::Array(vec![Object::Ref(sref), Object::Ref(sref), stream]);
+        let copied = deep(&src, &mut target, &arr, 0, &mut Vec::new(), &mut budget).unwrap();
+        let items = copied.as_array().unwrap();
+        assert_eq!(items[0], items[1]);
+        assert_eq!(items[2], Object::Null);
+    }
+
+    #[test]
+    fn fdf_export_and_walk_edge_cases() {
+        // export_fdf: PushButton field skipped (line 233) + direct (inline) comment (line 292)
+        let mut doc = minimal_doc();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut btn = Dict::new();
+        btn.set(b"Type".to_vec(), Object::name("Annot"));
+        btn.set(b"Subtype".to_vec(), Object::name("Widget"));
+        btn.set(b"FT".to_vec(), Object::name("Btn"));
+        btn.set(b"Ff".to_vec(), Object::Int(65536));
+        btn.set(b"T".to_vec(), PdfString::text("btn"));
+        btn.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+        let btn_ref = doc.add(Object::Dict(btn));
+        let mut inline_note = Dict::new();
+        inline_note.set(b"Type".to_vec(), Object::name("Annot"));
+        inline_note.set(b"Subtype".to_vec(), Object::name("Text"));
+        inline_note.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 10.into(), 30.into(), 30.into()]));
+        inline_note.set(b"Contents".to_vec(), PdfString::text("inline"));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Dict(inline_note)]))).unwrap();
+        let root = doc.root().unwrap();
+        let mut acro = Dict::new();
+        acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(btn_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+
+        let fdf_bytes = export_fdf(&doc, true, true, "test.pdf").unwrap();
+        let s = String::from_utf8_lossy(&fdf_bytes);
+        assert!(!s.contains("(btn)"));
+        assert!(s.contains("(inline)"));
+
+        // walk_fdf: depth > 32 (462), non-string in /V array (496), non-string/name/array /V (499),
+        // field without /V (502), direct field with /Kids (510)
+        let mut nested = String::from("<< /T (leaf) /V (ok) >>");
+        for i in 0..34 {
+            nested = format!("<< /T (n{i}) /Kids [{nested}] >>");
+        }
+        let fdf_src = format!(
+            "%FDF-1.2\n1 0 obj\n<< /FDF << /Fields [\
+            << /T (arr) /V [(a) 123] >> \
+            << /T (num) /V 42 >> \
+            << /T (noval) >> \
+            {nested}\
+            ] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let vals = data_values(fdf_src.as_bytes()).unwrap();
+        assert!(vals.iter().any(|(k, v)| k == "arr" && v == &vec!["a".to_string()]));
+        assert!(vals.iter().any(|(k, v)| k == "num" && v.is_empty()));
+        assert!(!vals.iter().any(|(k, _)| k.contains("leaf")));
+    }
 }

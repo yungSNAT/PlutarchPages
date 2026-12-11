@@ -68,15 +68,9 @@ impl<'a> Guard<'a> {
         self.depth = self.depth.saturating_add(1);
         let Some(level) = self.levels.get_mut(self.depth) else { return false };
         *level = [0; 4];
-        if let Some(b) = self.blocks.get_mut(self.depth) {
-            *b = block;
-        }
-        if let Some(p) = self.controls.get_mut(self.depth) {
-            *p = control;
-        }
-        if let Some(back) = self.template_returns.get_mut(self.depth) {
-            *back = template;
-        }
+        let _ = self.blocks.get_mut(self.depth).map(|b| *b = block);
+        let _ = self.controls.get_mut(self.depth).map(|p| *p = control);
+        let _ = self.template_returns.get_mut(self.depth).map(|back| *back = template);
         self.context(true);
         self.block_expected = block;
         true
@@ -85,21 +79,15 @@ impl<'a> Guard<'a> {
     fn close(&mut self, c: u8) {
         let control = c == b')' && self.controls.get(self.depth).copied().unwrap_or(false);
         self.template_text = c == b'}' && self.template_returns.get(self.depth).copied().unwrap_or(false);
-        if let Some(level) = self.levels.get_mut(self.depth) {
-            *level = [0; 4];
-        }
-        if let Some(back) = self.template_returns.get_mut(self.depth) {
-            *back = false;
-        }
+        let _ = self.levels.get_mut(self.depth).map(|level| *level = [0; 4]);
+        let _ = self.template_returns.get_mut(self.depth).map(|back| *back = false);
         self.depth = self.depth.saturating_sub(1);
         self.context(!self.template_text && control);
         self.block_expected = control;
     }
     /// A semicolon/comma ends only this depth's chain, never a surrounding function assignment.
     fn separator(&mut self) {
-        if let Some(level) = self.levels.get_mut(self.depth) {
-            *level = [0; 4];
-        }
+        let _ = self.levels.get_mut(self.depth).map(|level| *level = [0; 4]);
         self.context(true);
         self.block_expected = true;
     }
