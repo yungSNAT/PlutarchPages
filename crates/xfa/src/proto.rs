@@ -546,3 +546,26 @@ impl<'a> Writer<'a> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{MAX_DEPTH, escape, expand};
+
+    #[test]
+    fn proto_escape_and_deep_nesting_edges() {
+        let mut out = String::new();
+        escape("a&b<c>d\"e'f", true, &mut out);
+        assert!(out.contains("&amp;") && out.contains("&lt;") && out.contains("&gt;") && out.contains("&quot;"));
+
+        // Depth > MAX_DEPTH fails expansion with a warning.
+        let deep = format!(
+            "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><proto><subform id=\"p\"/></proto>{}<subform use=\"#p\"/>{}</template>",
+            "<subform>".repeat(MAX_DEPTH + 2),
+            "</subform>".repeat(MAX_DEPTH + 2),
+        );
+        let doc = crate::xml::Document::parse(&deep).unwrap();
+        let (res, warnings) = expand(doc.root_element());
+        assert!(res.is_none());
+        assert!(!warnings.is_empty());
+    }
+}

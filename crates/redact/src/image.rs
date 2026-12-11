@@ -222,3 +222,53 @@ fn stored_len(s: &Stream) -> usize {
     pdfcraft_cos::serialize(&Object::Dict(s.dict.clone()), &mut dict);
     dict.len().saturating_add(s.raw.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn empty_doc() -> Document {
+        let bytes = pdfcraft_testkit::Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec()]).build();
+        Document::open(Arc::new(bytes)).unwrap()
+    }
+
+    #[test]
+    fn components_handles_cmyk_and_invalid_colour_spaces() {
+        let doc = empty_doc();
+        let make = |cs: Object| {
+            let mut d = Dict::new();
+            d.set(b"ColorSpace".to_vec(), cs);
+            Stream::from_raw(d, Vec::new())
+        };
+        assert_eq!(components(&doc, &make(Object::name("DeviceCMYK"))), Some(4));
+        assert_eq!(components(&doc, &make(Object::Int(1))), None);
+        assert_eq!(components(&doc, &make(Object::Array(vec![Object::name("ICCBased"), Object::Int(1)]))), None);
+        assert_eq!(components(&doc, &make(Object::name("UnknownCS"))), None);
+    }
+
+    #[test]
+    fn clear_rejects_bad_filter_bad_dims_and_returns_none_when_missed() {
+        let doc = empty_doc();
+        let mut budget = ImageBudget::with_work(1024 * 1024);
+
+        let mut d = Dict::new();
+        d.set(b"Filter".to_vec(), Object::Int(1));
+        assert!(clear(&doc, &Stream::from_raw(d, Vec::new()), &Matrix::IDENTITY, &[[0.0, 0.0, 1.0, 1.0]], &mut budget).is_err());
+
+        let mut d = Dict::new();
+        d.set(b"Width".to_vec(), Object::Int(0));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        assert!(clear(&doc, &Stream::from_raw(d, Vec::new()), &Matrix::IDENTITY, &[[0.0, 0.0, 1.0, 1.0]], &mut budget).is_err());
+
+        let mut d = Dict::new();
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let s = Stream::from_raw(d, vec![0xFF]);
+        let res = clear(&doc, &s, &Matrix::IDENTITY, &[[10.0, 10.0, 20.0, 20.0]], &mut budget).unwrap();
+        assert!(res.is_none());
+    }
+}

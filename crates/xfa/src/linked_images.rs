@@ -258,3 +258,36 @@ fn resolve_found<'a>(tpl: &mut Template, doc: &'a Document) -> Option<Found<'a>>
 pub(crate) fn resolve_keeping(tpl: &mut Template, doc: &Document) -> (Vec<String>, usize) {
     resolve_found(tpl, doc).map_or((Vec::new(), 0), |f| (f.warnings.clone(), f.kept()))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::resolve;
+    use crate::model::{Area, Caption, ExclGroup, Field, Node, Template, Value};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+    #[test]
+    fn resolve_walks_area_field_caption_and_excl_group() {
+        let mut doc = Document::new_empty();
+        // Attach a tiny image stream in /Names /XFAImages so resolve() enters the walker.
+        let payload = vec![1u8, 2, 3, 4];
+        let img_stream = doc.add(Object::Stream(Stream::from_raw(Dict::new(), payload.clone())));
+        let mut tree = Dict::new();
+        tree.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::text("pic.png")), Object::Ref(img_stream)]));
+        let mut names = Dict::new();
+        names.set(b"XFAImages".to_vec(), Object::Dict(tree));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+
+        let img_val = Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("pic.png".into()) };
+        let f = Field { value: img_val.clone(), caption: Some(Caption { value: img_val, ..Default::default() }), ..Default::default() };
+        let mut tpl = Template::default();
+        tpl.root.children.push(Node::Area(Box::new(Area { children: vec![Node::Field(Box::new(f.clone()))], ..Default::default() })));
+        tpl.root.children.push(Node::ExclGroup(Box::new(ExclGroup { fields: vec![f], ..Default::default() })));
+        let warnings = resolve(&mut tpl, &doc);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let is_resolved = |v: &Value| matches!(v, Value::Image { data, .. } if *data == payload);
+        let area_ok = matches!(&tpl.root.children[0], Node::Area(a) if matches!(&a.children[0], Node::Field(f) if is_resolved(&f.value) && f.caption.as_ref().is_some_and(|c| is_resolved(&c.value))));
+        let group_ok = matches!(&tpl.root.children[1], Node::ExclGroup(g) if is_resolved(&g.fields[0].value) && g.fields[0].caption.as_ref().is_some_and(|c| is_resolved(&c.value)));
+        assert!(area_ok && group_ok);
+    }
+}

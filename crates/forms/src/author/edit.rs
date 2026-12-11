@@ -725,3 +725,105 @@ fn rename_in_calculations(doc: &mut Document, all: &[Field], old: &str, new: &st
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{FieldProps, SigLock, button_export_options, lock_dict, rename_in_calculations, set_props};
+    use crate::author::{BorderStyle, FieldFont, Look, NewField, add_field, duplicate_field};
+    use crate::read::fields;
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mut p = Dict::new();
+        p.set(b"Type".to_vec(), Object::name("Page"));
+        p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+        let p0 = doc.add(Object::Dict(p));
+        let mut p2 = Dict::new();
+        p2.set(b"Type".to_vec(), Object::name("Page"));
+        p2.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        p2.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+        let p1 = doc.add(Object::Dict(p2));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)]));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn edit_validation_export_options_look_rotation_and_scripts_edges() {
+        let mut doc = one_page_doc();
+        let tx = add_field(&mut doc, 0, [10.0, 10.0, 100.0, 30.0], &NewField::Text { multiline: false }, Some("t")).unwrap();
+        let cb = add_field(&mut doc, 0, [10.0, 40.0, 26.0, 56.0], &NewField::CheckBox, Some("c")).unwrap();
+        let combo =
+            add_field(&mut doc, 0, [10.0, 70.0, 100.0, 90.0], &NewField::Combo { options: vec!["a".into()], editable: false }, Some("l")).unwrap();
+
+        // button_export_options mismatches and conflicting same-state exports.
+        let mut f_cb = fields(&doc).into_iter().find(|f| f.name == cb).unwrap();
+        f_cb.options = vec![("Yes".into(), "Yes".into()), ("No".into(), "No".into())];
+        assert!(button_export_options(&f_cb, 0, "X").is_err());
+        let w0 = f_cb.widgets[0].clone();
+        f_cb.widgets.push(w0);
+        assert!(button_export_options(&f_cb, 0, "X").is_err());
+
+        // Validation errors on set_props.
+        assert!(
+            set_props(&mut doc, &cb, &FieldProps { export_value: Some((0, "Y".into())), options: Some(vec!["Y".into()]), ..FieldProps::default() })
+                .is_err()
+        );
+        assert!(set_props(&mut doc, &tx, &FieldProps { caption_all: Some("Hi".into()), ..FieldProps::default() }).is_err());
+        let btn = add_field(&mut doc, 0, [10.0, 100.0, 80.0, 120.0], &NewField::Button { caption: "Go".into() }, Some("b")).unwrap();
+        assert!(
+            set_props(&mut doc, &btn, &FieldProps { caption_all: Some("A".into()), caption: Some((0, "B".into())), ..FieldProps::default() })
+                .is_err()
+        );
+        assert!(set_props(&mut doc, &combo, &FieldProps { options: Some(vec![]), ..FieldProps::default() }).is_err());
+        assert!(set_props(&mut doc, &cb, &FieldProps { format: Some(crate::af::Format::None), ..FieldProps::default() }).is_err());
+        assert!(set_props(&mut doc, &tx, &FieldProps { name: Some(String::new()), ..FieldProps::default() }).is_err());
+        assert!(set_props(&mut doc, &tx, &FieldProps { rotation: Some((5, 90)), ..FieldProps::default() }).is_err());
+
+        // Valid paths: export_value write, empty tooltip removes /TU, Format::Mask (empty fjs),
+        // Validate::None, SigLock::Exclude, LookPatch border: Some(None) removes /BC,
+        // multi-widget /DA propagation, rotation == 0 removes /R and empty /MK.
+        set_props(&mut doc, &cb, &FieldProps { export_value: Some((0, "On".into())), ..FieldProps::default() }).unwrap();
+        set_props(&mut doc, &tx, &FieldProps { tooltip: Some(String::new()), ..FieldProps::default() }).unwrap();
+        set_props(
+            &mut doc,
+            &tx,
+            &FieldProps { format: Some(crate::af::Format::Mask("99".into())), validate: Some(crate::af::Validate::None), ..FieldProps::default() },
+        )
+        .unwrap();
+        let lock_d = lock_dict(&SigLock::Exclude(vec!["t".into()]));
+        assert_eq!(lock_d.name(b"Action"), Some(&b"Exclude"[..]));
+
+        // Duplicate `tx` onto page 1 so its widgets have w.obj != f.obj, give one a /DA, then apply LookPatch.
+        duplicate_field(&mut doc, &tx, &[1]).unwrap();
+        let f_tx = fields(&doc).into_iter().find(|f| f.name == tx).unwrap();
+        doc.update_dict(f_tx.widgets[0].obj, |d| d.set(b"DA".to_vec(), PdfString::literal(b"/Helv 10 Tf 0 g".to_vec()))).unwrap();
+        set_props(
+            &mut doc,
+            &tx,
+            &FieldProps {
+                look: Some(Look { border: None, fill: None, width: 1.0, style: BorderStyle::Solid, text: [0.0; 3], font: FieldFont::Helvetica }),
+                rotation: Some((0, 0)),
+                ..FieldProps::default()
+            },
+        )
+        .unwrap();
+
+        // rename_in_calculations skips non-string/non-stream /JS.
+        let mut calc = Dict::new();
+        calc.set(b"S".to_vec(), Object::name("JavaScript"));
+        calc.set(b"JS".to_vec(), Object::Int(9));
+        let mut aa = Dict::new();
+        aa.set(b"C".to_vec(), Object::Dict(calc));
+        doc.update_dict(f_tx.obj, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+        let all = fields(&doc);
+        rename_in_calculations(&mut doc, &all, "old", "new").unwrap();
+    }
+}

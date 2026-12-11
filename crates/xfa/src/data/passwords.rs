@@ -228,3 +228,32 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, XfaError> {
     }
     Ok(count)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{acro_password_fields, password_dataset_wants};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    #[test]
+    fn acro_password_fields_missing_fields_cycle_and_empty_name() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        // /AcroForm without /Fields returns Some([]).
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(Dict::new()))).unwrap();
+        assert_eq!(acro_password_fields(&doc), Some(Vec::new()));
+
+        // Duplicate/cyclic ref and unnamed password field (empty som).
+        let mut pw = Dict::new();
+        pw.set(b"FT".to_vec(), Object::name("Tx"));
+        pw.set(b"Ff".to_vec(), Object::Int(1 << 13));
+        pw.set(b"T".to_vec(), PdfString::text(""));
+        let pw_ref = doc.add(Object::Dict(pw));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(pw_ref), Object::Ref(pw_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert_eq!(acro_password_fields(&doc), Some(Vec::new()));
+
+        // password_dataset_wants on a doc without XFA returns empty.
+        assert!(password_dataset_wants(&doc).unwrap().is_empty());
+    }
+}

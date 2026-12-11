@@ -206,3 +206,43 @@ fn read(text: &str) -> Option<Found> {
     }
     Some(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn empty_doc() -> Document {
+        let bytes = pdfcraft_testkit::Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec()]).build();
+        Document::open(Arc::new(bytes)).unwrap()
+    }
+
+    #[test]
+    fn keep_handles_non_stream_unparseable_extension_amendment_and_max_equals() {
+        let doc = empty_doc();
+        let search = Search::new(&["secret".into()], true, 1_000_000);
+
+        // Non-stream xmp object -> default Identification, None.
+        let (id, pkt) = keep(&doc, &Object::Null, &search);
+        assert_eq!(id, Identification::default());
+        assert!(pkt.is_none());
+
+        // Unparseable XML that still mentions pdfaid: and pdfuaid:.
+        let bad_xml = Stream::from_raw(Dict::new(), b"<unclosed pdfaid:part='1' pdfuaid:part='1'".to_vec());
+        let (id, pkt) = keep(&doc, &Object::Stream(bad_xml), &search);
+        assert_eq!(id, Identification { pdfa: Claim::Lost, pdfua: Claim::Lost });
+        assert!(pkt.is_none());
+
+        // PDF/A-2b with amendment + PDF/UA-1 -> keeps both and emits PDF/UA extension schema.
+        let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfaid:part="2" pdfaid:conformance="B" pdfaid:amd="1:2005" pdfuaid:part="1"/></rdf:RDF></x:xmpmeta>"#;
+        let (id, pkt) = keep(&doc, &Object::Stream(Stream::from_raw(Dict::new(), xmp.as_bytes().to_vec())), &search);
+        assert_eq!(id, Identification { pdfa: Claim::Kept, pdfua: Claim::Kept });
+        let body = String::from_utf8(pkt.unwrap().raw.to_vec()).unwrap();
+        assert!(body.contains("1:2005") && body.contains("PDF/UA identification schema"), "{body}");
+
+        // Exceeding MAX_EQUALS fails closed in read().
+        let too_many_eq = "=".repeat(MAX_EQUALS + 1);
+        assert!(read(&too_many_eq).is_none());
+    }
+}

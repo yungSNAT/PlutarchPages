@@ -748,3 +748,58 @@ pub(crate) fn catalog_and_pages(doc: &Document) -> Vec<ObjRef> {
     holders.extend(pdfcraft_model::pages(doc).iter().map(|p| p.obj));
     holders
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write as _;
+    use std::sync::Arc;
+
+    use pdfcraft_cos::Dict;
+    use pdfcraft_testkit::Pdf;
+
+    use super::*;
+
+    #[test]
+    fn entities_trailing_xml_and_boms_decode() {
+        assert_eq!(unescape("&lt;&gt;&quot;&apos;"), "<>\"'");
+        assert_eq!(xml_values("<a/>trailing"), vec!["trailing"]);
+        assert_eq!(decode_xmp(&[0xEF, 0xBB, 0xBF, b'h', b'i']).as_deref(), Some("hi"));
+        assert_eq!(decode_xmp(&[0xFE, 0xFF, 0x00, b'h', 0x00, b'i']).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn whole_limits_nothing_lookup_and_direct_info_dict() {
+        // Exceeding MAX_SEQUENCES returns None.
+        let mut many = String::new();
+        for i in 0..145_000u32 {
+            let _ = write!(many, "w{i:x} ");
+        }
+        assert!(Whole::new(&[many]).is_none());
+
+        // Exhausted work budget fails closed in Whole::holds.
+        let whole = Whole::new(&["secret word".into()]).unwrap();
+        assert!(whole.holds("secret word", &Work::new(0)));
+
+        // NFKC blowup makes Whole::new input normalization return None -> Lookup::Everything.
+        let blowup = "\u{FDFA}".repeat(10);
+        let search_all = Search::whole(&[blowup], true);
+        assert!(search_all.text("anything"));
+
+        // Lookup::Nothing returns false for text and xmp.
+        let bytes = Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec()]).build();
+        let mut doc = Document::open(Arc::new(bytes)).unwrap();
+        let nothing = Search::whole(&["a".into()], true);
+        assert!(!nothing.text("anything"));
+        assert!(!nothing.xmp(&doc, &Object::Null));
+
+        // Direct /Info dictionary in trailer (not an indirect ref) is updated in place.
+        let mut info = Dict::new();
+        info.set(b"Title".to_vec(), pdfcraft_cos::PdfString::text("Secret Report"));
+        info.set(b"Author".to_vec(), pdfcraft_cos::PdfString::text("Alice"));
+        doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(info));
+        let scrubbed = scrub(&mut doc, &["Secret Report".into()], true).unwrap();
+        assert_eq!(scrubbed.removed, 1);
+        let kept = doc.trailer().get(b"Info").and_then(Object::as_dict).unwrap();
+        assert!(kept.get(b"Title").is_none() && kept.get(b"Author").is_some());
+    }
+}

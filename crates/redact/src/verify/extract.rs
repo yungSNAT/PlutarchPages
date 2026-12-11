@@ -751,3 +751,80 @@ impl Extractor<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn cmap_utf16_and_appearance_matrix_edge_cases() {
+        assert_eq!(utf16_text(b"A"), "A");
+        // Comment, bfrange with array, and odd-length hex token.
+        let cmap = b"% comment\n1 beginbfrange\n<00> <01> [<0041> <0042>]\nendbfrange\n<0>";
+        let (map, _) = parse_cmap(cmap).unwrap();
+        assert_eq!(map.get(&0).map(String::as_str), Some("A"));
+        assert_eq!(map.get(&1).map(String::as_str), Some("B"));
+
+        let doc = Document::new_empty();
+        let ap = Stream::from_raw(
+            Dict::from_iter([(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(0), Object::Int(10)]))]),
+            Vec::new(),
+        );
+        assert!(appearance_matrix(&doc, &ap, &[0.0, 0.0, 10.0, 10.0]).is_none());
+    }
+
+    #[test]
+    fn extract_page_covers_missing_and_bad_contents_vertical_font_w_array_and_patterns() {
+        let mut doc = Document::new_empty();
+        let ctx = Ctx::new(HashSet::new());
+
+        // No /Contents succeeds with empty text; invalid /Contents fails.
+        assert!(extract_page(&doc, &Dict::new(), &ctx, &[]).is_ok());
+        assert!(extract_page(&doc, &Dict::from_iter([(b"Contents".to_vec(), Object::Int(1))]), &ctx, &[]).is_err());
+
+        // Vertical Type0 font with /W [1 [500 600]] + TD operator + tiling pattern + AP substate dict.
+        let cid = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Int(500), Object::Int(600)])])),
+        ]);
+        let font = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"Encoding".to_vec(), Object::name("Identity-V")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)])),
+        ])));
+        let pat = doc
+            .add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(1))]), b"BT /F1 10 Tf (A) Tj ET".to_vec())));
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q 1 0 0 1 0 0 cm BT /F1 10 Tf 10 20 TD <00010002> Tj ET Q".to_vec())));
+        let ap_st = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]))]),
+            b"BT /F1 10 Tf (B) Tj ET".to_vec(),
+        )));
+        let annot = doc.add(Object::Dict(Dict::from_iter([
+            (b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
+            (
+                b"AP".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"N".to_vec(), Object::Dict(Dict::from_iter([(b"On".to_vec(), Object::Ref(ap_st))]))),
+                    (b"R".to_vec(), Object::Int(1)),
+                ])),
+            ),
+        ])));
+        let page = Dict::from_iter([
+            (b"Contents".to_vec(), Object::Ref(content)),
+            (
+                b"Resources".to_vec(),
+                Object::Dict(Dict::from_iter([
+                    (b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))]))),
+                    (b"Pattern".to_vec(), Object::Dict(Dict::from_iter([(b"P1".to_vec(), Object::Ref(pat))]))),
+                ])),
+            ),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot)])),
+        ]);
+        let extracted = extract_page(&doc, &page, &ctx, &[[0.0, 0.0, 100.0, 100.0]]).unwrap();
+        assert!(extracted.unplaced > 0);
+    }
+}

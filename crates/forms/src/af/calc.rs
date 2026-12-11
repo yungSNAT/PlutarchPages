@@ -677,4 +677,15 @@ mod tests {
         let out = calculate(&c, &|name| values.get(name).cloned().unwrap_or_default());
         assert_eq!(out.as_deref(), Some("7"));
     }
+
+    #[test]
+    fn scan_and_notation_edge_cases() {
+        // Template literal escape, regex character class closing `]`, leading regex, and `await (x)`.
+        assert_eq!(calculation_reads("var s = `a\\nb`; event.value = this.getField(\"x\").value;"), vec!["x".to_owned()]);
+        assert_eq!(calculation_reads("var r = /[a-z]/; event.value = this.getField(\"y\").value;"), vec!["y".to_owned()]);
+        assert_eq!(calculation_reads("/abc/; event.value = this.getField(\"z\").value;"), vec!["z".to_owned()]);
+        assert_eq!(calculation_reads("async function f() { await (1); } event.value = this.getField(\"w\").value;"), vec!["w".to_owned()]);
+        // Invalid notation token (e.g. `*` in primary position) returns None.
+        assert_eq!(calculate(&Calculate::Notation("*".to_owned()), &|_| Vec::new()), None);
+    }
 }

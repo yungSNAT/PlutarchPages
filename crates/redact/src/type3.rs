@@ -959,3 +959,55 @@ fn remove_font_from_holders(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn type3_encoding_variants_and_resource_usage() {
+        let mut doc = Document::new_empty();
+        // Missing /Encoding and non-name/dict /Encoding refuse.
+        assert!(type3_code_to_glyph(&doc, &Dict::new()).is_err());
+        assert!(type3_code_to_glyph(&doc, &Dict::from_iter([(b"Encoding".to_vec(), Object::Int(1))])).is_err());
+
+        for base in ["WinAnsiEncoding", "MacRomanEncoding", "MacExpertEncoding"] {
+            let enc = Dict::from_iter([
+                (b"BaseEncoding".to_vec(), Object::name(base)),
+                (b"Differences".to_vec(), Object::Array(vec![Object::Int(65), Object::name("A"), Object::Null])),
+            ]);
+            let map = type3_code_to_glyph(&doc, &Dict::from_iter([(b"Encoding".to_vec(), Object::Dict(enc))])).unwrap();
+            assert_eq!(map[65].as_deref(), Some(b"A".as_slice()));
+        }
+        // Encoding dict without /BaseEncoding.
+        let enc_no_base = Dict::from_iter([(b"Differences".to_vec(), Object::Array(vec![Object::Int(1), Object::name("g1")]))]);
+        let map = type3_code_to_glyph(&doc, &Dict::from_iter([(b"Encoding".to_vec(), Object::Dict(enc_no_base))])).unwrap();
+        assert_eq!(map[1].as_deref(), Some(b"g1".as_slice()));
+
+        // collect_used_resources_in_stream records all resource categories.
+        let mut used = UsedInGlyphs::default();
+        collect_used_resources_in_stream(b"/Im0 Do /CS0 cs /P0 scn /Sh0 sh /GS0 gs /F1 10 Tf /Span /MC0 BDC EMC", &mut used).unwrap();
+        assert!(used.xobjects.contains(b"Im0".as_slice()));
+        assert!(used.colorspaces.contains(b"CS0".as_slice()));
+        assert!(used.patterns.contains(b"P0".as_slice()));
+        assert!(used.shadings.contains(b"Sh0".as_slice()));
+        assert!(used.extgstates.contains(b"GS0".as_slice()));
+        assert!(used.fonts.contains(b"F1".as_slice()));
+        assert!(used.properties.contains(b"MC0".as_slice()));
+
+        // unlink_type3 on empty doc (no /Pages) succeeds.
+        assert!(unlink_type3(&mut doc).is_ok());
+
+        // collect_type3_fonts refuses direct Type 3 font and Type 3 font missing /CharProcs.
+        let direct_t3 = Dict::from_iter([(
+            b"Font".to_vec(),
+            Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))])))])),
+        )]);
+        assert!(collect_type3_fonts(&doc, &direct_t3, &mut HashMap::new()).is_err());
+
+        let no_cp_dict = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))]);
+        let no_cp = doc.add(Object::Dict(no_cp_dict.clone()));
+        let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
+        assert!(clean_type3_font(&mut doc, &[], &[], &FontKey::Ref(no_cp), &no_cp_dict, &HashSet::new(), &mut reads).is_err());
+    }
+}

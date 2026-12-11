@@ -826,4 +826,107 @@ mod tests {
         let actions = actions_of(&doc, &field, &[], &mut budget);
         assert_eq!(actions.format, af::Format::Mask("AA-9999".into()));
     }
+
+    #[test]
+    fn button_action_goto_unknown_cycles_and_blank_scripts() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            p.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let mut budget = script_budget();
+        // GoTo action and unknown action.
+        let mut goto = Dict::new();
+        goto.set(b"S".to_vec(), Object::name("GoTo"));
+        goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(p0), Object::name("Fit")]));
+        let mut btn = Dict::new();
+        btn.set(b"A".to_vec(), Object::Dict(goto));
+        assert_eq!(button_action(&doc, &btn, &[], &mut budget), Some(af::ButtonAction::GoTo(0)));
+        let mut unk = Dict::new();
+        unk.set(b"S".to_vec(), Object::name("Sound"));
+        btn.set(b"A".to_vec(), Object::Dict(unk));
+        assert_eq!(button_action(&doc, &btn, &[], &mut budget), None);
+
+        // Cyclic /Kids in action_fields and non-string /JS in script().
+        let cyc = doc.add(Object::Null);
+        let mut cyc_d = Dict::new();
+        cyc_d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(cyc)]));
+        doc.set(cyc, Object::Dict(cyc_d));
+        assert!(action_fields(&doc, &Object::Ref(cyc)).is_empty());
+        let mut bad_js = Dict::new();
+        bad_js.set(b"S".to_vec(), Object::name("JavaScript"));
+        bad_js.set(b"JS".to_vec(), Object::Int(5));
+        assert_eq!(script(&doc, &Object::Dict(bad_js), &mut budget), None);
+
+        // Whitespace-only /F, /K, /V, /C scripts are ignored (not recorded as unsupported).
+        let mut ws_js = Dict::new();
+        ws_js.set(b"S".to_vec(), Object::name("JavaScript"));
+        ws_js.set(b"JS".to_vec(), PdfString::text("   "));
+        let ws_ref = doc.add(Object::Dict(ws_js));
+        let mut aa = Dict::new();
+        for k in [&b"F"[..], b"K", b"V", b"C"] {
+            aa.set(k.to_vec(), Object::Ref(ws_ref));
+        }
+        let mut f = Dict::new();
+        f.set(b"AA".to_vec(), Object::Dict(aa));
+        let acts = actions_of(&doc, &f, &[], &mut budget);
+        assert!(acts.unsupported.is_empty());
+    }
+
+    #[test]
+    fn selected_indices_overflow_orphan_widgets_and_parent_cycles() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+
+        // /I with more entries than options (triggers entries.len() > count -> None).
+        let mut list = Dict::new();
+        list.set(b"FT".to_vec(), Object::name("Ch"));
+        list.set(b"T".to_vec(), PdfString::text("ch"));
+        list.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("a"))]));
+        list.set(b"I".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(1)]));
+        let list_ref = doc.add(Object::Dict(list));
+
+        // Bare widget without FT/T/Parent on page /Annots; and cyclic parent widget on page /Annots.
+        let mut bare = Dict::new();
+        bare.set(b"Subtype".to_vec(), Object::name("Widget"));
+        let bare_ref = doc.add(Object::Dict(bare));
+        let cyc_w = doc.add(Object::Null);
+        let mut cyc_wd = Dict::new();
+        cyc_wd.set(b"Subtype".to_vec(), Object::name("Widget"));
+        cyc_wd.set(b"Parent".to_vec(), Object::Ref(cyc_w));
+        doc.set(cyc_w, Object::Dict(cyc_wd));
+
+        // Non-terminal parent with only non-widget kid.
+        let non_w = doc.add(Object::Dict(Dict::new()));
+        let mut parent = Dict::new();
+        parent.set(b"FT".to_vec(), Object::name("Tx"));
+        parent.set(b"T".to_vec(), PdfString::text("empty_kids"));
+        parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(non_w)]));
+        let parent_ref = doc.add(Object::Dict(parent));
+
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(bare_ref), Object::Ref(cyc_w), Object::Ref(list_ref)]));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            p.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(list_ref), Object::Ref(parent_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        let all = fields(&doc);
+        assert!(all.iter().any(|f| f.name == "ch"));
+    }
 }

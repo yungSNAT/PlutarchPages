@@ -347,4 +347,47 @@ mod tests {
         assert_eq!(out.script_buttons, 1);
         assert!(!doc.get(kid).as_dict().unwrap().contains(CLICK_KEY));
     }
+
+    #[test]
+    fn strip_warnings_single_stream_and_perms_without_ur() {
+        let s = Stripped {
+            packets: Vec::new(),
+            unbound_data: None,
+            script_buttons: 0,
+            image_fields: 0,
+            layout_warnings: vec!["w1".into()],
+            usage_rights: false,
+            field_keys: 0,
+        };
+        let notes = s.notes();
+        assert!(notes.iter().any(|n| n.contains("template could not be read")));
+        assert!(notes.iter().any(|n| n.contains("Kept as laid out: w1")));
+
+        // Single-stream XFA with non-xdp root element, and another with empty/unparseable XML, plus /Perms without UR/UR3.
+        for payload in [&b"<template/>"[..], b"not xml"] {
+            let mut doc = Document::new_empty();
+            let s_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), payload)));
+            let mut acro = Dict::new();
+            acro.set(b"XFA".to_vec(), Object::Ref(s_ref));
+            let mut perms = Dict::new();
+            perms.set(b"DocMDP".to_vec(), Object::Dict(Dict::new()));
+            let root = doc.root().unwrap();
+            doc.update_dict(root, |c| {
+                c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+                c.set(b"Perms".to_vec(), Object::Dict(perms));
+            })
+            .unwrap();
+            let out = strip(&mut doc).unwrap();
+            assert!(!out.packets.is_empty());
+            assert!(!out.usage_rights);
+        }
+
+        // Non-array/non-stream /XFA value is stripped cleanly.
+        let mut doc = Document::new_empty();
+        let mut acro = Dict::new();
+        acro.set(b"XFA".to_vec(), Object::Int(0));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+        assert!(strip(&mut doc).unwrap().packets.is_empty());
+    }
 }

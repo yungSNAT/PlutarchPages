@@ -908,3 +908,20 @@ pub enum PageRole {
     Number,
     Count,
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Border, Presence, RichText, TemplateCache, Value};
+
+    #[test]
+    fn presence_border_value_empty_and_cache_traits() {
+        assert_eq!(Presence::parse(Some("inactive")), Presence::Inactive);
+        let hidden = Border { presence: Presence::Hidden, ..Default::default() };
+        assert_eq!(hidden.visible_edges(), [false; 4]);
+        assert!(Value::Rich(RichText::default()).is_empty());
+        assert!(!Value::Line { slope_up: false, edge: Default::default() }.is_empty());
+        let c = TemplateCache::default();
+        assert_eq!(c, TemplateCache::default());
+        assert_eq!(format!("{c:?}"), "TemplateCache");
+    }
+}

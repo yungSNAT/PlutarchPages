@@ -1712,4 +1712,40 @@ mod appearance_limit_tests {
         remember_appearances(&doc, &Dict::new(), &mut big, &mut limit);
         assert!(limit && big.is_empty());
     }
+
+    #[test]
+    fn helper_edge_branches_cover_colors_da_errors_and_chains() {
+        let err = Document::open(std::sync::Arc::new(b"not a pdf".to_vec())).unwrap_err();
+        assert!(!budget_detail(err).is_empty());
+
+        let mut doc = Document::new_empty();
+        let da_dict = Dict::from_iter([(b"DA".to_vec(), pdfcraft_cos::PdfString::text("0.5 g /Helv 12 Tf").into())]);
+        assert_eq!(overlay_look(&doc, &da_dict).color, [0.5, 0.5, 0.5]);
+
+        let c1 = Dict::from_iter([(b"IC".to_vec(), Object::Array(vec![Object::Real(0.25)]))]);
+        assert_eq!(color(&doc, &c1, b"IC"), Some([0.25; 3]));
+        let c4 = Dict::from_iter([(b"IC".to_vec(), Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.0), Object::Real(1.0)]))]);
+        assert_eq!(color(&doc, &c4, b"IC"), Some([0.0, 0.0, 0.0]));
+        let c2 = Dict::from_iter([(b"IC".to_vec(), Object::Array(vec![Object::Real(0.1), Object::Real(0.2)]))]);
+        assert_eq!(color(&doc, &c2, b"IC"), None);
+
+        assert_eq!(where_used(&[]), "elsewhere in the document");
+        assert_eq!(where_used(&[0, 2]), "on pages 1, 3");
+
+        let bad_page = Dict::from_iter([(b"Contents".to_vec(), Object::Int(1))]);
+        assert_eq!(page_streams_within(&doc, &bad_page, 0, &mut pdfcraft_cos::DecodeBudget::page()), Err(RedactError::Unreadable(1)));
+
+        // Indirect /AP ref is recorded in remember_appearances.
+        let ap_ref = doc.add(Object::Dict(Dict::new()));
+        let annot = Dict::from_iter([(b"AP".to_vec(), Object::Ref(ap_ref))]);
+        let mut removed = HashSet::new();
+        let mut limit = false;
+        remember_appearances(&doc, &annot, &mut removed, &mut limit);
+        assert!(removed.contains(&ap_ref));
+
+        // resolve_chain follows ref -> ref -> value.
+        let leaf = doc.add(Object::Int(99));
+        let hop = doc.add(Object::Ref(leaf));
+        assert_eq!(*resolve_chain(&doc, &Object::Ref(hop)), Object::Int(99));
+    }
 }

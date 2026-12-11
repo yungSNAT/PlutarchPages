@@ -128,9 +128,8 @@ fn ink(g: &Grey, px_per_pt: f64) -> Vec<bool> {
         let mut sum: u32 = line.iter().take(r + 1).map(|v| u32::from(*v)).sum();
         let mut n = (r + 1).min(w) as u32;
         for x in 0..w {
-            if let Some(slot) = rows.get_mut(y * w + x) {
-                *slot = sum / n.max(1);
-            }
+            let Some(slot) = rows.get_mut(y * w + x) else { continue };
+            *slot = sum / n.max(1);
             if let Some(v) = line.get(x + r + 1) {
                 sum += u32::from(*v);
                 n += 1;
@@ -152,9 +151,8 @@ fn ink(g: &Grey, px_per_pt: f64) -> Vec<bool> {
             let mean = sum / n.max(1);
             let i = y * w + x;
             let v = u32::from(g.v.get(i).copied().unwrap_or(255));
-            if let Some(slot) = out.get_mut(i) {
-                *slot = v < 96 || (v * 5 < mean * 4 && v < 224);
-            }
+            let Some(slot) = out.get_mut(i) else { continue };
+            *slot = v < 96 || (v * 5 < mean * 4 && v < 224);
             if y + r + 1 < h {
                 sum += at(y + r + 1);
                 n += 1;
@@ -184,9 +182,8 @@ fn runs(ink: &[bool], w: usize, h: usize, min: usize, gap: usize, across: bool) 
                 && n * 4 >= (b + 1 - a) * 3
             {
                 for i in a..=b {
-                    if let Some(slot) = out.get_mut(index(o, i)) {
-                        *slot = true;
-                    }
+                    let Some(slot) = out.get_mut(index(o, i)) else { continue };
+                    *slot = true;
                 }
             }
         };
@@ -214,9 +211,8 @@ fn dilate(mask: &[bool], w: usize, h: usize) -> Vec<bool> {
     for y in 0..h {
         for x in 0..w {
             let on = at(x, y) || (x > 0 && at(x - 1, y)) || (x + 1 < w && at(x + 1, y)) || (y > 0 && at(x, y - 1)) || (y + 1 < h && at(x, y + 1));
-            if let Some(slot) = out.get_mut(y * w + x) {
-                *slot = on;
-            }
+            let Some(slot) = out.get_mut(y * w + x) else { continue };
+            *slot = on;
         }
     }
     out
@@ -235,17 +231,13 @@ fn enclosed(lines: &[bool], ink: &[bool], w: usize, h: usize, px_per_pt: f64) ->
             continue;
         }
         next = next.saturating_add(1);
-        if next == u32::MAX {
-            break;
-        }
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
         let mut count = 0usize;
         let mut border = false;
         stack.clear();
         stack.push(start);
-        if let Some(l) = label.get_mut(start) {
-            *l = next;
-        }
+        let Some(l) = label.get_mut(start) else { continue };
+        *l = next;
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
             count += 1;
@@ -316,12 +308,9 @@ fn writing_area(label: &[u32], ink: &[bool], [w, h]: [usize; 2], rect: [usize; 4
             let i = y * w + x;
             let mine = matches!(label.get(i), Some(&l) if l == id || l == 0);
             if mine && ink.get(i).copied().unwrap_or(false) {
-                if let Some(r) = rows.get_mut(y - y0) {
-                    *r += 1;
-                }
-                if let Some(c) = cols.get_mut(x - x0) {
-                    *c += 1;
-                }
+                let (Some(r), Some(c)) = (rows.get_mut(y - y0), cols.get_mut(x - x0)) else { continue };
+                *r += 1;
+                *c += 1;
             }
         }
     }
@@ -381,9 +370,8 @@ fn components(mask: &[bool], w: usize, h: usize) -> Vec<Component> {
         let mut c = Component { x0: usize::MAX, x1: 0, y0: usize::MAX, y1: 0, count: 0, y_sum: 0 };
         stack.clear();
         stack.push(start);
-        if let Some(s) = seen.get_mut(start) {
-            *s = true;
-        }
+        let Some(s) = seen.get_mut(start) else { continue };
+        *s = true;
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
             c.x0 = c.x0.min(x);
@@ -546,5 +534,18 @@ mod tests {
         // All black: one dark area, no lines.
         let black: Vec<u8> = [0u8, 0, 0, 255].repeat(64 * 64);
         assert_eq!(shapes(&black, 64, 64, 2.0), Shapes::default());
+    }
+
+    #[test]
+    fn border_rule_and_small_filled_box_are_ignored() {
+        let mut p = Page::new(200, 100);
+        // Rule along the scan's top edge (y = 1) is ignored as a border.
+        p.fill(10, 1, 180, 2, 0);
+        // Small frame with an internal ink bar so it fails the box fill ratio while <= 24pt.
+        p.frame(20, 30, 50, 60, 2);
+        p.fill(26, 40, 44, 50, 0);
+        let s = p.shapes();
+        assert!(s.rules.is_empty(), "{s:?}");
+        assert!(s.boxes.is_empty(), "{s:?}");
     }
 }

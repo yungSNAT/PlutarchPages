@@ -842,4 +842,65 @@ mod work_bound_tests {
         assert_eq!(combs(&row), vec![([10.0, 10.0, 40.0, 22.0], 3)]);
         assert_eq!(combs(&many), combs(&row));
     }
+
+    #[test]
+    fn saves_path_content_stream_and_label_edges() {
+        // Saves: restore with self.lost >= self.moved_at (line 100 false branch).
+        let mut s = Saves::default();
+        let mut ctm = Matrix::IDENTITY;
+        for _ in 0..=64 {
+            s.save(ctm);
+        }
+        s.moved();
+        s.restore(&mut ctm);
+
+        // DetectionPath::rectangle with non-finite point returns None.
+        let p =
+            DetectionPath { points: vec![[f64::NAN, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], closed: true, complex: false, rules: Vec::new() };
+        assert_eq!(p.rectangle(false), None);
+
+        // page_shapes: non-array/non-stream /Contents, non-stream item in /Contents array,
+        // invalid cm/m/l/c operand counts, > MAX_RECT_POINTS linetos, and curve after m.
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mut bad_page = pdfcraft_cos::Dict::new();
+        bad_page.set(b"Type".to_vec(), Object::name("Page"));
+        bad_page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        bad_page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        bad_page.set(b"Contents".to_vec(), Object::Int(7));
+        let p0 = doc.add(Object::Dict(bad_page));
+
+        let stream_bytes = b"1 cm m l c v y 0 0 m 1 0 l 2 0 l 3 0 l 4 0 l 5 0 l 6 0 l 7 0 l 8 0 l 9 0 l S 0 0 m 10 0 20 0 30 0 c 40 0 l S";
+        let st = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(pdfcraft_cos::Dict::new(), stream_bytes.to_vec())));
+        let mut good_page = pdfcraft_cos::Dict::new();
+        good_page.set(b"Type".to_vec(), Object::name("Page"));
+        good_page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        good_page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        good_page.set(b"Contents".to_vec(), Object::Array(vec![Object::Int(0), Object::Ref(st)]));
+        let p1 = doc.add(Object::Dict(good_page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)]));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        assert_eq!(page_shapes(&doc, 0), Shapes::default());
+        let _ = page_shapes(&doc, 1);
+
+        // label_for: gap > 24pt stops picking earlier words; all-underscore word stops picking.
+        let words = vec![
+            Word { text: "Far".into(), rect: [0.0, 100.0, 20.0, 112.0] },
+            Word { text: "____".into(), rect: [50.0, 100.0, 70.0, 112.0] },
+            Word { text: "Near".into(), rect: [75.0, 100.0, 95.0, 112.0] },
+        ];
+        assert_eq!(label_for(&words, [100.0, 100.0, 200.0, 112.0]), "Near");
+        let gapped =
+            vec![Word { text: "Far".into(), rect: [0.0, 100.0, 20.0, 112.0] }, Word { text: "Close".into(), rect: [70.0, 100.0, 95.0, 112.0] }];
+        assert_eq!(label_for(&gapped, [100.0, 100.0, 200.0, 112.0]), "Close");
+
+        // Comb overlapped by a label is skipped.
+        let comb_shapes = Shapes { boxes: vec![[10.0, 10.0, 22.0, 24.0], [22.0, 10.0, 34.0, 24.0], [34.0, 10.0, 46.0, 24.0]], rules: Vec::new() };
+        let overlap_label = vec![Word { text: "X".into(), rect: [15.0, 12.0, 25.0, 22.0] }];
+        assert!(detect(&overlap_label, &comb_shapes, &[], &[]).iter().all(|c| !matches!(c.kind, Kind::Comb { .. })));
+    }
 }

@@ -300,3 +300,26 @@ pub(super) fn filter_names(d: &Dict) -> Vec<Vec<u8>> {
 pub(super) fn image_codec(d: &Dict) -> bool {
     filter_names(d).iter().any(|n| matches!(n.as_slice(), b"DCTDecode" | b"DCT" | b"JPXDecode" | b"CCITTFaxDecode" | b"CCF" | b"JBIG2Decode"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kmp_spellings_decode_xml_and_filter_names_edge_cases() {
+        assert_eq!(find_from(b"abc", b"", 0), None);
+        // Pattern with repeated prefix-suffix triggers KMP fallback in both table build and search.
+        assert_eq!(find_from(b"abababac", b"ababac", 0), Some(2));
+        assert_eq!(find_from(b"aaabaaac", b"aabaaac", 0), Some(1));
+
+        let sp = spellings([Vec::new(), b"hi".to_vec()]);
+        assert!(sp.iter().any(|v| v == b"hi"));
+
+        assert_eq!(decode_text(&[0xFE, 0xFF, 0x00, b'A']), "A");
+        assert_eq!(xml_unescape("a & b &unknown; &#65; &#12x;"), "a & b &unknown; A &#12x;");
+
+        let mut d = Dict::new();
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("ASCIIHexDecode"), Object::name("FlateDecode")]));
+        assert_eq!(filter_names(&d), vec![b"ASCIIHexDecode".to_vec(), b"FlateDecode".to_vec()]);
+    }
+}

@@ -39,6 +39,10 @@ pub(super) fn check_join(doc: &Document, f: &Field, target: &Field) -> Result<()
 /// button added to a group does, and buttons of `f` that shared a value still share the new one. A moved button shows selected only if it is `target`'s
 /// selected value. `f` leaves the form; its own value and field-level properties go with it,
 /// and `target`'s stay. Call [`check_join`] first.
+fn next_free_choice(taken: &HashSet<String>, cap: usize, old: &str) -> Result<String, FormError> {
+    (1..=cap).map(|i| format!("Choice{i}")).find(|c| !taken.contains(c)).ok_or_else(|| FormError::Invalid(format!("no free export value for {old}")))
+}
+
 pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) -> Result<(), FormError> {
     let theirs: HashSet<String> = target.widgets.iter().filter_map(|w| w.on_state.clone()).collect();
     let mut taken = theirs.clone();
@@ -52,9 +56,7 @@ pub(super) fn join_radio_group(doc: &mut Document, f: &Field, target: &Field) ->
         if renamed.contains_key(old) {
             continue;
         }
-        let Some(fresh) = (1..=taken.len().saturating_add(1)).map(|i| format!("Choice{i}")).find(|c| !taken.contains(c)) else {
-            return invalid(format!("no free export value for {old}"));
-        };
+        let fresh = next_free_choice(&taken, taken.len().saturating_add(1), old)?;
         taken.insert(fresh.clone());
         renamed.insert(old.to_owned(), fresh);
     }
@@ -149,5 +151,97 @@ mod tests {
         f_inherited.set(b"Parent".to_vec(), Object::Ref(parent_ref));
         let f_inherited_ref = doc.add(Object::Dict(f_inherited));
         assert!(has_opt(&doc, f_inherited_ref));
+    }
+
+    #[test]
+    fn check_join_rename_and_selected_state_edges() {
+        let mut doc = Document::new_empty();
+        let mut with_opt = Dict::new();
+        with_opt.set(b"Opt".to_vec(), Object::Array(vec![]));
+        let opt_ref = doc.add(Object::Dict(with_opt));
+        let empty_ref = doc.add(Object::Dict(Dict::new()));
+        let mk_widget = |obj, on_state| crate::Widget {
+            obj,
+            page: None,
+            rect: [0.0; 4],
+            on_state,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+        let mk_field = |obj, has_widget| crate::Field {
+            obj,
+            name: "r".into(),
+            kind: crate::FieldKind::Radio,
+            flags: 0,
+            value: Vec::new(),
+            default: Vec::new(),
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: "/Helv 0 Tf 0 g".into(),
+            quadding: 0,
+            tooltip: None,
+            max_len: None,
+            actions: crate::af::Actions::default(),
+            button: None,
+            widgets: if has_widget { vec![mk_widget(obj, Some("Yes".into()))] } else { Vec::new() },
+        };
+        let f_opt = mk_field(opt_ref, true);
+        let f_empty = mk_field(empty_ref, false);
+        assert!(check_join(&doc, &f_opt, &f_opt).is_err());
+        assert!(check_join(&doc, &f_empty, &f_empty).is_err());
+
+        // rename_state: missing `old` in /AP /N returns false; /AP /D without `old` leaves /D intact.
+        let mut n_dict = Dict::new();
+        n_dict.set(b"Yes".to_vec(), Object::Null);
+        let mut d_dict = Dict::new();
+        d_dict.set(b"Other".to_vec(), Object::Null);
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Dict(n_dict));
+        ap.set(b"D".to_vec(), Object::Dict(d_dict));
+        let mut w_dict = Dict::new();
+        w_dict.set(b"AP".to_vec(), Object::Dict(ap));
+        assert!(!rename_state(&doc, &mut w_dict, "Missing", "Choice1"));
+        assert!(rename_state(&doc, &mut w_dict, "Yes", "Choice1"));
+
+        // join_radio_group: when `w` has no /AP to rename and shares target's selected state, /AS becomes that state.
+        let w_ref = doc.add(Object::Dict(Dict::new()));
+        let mut src = Dict::new();
+        src.set(b"FT".to_vec(), Object::name("Btn"));
+        src.set(b"Ff".to_vec(), Object::Int(1 << 15));
+        src.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(w_ref)]));
+        let src_ref = doc.add(Object::Dict(src));
+        doc.update_dict(w_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(src_ref))).unwrap();
+
+        let mut tw = Dict::new();
+        tw.set(b"Subtype".to_vec(), Object::name("Widget"));
+        let tw_ref = doc.add(Object::Dict(tw));
+        let mut target = Dict::new();
+        target.set(b"FT".to_vec(), Object::name("Btn"));
+        target.set(b"Ff".to_vec(), Object::Int(1 << 15));
+        target.set(b"V".to_vec(), Object::name("Choice1"));
+        target.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(tw_ref)]));
+        let target_ref = doc.add(Object::Dict(target));
+        doc.update_dict(tw_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(target_ref))).unwrap();
+
+        let f_src = crate::Field { obj: src_ref, widgets: vec![mk_widget(w_ref, Some("Choice1".into()))], ..mk_field(src_ref, false) };
+        let f_tgt = crate::Field {
+            obj: target_ref,
+            value: vec!["Choice1".into()],
+            widgets: vec![mk_widget(tw_ref, Some("Choice1".into()))],
+            ..mk_field(target_ref, false)
+        };
+        join_radio_group(&mut doc, &f_src, &f_tgt).unwrap();
+        assert_eq!(doc.get(w_ref).as_dict().and_then(|d| d.name(b"AS")), Some(&b"Choice1"[..]));
+        assert!(next_free_choice(&HashSet::new(), 0, "Yes").is_err());
     }
 }

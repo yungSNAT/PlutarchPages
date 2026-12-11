@@ -236,11 +236,10 @@ pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Ve
                     // The tag and the property list are the last two operands, as the renderer
                     // reads them: `(x) /OC /MC0 BDC` is a layer's block too.
                     && op.name_back(1) == Some(b"OC")
-                    && match op.back(0) {
-                        Some(Object::Name(n)) => props.get(n).is_some_and(|o| scope.layer_hidden(doc, o)),
-                        Some(o) => scope.layer_hidden(doc, o),
-                        None => false,
-                    };
+                    && op.back(0).is_some_and(|o| match o {
+                        Object::Name(n) => props.get(n).is_some_and(|p| scope.layer_hidden(doc, p)),
+                        _ => scope.layer_hidden(doc, o),
+                    });
                 if this && !hidden_now {
                     removed += 1;
                 }
@@ -269,4 +268,83 @@ pub(super) fn strip_hidden_layers(doc: &Document, scope: &mut Scope<'_>, ops: Ve
 /// follows it: a group or membership dictionary must not escape classification through one.
 fn has_type(doc: &Document, d: &Dict, name: &[u8]) -> bool {
     d.get(b"Type").is_some_and(|t| crate::resolve_chain(doc, t).as_name() == Some(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::Mode;
+
+    fn make_scope<'a>(rep: &'a mut crate::Report, images: &'a mut pdfcraft_cos::ImageBudget, hidden: ObjRef) -> Scope<'a> {
+        let mut s = Scope::new(&[], Mode::Verify, rep, pdfcraft_cos::DecodeBudget::page(), images);
+        s.layers_enabled = true;
+        s.hidden_layers.insert(hidden);
+        s
+    }
+
+    #[test]
+    fn layer_hidden_and_expression_edge_cases() {
+        let mut doc = Document::new_empty();
+        let off_ocg = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCG"))])));
+        let on_ocg = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCG"))])));
+        let alias = doc.add(Object::Ref(on_ocg));
+        let non_ocg = doc.add(Object::Dict(Dict::new()));
+
+        let mut rep = crate::Report::default();
+        let mut images = pdfcraft_cos::ImageBudget::with_work(0);
+        let mut scope = make_scope(&mut rep, &mut images, off_ocg);
+
+        // Single /OCGs ref (not an array).
+        let single_ocmd = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCMD")), (b"OCGs".to_vec(), Object::Ref(off_ocg))]));
+        assert!(scope.layer_hidden(&doc, &single_ocmd));
+
+        // OCMD with no /OCGs and no /VE -> false.
+        let empty_ocmd = Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCMD"))]));
+        assert!(!scope.layer_hidden(&doc, &empty_ocmd));
+
+        // OCMD with /VE that fails visibility_expression (non-name op) and mentions no hidden -> retains all hidden.
+        let bad_ve_ocmd = Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("OCMD")),
+            (b"VE".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2)])),
+        ]));
+        assert!(!scope.layer_hidden(&doc, &bad_ve_ocmd));
+        assert!(scope.retained_off_layers.contains(&off_ocg));
+
+        // collect_hidden_expression_groups edge cases: budget 0, cycle, unknown op, non-dict/array.
+        let mut found = HashSet::new();
+        assert!(!Scope::collect_hidden_expression_groups(
+            &doc,
+            &Object::Ref(on_ocg),
+            &scope.hidden_layers,
+            0,
+            &mut HashSet::new(),
+            &mut 0,
+            &mut found
+        ));
+        let mut path = HashSet::from([on_ocg]);
+        assert!(!Scope::collect_hidden_expression_groups(&doc, &Object::Ref(on_ocg), &scope.hidden_layers, 0, &mut path, &mut 10, &mut found));
+        let xor_ve = Object::Array(vec![Object::name("Xor"), Object::Ref(on_ocg)]);
+        assert!(!Scope::collect_hidden_expression_groups(&doc, &xor_ve, &scope.hidden_layers, 0, &mut HashSet::new(), &mut 10, &mut found));
+        assert!(!Scope::collect_hidden_expression_groups(&doc, &Object::Int(1), &scope.hidden_layers, 0, &mut HashSet::new(), &mut 10, &mut found));
+
+        // visibility_expression edge cases: budget 0, cycle, non-name op, non-dict/array.
+        assert_eq!(scope.visibility_expression(&doc, &Object::Ref(on_ocg), 0, &mut HashSet::new(), &mut 0), None);
+        let mut path = HashSet::from([on_ocg]);
+        assert_eq!(scope.visibility_expression(&doc, &Object::Ref(on_ocg), 0, &mut path, &mut 10), None);
+        assert_eq!(scope.visibility_expression(&doc, &Object::Int(1), 0, &mut HashSet::new(), &mut 10), None);
+
+        // expression_mentions_hidden edge cases: budget 0, ref-to-ref, cycle, visible OCG, non-OCG dict.
+        assert!(scope.expression_mentions_hidden(&doc, &Object::Ref(on_ocg), 0, &mut HashSet::new(), &mut 0));
+        assert!(scope.expression_mentions_hidden(&doc, &Object::Ref(alias), 0, &mut HashSet::new(), &mut 10));
+        let mut path = HashSet::from([on_ocg]);
+        assert!(scope.expression_mentions_hidden(&doc, &Object::Ref(on_ocg), 0, &mut path, &mut 10));
+        assert!(!scope.expression_mentions_hidden(&doc, &Object::Ref(on_ocg), 0, &mut HashSet::new(), &mut 10));
+        assert!(scope.expression_mentions_hidden(&doc, &Object::Ref(non_ocg), 0, &mut HashSet::new(), &mut 10));
+
+        // strip_hidden_layers with direct dict operand to BDC.
+        let ops = pdfcraft_content::parse(b"/OC << /Type /OCMD >> BDC EMC").ops;
+        let (kept, removed) = strip_hidden_layers(&doc, &mut scope, ops, &Dict::new());
+        assert_eq!(kept.len(), 2);
+        assert_eq!(removed, 0);
+    }
 }

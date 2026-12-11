@@ -160,12 +160,10 @@ pub fn move_in_tab_order(doc: &mut Document, name: &str, earlier: bool) -> Resul
     // The widgets of this page in the new order, preserving each field's relative widget tab order.
     let mut widgets: Vec<ObjRef> = Vec::new();
     let mut queued = std::collections::HashSet::new();
-    for &(_, fi) in &order {
-        if let Some(g) = all.get(fi) {
-            let mut own: Vec<(usize, ObjRef)> = g.widgets.iter().filter(|w| w.page == Some(page)).map(|w| (w.tab, w.obj)).collect();
-            own.sort_by_key(|&(tab, _)| tab);
-            widgets.extend(own.into_iter().map(|(_, obj)| obj).filter(|obj| queued.insert(*obj)));
-        }
+    for g in order.iter().filter_map(|&(_, fi)| all.get(fi)) {
+        let mut own: Vec<(usize, ObjRef)> = g.widgets.iter().filter(|w| w.page == Some(page)).map(|w| (w.tab, w.obj)).collect();
+        own.sort_by_key(|&(tab, _)| tab);
+        widgets.extend(own.into_iter().map(|(_, obj)| obj).filter(|obj| queued.insert(*obj)));
     }
     let pr = *page_refs(doc).get(page).ok_or_else(|| FormError::Invalid("no such page".into()))?;
     let annots_obj =
@@ -270,5 +268,13 @@ mod tests {
         })
         .unwrap();
         assert!(move_in_tab_order(&mut doc, "orphan", true).is_err());
+        assert!(matches!(move_in_tab_order(&mut doc, "no_such_field", true), Err(FormError::NoSuchField(_))));
+
+        // Indirect /Annots array is updated in place via its ObjRef.
+        let annots_ref = doc.add(Object::Array(vec![Object::Ref(text_ref), Object::Ref(w2_ref), Object::Ref(w1_ref)]));
+        doc.update_dict(page_ref, |d| d.set(b"Annots".to_vec(), Object::Ref(annots_ref))).unwrap();
+        move_in_tab_order(&mut doc, "note", false).unwrap();
+        let updated = doc.get(annots_ref).as_array().cloned().unwrap();
+        assert_eq!(updated, vec![Object::Ref(w2_ref), Object::Ref(w1_ref), Object::Ref(text_ref)]);
     }
 }

@@ -529,4 +529,49 @@ mod tests {
         assert!(!Ctx::new(HashSet::new()).decode_spent());
         assert!(Ctx::with_decode_left(0).decode_spent());
     }
+
+    #[test]
+    fn capture_nothing_to_apply_add_removed_strings_and_missing_page() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)])),
+        ])));
+        let pages = doc.add(Object::Dict(pdfcraft_cos::Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let cat = doc
+            .add(Object::Dict(pdfcraft_cos::Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+
+        let shape = pdfcraft_annot::Shape::Redact {
+            quads: vec![pdfcraft_annot::rect_quad([10.0, 10.0, 50.0, 50.0])],
+            overlay: String::new(),
+            look: Default::default(),
+        };
+        let style = pdfcraft_annot::Style::default_for(&shape);
+        pdfcraft_annot::add_annotation(
+            &mut doc,
+            &pdfcraft_annot::NewAnnotation { page: 0, shape, style, contents: String::new(), author: "T".into() },
+            &pdfcraft_annot::Meta::default(),
+        )
+        .unwrap();
+
+        // Selecting a page with no marks returns NothingToApply.
+        assert_eq!(Snapshot::capture(&doc, Some(&[5])).err(), Some(RedactError::NothingToApply));
+
+        let mut snap = Snapshot::capture(&doc, None).unwrap();
+        snap.add_removed_strings(&["SECRETVALUE".into(), "x".into()]);
+
+        // Proving against a 0-page PDF reports Finding::Missing.
+        let empty_pdf = pdfcraft_testkit::Pdf::new()
+            .objs(vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec()])
+            .build();
+        let proof = snap.prove_saved(&empty_pdf, None, &ProofOptions::default());
+        assert!(!proof.passed());
+        assert!(proof.entries.iter().any(|e| e.detail.contains("missing")));
+    }
 }

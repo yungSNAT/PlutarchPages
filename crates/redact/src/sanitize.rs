@@ -1277,3 +1277,61 @@ pub fn sanitize(doc: &mut Document) -> Result<Vec<(Hidden, usize)>, RedactError>
         r => r,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_direct_outlines_direct_annots_non_dict_oc_config_and_helpers() {
+        let mut doc = Document::new_empty();
+        // Direct non-owner object in strip_owned and content_pass(false, false).
+        let mut int_obj = Object::Int(7);
+        strip_owned(&mut int_obj, Held::Owner, &[b"Metadata"]);
+        assert_eq!(content_pass(&mut doc, false, false, false).unwrap().0, 0);
+
+        // Page with a direct (non-ref) Widget annotation that survives Hidden::Annotations.
+        let direct_widget = Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Widget"))]));
+        let direct_text = Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Text"))]));
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)])),
+            (b"Annots".to_vec(), Object::Array(vec![direct_widget, direct_text])),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+
+        // Direct /Outlines dict with a JS action.
+        let js_action = Object::Dict(Dict::from_iter([
+            (b"S".to_vec(), Object::name("JavaScript")),
+            (b"JS".to_vec(), Object::String(pdfcraft_cos::PdfString::text("alert(1)"))),
+        ]));
+        let direct_outlines =
+            Object::Dict(Dict::from_iter([(b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text("Root"))), (b"A".to_vec(), js_action)]));
+
+        // /OCProperties with /Configs containing a non-dict item and /D with /AS.
+        let ocg = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("OCG"))])));
+        let oc_props = Object::Dict(Dict::from_iter([
+            (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ocg)])),
+            (b"D".to_vec(), Object::Dict(Dict::from_iter([(b"OFF".to_vec(), Object::Array(vec![Object::Ref(ocg)]))]))),
+            (b"Configs".to_vec(), Object::Array(vec![Object::Int(42)])),
+        ]));
+
+        let cat = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Catalog")),
+            (b"Pages".to_vec(), Object::Ref(pages)),
+            (b"Outlines".to_vec(), direct_outlines),
+            (b"OCProperties".to_vec(), oc_props),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+
+        let found = scan(&doc);
+        assert!(found.iter().any(|(h, n)| *h == Hidden::LinksActionsScripts && *n > 0));
+        let done = remove_hidden(&mut doc, &[Hidden::LinksActionsScripts, Hidden::Comments, Hidden::HiddenLayers]).unwrap();
+        assert!(!done.is_empty());
+    }
+}

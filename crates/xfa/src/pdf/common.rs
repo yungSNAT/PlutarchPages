@@ -229,4 +229,27 @@ mod js_string_tests {
         assert_eq!(js_string("x\");app.alert(1);//"), "\"x\\\");app.alert(1);//\"");
         assert_eq!(js_string("a\\\nb\u{2028}"), "\"a\\\\\\u000ab\\u2028\"");
     }
+
+    #[test]
+    fn jpeg_info_and_rounded_outline_edges() {
+        // SOI, non-FF junk byte, 0xFF padding, standalone RST0 (0xD0), Adobe APP14 (0xEE), SOF0 (0xC0).
+        let mut jpeg = vec![0xFF, 0xD8, 0x00, 0xFF, 0xFF, 0xD0, 0xFF, 0xEE, 0x00, 0x07];
+        jpeg.extend_from_slice(b"Adobe");
+        jpeg.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03, 0, 0, 0]);
+        assert_eq!(super::jpeg_info(&jpeg), Some((32, 16, 3, true)));
+
+        // Inverted corner radius + open_top / both-open outlines.
+        let r_top = crate::layout::Rounded {
+            rect: crate::model::Rect::new(0.0, 0.0, 40.0, 20.0),
+            radii: [4.0; 4],
+            inverted: [true, false, false, false],
+            fill: None,
+            edge: Some((2.0, [0.0; 3], false)),
+            open_top: true,
+            open_bottom: false,
+        };
+        assert!(super::rounded(&r_top, 100.0).contains(" m "));
+        let r_both = crate::layout::Rounded { open_bottom: true, ..r_top };
+        assert!(super::rounded(&r_both, 100.0).contains(" l "));
+    }
 }

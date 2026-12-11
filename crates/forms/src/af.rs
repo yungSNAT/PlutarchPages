@@ -442,4 +442,13 @@ mod undelimited_tests {
         let p = format_value(&Format::Percent { decimals: 2, sep: 1 }, "1e306");
         assert!(!p.contains("inf"), "got {p}");
     }
+
+    #[test]
+    fn calc_op_labels_and_button_scripts() {
+        let labels: Vec<&str> = CalcOp::ALL.into_iter().map(CalcOp::label).collect();
+        assert_eq!(labels, ["sum (+)", "product (x)", "average", "minimum", "maximum"]);
+        assert_eq!(button_script("this.resetForm(\"a\");"), ButtonAction::Reset { fields: vec!["a".into()], exclude: false });
+        assert_eq!(button_script("this.pageNum--;"), ButtonAction::Named("PrevPage".into()));
+        assert_eq!(button_script("this.pageNum=0;"), ButtonAction::Named("FirstPage".into()));
+    }
 }

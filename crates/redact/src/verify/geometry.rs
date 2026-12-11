@@ -505,3 +505,107 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
     }
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_aligned_rect_and_image_cleared_variants() {
+        // 5-point closed rect, non-finite point, skewed quad.
+        assert_eq!(axis_aligned_rect(&[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0), (0.0, 0.0)]), Some([0.0, 0.0, 10.0, 5.0]));
+        assert_eq!(axis_aligned_rect(&[(f64::NAN, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0)]), None);
+        assert_eq!(axis_aligned_rect(&[(0.0, 0.0), (10.0, 1.0), (10.0, 5.0), (0.0, 5.0)]), None);
+
+        let mut doc = Document::new_empty();
+        let ctx = Ctx::new(HashSet::new());
+        let region = [0.0, 0.0, 1.0, 1.0];
+
+        // Image codec -> Ok(false).
+        let dct = Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("DCTDecode"))]), vec![0]);
+        assert_eq!(image_cleared(&doc, &ctx, &dct, &Matrix::IDENTITY, region), Ok(false));
+
+        // Width <= 0 -> Err(()).
+        let bad_w = Stream::from_raw(Dict::from_iter([(b"Width".to_vec(), Object::Int(0)), (b"Height".to_vec(), Object::Int(1))]), Vec::new());
+        assert!(image_cleared(&doc, &ctx, &bad_w, &Matrix::IDENTITY, region).is_err());
+
+        // ImageMask with /Decode [1 0] and 0 sample -> Ok(true).
+        let mask_s = Stream::from_raw(
+            Dict::from_iter([
+                (b"Width".to_vec(), Object::Int(1)),
+                (b"Height".to_vec(), Object::Int(1)),
+                (b"ImageMask".to_vec(), Object::Bool(true)),
+                (b"Decode".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(0)])),
+            ]),
+            vec![0x00],
+        );
+        assert_eq!(image_cleared(&doc, &ctx, &mask_s, &Matrix::IDENTITY, region), Ok(true));
+
+        let make_img = |cs: Object, bpc: i64, data: Vec<u8>| {
+            Stream::from_raw(
+                Dict::from_iter([
+                    (b"Width".to_vec(), Object::Int(1)),
+                    (b"Height".to_vec(), Object::Int(1)),
+                    (b"ColorSpace".to_vec(), cs),
+                    (b"BitsPerComponent".to_vec(), Object::Int(bpc)),
+                ]),
+                data,
+            )
+        };
+        assert_eq!(image_cleared(&doc, &ctx, &make_img(Object::name("DeviceRGB"), 8, vec![0, 0, 0]), &Matrix::IDENTITY, region), Ok(true));
+        assert_eq!(image_cleared(&doc, &ctx, &make_img(Object::name("DeviceCMYK"), 8, vec![0, 0, 0, 0]), &Matrix::IDENTITY, region), Ok(true));
+        let devn = Object::Array(vec![Object::name("DeviceN"), Object::Array(vec![Object::name("C"), Object::name("M")])]);
+        assert_eq!(image_cleared(&doc, &ctx, &make_img(devn, 8, vec![0, 0]), &Matrix::IDENTITY, region), Ok(true));
+        let icc = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"N".to_vec(), Object::Int(3))]), Vec::new())));
+        assert_eq!(
+            image_cleared(
+                &doc,
+                &ctx,
+                &make_img(Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc)]), 8, vec![0, 0, 0]),
+                &Matrix::IDENTITY,
+                region
+            ),
+            Ok(true)
+        );
+        assert!(
+            image_cleared(
+                &doc,
+                &ctx,
+                &make_img(Object::Array(vec![Object::name("ICCBased"), Object::Int(1)]), 8, vec![0]),
+                &Matrix::IDENTITY,
+                region
+            )
+            .is_err()
+        );
+        assert!(image_cleared(&doc, &ctx, &make_img(Object::Int(1), 8, vec![0]), &Matrix::IDENTITY, region).is_err());
+        assert!(image_cleared(&doc, &ctx, &make_img(Object::name("Unknown"), 8, vec![0]), &Matrix::IDENTITY, region).is_err());
+        assert!(image_cleared(&doc, &ctx, &make_img(Object::name("DeviceGray"), 3, vec![0]), &Matrix::IDENTITY, region).is_err());
+        assert!(image_cleared(&doc, &ctx, &make_img(Object::name("DeviceGray"), 8, vec![]), &Matrix::IDENTITY, region).is_err());
+    }
+
+    #[test]
+    fn check_geometry_covers_inline_image_clip_and_ap_substates() {
+        let mut doc = Document::new_empty();
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q 0 0 10 10 re W n BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q".to_vec())));
+        let empty_ap = doc.add(Object::Stream(Stream::from_raw(Dict::new(), Vec::new())));
+        let non_empty_ap = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"0 0 10 10 re f".to_vec())));
+        let annot = doc.add(Object::Dict(Dict::from_iter([(
+            b"AP".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (
+                    b"N".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Empty".to_vec(), Object::Ref(empty_ap)),
+                        (b"NoRect".to_vec(), Object::Ref(non_empty_ap)),
+                        (b"Other".to_vec(), Object::Int(1)),
+                    ])),
+                ),
+                (b"R".to_vec(), Object::Int(1)),
+            ])),
+        )])));
+        let page = Dict::from_iter([(b"Contents".to_vec(), Object::Ref(content)), (b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot)]))]);
+        let findings = check_geometry(&doc, &page, &[[0.0, 0.0, 5.0, 5.0]], &Ctx::new(HashSet::new()));
+        assert!(findings.iter().any(|(_, f)| matches!(f, Finding::Image)));
+        assert!(findings.iter().any(|(_, f)| matches!(f, Finding::Unverifiable(_))));
+    }
+}

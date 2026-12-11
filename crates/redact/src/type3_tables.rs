@@ -773,3 +773,16 @@ const MAC_EXPERT_ENTRIES: Entries = &[
 ];
 
 pub(crate) static MAC_EXPERT: [Option<&[u8]>; 256] = build(MAC_EXPERT_ENTRIES);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_populates_encoding_table_at_runtime() {
+        let table = build(&[(32, b"space"), (65, b"A")]);
+        assert_eq!(table[32], Some(b"space".as_slice()));
+        assert_eq!(table[65], Some(b"A".as_slice()));
+        assert_eq!(table[0], None);
+    }
+}

@@ -359,3 +359,88 @@ fn element_markup(src: &str, n: crate::xml::Node) -> Option<String> {
     let name_end = qname(src, &range)?.len() + 1;
     Some(format!("{}{decls}{}", text.get(..name_end)?, text.get(name_end..)?))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        ImportNode, MAX_IMPORT_DEPTH, datasets_markup, datasets_packet, element_markup, export_data, import_data, parse_data_file, serialize_node,
+    };
+    use crate::{MAX_XML_DEPTH, XfaError};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+    #[test]
+    fn import_depth_serialize_namespaces_and_export_edges() {
+        // Depth exceeded in parse_data_file.
+        let deep = format!("{}x{}", "<a>".repeat(MAX_IMPORT_DEPTH + 2), "</a>".repeat(MAX_IMPORT_DEPTH + 2));
+        assert!(matches!(parse_data_file(&deep, None), Err(XfaError::TooLarge(_))));
+
+        // serialize_node depth guard, xml: namespace, and repeated custom namespace prefix.
+        let n = ImportNode {
+            name: "a".into(),
+            ns: Some("http://example.com/ns".into()),
+            attrs: vec![
+                (Some("http://www.w3.org/XML/1998/namespace".into()), "lang".into(), "en".into()),
+                (Some("http://example.com/ns".into()), "k".into(), "v".into()),
+            ],
+            text: String::new(),
+            children: Vec::new(),
+        };
+        let mut s = String::new();
+        serialize_node(&n, "xfa", &mut s, MAX_IMPORT_DEPTH + 1);
+        assert!(s.is_empty());
+        serialize_node(&n, "xfa", &mut s, 0);
+        assert!(s.contains("xml:lang=\"en\""));
+        assert!(s.contains("n0:k=\"v\""));
+
+        // datasets_markup: depth overflow, wrapped packet fallback, multiple children, missing <xfa:data>, default xmlns, no extra decls.
+        let too_deep = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH + 2), "</a>".repeat(MAX_XML_DEPTH + 2));
+        assert!(datasets_markup(&too_deep).is_err());
+        let wrapped = datasets_markup("<xfa:datasets><xfa:data><a/><b/></xfa:data></xfa:datasets>").unwrap().unwrap();
+        assert!(wrapped.1.contains("<xfa:data"));
+        let no_data = datasets_markup("<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"/>").unwrap().unwrap();
+        assert!(no_data.1.is_empty());
+        let doc_xml = crate::xml::Document::parse("<root xmlns=\"http://example.com/def\"><child/></root>").unwrap();
+        let child = doc_xml.descendants().find(|x| x.is_element() && x.tag_name().name() == "child").unwrap();
+        assert!(element_markup("<root xmlns=\"http://example.com/def\"><child/></root>", child).unwrap().contains("xmlns="));
+        let plain = crate::xml::Document::parse("<a/>").unwrap();
+        assert_eq!(element_markup("<a/>", plain.root_element()).as_deref(), Some("<a/>"));
+
+        // export_data on non-XFA doc returns NotXfa; datasets_packet edge shapes (non-stream item, odd array, non-array/stream XFA).
+        let mut doc = Document::new_empty();
+        assert!(matches!(export_data(&doc, false, "a.pdf"), Err(XfaError::NotXfa)));
+        let root = doc.root().unwrap();
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Int(0)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert_eq!(datasets_packet(&doc).unwrap(), None);
+        let mut af2 = Dict::new();
+        af2.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("datasets"))]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af2))).unwrap();
+        assert_eq!(datasets_packet(&doc).unwrap(), None);
+        let mut af3 = Dict::new();
+        af3.set(b"XFA".to_vec(), Object::Int(7));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af3))).unwrap();
+        assert_eq!(datasets_packet(&doc).unwrap(), None);
+        assert!(import_data(&mut doc, "<f><a/></f>", None, None).is_err());
+
+        // export_data with XFA template only (no datasets packet) and with malformed datasets packet.
+        let tpl_stream = doc.add(Object::Stream(Stream::flate(Dict::new(), b"<template/>")));
+        let mut af4 = Dict::new();
+        af4.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("template")), Object::Ref(tpl_stream)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af4))).unwrap();
+        assert!(export_data(&doc, true, "a.pdf").unwrap().contains("xfa:datasets"));
+        let bad_ds = doc.add(Object::Stream(Stream::flate(Dict::new(), b"<xfa:datasets><unclosed")));
+        let mut af5 = Dict::new();
+        af5.set(
+            b"XFA".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("template")),
+                Object::Ref(tpl_stream),
+                Object::String(PdfString::text("datasets")),
+                Object::Ref(bad_ds),
+            ]),
+        );
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af5))).unwrap();
+        assert!(matches!(export_data(&doc, false, "a.pdf"), Err(XfaError::Malformed(_))));
+    }
+}

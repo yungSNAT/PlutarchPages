@@ -498,3 +498,65 @@ pub(super) fn readable(text: &str, within: Within, warnings: &mut Vec<String>) -
     }
     ok
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, readable, start_tag_end};
+    use crate::MAX_XML_DEPTH;
+    use crate::data::import::ImportNode;
+
+    #[test]
+    fn merge_edge_cases_missing_elements_conflicts_and_readable() {
+        assert_eq!(start_tag_end("<unclosed", &(0..9)), None);
+
+        let mut warnings = Vec::new();
+        // Nesting depth exceeded.
+        let deep = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH + 2), "</a>".repeat(MAX_XML_DEPTH + 2));
+        assert!(matches!(merge(&deep, Within::Packet, Op::Values(&[]), &mut warnings), Merged::Failed));
+
+        // Packet without <datasets> element.
+        warnings.clear();
+        assert!(matches!(merge("<other/>", Within::Packet, Op::Values(&[]), &mut warnings), Merged::Failed));
+
+        // <datasets> without <xfa:data> gets a new <xfa:data> element (including Op::ReplaceData).
+        let node = ImportNode { name: "f".into(), ns: None, attrs: Vec::new(), text: "v".into(), children: Vec::new() };
+        warnings.clear();
+        let res = merge(
+            "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"></xfa:datasets>",
+            Within::Packet,
+            Op::ReplaceData(std::slice::from_ref(&node)),
+            &mut warnings,
+        );
+        assert!(matches!(res, Merged::Changed(s) if s.contains("<xfa:data><f>v</f></xfa:data>")));
+
+        // Op::Picture on element without xfa namespace in scope adds xmlns:xfa.
+        warnings.clear();
+        let pic_path = vec![("form1".into(), 0), ("img".into(), 0)];
+        let pic = merge(
+            "<datasets><data><form1><img/></form1></data></datasets>",
+            Within::Packet,
+            Op::Picture(&pic_path, "image/png", "AA=="),
+            &mut warnings,
+        );
+        assert!(matches!(pic, Merged::Changed(s) if s.contains("xmlns:xfa=")));
+
+        // Conflicting edits on the same path trigger CONFLICT warning; structured node with children triggers STRUCTURED; control char triggers CONTROL.
+        let w1 = Want { som: "a".into(), path: vec![("form1".into(), 0), ("a".into(), 0)], text: "one\u{0007}".into(), ensure: false };
+        let w2 = Want { som: "a".into(), path: vec![("form1".into(), 0), ("a".into(), 0)], text: "two".into(), ensure: false };
+        let w_struct = Want { som: "g".into(), path: vec![("form1".into(), 0), ("g".into(), 0)], text: "x".into(), ensure: false };
+        warnings.clear();
+        let _ = merge(
+            "<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form1><a>old</a><g><k>1</k></g></form1></xfa:data></xfa:datasets>",
+            Within::Packet,
+            Op::Values(&[w1, w2, w_struct]),
+            &mut warnings,
+        );
+        assert!(!warnings.is_empty());
+
+        // readable: too large and malformed XML.
+        let mut w_big = Vec::new();
+        let big = "a".repeat(MAX_PACKET_WRITE + 1);
+        assert!(!readable(&big, Within::Packet, &mut w_big));
+        assert!(!readable("<broken", Within::Xdp, &mut w_big));
+    }
+}

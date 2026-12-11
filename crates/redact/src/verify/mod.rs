@@ -384,3 +384,27 @@ pub(crate) mod tests_support {
         (probe(0), !probe(MAX_WORK - 10_000))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_text_lists_surface_problems() {
+        let proof = Proof {
+            entries: Vec::new(),
+            surfaces: vec![SurfaceReport {
+                surface: Surface::ExtractedText,
+                verdict: Verdict::Unswept,
+                scanned: 1,
+                raw_only: 0,
+                survivors: 0,
+                locations: Vec::new(),
+                problems: vec!["budget exhausted".into()],
+            }],
+            failures: Vec::new(),
+        };
+        let text = proof.to_text();
+        assert!(text.contains("unswept: budget exhausted"), "{text}");
+    }
+}

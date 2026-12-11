@@ -408,3 +408,33 @@ impl<'a> Node<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Document, ParsingOptions, XML_NS, XMLNS_NS};
+
+    #[test]
+    fn xml_text_node_accessors_namespaces_and_nodes_limit() {
+        let doc = Document::parse("<root xmlns:a=\"http://example.com/a\">hello<child/></root>").unwrap();
+        let root = doc.root_element();
+        assert_eq!(root.lookup_prefix(XML_NS), Some("xml"));
+        assert_eq!(root.lookup_namespace_uri(Some("xml")), Some(XML_NS));
+        assert_eq!(root.lookup_namespace_uri(Some("xmlns")), Some(XMLNS_NS));
+
+        // Text node accessors: attributes, namespaces, lookup_prefix, lookup_namespace_uri, range.
+        let text = root.children().find(|c| c.is_text()).unwrap();
+        assert_eq!(text.attributes().count(), 0);
+        assert_eq!(text.namespaces().count(), 0);
+        assert_eq!(text.lookup_prefix("http://example.com/a"), None);
+        assert_eq!(text.lookup_namespace_uri(Some("a")), None);
+        assert_eq!(text.range(), 0..0);
+
+        // Element whose first child is an element (not text) returns None for text().
+        let doc2 = Document::parse("<r><c/></r>").unwrap();
+        assert_eq!(doc2.root_element().text(), None);
+
+        // nodes_limit hit on a text node returns Err.
+        let opts = ParsingOptions { allow_dtd: false, nodes_limit: 1 };
+        assert!(Document::parse_with_options("<a>hi</a>", opts).is_err());
+    }
+}

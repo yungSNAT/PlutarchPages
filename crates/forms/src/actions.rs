@@ -446,4 +446,66 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn trigger_labels_describe_and_edge_cases() {
+        assert_eq!(Trigger::OnFocus.label(), "On Focus");
+        assert_eq!(FieldAction::Reset(vec![]).describe(), "Reset a form");
+        assert_eq!(FieldAction::Reset(vec!["a".into()]).describe(), "Reset a form: a");
+        assert_eq!(FieldAction::Named("NextPage".into()).describe(), "Execute a menu item: NextPage");
+        assert_eq!(FieldAction::GoTo(2).describe(), "Go to a page view: page 3");
+        assert_eq!(FieldAction::ShowHide { fields: vec!["x".into()], hide: true }.describe(), "Hide a field: x");
+        assert_eq!(FieldAction::ShowHide { fields: vec!["x".into()], hide: false }.describe(), "Show a field: x");
+        assert_eq!(FieldAction::Submit("https://example.com".into()).describe(), "Submit a form: https://example.com");
+        assert_eq!(FieldAction::Other("Custom".into()).describe(), "Custom");
+
+        let mut doc = Document::new_empty();
+        // write with Other returns Ok(None); Reset with fields sets /Fields.
+        assert_eq!(write(&mut doc, &FieldAction::Other("Launch".into()), &[]).unwrap(), None);
+        let reset_ref = write(&mut doc, &FieldAction::Reset(vec!["f1".into()]), &[]).unwrap().unwrap();
+        let reset_obj = doc.resolve(&reset_ref);
+        let reset_d = reset_obj.as_dict().unwrap();
+        assert!(reset_d.get(b"Fields").is_some());
+
+        // SubmitForm with direct string /F and unknown /S -> Other.
+        let mut submit = Dict::new();
+        submit.set(b"S".to_vec(), Object::name("SubmitForm"));
+        submit.set(b"F".to_vec(), PdfString::literal(b"https://example.org/post".to_vec()));
+        let mut budget = pdfcraft_cos::DecodeBudget::page();
+        assert_eq!(read(&doc, &Object::Dict(submit), &[], &mut budget), Some(FieldAction::Submit("https://example.org/post".into())));
+        let mut unknown = Dict::new();
+        unknown.set(b"S".to_vec(), Object::name("Launch"));
+        assert_eq!(read(&doc, &Object::Dict(unknown), &[], &mut budget), Some(FieldAction::Other("Launch".into())));
+
+        // chained: non-dict/non-array /Next entry and MAX_CHAIN cap.
+        let mut bad_next = Dict::new();
+        bad_next.set(b"S".to_vec(), Object::name("Named"));
+        bad_next.set(b"Next".to_vec(), Object::Int(42));
+        assert_eq!(chained(&doc, &Object::Dict(bad_next)), 0);
+
+        let mut chain_items = Vec::new();
+        for _ in 0..=MAX_CHAIN {
+            let mut d = Dict::new();
+            d.set(b"S".to_vec(), Object::name("Named"));
+            chain_items.push(Object::Dict(d));
+        }
+        let mut head = Dict::new();
+        head.set(b"S".to_vec(), Object::name("Named"));
+        head.set(b"Next".to_vec(), Object::Array(chain_items));
+        assert_eq!(chained(&doc, &Object::Dict(head)), MAX_CHAIN);
+
+        // set_field_actions skips FieldAction::Other entries.
+        let mut btn = Dict::new();
+        btn.set(b"FT".to_vec(), Object::name("Btn"));
+        btn.set(b"Ff".to_vec(), Object::Int(1 << 16));
+        btn.set(b"T".to_vec(), PdfString::text("b"));
+        btn.set(b"Subtype".to_vec(), Object::name("Widget"));
+        btn.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+        let btn_ref = doc.add(Object::Dict(btn));
+        let root = doc.root().unwrap();
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(btn_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+        set_field_actions(&mut doc, "b", &[(Trigger::MouseUp, FieldAction::Other("Launch".into()))]).unwrap();
+    }
 }

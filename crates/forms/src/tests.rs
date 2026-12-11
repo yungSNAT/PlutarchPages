@@ -7769,3 +7769,20 @@ fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
     assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
 }
+
+#[test]
+fn display_value_and_picked_in_order_handle_text_and_mismatched_indices() {
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /V (hello) /Rect [0 0 100 20] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 2097152 /T (list) /Opt [(a) (b)] /V [(missing) (a)] /I [0 99] /Rect [0 30 100 90] /P 3 0 R >>"
+            .into(),
+    ]);
+    let all = fields(&doc);
+    assert_eq!(field(&all, "note").display_value(), "hello");
+    let mut list = field(&all, "list").clone();
+    list.selected.push(99);
+    assert_eq!(list.picked_in_order(), vec![0, 99]);
+}
