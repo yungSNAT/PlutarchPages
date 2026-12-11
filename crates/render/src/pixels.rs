@@ -113,6 +113,7 @@ pub(crate) mod allocation_probe {
         assert!(panic.is_err());
         assert!(ACTIVE.get().is_none());
         assert_eq!(super::Pixels::zeroed(2, 3).expect("probe restored").len(), 24);
+        assert_eq!(format!("{:?}", super::Pixels::zeroed(2, 3).expect("pixels")), "Pixels(24 bytes)");
         let (pixels, attempts) = observe(|| super::Pixels::zeroed(3, 2));
         assert!(pixels.is_none());
         assert_eq!(attempts, Attempts { calls: 1, first: Some((3, 2)) });

@@ -91,16 +91,13 @@ impl State {
     }
 
     fn take(&mut self) -> Option<RenderedPage> {
-        while !self.results.is_empty() {
-            // Completion order can differ from demand order, especially after a page jump
-            // while search results are buffered. Look up current priority at delivery so
-            // arrivals after replace() also put visible pixels ahead of background work.
-            let index = self
-                .results
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, r)| self.desired.get(&Key::from(r.page.request)).copied().unwrap_or(usize::MAX))
-                .map(|(index, _)| index)?;
+        while let Some(index) = self
+            .results
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| self.desired.get(&Key::from(r.page.request)).copied().unwrap_or(usize::MAX))
+            .map(|(index, _)| index)
+        {
             let done = self.results.remove(index)?;
             self.bytes = self.bytes.saturating_sub(done.bytes);
             let key = Key::from(done.page.request);
@@ -243,11 +240,11 @@ impl WorkQueue {
             return;
         }
         let bytes = result_bytes(&page);
-        while !state.results.is_empty() && (state.results.len() >= self.max_count || state.bytes.saturating_add(bytes) > self.max_bytes) {
-            if let Some(old) = state.results.pop_back() {
-                state.bytes = state.bytes.saturating_sub(old.bytes);
-                state.retry(old.page.request);
-            }
+        while (state.results.len() >= self.max_count || state.bytes.saturating_add(bytes) > self.max_bytes)
+            && let Some(old) = state.results.pop_back()
+        {
+            state.bytes = state.bytes.saturating_sub(old.bytes);
+            state.retry(old.page.request);
         }
         state.bytes = state.bytes.saturating_add(bytes);
         state.results.push_front(Completed { page, bytes, valid: Vec::new() });
@@ -519,5 +516,18 @@ mod tests {
         assert_eq!(q.pop(), Some(req(0)), "invalid pre-publication result retries too");
         q.send(page(req(0), 4)).unwrap();
         assert!(recv.try_recv().unwrap().error.is_none());
+    }
+
+    #[test]
+    fn closed_queue_undesired_results_and_recv_timeout() {
+        let q = Arc::new(WorkQueue::default());
+        let recv = ResultReceiver(q.clone());
+        assert!(matches!(recv.recv_timeout(Duration::from_millis(1)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        q.abandon(page(req(99), 0));
+        // Push an undesired completed result directly to exercise take()'s skip path.
+        lock(&q.state).results.push_back(Completed { page: page(req(42), 4), bytes: 4, valid: Vec::new() });
+        assert!(recv.try_recv().is_err());
+        drop(recv);
+        assert!(q.replace(vec![req(0)]).is_empty());
     }
 }

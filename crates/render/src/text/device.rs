@@ -963,3 +963,55 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
     lines.sort_by_key(|l| l.at);
     (Some(main), lines.into_iter().peekable(), place)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn control_box_finish_control_glyph_soft_mask_and_trailing_turned_line() {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.quad_to((5.0, 10.0), (10.0, 0.0));
+        path.line_to((f64::NAN, 0.0));
+        let b = control_box(&path, Affine::IDENTITY).unwrap();
+        assert_eq!((b.x0, b.y0, b.x1, b.y1), (0.0, 0.0, 10.0, 10.0));
+
+        // Oversized replaced original hits MAX_CELLS; control-only replacement exercises finish's skip.
+        let mk = |text: &str, rect: [f32; 4]| {
+            let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+            (0, [1.0, 0.0], TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }, None)
+        };
+        let mut dev = TextDevice::new();
+        dev.glyphs.push(mk("a", [10.0, 10.0, 20.0, 20.0]));
+        dev.replaced.push(Replaced { at: None, text: "big".into(), originals: vec![("x".into(), [0.0, 0.0, 1e6, 1e6])] });
+        dev.replaced.push(Replaced { at: None, text: "\x01".into(), originals: vec![("a".into(), [10.0, 10.0, 20.0, 20.0])] });
+        dev.finish();
+        assert!(dev.glyphs.is_empty());
+
+        // Control-character glyph via ToUnicode + soft mask + trailing 90-degree turned label.
+        let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+            /CMapName /Test def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange \
+            1 beginbfchar <41> <0001> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let content = b"q /GS1 gs BT /F2 12 Tf 50 350 Td (A) Tj ET Q \
+            BT /F1 12 Tf 1 0 0 1 50 300 Tm (Top line of the main horizontal text) Tj \
+            1 0 0 1 50 100 Tm (Bottom line of the main horizontal text) Tj \
+            0 1 -1 0 120 100 Tm (Side) Tj ET";
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R \
+                 /Resources << /Font << /F1 5 0 R /F2 6 0 R >> /ExtGState << /GS1 << /SMask << /S /Alpha /G 8 0 R >> >> >> >> >>",
+            )
+            .stream("", content)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>")
+            .stream("", cmap)
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", b"0.5 g 0 0 100 100 re f")
+            .build();
+        let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+        let (text, _) = extract_page_hidden(&pdf, 0, &InterpreterSettings::default()).unwrap();
+        assert!(text.plain_text().contains("Side"));
+    }
+}

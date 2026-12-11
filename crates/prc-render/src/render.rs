@@ -349,10 +349,8 @@ impl Scene {
         });
         let screen: Vec<Corner> = self.view.clip(view_corners).into_iter().map(|v| self.view.project(v, target.width, target.height)).collect();
         if let Some((&a, rest)) = screen.split_first() {
-            for pair in rest.windows(2) {
-                if let [b, c] = pair {
-                    target.fill([a, *b, *c], colour)?;
-                }
+            for (&b, &c) in rest.iter().zip(rest.iter().skip(1)) {
+                target.fill([a, b, c], colour)?;
             }
         }
         Ok(())
@@ -386,3 +384,21 @@ fn at3(v: &[[f64; 3]; 3], i: usize) -> [f64; 3] {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn fit_handles_zero_radius_nan_bounds_and_degenerate_triangles() {
+        let zero = Bounds { min: [0.0; 3], max: [0.0; 3] };
+        let cam = Camera::fit(&zero, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], true, 1.0).unwrap();
+        let nan = Bounds { min: [f64::NAN; 3], max: [f64::NAN; 3] };
+        assert!(matches!(Camera::fit(&nan, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], true, 1.0), Err(RenderError::Camera(_))));
+        let mut mesh = TriangleMesh::default();
+        mesh.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]];
+        mesh.triangles = vec![[0, 1, 2]];
+        let img = render(&[WorldMesh::new(mesh)], &cam, &RenderOptions { width: 8, height: 8, ..RenderOptions::default() }).unwrap();
+        assert_eq!(img.rgba.len(), 8 * 8 * 4);
+    }
+}

@@ -271,9 +271,7 @@ fn parse_signed_attrs(attrs: &Tlv<'_>) -> Result<SignedAttrs, SignError> {
     // Signed over the DER SET OF, i.e. the same contents with the universal SET tag.
     // (An indefinite-length encoding is re-encoded with a definite length.)
     let mut set = if attrs.is_indefinite() { der::tlv(tag::SET, attrs.value) } else { attrs.raw.to_vec() };
-    if let Some(t) = set.first_mut() {
-        *t = tag::SET;
-    }
+    set[0] = tag::SET;
     let (mut message_digest, mut content_type, mut signing_time, mut signing_certificate) = (None, None, None, false);
     let (mut seen_type, mut seen_digest) = (false, false);
     for a in attrs.children()? {
@@ -375,9 +373,7 @@ fn merge_unsigned_attrs(signer_kids: &[Tlv<'_>], token_attr: Vec<u8>) -> Result<
     attrs.push(token_attr);
     let attr_refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
     let mut unsigned = der::set_of(&attr_refs);
-    if let Some(first) = unsigned.first_mut() {
-        *first = tag::ctx(1);
-    }
+    unsigned[0] = tag::ctx(1);
     parts.push(unsigned);
     Ok(parts)
 }
@@ -620,6 +616,74 @@ mod tests {
             !signed_attrs.windows(padded_tlv.len()).any(|w| w == padded_tlv.as_slice()),
             "ESSCertIDv2 must not prepend a leading 0x00 to a high-bit certificate serial"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cms_edge_cases_cover_parsing_verification_and_timestamp_errors() -> Result<(), SignError> {
+        let p12 = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let cert = &p12.certificate;
+
+        // Non-SignedData ContentInfo rejected by SignedData::parse and attach_timestamp_token.
+        let not_sd = der::seq(&[&der::oid("1.2.3.4"), &der::explicit(0, &der::seq(&[]))]);
+        assert!(SignedData::parse(&not_sd).is_err());
+        assert!(attach_timestamp_token(&not_sd, &not_sd).is_err());
+
+        // Segmented [0] KeyId (two OCTET STRINGs directly inside [0]) and trailing non-[1] tag in SignerInfo.
+        let alg = DigestAlg::Sha256.algorithm();
+        let sig_alg = der::seq(&[&der::oid("1.2.840.10045.4.3.2")]);
+        let seg_sid_body = [der::octets(&[0xAA]), der::octets(&[0xBB])].concat();
+        let seg_sid = der::tlv(tag::ctx(0), &seg_sid_body);
+        let sig = der::octets(&[1, 2, 3, 4]);
+        let si_with_extra = der::seq(&[&der::int(3), &seg_sid, &alg, &sig_alg, &sig, &der::int(0)]);
+        // SignedData with [0] containing a corrupt cert + valid cert, [1] CRLs (ignored), and SignerInfo.
+        let certs_set = der::tlv(tag::ctx(0), &[der::int(1), der::seq(&[&der::int(1)]), cert.raw.clone()].concat());
+        let crls_set = der::tlv(tag::ctx(1), &[]);
+        let encap = der::seq(&[&der::oid(DATA)]);
+        let sd = der::seq(&[&der::int(3), &der::set_of(&[&alg]), &encap, &certs_set, &crls_set, &der::set_of(&[&si_with_extra])]);
+        let cms_bytes = der::seq(&[&der::oid(SIGNED_DATA), &der::explicit(0, &sd)]);
+        let mut parsed = SignedData::parse(&cms_bytes)?;
+        assert_eq!(parsed.signer.sid, SignerId::KeyId(vec![0xAA, 0xBB]));
+        assert_eq!(parsed.certificates.len(), 1);
+
+        // SignerId::KeyId lookup in signer_certificate.
+        parsed.certificates[0].subject_key_id = Some(vec![0xAA, 0xBB]);
+        assert!(parsed.signer_certificate().is_some());
+
+        // attach_timestamp_token rejects a SignerInfo with fewer than 6 fields (no signedAttrs).
+        let short_si = der::seq(&[&der::int(1), &der::seq(&[&cert.issuer.raw, &der::int(1)]), &alg, &sig_alg, &sig]);
+        let short_sd = der::seq(&[&der::int(1), &der::set_of(&[&alg]), &encap, &der::set_of(&[&short_si])]);
+        let short_cms = der::seq(&[&der::oid(SIGNED_DATA), &der::explicit(0, &short_sd)]);
+        assert!(attach_timestamp_token(&short_cms, &not_sd).is_err());
+
+        // verify_signature_noting: Ed25519 without signed_attrs returns Unsupported.
+        let mut ed_sd = parsed.clone();
+        ed_sd.signer.scheme = Scheme::Ed25519;
+        ed_sd.signer.signed_attrs = None;
+        assert!(matches!(ed_sd.verify_signature_noting(cert, &[0; 32], &mut Vec::new()), Err(SignError::Unsupported(_))));
+
+        // verify_signature_noting: direct content (no signed_attrs) and scheme_digest != digest fallback note.
+        let content_digest = DigestAlg::Sha256.digest(&[b"direct content"]);
+        let raw_sig = p12.key.sign(DigestAlg::Sha256, b"direct content")?;
+        let mut direct_sd = parsed.clone();
+        direct_sd.signer.signed_attrs = None;
+        direct_sd.signer.digest = DigestAlg::Sha256;
+        direct_sd.signer.scheme = Scheme::Ecdsa;
+        direct_sd.signer.scheme_digest = Some(DigestAlg::Sha256);
+        direct_sd.signer.signature = raw_sig;
+        assert!(direct_sd.verify_signature_noting(cert, &content_digest, &mut Vec::new())?);
+
+        let attrs = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA))]);
+        let attrs_sig = p12.key.sign(DigestAlg::Sha256, &attrs)?;
+        let mut mismatch_sd = parsed;
+        mismatch_sd.signer.signed_attrs = Some(attrs);
+        mismatch_sd.signer.digest = DigestAlg::Sha256;
+        mismatch_sd.signer.scheme = Scheme::Ecdsa;
+        mismatch_sd.signer.scheme_digest = Some(DigestAlg::Sha384);
+        mismatch_sd.signer.signature = attrs_sig;
+        let mut notes = Vec::new();
+        assert!(mismatch_sd.verify_signature_noting(cert, &content_digest, &mut notes)?);
+        assert!(notes.iter().any(|n| n.contains("name different hashes")));
         Ok(())
     }
 }

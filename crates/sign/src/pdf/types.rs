@@ -231,3 +231,17 @@ pub const WORDINGS: &[&str] = &[
     "Signature validity is unknown",
     "Signature is invalid",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_names_falls_back_when_pattern_lacks_two_holes() {
+        let (no_holes, one_hole) = ("no holes", "one {} hole");
+        let none = Detail::of(no_holes, Fill::Names("A".into(), "B".into()));
+        assert_eq!(none.said(&in_english), "no holes");
+        let one = Detail::of(one_hole, Fill::Names("A".into(), "B".into()));
+        assert_eq!(one.said(&in_english), "one {} hole");
+    }
+}

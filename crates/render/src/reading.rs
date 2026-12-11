@@ -44,35 +44,20 @@ impl ReadingColors {
     pub fn parse(mode: &str, text: Option<&str>, background: Option<&str>, only_black: Option<bool>, line_art: Option<bool>) -> Result<Self, String> {
         // Every mode accepts the flags: they override the preset defaults, and are the custom
         // mode's own values.
-        let with_flags = |mut colors: Self| {
-            if let Some(p) = colors.params.as_mut() {
-                if let Some(v) = only_black {
-                    p.only_black = v;
-                }
-                if let Some(v) = line_art {
-                    p.line_art = v;
-                }
-            }
-            colors
+        let with_flags = |text: [u8; 3], background: [u8; 3]| Self {
+            params: Some(ReadingParams { text, background, only_black: only_black.unwrap_or(false), line_art: line_art.unwrap_or(true) }),
         };
         match mode {
             "off" => Ok(Self::default()),
-            "black-on-white" => Ok(with_flags(Self::BLACK_ON_WHITE)),
-            "white-on-black" => Ok(with_flags(Self::WHITE_ON_BLACK)),
-            "yellow-on-black" => Ok(with_flags(Self::YELLOW_ON_BLACK)),
-            "green-on-black" => Ok(with_flags(Self::GREEN_ON_BLACK)),
+            "black-on-white" => Ok(with_flags([0x00, 0x00, 0x00], [0xff, 0xff, 0xff])),
+            "white-on-black" => Ok(with_flags([0xff, 0xff, 0xff], [0x00, 0x00, 0x00])),
+            "yellow-on-black" => Ok(with_flags([0xff, 0xff, 0x00], [0x00, 0x00, 0x00])),
+            "green-on-black" => Ok(with_flags([0x00, 0xff, 0x00], [0x00, 0x00, 0x00])),
             "custom" => match (text, background) {
                 (None, None) => Err("custom needs text and background as #rrggbb".into()),
                 (None, Some(_)) => Err("custom needs text as #rrggbb".into()),
                 (Some(_), None) => Err("custom needs background as #rrggbb".into()),
-                (Some(text), Some(background)) => Ok(with_flags(Self {
-                    params: Some(ReadingParams {
-                        text: parse_hex("text", text)?,
-                        background: parse_hex("background", background)?,
-                        only_black: false,
-                        line_art: true,
-                    }),
-                })),
+                (Some(text), Some(background)) => Ok(with_flags(parse_hex("text", text)?, parse_hex("background", background)?)),
             },
             other => {
                 Err(format!("unknown mode {other:?}; expected one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, custom"))

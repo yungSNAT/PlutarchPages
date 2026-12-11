@@ -1379,4 +1379,165 @@ mod tests {
         let doc = Document::open(Arc::new(bytes)).unwrap();
         assert_eq!(unlisted_bodies(&doc, &old), None);
     }
+
+    #[test]
+    fn classify_and_helper_edge_cases() {
+        // Direct /Contents array, shared /Annots ref across 2 pages, freed XRef stream, and duplicate xref oddities.
+        let mut old = Document::new_empty();
+        let c1 = old.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"q Q".to_vec())));
+        let annots = old.add(Object::Array(Vec::new()));
+        let mut p1 = Dict::new();
+        p1.set(b"Type".to_vec(), Object::name("Page"));
+        p1.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(c1)]));
+        p1.set(b"Annots".to_vec(), Object::Ref(annots));
+        let mut p2 = Dict::new();
+        p2.set(b"Type".to_vec(), Object::name("Page"));
+        p2.set(b"Annots".to_vec(), Object::Ref(annots));
+        let p1_ref = old.add(Object::Dict(p1));
+        let p2_ref = old.add(Object::Dict(p2));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1_ref), Object::Ref(p2_ref)]));
+        pages.set(b"Count".to_vec(), Object::Int(2));
+        let pages_ref = old.add(Object::Dict(pages));
+        let mut xref_stm_d = Dict::new();
+        xref_stm_d.set(b"Type".to_vec(), Object::name("XRef"));
+        let xref_stm = old.add(Object::Stream(pdfcraft_cos::Stream::from_raw(xref_stm_d, Vec::new())));
+        let root = old.root().expect("root");
+        old.update_dict(root, |c| c.set(b"Pages".to_vec(), Object::Ref(pages_ref))).expect("set pages");
+
+        let mut doc = old.clone();
+        doc.free(xref_stm);
+        assert_eq!(classify_changes(&doc, Some(old.clone()), None), Modification::Allowed(Vec::new()));
+
+        // annotation_array_change and page_change_kind budget exhaustion + None before.
+        let (none, zero_budget, resources) = (HashSet::new(), Cell::new(0), HashMap::new());
+        let classifier = ChangedObjectClassifier {
+            doc: &doc,
+            old: &old,
+            old_content: &none,
+            old_metadata: None,
+            old_xfa_data: &none,
+            signed_pages: &none,
+            signed_annots: &none,
+            page_nodes: &none,
+            kids_arrays: &none,
+            placed_annots: &none,
+            annot_budget: &zero_budget,
+            signed_resources: &resources,
+            old_info: None,
+            old_form: None,
+            dss: &none,
+        };
+        let one_annot = Object::Array(vec![Object::Ref(p1_ref)]);
+        assert_eq!(classifier.annotation_array_change(&one_annot, Some(&one_annot)), Some(kind::OTHER));
+        let mut pg_with_annot = Dict::new();
+        pg_with_annot.set(b"Annots".to_vec(), one_annot);
+        assert_eq!(classifier.page_change_kind(&pg_with_annot, Some(&pg_with_annot)), Some(kind::OTHER));
+        assert_eq!(classifier.page_change_kind(&pg_with_annot, None), Some(kind::PAGE_CONTENT));
+
+        // only_grew dict with removed key -> false.
+        let mut d_before = Dict::new();
+        d_before.set(b"A".to_vec(), Object::Int(1));
+        assert!(!only_grew(&doc, &old, &Object::Dict(d_before), &Object::Dict(Dict::new()), 0));
+
+        // added_annots with non-Sig Widget -> FORM_FILL.
+        let mut w_doc = Document::new_empty();
+        let mut w = Dict::new();
+        w.set(b"Subtype".to_vec(), Object::name("Widget"));
+        w.set(b"FT".to_vec(), Object::name("Tx"));
+        let w_ref = w_doc.add(Object::Dict(w));
+        assert_eq!(added_annots(&w_doc, &[w_ref]), kind::FORM_FILL);
+
+        // references() depth cap -> None.
+        let mut deep_doc = Document::new_empty();
+        let mut arr = Object::Int(1);
+        for _ in 0..70 {
+            arr = Object::Array(vec![arr]);
+        }
+        deep_doc.add(arr);
+        assert_eq!(references(&deep_doc), None);
+
+        // refuse_unlisted_bodies when unlisted_bodies returns None.
+        let signed = pdf(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "");
+        let old_hdr = Document::open(Arc::new(signed.clone())).expect("open");
+        let run = [b"%".to_vec(), b"1%".repeat(50_000), b"\n".to_vec()].concat();
+        let doc_hdr = Document::open(Arc::new(append_object_3(&signed, &run))).expect("open");
+        let mut disallowed = Vec::new();
+        refuse_unlisted_bodies(&doc_hdr, &old_hdr, &|_| false, &mut disallowed);
+        assert_eq!(disallowed, vec![kind::OTHER]);
+
+        // unlisted_bodies when appended object header is marked free in xref.
+        let at = signed.windows(9).rposition(|w| w == b"startxref").expect("startxref") + 9;
+        let prev: String = signed
+            .get(at..)
+            .expect("after")
+            .iter()
+            .skip_while(|b| b.is_ascii_whitespace())
+            .take_while(|b| b.is_ascii_digit())
+            .map(|b| *b as char)
+            .collect();
+        let mut free_bytes = signed.clone();
+        free_bytes.extend_from_slice(b"3 0 obj\n(x)\nendobj\n");
+        let sec = free_bytes.len();
+        free_bytes.extend_from_slice(
+            format!("xref\n3 1\n0000000000 00001 f \ntrailer\n<< /Size 4 /Root 1 0 R /Prev {prev} >>\nstartxref\n{sec}\n%%EOF\n").as_bytes(),
+        );
+        let free_doc = Document::open(Arc::new(free_bytes)).expect("open");
+        assert_eq!(unlisted_bodies(&free_doc, &old_hdr), Some(vec![3]));
+
+        // signed_page_resources: depth cap, cyclic /Parent with no /Resources, non-dict category.
+        let mut res_doc = Document::new_empty();
+        let mut deep_res = Object::Int(1);
+        for _ in 0..40 {
+            deep_res = Object::Array(vec![deep_res]);
+        }
+        let mut font_cat = Dict::new();
+        font_cat.set(b"F1".to_vec(), deep_res);
+        let mut res_dict = Dict::new();
+        res_dict.set(b"Font".to_vec(), Object::Dict(font_cat));
+        res_dict.set(b"XObject".to_vec(), Object::Int(1));
+        let mut pg_deep = Dict::new();
+        pg_deep.set(b"Type".to_vec(), Object::name("Page"));
+        pg_deep.set(b"Resources".to_vec(), Object::Dict(res_dict));
+        let pg_deep_ref = res_doc.add(Object::Dict(pg_deep));
+        let pg_cyc_ref = res_doc.add(Object::Null);
+        let mut pg_cyc = Dict::new();
+        pg_cyc.set(b"Type".to_vec(), Object::name("Page"));
+        pg_cyc.set(b"Parent".to_vec(), Object::Ref(pg_cyc_ref));
+        res_doc.set(pg_cyc_ref, Object::Dict(pg_cyc));
+        let _ = signed_page_resources(&res_doc, &[pg_deep_ref, pg_cyc_ref]);
+
+        // extensions_kept: Some -> None returns false.
+        let mut ext_cat = Dict::new();
+        ext_cat.set(b"Extensions".to_vec(), Object::Dict(Dict::new()));
+        assert!(!extensions_kept(&doc, &old, &Dict::new(), &ext_cat));
+
+        // page_tree_nodes: cyclic node and non-array /Kids.
+        let mut pt_doc = Document::new_empty();
+        let cyc_node = pt_doc.add(Object::Null);
+        let mut non_arr = Dict::new();
+        non_arr.set(b"Kids".to_vec(), Object::Null);
+        let non_arr_ref = pt_doc.add(Object::Dict(non_arr));
+        let mut cyc_dict = Dict::new();
+        cyc_dict.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(cyc_node), Object::Ref(non_arr_ref)]));
+        pt_doc.set(cyc_node, Object::Dict(cyc_dict));
+        let pt_root = pt_doc.root().expect("root");
+        pt_doc.update_dict(pt_root, |c| c.set(b"Pages".to_vec(), Object::Ref(cyc_node))).expect("set");
+        assert!(page_tree_nodes(&pt_doc).is_some());
+
+        // change_kind: Catalog, Link, bare FT=Sig, bare Fields.
+        let mut cat = Dict::new();
+        cat.set(b"Type".to_vec(), Object::name("Catalog"));
+        assert_eq!(change_kind(&doc, &old, &cat, None), kind::FORM_FILL);
+        let mut link = Dict::new();
+        link.set(b"Subtype".to_vec(), Object::name("Link"));
+        assert_eq!(change_kind(&doc, &old, &link, None), kind::LINKS);
+        let mut bare_sig = Dict::new();
+        bare_sig.set(b"FT".to_vec(), Object::name("Sig"));
+        assert_eq!(change_kind(&doc, &old, &bare_sig, None), kind::SIGNATURE);
+        let mut bare_fields = Dict::new();
+        bare_fields.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+        assert_eq!(change_kind(&doc, &old, &bare_fields, None), kind::SIGNATURE);
+    }
 }

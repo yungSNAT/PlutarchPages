@@ -385,3 +385,17 @@ fn visible_height(camera: &Camera) -> f64 {
 #[cfg(test)]
 #[path = "orbit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn back_view_and_non_finite_centre_on() {
+        let mut orbit = Orbit::named(NamedView::Back, true, Upright::default());
+        assert!((orbit.yaw() - std::f64::consts::PI).abs() < 1e-12);
+        let bounds = Bounds { min: [-1.0; 3], max: [1.0; 3] };
+        orbit.centre_on(&bounds, [f64::NAN, 0.0, 0.0]);
+        assert_eq!(orbit.pan(), [0.0, 0.0]);
+    }
+}

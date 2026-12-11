@@ -289,9 +289,6 @@ impl<'a> Inspector<'a> {
         let mut left = MAX_LABEL_TREE_WORK;
         while let Some((node, depth)) = stack.pop() {
             label_work(&mut left, 1)?;
-            if depth > MAX_LABEL_TREE_DEPTH {
-                return Err("the number tree is too deep");
-            }
             if !seen.insert(node as *const Dictionary) {
                 return Err("the number tree repeats a node or contains a cycle");
             }
@@ -314,9 +311,6 @@ impl<'a> Inspector<'a> {
                 && let Object::Array(kids) = self.label_object(kids)?
             {
                 label_work(&mut left, kids.len())?;
-                if kids.len() > MAX_LABEL_TREE_WORK.saturating_sub(stack.len()) {
-                    return Err("the number tree has too many pending nodes");
-                }
                 if !kids.is_empty() && depth == MAX_LABEL_TREE_DEPTH {
                     return Err("the number tree is too deep");
                 }
@@ -654,5 +648,68 @@ mod open_dest_tests {
         assert_eq!(open_dest(catalog, &tree(2)), Some((1, DestView::Fit)));
         // 17 MiB of repeats of one reference spend the 16 MiB allowance before the real key.
         assert_eq!(open_dest(catalog, &tree(17)), None);
+    }
+
+    #[test]
+    fn name_trees_page_labels_and_outline_edge_cases() {
+        use super::{Inspector, MAX_PREFIX_BYTES, NameTreeSeen, PageInfo, close_outline};
+        use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+        use std::collections::{HashMap, HashSet};
+
+        let mut doc = Document::with_version("1.7");
+        let child_id = doc.add_object(lopdf::dictionary! {
+            "Names" => vec![
+                Object::Name(b"nm".to_vec()),
+                Object::Integer(1),
+                Object::Integer(99),
+                Object::Integer(2),
+                Object::String(b"hit".to_vec(), lopdf::StringFormat::Literal),
+                Object::Integer(3),
+                Object::String(b"orphan".to_vec(), lopdf::StringFormat::Literal),
+            ],
+        });
+        let root = lopdf::dictionary! {
+            "Kids" => vec![Object::Integer(42), Object::Reference(child_id)],
+        };
+        let insp = Inspector::new(&doc);
+
+        let mut raw = HashMap::new();
+        let mut budget = 1024;
+        insp.name_tree_raw(&root, &mut HashSet::new(), 0, &mut raw, &mut budget);
+        assert!(raw.contains_key(b"nm".as_slice()));
+
+        let mut text_budget = 1024;
+        let entries = insp.name_tree(&root, &mut HashSet::new(), 0, &mut text_budget);
+        assert_eq!(entries.len(), 3);
+        assert!(insp.name_tree(&root, &mut HashSet::new(), 33, &mut text_budget).is_empty());
+
+        assert!(insp.name_tree_find(&root, "hit", &mut NameTreeSeen::default(), 0).is_some());
+        assert!(insp.name_tree_find(&root, "", &mut NameTreeSeen::default(), 0).is_some());
+        assert!(insp.name_tree_find(&root, "missing", &mut NameTreeSeen::default(), 0).is_none());
+        assert!(insp.name_tree_find(&root, "hit", &mut NameTreeSeen::default(), 33).is_none());
+
+        let stream_obj = Object::Stream(Stream::new(Dictionary::new(), Vec::new()));
+        assert!(insp.label_dict(&stream_obj).unwrap().is_some());
+        assert!(insp.label_dict(&Object::Integer(7)).unwrap().is_none());
+
+        let mut pages = vec![PageInfo { width: 100.0, height: 100.0, label: "1".into(), crop: [0.0; 4], rotation: 0 }];
+        let label_child = doc.add_object(lopdf::dictionary! {
+            "Nums" => vec![Object::Integer(0), Object::Dictionary(lopdf::dictionary! { "P" => Object::Name(b"App-".to_vec()), "S" => "D" })],
+        });
+        let catalog_ok = lopdf::dictionary! {
+            "PageLabels" => lopdf::dictionary! { "Kids" => vec![Object::Integer(1), Object::Reference(label_child)] },
+        };
+        let insp = Inspector::new(&doc);
+        insp.page_labels(&catalog_ok, &mut pages).unwrap();
+        assert_eq!(pages[0].label, "App-1");
+
+        let catalog_long = lopdf::dictionary! {
+            "PageLabels" => lopdf::dictionary! {
+                "Nums" => vec![Object::Integer(0), Object::Dictionary(lopdf::dictionary! { "P" => Object::Name(vec![b'x'; MAX_PREFIX_BYTES + 1]) })],
+            },
+        };
+        assert!(insp.page_labels(&catalog_long, &mut pages).is_err());
+
+        close_outline(&mut Vec::new(), &mut Vec::new());
     }
 }

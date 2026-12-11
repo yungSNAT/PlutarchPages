@@ -145,10 +145,14 @@ fn is_build_script(path: &str) -> bool {
 pub fn run(args: &[String]) -> Result<()> {
     let root = crate::gates::root();
     let checkout = root.canonicalize().context("locating the repository root")?;
-    let mut tree = Tree::read(&root, &checkout, crate::assets::repo_files(&root)?)?;
+    let tree = Tree::read(&root, &checkout, crate::assets::repo_files(&root)?)?;
+    run_on(&checkout, tree, args)
+}
+
+fn run_on(checkout: &Path, mut tree: Tree, args: &[String]) -> Result<()> {
     if args.iter().any(|a| a == "--write") {
         let baseline = colour_baseline(&tree);
-        write_baseline(&checkout, &baseline)?;
+        write_baseline(checkout, &baseline)?;
         println!("fork-check: wrote {COLOUR_BASELINE}");
         tree.text.insert(COLOUR_BASELINE.into(), baseline);
     }
@@ -1470,7 +1474,7 @@ pub const UPSTREAM: &str = "https://github.com/storytold/pdfcraft";
         passes(upstream_links, &[(lib, "#[cfg(test)]\n#[allow(dead_code)]\nmod tests;\n"), file]);
         let canvas = ("crates/ui-egui/src/canvas.rs", "#[cfg(test)]\nmod tests;\n");
         passes(named_colours, &[(COLOUR_BASELINE, ""), canvas, ("crates/ui-egui/src/canvas/tests.rs", "Color32::RED\n")]);
-        let mut missed: Vec<&str> = [
+        let missed: Vec<&str> = [
             ("an undeclared tests.rs", vec![file]),
             ("a tests.rs declared outside a test module", vec![(lib, "mod tests;\n"), file]),
             ("a tests.rs declared twice", vec![(lib, "#[cfg(test)]\nmod tests;\n#[cfg(not(test))]\nmod tests;\n"), file]),
@@ -1483,9 +1487,7 @@ pub const UPSTREAM: &str = "https://github.com/storytold/pdfcraft";
         .map(|(case, _)| case)
         .collect();
         let contests = ("crates/ui-egui/src/contests.rs", "fn f() { painter.rect_filled(r, 0.0, Color32::WHITE); }\n");
-        if named_colours(&tree(&[(COLOUR_BASELINE, ""), contests])).is_empty() {
-            missed.push("a file whose name contains 'tests'");
-        }
+        assert!(!named_colours(&tree(&[(COLOUR_BASELINE, ""), contests])).is_empty(), "read as test code: a file whose name contains 'tests'");
         assert!(missed.is_empty(), "read as test code: {missed:?}");
     }
 
@@ -1544,14 +1546,61 @@ pub const UPSTREAM: &str = "https://github.com/storytold/pdfcraft";
         let undeclared = tree(&[("crates/a/src/lib.rs", "pub fn f() {}\n"), ("crates/a/src/foo_tests.rs", "fn t() {}\n")]);
         assert!(!declared_for_tests(&undeclared, "crates/a/src/foo_tests.rs"));
 
-        // impl and trait UPDATE_APP const visitors.
+        // impl and trait UPDATE_APP const visitors (including non-matching consts).
         let top = "pub const UPDATE_APP: App = App { repo: \"yungSNAT/PlutarchPages\" };\n";
-        let impl_ok = format!("{top}struct S; impl S {{ const UPDATE_APP: App = App {{ repo: \"yungSNAT/PlutarchPages\" }}; }}\n");
-        let trait_ok = format!("{top}trait T {{ const UPDATE_APP: App = App {{ repo: \"yungSNAT/PlutarchPages\" }}; }}\n");
+        let impl_ok =
+            format!("{top}struct S; impl S {{ const OTHER: u32 = 1; const UPDATE_APP: App = App {{ repo: \"yungSNAT/PlutarchPages\" }}; }}\n");
+        let trait_ok = format!("{top}trait T {{ const OTHER: u32 = 1; const UPDATE_APP: App = App {{ repo: \"yungSNAT/PlutarchPages\" }}; }}\n");
         let trait_bad = format!("{top}trait T {{ const UPDATE_APP: App; }}\n");
         passes(update_source, &[(UPDATE_APP_FILE, impl_ok.as_str())]);
         passes(update_source, &[(UPDATE_APP_FILE, trait_ok.as_str())]);
         fails(update_source, &[(UPDATE_APP_FILE, trait_bad.as_str())], "UPDATE_APP");
+
+        // ItemMod with neither content nor semi is skipped by test_modules.
+        let mut bare_mod: syn::ItemMod = syn::parse_str("mod empty;").expect("parse mod");
+        bare_mod.semi = None;
+        let mut ranges = Vec::new();
+        test_modules(&[syn::Item::Mod(bare_mod)], &mut ranges);
+        assert!(ranges.is_empty());
+
+        // Tree::read error paths: wrong root prefix and non-file path.
+        let root = crate::gates::root();
+        let checkout = root.canonicalize().expect("checkout");
+        assert!(Tree::read(Path::new("/nonexistent-plutarch-root"), &checkout, Vec::new()).is_err());
+        assert!(Tree::read(&root, &checkout, vec!["xtask/src/demo_pdf".into()]).err().expect("dir rejected").to_string().contains("regular file"));
+
+        // run on the real repo and run_on --write / failure path in a temp dir.
+        run(&[]).expect("fork-check passes on checkout");
+        let dir = crate::gates::PrivateDir::new("fork-check-run-on").expect("temp dir");
+        let tmp_checkout = dir.path().canonicalize().expect("canon");
+        std::fs::create_dir_all(tmp_checkout.join("xtask/baselines")).expect("baselines dir");
+        let empty = tree(&[]);
+        let err = run_on(&tmp_checkout, empty, &["--write".into()]).expect_err("empty tree fails rules");
+        assert!(err.to_string().contains("fork rule(s) broken"), "{err:#}");
+        assert!(tmp_checkout.join(COLOUR_BASELINE).is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // Parent directory symlink escaping checkout is rejected.
+            let outside = crate::gates::PrivateDir::new("fork-check-outside").expect("outside dir");
+            let escape_root = crate::gates::PrivateDir::new("fork-check-escape").expect("escape dir");
+            let escape_canon = escape_root.path().canonicalize().expect("canon");
+            std::fs::create_dir_all(escape_canon.join("xtask")).expect("xtask dir");
+            std::os::unix::fs::symlink(outside.path(), escape_canon.join("xtask/baselines")).expect("symlink");
+            let err = write_baseline(&escape_canon, "x\n").expect_err("escaped parent rejected");
+            assert!(err.to_string().contains("inside the repository"), "{err:#}");
+
+            // Unsearchable parent triggers a non-NotFound symlink_metadata error (when non-root).
+            let locked = crate::gates::PrivateDir::new("fork-check-locked").expect("locked dir");
+            let locked_canon = locked.path().canonicalize().expect("canon");
+            let baselines = locked_canon.join("xtask/baselines");
+            std::fs::create_dir_all(&baselines).expect("baselines dir");
+            std::fs::set_permissions(&baselines, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+            let _ = write_baseline(&locked_canon, "x\n");
+            std::fs::set_permissions(&baselines, std::fs::Permissions::from_mode(0o700)).expect("restore perms");
+        }
 
         // weak_hash_markers: unlexable file and file without Md5/Ripemd160.
         fails(weak_hash_markers, &[(WEAK_HASH_FILES[0], "\"unterminated"), (WEAK_HASH_FILES[1], "fn ok() {}")], "doesn't lex");

@@ -734,4 +734,84 @@ mod shared_verification_tests {
         assert!(matches!(PublicKey::Ed25519(vec![]).verify_message(Scheme::Ed25519, &[], &[]), Err(SignError::Malformed(_))));
         assert!(matches!(PublicKey::P256(vec![]).verify_message(Scheme::Ed25519, &[], &[]), Ok(false)));
     }
+
+    #[test]
+    fn digest_names_algorithms_and_spki_edge_cases() -> Result<(), SignError> {
+        for alg in DigestAlg::ALL {
+            assert!(!alg.name().is_empty());
+        }
+        // Bare EC signature algorithm and PSS parameter edge cases.
+        let bare_ec = der::seq(&[&der::oid(oid::EC)]);
+        assert_eq!(signature_algorithm(&Tlv::parse_all(&bare_ec)?)?, (Scheme::Ecdsa, None));
+        let pss_default = der::seq(&[&der::oid(oid::RSA_PSS)]);
+        assert!(matches!(signature_algorithm(&Tlv::parse_all(&pss_default)?)?, (Scheme::RsaPss(_), Some(DigestAlg::Sha1))));
+        let pss_unknown_field = der::seq(&[&der::oid(oid::RSA_PSS), &der::seq(&[&der::explicit(3, &der::int(1))])]);
+        assert!(signature_algorithm(&Tlv::parse_all(&pss_unknown_field)?).is_ok());
+        let pss_bad_mgf = der::seq(&[&der::oid(oid::RSA_PSS), &der::seq(&[&der::explicit(1, &der::seq(&[&der::oid("1.2.3.4")]))])]);
+        assert!(matches!(signature_algorithm(&Tlv::parse_all(&pss_bad_mgf)?), Err(SignError::Unsupported(_))));
+
+        // PublicKey: Ed25519/P384 spki, Unsupported key_bits, store_signing_key.
+        let ed = PublicKey::Ed25519(vec![7; 32]);
+        let ed_spki = ed.spki();
+        assert_eq!(PublicKey::from_spki(&Tlv::parse_all(&ed_spki)?)?, ed);
+        let p384_id = crate::pkcs12::open(include_bytes!("../tests/data/ec-p384.p12"), "test")?;
+        assert!(!p384_id.certificate.public_key.spki().is_empty());
+        let unsupported = PublicKey::Unsupported { what: "test".into(), spki: ed_spki };
+        assert_eq!(unsupported.key_bits(), vec![7; 32]);
+        assert_eq!(PublicKey::Rsa { n: vec![1], e: vec![3] }.store_signing_key(), Some(StoreKey::Rsa));
+        assert_eq!(PublicKey::P256(vec![]).store_signing_key(), Some(StoreKey::Ecdsa(256)));
+        assert_eq!(PublicKey::P384(vec![]).store_signing_key(), Some(StoreKey::Ecdsa(384)));
+        assert_eq!(ed.store_signing_key(), None);
+        assert_eq!(unsupported.store_signing_key(), None);
+        Ok(())
+    }
+
+    #[test]
+    fn private_key_pkcs8_keygen_and_signing_edge_cases() -> Result<(), SignError> {
+        struct NoopExt;
+        impl ExternalKey for NoopExt {
+            fn sign(&self, _alg: DigestAlg, _msg: &[u8]) -> Result<Vec<u8>, SignError> {
+                Err(SignError::Crypto("noop".into()))
+            }
+        }
+        let p256 = PrivateKey::generate_p256()?;
+        assert!(format!("{p256:?}").contains("PrivateKey("));
+        assert!(!p256.is_external());
+        let ext = PrivateKey::external(p256.public_key().clone(), std::sync::Arc::new(NoopExt));
+        assert!(ext.is_external());
+        assert!(ext.sign(DigestAlg::Sha256, b"msg").is_err());
+
+        // Malformed RSA PKCS#8 (too few fields and invalid key values).
+        let short_rsa = der::seq(&[&der::int(0), &der::seq(&[&der::oid(oid::RSA)]), &der::octets(&der::seq(&[&der::int(0)]))]);
+        assert!(matches!(PrivateKey::from_pkcs8(&short_rsa), Err(SignError::Malformed(_))));
+        let bad_rsa =
+            der::seq(&[&der::int(0), &der::seq(&[&der::oid(oid::RSA)]), &der::octets(&der::seq(&[&der::int(0), &der::int(1), &der::int(3)]))]);
+        assert!(matches!(PrivateKey::from_pkcs8(&bad_rsa), Err(SignError::Malformed(_))));
+
+        // EC PKCS#8 with curve in ECPrivateKey [0] (valid P-256, missing curve, unsupported curve) and unknown algorithm.
+        let ec_inner = der::seq(&[&der::int(1), &der::octets(&[1; 32]), &der::explicit(0, &der::oid(oid::P256))]);
+        let ec_from_inner = der::seq(&[&der::int(0), &der::seq(&[&der::oid(oid::EC)]), &der::octets(&ec_inner)]);
+        assert!(PrivateKey::from_pkcs8(&ec_from_inner).is_ok());
+        let ec_no_curve =
+            der::seq(&[&der::int(0), &der::seq(&[&der::oid(oid::EC)]), &der::octets(&der::seq(&[&der::int(1), &der::octets(&[1; 32])]))]);
+        assert!(matches!(PrivateKey::from_pkcs8(&ec_no_curve), Err(SignError::Malformed(_))));
+        let ec_p521 = der::seq(&[
+            &der::int(0),
+            &der::seq(&[&der::oid(oid::EC), &der::oid(oid::P521)]),
+            &der::octets(&der::seq(&[&der::int(1), &der::octets(&[1; 66])])),
+        ]);
+        assert!(matches!(PrivateKey::from_pkcs8(&ec_p521), Err(SignError::Unsupported(_))));
+        let unknown_alg = der::seq(&[&der::int(0), &der::seq(&[&der::oid("1.2.3.4")]), &der::octets(&[1])]);
+        assert!(matches!(PrivateKey::from_pkcs8(&unknown_alg), Err(SignError::Unsupported(_))));
+
+        // RSA key generation sizes and signing with SHA-384, SHA-512, and rejected SHA-1.
+        assert!(matches!(PrivateKey::generate_rsa(1024), Err(SignError::Unsupported(_))));
+        assert!(PrivateKey::generate_rsa(3072).is_ok());
+        assert!(PrivateKey::generate_rsa(4096).is_ok());
+        let rsa_id = crate::pkcs12::open(include_bytes!("../tests/data/rsa-aes.p12"), "test")?;
+        assert!(matches!(rsa_id.key.sign(DigestAlg::Sha1, b"msg"), Err(SignError::Unsupported(_))));
+        assert!(!rsa_id.key.sign(DigestAlg::Sha384, b"msg")?.is_empty());
+        assert!(!rsa_id.key.sign(DigestAlg::Sha512, b"msg")?.is_empty());
+        Ok(())
+    }
 }

@@ -173,6 +173,12 @@ mod tests {
         assert!(Homography::from_points([[0.0, 0.0]; 4], to).is_none());
         assert!(Homography::from_points([[f64::NAN, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], to).is_none());
         assert!(Homography::from_points([[f64::INFINITY, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], to).is_none());
+        let mut overflow = [[0.0; 9]; 8];
+        for (i, row) in overflow.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        overflow[0][8] = f64::INFINITY;
+        assert!(solve8(overflow).is_none());
     }
 
     #[test]

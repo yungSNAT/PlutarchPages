@@ -179,12 +179,13 @@ impl Target<'_> {
         if opaque && let Some(d) = self.depth.get_mut(i) {
             *d = key;
         }
-        let Some(px) = i.checked_mul(4).and_then(|s| self.rgba.get_mut(s..s.checked_add(4)?)) else {
+        let Some(px) = i.checked_mul(4).and_then(|s| self.rgba.get_mut(s..s.checked_add(4)?)).and_then(|s| <&mut [u8; 4]>::try_from(s).ok()) else {
             return;
         };
         if opaque {
-            px.copy_from_slice(&rgba);
-        } else if let [pr, pg, pb, pa] = px {
+            *px = rgba;
+        } else {
+            let [pr, pg, pb, pa] = px;
             let [sr, sg, sb, sa] = rgba;
             let src = f64::from(sa) / 255.0;
             let dst = f64::from(*pa) / 255.0 * (1.0 - src);
@@ -317,5 +318,14 @@ mod tests {
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Ok(()));
         assert_eq!(t.fill(tri, [255, 0, 0, 255]), Err(RenderError::TooMuchWork));
         assert_eq!(t.work, 8);
+    }
+
+    #[test]
+    fn blend_handles_out_of_range_index_and_zero_alpha() {
+        let (mut rgba, mut depth) = (vec![0; 4], vec![f64::NEG_INFINITY; 1]);
+        let mut t = Target { perspective: false, width: 1, height: 1, rgba: &mut rgba, depth: &mut depth, work: u64::MAX };
+        t.blend(usize::MAX, 1.0, [255, 0, 0, 255]);
+        t.blend(0, 1.0, [255, 0, 0, 0]);
+        assert_eq!(rgba, [0, 0, 0, 0]);
     }
 }

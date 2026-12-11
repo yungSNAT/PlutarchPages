@@ -65,6 +65,8 @@ mod tests {
 
     #[test]
     fn rotation_normalises_negative_and_large_values() {
+        assert_eq!(Rotation::from_degrees(0), Rotation::R0);
+        assert_eq!(Rotation::from_degrees(180), Rotation::R180);
         assert_eq!(Rotation::from_degrees(-90), Rotation::R270);
         assert_eq!(Rotation::from_degrees(450), Rotation::R90);
         assert!(Rotation::R90.swaps_axes());

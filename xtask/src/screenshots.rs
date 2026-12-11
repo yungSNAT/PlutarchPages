@@ -46,19 +46,33 @@ const PDF: &str = "dist/demo/pdfcraft-showcase.pdf";
 
 pub fn run(args: &[String]) -> Result<()> {
     let root = crate::assets::root();
+    let target = std::env::var("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| root.join("target"));
+    run_in(&root, args, Path::new(env!("CARGO")), &target, crate::demo_pdf::run, crate::assets::run)
+}
+
+fn run_in(
+    root: &Path,
+    args: &[String],
+    cargo: &Path,
+    target: &Path,
+    ensure_pdf: impl FnOnce(&[String]) -> Result<()>,
+    refresh_assets: impl FnOnce(&[String]) -> Result<()>,
+) -> Result<()> {
+    if let Some(unknown) = args.iter().find(|a| !SCENES.iter().any(|(name, ..)| name == a)) {
+        bail!("unknown screenshot scene `{unknown}`");
+    }
     if !root.join(PDF).is_file() {
         println!("screenshots: building the showcase PDF first");
-        crate::demo_pdf::run(&[])?;
+        ensure_pdf(&[])?;
     }
-    let status = Command::new(env!("CARGO"))
+    let status = Command::new(cargo)
         .args(["build", "--release", "-p", "pdfcraft-ui-egui", "--example", "shot"])
-        .current_dir(&root)
+        .current_dir(root)
         .status()
         .context("building the shot example")?;
     if !status.success() {
         bail!("building the shot example failed");
     }
-    let target = std::env::var("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| root.join("target"));
     let shot = target.join("release/examples").join(if cfg!(windows) { "shot.exe" } else { "shot" });
     std::fs::create_dir_all(root.join("docs/images"))?;
     for (name, _, _, scene) in SCENES {
@@ -73,15 +87,15 @@ pub fn run(args: &[String]) -> Result<()> {
             .args(*scene)
             // Published images show only the embedded, openly licensed fonts (licences.md).
             .env("PDFCRAFT_SYSTEM_FONTS", "0")
-            .current_dir(&root)
+            .current_dir(root)
             .status()
             .with_context(|| format!("running shot for {name}"))?;
         if !status.success() {
             bail!("screenshot {name} failed");
         }
     }
-    update_attribution(&root)?;
-    crate::assets::run(&["--write".to_string()])
+    update_attribution(root)?;
+    refresh_assets(&["--write".to_string()])
 }
 
 /// Replace the `docs/images/` entries of ATTRIBUTION.toml with one per screenshot on disk.
@@ -159,5 +173,64 @@ mod tests {
         assert!(updated.contains(&crate::assets::sha256_hex(b"viewer-bytes")));
         assert!(updated.contains(&crate::assets::sha256_hex(b"ocr-bytes")));
         assert!(updated.contains(&crate::assets::sha256_hex(b"extra-bytes")));
+
+        // Running again when the file already ends with a newline leaves the header intact.
+        update_attribution(dir.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_in_builds_shot_renders_selected_scene_and_handles_failures() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::gates::PrivateDir::new("screenshots-run").expect("temp dir");
+        let root = dir.path();
+        std::fs::write(root.join("ATTRIBUTION.toml"), "# Header\n").expect("write attribution");
+        let target = root.join("target");
+        let examples = target.join("release/examples");
+        std::fs::create_dir_all(&examples).expect("create examples dir");
+
+        let write_script = |path: &std::path::Path, body: &str| {
+            std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        };
+        let cargo_ok = root.join("cargo-ok");
+        write_script(&cargo_ok, "exit 0");
+        let cargo_fail = root.join("cargo-fail");
+        write_script(&cargo_fail, "exit 1");
+        let shot = examples.join("shot");
+        write_script(&shot, r#"printf 'png-data' > "$1""#);
+
+        let mut built_pdf = false;
+        let mut refreshed = false;
+        super::run_in(
+            root,
+            &["pdfcraft-viewer".into()],
+            &cargo_ok,
+            &target,
+            |_| {
+                built_pdf = true;
+                std::fs::create_dir_all(root.join("dist/demo")).expect("create demo dir");
+                std::fs::write(root.join(super::PDF), b"%PDF-1.7\n").expect("write pdf");
+                Ok(())
+            },
+            |args| {
+                refreshed = args == ["--write"];
+                Ok(())
+            },
+        )
+        .expect("run_in succeeds");
+        assert!(built_pdf && refreshed);
+        assert!(root.join("docs/images/pdfcraft-viewer.png").is_file());
+
+        let err = super::run_in(root, &["pdfcraft-viewer".into()], &cargo_fail, &target, |_| Ok(()), |_| Ok(())).expect_err("cargo fail");
+        assert!(err.to_string().contains("building the shot example failed"), "{err:#}");
+
+        write_script(&shot, "exit 1");
+        let err = super::run_in(root, &["pdfcraft-viewer".into()], &cargo_ok, &target, |_| Ok(()), |_| Ok(())).expect_err("shot fail");
+        assert!(err.to_string().contains("screenshot pdfcraft-viewer failed"), "{err:#}");
+
+        let err = super::run(&["--unknown-scene".into()]).expect_err("unknown scene");
+        assert!(err.to_string().contains("unknown screenshot scene"), "{err:#}");
     }
 }

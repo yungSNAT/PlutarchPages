@@ -292,6 +292,8 @@ mod tests {
             Effect::Fade,
             Effect::Dissolve,
             Effect::Split { horizontal: true, inward: true },
+            Effect::Split { horizontal: true, inward: false },
+            Effect::Split { horizontal: false, inward: true },
             Effect::Split { horizontal: false, inward: false },
             Effect::Blinds { horizontal: true },
             Effect::Blinds { horizontal: false },
@@ -435,7 +437,16 @@ mod tests {
             "a direction outside the five is the default"
         );
         assert_eq!(Effect::from_parts("Split", false, false, Some(90), 1.0), Effect::Split { horizontal: false, inward: false });
+        assert_eq!(Effect::from_parts("Blinds", true, false, None, 1.0), Effect::Blinds { horizontal: true });
+        assert_eq!(Effect::from_parts("Box", false, true, None, 1.0), Effect::Box { inward: true });
+        assert_eq!(Effect::from_parts("Dissolve", false, false, None, 1.0), Effect::Dissolve);
+        assert_eq!(Effect::from_parts("Glitter", false, false, Some(315), 1.0), Effect::Glitter { direction: 315 });
+        assert_eq!(Effect::from_parts("Push", false, false, Some(90), 1.0), Effect::Push { direction: 90 });
+        assert_eq!(Effect::from_parts("Cover", false, false, Some(180), 1.0), Effect::Cover { direction: 180 });
+        assert_eq!(Effect::from_parts("Uncover", false, false, Some(270), 1.0), Effect::Uncover { direction: 270 });
         assert_eq!(Effect::from_parts("Fly", true, true, None, 0.5), Effect::Fly { direction: None, inward: true, scale: 0.5 });
+        assert_eq!(shifted(1.5, 0.0), None);
+        assert_eq!(shifted(0.0, -1.5), None);
         assert_eq!(
             Effect::from_parts("Fly", true, false, Some(315), f32::NAN),
             Effect::Fly { direction: None, inward: false, scale: 1.0 },

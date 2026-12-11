@@ -433,6 +433,70 @@ mod shared_ocsp_tests {
         compare(&vec![0; MAX_EVIDENCE]);
         compare(&vec![0; MAX_EVIDENCE + 1]);
         compare(&der::seq(&[&der::tlv(tag::ENUMERATED, &[1])]));
+        // Explicit v1 version in ResponseData exercises the optional version field.
+        let id = der::seq(&[&DigestAlg::Sha256.algorithm(), &der::octets(&[1]), &der::octets(&[2]), &der::uint(&[0x80])]);
+        let single = der::seq(&[&id, &der::tlv(tag::ctx_prim(0), &[]), &date.encode()]);
+        let tbs = der::seq(&[&der::explicit(0, &der::int(0)), &der::tlv(tag::ctx(1), &cert.subject.raw), &date.encode(), &der::seq(&[&single])]);
+        let basic = der::seq(&[&tbs, &DigestAlg::Sha256.algorithm(), &der::bit_string(&[1, 2, 3])]);
+        let versioned =
+            der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid(ID_PKIX_OCSP_BASIC), &der::octets(&basic)]))]);
+        compare(&versioned);
+    }
+
+    #[test]
+    fn crl_and_ocsp_check_edge_cases() -> Result<(), SignError> {
+        let date = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
+        assert_eq!(strip(&[0, 0x80]), &[0x80]);
+        let ca_p12 = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let leaf_p12 = crate::pkcs12::open(include_bytes!("../tests/data/rsa-aes.p12"), "test")?;
+        let ca = &ca_p12.certificate;
+        let other = &leaf_p12.certificate;
+
+        // CRL with matching issuer but invalid signature returns Unknown.
+        let alg_sha256_ecdsa = der::seq(&[&der::oid("1.2.840.10045.4.3.2")]);
+        let tbs_crl = der::seq(&[&alg_sha256_ecdsa, &ca.subject.raw, &date.encode()]);
+        let bad_crl = CertificateList::parse(&der::seq(&[&tbs_crl, &alg_sha256_ecdsa, &der::bit_string(&[0; 8])]))?;
+        assert_eq!(bad_crl.check(ca, ca, date), RevocationStatus::Unknown);
+
+        // OCSP ByKey matching issuer with Unknown status.
+        let issuer_key_sha1 = DigestAlg::Sha1.digest(&[&ca.public_key.key_bits()]);
+        let name_hash = DigestAlg::Sha256.digest(&[&ca.issuer.raw]);
+        let key_hash = DigestAlg::Sha256.digest(&[&ca.public_key.key_bits()]);
+        let cert_id = der::seq(&[&DigestAlg::Sha256.algorithm(), &der::octets(&name_hash), &der::octets(&key_hash), &der::uint(&ca.serial)]);
+        let single_unknown = der::seq(&[&cert_id, &der::tlv(tag::ctx_prim(2), &[]), &date.encode()]);
+        let tbs_by_key = der::seq(&[&der::tlv(tag::ctx(2), &der::octets(&issuer_key_sha1)), &date.encode(), &der::seq(&[&single_unknown])]);
+        let sig_by_key = ca_p12.key.sign(DigestAlg::Sha256, &DigestAlg::Sha256.digest(&[&tbs_by_key]))?;
+        let basic_by_key = der::seq(&[&tbs_by_key, &alg_sha256_ecdsa, &der::bit_string(&sig_by_key)]);
+        let ocsp_by_key = OcspResponse::parse(&der::seq(&[
+            &der::tlv(tag::ENUMERATED, &[0]),
+            &der::explicit(0, &der::seq(&[&der::oid(ID_PKIX_OCSP_BASIC), &der::octets(&basic_by_key)])),
+        ]))?;
+        assert_eq!(ocsp_by_key.check(ca, ca, date), RevocationStatus::Unknown);
+
+        // Delegated responder not issued by issuer returns Unknown.
+        let tbs_del_bad = der::seq(&[&der::tlv(tag::ctx(1), &other.subject.raw), &date.encode(), &der::seq(&[&single_unknown])]);
+        let basic_del_bad = der::seq(&[&tbs_del_bad, &alg_sha256_ecdsa, &der::bit_string(&[0; 8]), &der::explicit(0, &der::seq(&[&other.raw]))]);
+        let ocsp_del_bad = OcspResponse::parse(&der::seq(&[
+            &der::tlv(tag::ENUMERATED, &[0]),
+            &der::explicit(0, &der::seq(&[&der::oid(ID_PKIX_OCSP_BASIC), &der::octets(&basic_del_bad)])),
+        ]))?;
+        assert_eq!(ocsp_del_bad.check(ca, ca, date), RevocationStatus::Unknown);
+
+        // Delegated responder issued by issuer (self-signed cert with distinct subject) but missing OCSP-signing EKU.
+        let mut del_cert = ca.clone();
+        del_cert.extended_key_usage = Some(vec!["1.3.6.1.5.5.7.3.1".into()]);
+        del_cert.subject = crate::x509::Name { attrs: Vec::new(), raw: vec![1, 2, 3] };
+        let ocsp_no_eku = OcspResponse {
+            tbs: tbs_by_key,
+            sig_alg: alg_sha256_ecdsa,
+            signature: sig_by_key,
+            responder_id: ResponderId::ByName(vec![1, 2, 3]),
+            responses: ocsp_by_key.responses,
+            responder_cert: Some(del_cert),
+        };
+        // Responder is signed by `ca`, so check with `ca` as issuer; subject differs from `ca.subject.raw` so `delegated == true`.
+        assert_eq!(ocsp_no_eku.check(ca, ca, date), RevocationStatus::Unknown);
+        Ok(())
     }
 }
 

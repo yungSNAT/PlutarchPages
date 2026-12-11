@@ -353,4 +353,23 @@ mod tests {
         let r = run_child(&fake("record", r#"echo '{"file": "a.pdf", "status": "ok"}'"#), file, "36", Duration::from_secs(20));
         assert_eq!(r, serde_json::json!({ "file": "a.pdf", "status": "ok" }));
     }
+
+    #[test]
+    fn edit_round_trip_handles_pdf_without_root() {
+        let bytes = b"%PDF-1.7\n1 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Size 2 >>\nstartxref\n64\n%%EOF\n";
+        edit_round_trip(bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_skips_unreadable_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let found = collect(&[locked.to_string_lossy().as_ref()]);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(found.is_empty());
+    }
 }

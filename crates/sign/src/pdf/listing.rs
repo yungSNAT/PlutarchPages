@@ -291,10 +291,6 @@ pub(super) fn walk_fields(doc: &Document, sig_only: bool) -> (Vec<Field>, bool) 
         return (out, false);
     }
     for (i, f) in fields.as_array().into_iter().flatten().enumerate() {
-        if !take(&mut entries_left) {
-            whole = false;
-            break;
-        }
         // A field written in place here is marked, so one that also lists this array as its /Kids
         // does not walk it again.
         if let Some(s) = slot(f, top.as_ref(), i) {
@@ -304,6 +300,7 @@ pub(super) fn walk_fields(doc: &Document, sig_only: bool) -> (Vec<Field>, bool) 
             whole = false;
             break;
         }
+        entries_left = entries_left.saturating_sub(1);
         stack.push((f.clone(), unnamed.clone(), false));
     }
     stack.reverse();
@@ -626,4 +623,63 @@ pub(super) fn mk_rotation(doc: &Document, widget: &Dict) -> i64 {
         .and_then(|mk| mk.as_dict().and_then(|mk| mk.get(b"R")).map(|r| doc.resolve(r)))
         .and_then(|r| r.as_int().or_else(|| r.as_f64().filter(|v| v.is_finite() && v.abs() <= 1.0e6).map(|v| v.round() as i64)));
     r.map(|r| r.rem_euclid(360)).filter(|q| matches!(q, 90 | 180 | 270)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_name_and_walk_fields_non_string_t() {
+        let mut doc = Document::new_empty();
+        let mut d = Dict::new();
+        d.set(b"T".to_vec(), Object::name("NamedField"));
+        assert_eq!(text(&doc, &d, b"T").as_deref(), Some("NamedField"));
+        d.set(b"T".to_vec(), Object::Int(7));
+        assert_eq!(text(&doc, &d, b"T"), None);
+
+        let mut f1 = Dict::new();
+        f1.set(b"FT".to_vec(), Object::name("Sig"));
+        f1.set(b"T".to_vec(), Object::name("SigByName"));
+        let mut f2 = Dict::new();
+        f2.set(b"FT".to_vec(), Object::name("Sig"));
+        f2.set(b"T".to_vec(), Object::Int(9));
+        let r1 = doc.add(Object::Dict(f1));
+        let r2 = doc.add(Object::Dict(f2));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(r1), Object::Ref(r2)]));
+        let root = doc.root().expect("catalog");
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).expect("set AcroForm");
+        let (fields, whole) = walk_sig_fields(&doc);
+        assert!(whole);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "SigByName");
+    }
+
+    #[test]
+    fn digest_cache_evicts_revisions_and_digests_and_skips_stale_candidate() {
+        let cache = DigestCache::default();
+        let mut doc = Document::new_empty();
+        // Exercise digest cache eviction past 64 entries.
+        let buf = vec![0u8; 128];
+        for i in 0..66 {
+            let _ = cache.digest(DigestAlg::Sha256, &buf, i, i + 1, 128);
+        }
+        // Exercise revision cache eviction past 8 entries.
+        let mut base = pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).expect("write pdf");
+        let opened = Document::open(Arc::new(base.clone())).expect("open pdf");
+        for i in 0..10 {
+            base.push(b' ');
+            base.push(b'0' + (i as u8 % 10));
+            let _ = cache.revision(&opened, &base, base.len());
+        }
+        // Exercise list_cached skipping a cached candidate that is not a document timestamp.
+        let non_ts = doc.add(Object::Dict(Dict::new()));
+        let bytes = pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).expect("write");
+        let opened = Document::open(Arc::new(bytes.clone())).expect("open");
+        *cache.discovery.lock().expect("lock") =
+            Some(TimestampCandidates { source: opened.source_identity(), modified: Vec::new(), candidates: vec![non_ts] });
+        let listed = list_cached(&opened, &bytes, &TrustStore::default(), &cache);
+        assert!(listed.is_empty());
+    }
 }

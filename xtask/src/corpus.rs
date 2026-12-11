@@ -97,18 +97,32 @@ pub enum State {
     Mismatch { detail: String },
 }
 
+const PDFJS_ORIGIN: &str = "https://github.com/mozilla/pdf.js.git";
+
+struct Pin<'a> {
+    origin: &'a str,
+    commit: &'a str,
+    manifest_sha256: &'a str,
+    files: usize,
+}
+
+const PDFJS_PIN: Pin<'static> = Pin { origin: PDFJS_ORIGIN, commit: PDFJS_COMMIT, manifest_sha256: PDFJS_MANIFEST_SHA256, files: PDFJS_FILES };
+
 /// Check the corpus on disk against the pin, without fetching.
 pub fn state() -> anyhow::Result<State> {
-    let dir = pdfs();
+    state_in(&pdfs(), &PDFJS_PIN)
+}
+
+fn state_in(dir: &Path, pin: &Pin<'_>) -> anyhow::Result<State> {
     if !dir.is_dir() {
         return Ok(State::Absent);
     }
-    let (digest, files) = manifest(&dir)?;
-    if files != PDFJS_FILES {
-        return Ok(State::Mismatch { detail: format!("{files} files on disk, the pin records {PDFJS_FILES}") });
+    let (digest, files) = manifest(dir)?;
+    if files != pin.files {
+        return Ok(State::Mismatch { detail: format!("{files} files on disk, the pin records {}", pin.files) });
     }
-    if digest != PDFJS_MANIFEST_SHA256 {
-        return Ok(State::Mismatch { detail: format!("manifest sha256 is {digest}, the pin records {PDFJS_MANIFEST_SHA256}") });
+    if digest != pin.manifest_sha256 {
+        return Ok(State::Mismatch { detail: format!("manifest sha256 is {digest}, the pin records {}", pin.manifest_sha256) });
     }
     Ok(State::Verified { files })
 }
@@ -139,58 +153,65 @@ fn capture(cmd: &mut Command, what: &str) -> anyhow::Result<String> {
 /// `autocrlf=true` this repository uses, git would rewrite line endings on checkout and the same
 /// commit would produce different bytes — and so a different manifest digest — on Windows than on
 /// Linux. The pin has to mean the same thing everywhere.
-fn init(dir: &Path) -> anyhow::Result<()> {
+fn init_with(dir: &Path, origin: &str) -> anyhow::Result<()> {
     run(git(dir).args(["init", "-q"]), "git init")?;
     run(git(dir).args(["config", "core.autocrlf", "false"]), "git config core.autocrlf")?;
     run(git(dir).args(["config", "core.eol", "lf"]), "git config core.eol")?;
-    run(git(dir).args(["remote", "add", "origin", "https://github.com/mozilla/pdf.js.git"]), "git remote add")?;
+    run(git(dir).args(["remote", "add", "origin", origin]), "git remote add")?;
     run(git(dir).args(["sparse-checkout", "set", "test/pdfs"]), "git sparse-checkout set")?;
     Ok(())
 }
 
-/// Fetch exactly [`PDFJS_COMMIT`], without the history or the blobs we don't need.
-fn fetch(commit: &str) -> anyhow::Result<()> {
-    let dir = checkout();
-    std::fs::create_dir_all(&dir)?;
+/// Fetch exactly `commit` from `origin` into `dir`, without the history or the blobs we don't need.
+fn fetch_in(dir: &Path, origin: &str, commit: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
     if !dir.join(".git").is_dir() {
-        init(&dir)?;
+        init_with(dir, origin)?;
     }
     // Asking for one commit by id: GitHub serves these, and it keeps the fetch to the tree we
     // pinned rather than whatever HEAD happens to be.
-    run(git(&dir).args(["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit]), "git fetch")?;
-    run(git(&dir).args(["checkout", "-q", "--force", commit]), "git checkout")?;
+    run(git(dir).args(["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", commit]), "git fetch")?;
+    run(git(dir).args(["checkout", "-q", "--force", commit]), "git checkout")?;
     Ok(())
 }
 
 /// Write the stamp that corpus tests look for.
-fn write_stamp(commit: &str, digest: &str, files: usize) -> anyhow::Result<()> {
+fn write_stamp_in(dir: &Path, origin: &str, commit: &str, digest: &str, files: usize) -> anyhow::Result<()> {
     let stamp = serde_json::json!({
-        "source": "https://github.com/mozilla/pdf.js.git",
+        "source": origin,
         "commit": commit,
         "manifest_sha256": digest,
         "files": files,
     });
-    std::fs::write(checkout().join(STAMP), serde_json::to_string_pretty(&stamp)? + "\n")?;
+    std::fs::write(dir.join(STAMP), serde_json::to_string_pretty(&stamp)? + "\n")?;
     Ok(())
 }
 
 /// `cargo xtask corpus [--update-pin]`.
 pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
-    let update = args.iter().any(|a| a == "--update-pin");
+    run_cmd_in(&checkout(), &PDFJS_PIN, args)
+}
+
+fn run_cmd_in(dir: &Path, pin: &Pin<'_>, args: &[String]) -> anyhow::Result<()> {
+    let update = match args {
+        [] => false,
+        [flag] if flag == "--update-pin" => true,
+        _ => bail!("usage: cargo xtask corpus [--update-pin]"),
+    };
+    let pdf_dir = dir.join("test").join("pdfs");
 
     if update {
         // Bumping on purpose: take whatever the default branch points at now, record it, and
         // print the constants to paste back. Nothing is verified against the old pin.
-        let dir = checkout();
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(dir)?;
         if !dir.join(".git").is_dir() {
-            init(&dir)?;
+            init_with(dir, pin.origin)?;
         }
-        run(git(&dir).args(["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", "HEAD"]), "git fetch HEAD")?;
-        run(git(&dir).args(["checkout", "-q", "--force", "FETCH_HEAD"]), "git checkout FETCH_HEAD")?;
-        let commit = capture(git(&dir).args(["rev-parse", "HEAD"]), "git rev-parse")?;
-        let (digest, files) = manifest(&pdfs())?;
-        write_stamp(&commit, &digest, files)?;
+        run(git(dir).args(["fetch", "-q", "--depth", "1", "--filter=blob:none", "origin", "HEAD"]), "git fetch HEAD")?;
+        run(git(dir).args(["checkout", "-q", "--force", "FETCH_HEAD"]), "git checkout FETCH_HEAD")?;
+        let commit = capture(git(dir).args(["rev-parse", "HEAD"]), "git rev-parse")?;
+        let (digest, files) = manifest(&pdf_dir)?;
+        write_stamp_in(dir, pin.origin, &commit, &digest, files)?;
         println!(
             "Pin these in xtask/src/corpus.rs, and say in the commit message why the bump:\n\n\
              pub const PDFJS_COMMIT: &str = \"{commit}\";\n\
@@ -200,10 +221,10 @@ pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    match state()? {
+    match state_in(&pdf_dir, pin)? {
         State::Verified { files } => {
-            println!("corpus/pdfjs already present and verified: {files} files at {PDFJS_COMMIT}");
-            write_stamp(PDFJS_COMMIT, PDFJS_MANIFEST_SHA256, files)?;
+            println!("corpus/pdfjs already present and verified: {files} files at {}", pin.commit);
+            write_stamp_in(dir, pin.origin, pin.commit, pin.manifest_sha256, files)?;
             return Ok(());
         }
         State::Mismatch { detail } => {
@@ -214,23 +235,24 @@ pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
         State::Absent => {}
     }
 
-    fetch(PDFJS_COMMIT)?;
+    fetch_in(dir, pin.origin, pin.commit)?;
 
-    let head = capture(git(&checkout()).args(["rev-parse", "HEAD"]), "git rev-parse")?;
-    if head != PDFJS_COMMIT {
-        bail!("checked out {head}, expected {PDFJS_COMMIT}");
+    let head = capture(git(dir).args(["rev-parse", "HEAD"]), "git rev-parse")?;
+    if head != pin.commit {
+        bail!("checked out {head}, expected {}", pin.commit);
     }
-    match state()? {
+    match state_in(&pdf_dir, pin)? {
         State::Verified { files } => {
-            write_stamp(PDFJS_COMMIT, PDFJS_MANIFEST_SHA256, files)?;
+            write_stamp_in(dir, pin.origin, pin.commit, pin.manifest_sha256, files)?;
             println!(
-                "corpus/pdfjs verified: {files} files at {PDFJS_COMMIT}\n  \
-                 manifest sha256 {PDFJS_MANIFEST_SHA256}\n  \
-                 git-ignored and never committed; individual files keep their own terms"
+                "corpus/pdfjs verified: {files} files at {}\n  \
+                 manifest sha256 {}\n  \
+                 git-ignored and never committed; individual files keep their own terms",
+                pin.commit, pin.manifest_sha256
             );
             Ok(())
         }
-        State::Absent => bail!("the fetch left no {} directory", pdfs().display()),
+        State::Absent => bail!("the fetch left no {} directory", pdf_dir.display()),
         State::Mismatch { detail } => bail!(
             "corpus does not match the pin after fetching: {detail}\n\
              Upstream may have changed, or the checkout is damaged. Delete corpus/pdfjs and retry; \
@@ -349,9 +371,81 @@ mod tests {
         assert!(ver.contains("git version"), "{ver}");
         assert!(capture(git(dir.path()).args(["--no-such-flag"]), "bad git").is_err());
 
-        init(dir.path()).unwrap();
+        init_with(dir.path(), PDFJS_ORIGIN).unwrap();
         assert_eq!(capture(git(dir.path()).args(["config", "--get", "core.autocrlf"]), "autocrlf").unwrap(), "false");
         assert_eq!(capture(git(dir.path()).args(["config", "--get", "core.eol"]), "eol").unwrap(), "lf");
         assert_eq!(capture(git(dir.path()).args(["remote", "get-url", "origin"]), "origin").unwrap(), "https://github.com/mozilla/pdf.js.git");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_skipped_and_run_cmd_in_covers_fetch_update_and_errors() {
+        let dir = crate::gates::PrivateDir::new("corpus-local-remote").expect("temp dir");
+
+        // Symlinks are skipped by files_under.
+        let sym_dir = dir.path().join("sym");
+        std::fs::create_dir_all(&sym_dir).expect("sym dir");
+        std::fs::write(sym_dir.join("real.pdf"), b"real").expect("write real");
+        std::os::unix::fs::symlink(sym_dir.join("real.pdf"), sym_dir.join("link.pdf")).expect("symlink");
+        assert_eq!(manifest(&sym_dir).expect("manifest").1, 1);
+
+        // Local upstream repo with two commits: one without test/pdfs, one with test/pdfs/a.pdf.
+        let upstream = dir.path().join("upstream");
+        std::fs::create_dir_all(&upstream).expect("upstream dir");
+        run(git(&upstream).args(["init", "-q", "-b", "main"]), "init upstream").expect("init");
+        run(git(&upstream).args(["config", "user.name", "Corpus Fixture"]), "user.name").expect("name");
+        run(git(&upstream).args(["config", "user.email", "fixture@example.invalid"]), "user.email").expect("email");
+        run(git(&upstream).args(["config", "uploadpack.allowFilter", "true"]), "allowFilter").expect("allowFilter");
+        run(git(&upstream).args(["config", "uploadpack.allowAnySHA1InWant", "true"]), "allowAnySHA1").expect("allowAnySHA1");
+
+        std::fs::write(upstream.join("README.md"), b"empty\n").expect("readme");
+        run(git(&upstream).args(["add", "README.md"]), "add readme").expect("add");
+        run(git(&upstream).args(["commit", "-qm", "no pdfs"]), "commit 1").expect("commit 1");
+        let empty_commit = capture(git(&upstream).args(["rev-parse", "HEAD"]), "rev-parse 1").expect("rev 1");
+
+        std::fs::create_dir_all(upstream.join("test/pdfs")).expect("pdfs dir");
+        std::fs::write(upstream.join("test/pdfs/a.pdf"), b"%PDF-1.7\n").expect("a.pdf");
+        run(git(&upstream).args(["add", "test/pdfs/a.pdf"]), "add pdf").expect("add pdf");
+        run(git(&upstream).args(["commit", "-qm", "add pdf"]), "commit 2").expect("commit 2");
+        let pdf_commit = capture(git(&upstream).args(["rev-parse", "HEAD"]), "rev-parse 2").expect("rev 2");
+        let (digest, files) = manifest(&upstream.join("test/pdfs")).expect("upstream manifest");
+        let origin = crate::demo_pdf::file_url(&upstream);
+
+        let good_pin = Pin { origin: &origin, commit: &pdf_commit, manifest_sha256: &digest, files };
+
+        // 1. Fresh checkout fetch + verify.
+        let co = dir.path().join("checkout");
+        run_cmd_in(&co, &good_pin, &[]).expect("fetch and verify");
+        assert!(co.join(STAMP).is_file());
+
+        // 2. Already verified fast path.
+        run_cmd_in(&co, &good_pin, &[]).expect("already verified");
+
+        // 3. Mismatch on disk -> re-fetch repairs it.
+        std::fs::write(co.join("test/pdfs/a.pdf"), b"tampered").expect("tamper");
+        run_cmd_in(&co, &good_pin, &[]).expect("repair mismatch");
+
+        // 4. --update-pin on a fresh checkout.
+        let upd = dir.path().join("update-pin");
+        run_cmd_in(&upd, &good_pin, &["--update-pin".into()]).expect("update-pin");
+        assert!(upd.join(STAMP).is_file());
+
+        // 5. Post-fetch digest mismatch fails.
+        let bad_sha = Pin { origin: &origin, commit: &pdf_commit, manifest_sha256: "0000", files };
+        let err = run_cmd_in(&dir.path().join("bad-sha"), &bad_sha, &[]).expect_err("bad sha");
+        assert!(err.to_string().contains("does not match the pin after fetching"), "{err:#}");
+
+        // 6. Post-fetch missing test/pdfs fails.
+        let no_pdfs = Pin { origin: &origin, commit: &empty_commit, manifest_sha256: &digest, files };
+        let err = run_cmd_in(&dir.path().join("no-pdfs"), &no_pdfs, &[]).expect_err("no pdfs");
+        assert!(err.to_string().contains("the fetch left no"), "{err:#}");
+
+        // 7. Ref name instead of full SHA triggers commit mismatch check on an existing checkout.
+        let ref_pin = Pin { origin: &origin, commit: "HEAD", manifest_sha256: "0000", files };
+        let err = run_cmd_in(&co, &ref_pin, &[]).expect_err("ref mismatch");
+        assert!(err.to_string().contains("checked out"), "{err:#}");
+
+        // 8. Unexpected CLI arguments fail without touching the network or checkout.
+        assert!(run_cmd(&["--unknown".into()]).expect_err("bad arg").to_string().contains("usage:"));
     }
 }

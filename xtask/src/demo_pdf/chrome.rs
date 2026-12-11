@@ -10,10 +10,21 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
+const MAC_CANDIDATES: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
+
 /// Find a Chrome/Chromium binary. `explicit` (from `--chrome`) wins, then the
 /// `PDFCRAFT_CHROME` / `CHROME` environment variables, then well-known
 /// install locations, then `PATH`.
 pub fn find(explicit: Option<&Path>) -> Result<PathBuf> {
+    find_with(explicit, |var| env::var_os(var), MAC_CANDIDATES)
+}
+
+fn find_with(explicit: Option<&Path>, env_var: impl Fn(&str) -> Option<OsString>, mac_candidates: &[&str]) -> Result<PathBuf> {
     if let Some(path) = explicit {
         if path.is_file() {
             return Ok(path.to_path_buf());
@@ -21,27 +32,19 @@ pub fn find(explicit: Option<&Path>) -> Result<PathBuf> {
         bail!("--chrome {} does not exist", path.display());
     }
     for var in ["PDFCRAFT_CHROME", "CHROME"] {
-        if let Some(path) = env::var_os(var).map(PathBuf::from)
+        if let Some(path) = env_var(var).map(PathBuf::from)
             && path.is_file()
         {
             return Ok(path);
         }
     }
 
-    let mut candidates: Vec<PathBuf> = [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect();
-    if let Some(home) = env::var_os("HOME") {
+    let mut candidates: Vec<PathBuf> = mac_candidates.iter().map(PathBuf::from).collect();
+    if let Some(home) = env_var("HOME") {
         candidates.push(Path::new(&home).join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
     }
     for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
-        if let Some(base) = env::var_os(var) {
+        if let Some(base) = env_var(var) {
             let base = PathBuf::from(base);
             candidates.push(base.join(r"Google\Chrome\Application\chrome.exe"));
             candidates.push(base.join(r"Microsoft\Edge\Application\msedge.exe"));
@@ -52,7 +55,7 @@ pub fn find(explicit: Option<&Path>) -> Result<PathBuf> {
     }
 
     let names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "chrome.exe", "msedge"];
-    let path = env::var_os("PATH").unwrap_or_default();
+    let path = env_var("PATH").unwrap_or_default();
     for dir in env::split_paths(&path) {
         for name in names {
             let candidate = dir.join(name);
@@ -67,12 +70,36 @@ pub fn find(explicit: Option<&Path>) -> Result<PathBuf> {
     )
 }
 
+struct PrintTiming {
+    post_exit_timeout: Duration,
+    post_exit_poll: Duration,
+    post_exit_quiet: usize,
+    live_quiet: usize,
+    overall_timeout: Duration,
+    live_poll: Duration,
+    stop_grace: Duration,
+}
+
+const DEFAULT_TIMING: PrintTiming = PrintTiming {
+    post_exit_timeout: Duration::from_secs(60),
+    post_exit_poll: Duration::from_millis(1000),
+    post_exit_quiet: 5,
+    live_quiet: 10,
+    overall_timeout: Duration::from_secs(120),
+    live_poll: Duration::from_millis(500),
+    stop_grace: Duration::from_secs(5),
+};
+
 /// Print `html` to `pdf` with headless Chrome. Chrome emits a tagged PDF and,
 /// with `--generate-pdf-document-outline`, bookmarks built from the headings.
 ///
 /// Some Chrome builds finish writing the PDF but linger afterwards, so rather
 /// than only waiting for exit we poll for a complete file and then stop Chrome.
 pub fn print_to_pdf(chrome: &Path, html: &Path, pdf: &Path, log: &Path) -> Result<()> {
+    print_to_pdf_with(chrome, html, pdf, log, &DEFAULT_TIMING)
+}
+
+fn print_to_pdf_with(chrome: &Path, html: &Path, pdf: &Path, log: &Path, timing: &PrintTiming) -> Result<()> {
     if pdf.exists() {
         fs::remove_file(pdf).with_context(|| format!("removing stale {}", pdf.display()))?;
     }
@@ -99,20 +126,20 @@ pub fn print_to_pdf(chrome: &Path, html: &Path, pdf: &Path, log: &Path) -> Resul
             // On Windows the launched `chrome.exe` can exit while its child processes are still
             // writing the PDF, so give the file up to 60 s to appear, and only accept it once the
             // size has been quiet and the file complete for 5 consecutive one-second polls.
-            if wait_for_settled_pdf(pdf, Duration::from_secs(60), Duration::from_millis(1000), 5) {
+            if wait_for_settled_pdf(pdf, timing.post_exit_timeout, timing.post_exit_poll, timing.post_exit_quiet) {
                 return Ok(());
             }
             bail!("Chrome exited with {status} without writing {}; see {}", pdf.display(), log.display());
         }
-        if poll_settled_pdf(pdf, &mut last_len, &mut quiet_polls, 10) {
-            stop(&mut child);
+        if poll_settled_pdf(pdf, &mut last_len, &mut quiet_polls, timing.live_quiet) {
+            stop(&mut child, timing.stop_grace);
             return Ok(());
         }
-        if started.elapsed() > Duration::from_secs(120) {
-            stop(&mut child);
+        if started.elapsed() > timing.overall_timeout {
+            stop(&mut child, timing.stop_grace);
             bail!("Chrome timed out printing {}; see {}", html.display(), log.display());
         }
-        thread::sleep(Duration::from_millis(500));
+        thread::sleep(timing.live_poll);
     }
 }
 
@@ -135,12 +162,12 @@ fn chrome_args(profile: &Path, print_arg: OsString, url: impl Into<OsString>) ->
 }
 
 /// Ask Chrome to quit (SIGTERM on Unix) so it can clean up after itself, and kill it only if it
-/// is still running after a few seconds.
-fn stop(child: &mut Child) {
+/// is still running after `grace`.
+fn stop(child: &mut Child, grace: Duration) {
     #[cfg(unix)]
     {
         let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
@@ -148,6 +175,8 @@ fn stop(child: &mut Child) {
             thread::sleep(Duration::from_millis(100));
         }
     }
+    #[cfg(not(unix))]
+    let _ = grace;
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -373,5 +402,93 @@ printf '%s\n' "$url" >&2
         let pdf = dir.0.join("missing.pdf");
 
         assert!(!wait_for_settled_pdf(&pdf, Duration::from_millis(50), Duration::from_millis(10), 5));
+    }
+
+    #[test]
+    fn find_with_checks_env_well_known_locations_path_and_errors() {
+        let dir = TestDir::new("find-with");
+        let env_bin = dir.0.join("env-chrome");
+        fs::write(&env_bin, []).expect("write env bin");
+        let found = find_with(None, |k| (k == "PDFCRAFT_CHROME").then(|| env_bin.as_os_str().to_os_string()), &[]).expect("env chrome");
+        assert_eq!(found, env_bin);
+
+        let home_bin = dir.0.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+        fs::create_dir_all(home_bin.parent().expect("parent")).expect("create mac path");
+        fs::write(&home_bin, []).expect("write home chrome");
+        let found = find_with(None, |k| (k == "HOME").then(|| dir.0.as_os_str().to_os_string()), &[]).expect("home chrome");
+        assert_eq!(found, home_bin);
+
+        let pf = dir.0.join("pf");
+        let path_dir = dir.0.join("bin");
+        fs::create_dir_all(&path_dir).expect("create bin");
+        let path_bin = path_dir.join("chromium");
+        fs::write(&path_bin, []).expect("write chromium");
+        let found = find_with(
+            None,
+            |k| match k {
+                "ProgramFiles" => Some(pf.as_os_str().to_os_string()),
+                "PATH" => Some(path_dir.as_os_str().to_os_string()),
+                _ => None,
+            },
+            &[],
+        )
+        .expect("path chrome");
+        assert_eq!(found, path_bin);
+
+        let err = find_with(None, |_| None, &[]).expect_err("not found");
+        assert!(err.to_string().contains("could not find Google Chrome"), "{err:#}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn print_to_pdf_with_handles_exit_without_pdf_lingering_and_timeout_kill() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = PROFILE_TEST.lock().expect("lock");
+        let dir = TestDir::new("print-branches");
+        let html = dir.0.join("in.html");
+        fs::write(&html, "<p>hi</p>").expect("write html");
+        let log = dir.0.join("chrome.log");
+
+        let write_script = |name: &str, body: &str| {
+            let p = dir.0.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write script");
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).expect("chmod");
+            p
+        };
+
+        let fast = PrintTiming {
+            post_exit_timeout: Duration::from_millis(30),
+            post_exit_poll: Duration::from_millis(10),
+            post_exit_quiet: 1,
+            live_quiet: 1,
+            overall_timeout: Duration::from_millis(80),
+            live_poll: Duration::from_millis(10),
+            stop_grace: Duration::from_millis(60),
+        };
+
+        // Missing binary fails spawn.
+        assert!(print_to_pdf_with(&dir.0.join("missing"), &html, &dir.0.join("a.pdf"), &log, &fast).is_err());
+
+        // Exits without writing PDF.
+        let silent = write_script("silent", "exit 0");
+        let err = print_to_pdf_with(&silent, &html, &dir.0.join("b.pdf"), &log, &fast).expect_err("no pdf");
+        assert!(err.to_string().contains("without writing"), "{err:#}");
+
+        // Writes PDF and lingers -> settled poll stops it via SIGTERM.
+        let linger = write_script(
+            "linger",
+            "for arg do case \"$arg\" in --print-to-pdf=*) pdf=${arg#*=} ;; esac; done\n\
+             { printf '%s\\n' '%PDF-1.4'; printf '%1200s\\n' ''; printf '%s\\n' '%%EOF'; } > \"$pdf\"\n\
+             exec sleep 30",
+        );
+        let c_pdf = dir.0.join("c.pdf");
+        print_to_pdf_with(&linger, &html, &c_pdf, &log, &fast).expect("lingering chrome stopped");
+        assert!(c_pdf.is_file());
+
+        // Ignores SIGTERM and never writes PDF -> times out and falls back to SIGKILL.
+        let stubborn = write_script("stubborn", "trap '' TERM\nwhile :; do sleep 1; done");
+        let err = print_to_pdf_with(&stubborn, &html, &dir.0.join("d.pdf"), &log, &fast).expect_err("timeout");
+        assert!(err.to_string().contains("timed out"), "{err:#}");
     }
 }

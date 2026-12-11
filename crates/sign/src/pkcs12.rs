@@ -596,4 +596,132 @@ mod tests {
         }
         assert!(matches!(verify_hmac(DigestAlg::Sha3_256, key, data, &[]), Err(SignError::Unsupported(_))));
     }
+
+    fn test_pbes2_alg(kdf_oid: &str, prf: Option<&str>, cipher_oid: &str, iv_len: usize) -> Vec<u8> {
+        let mut kp = vec![der::octets(&[1; 8]), der::int(1)];
+        if let Some(p) = prf {
+            kp.push(der::seq(&[&der::oid(p), &der::null()]));
+        }
+        let kp_refs: Vec<&[u8]> = kp.iter().map(Vec::as_slice).collect();
+        let kdf = der::seq(&[&der::oid(kdf_oid), &der::seq(&kp_refs)]);
+        let scheme = der::seq(&[&der::oid(cipher_oid), &der::octets(&vec![0; iv_len])]);
+        der::seq(&[&der::oid(PBES2), &der::seq(&[&kdf, &scheme])])
+    }
+
+    #[test]
+    fn kdf_cipher_and_pbe_decrypt_edge_cases() -> Result<(), SignError> {
+        // pkcs12_kdf across SHA-224/384/512, unsupported digest, and empty salt.
+        for alg in [DigestAlg::Sha224, DigestAlg::Sha384, DigestAlg::Sha512] {
+            assert_eq!(pkcs12_kdf(alg, b"pw", &[1, 2], 1, 1, 16).len(), 16);
+        }
+        assert!(pkcs12_kdf(DigestAlg::Sha3_256, b"pw", &[1], 1, 1, 16).is_empty());
+        assert_eq!(pkcs12_kdf(DigestAlg::Sha256, b"pw", &[], 1, 1, 16).len(), 16);
+
+        // Cipher key_len and Aes192 decrypt failure, hmac unsupported, pbkdf2 variants.
+        assert_eq!(Cipher::Aes192.key_len(), 24);
+        assert_eq!(Cipher::TripleDes.key_len(), 24);
+        assert_eq!(Cipher::Rc2(40).key_len(), 5);
+        assert!(Cipher::Aes192.decrypt(&[0; 24], &[0; 16], &[0; 16]).is_err());
+        assert!(matches!(hmac(DigestAlg::Sha3_256, b"k", b"d"), Err(SignError::Unsupported(_))));
+        for prf in [DigestAlg::Sha1, DigestAlg::Sha224, DigestAlg::Sha384, DigestAlg::Sha512] {
+            assert_eq!(pbkdf2(prf, b"pw", &[1, 2], 1, 16)?.len(), 16);
+        }
+        assert!(matches!(pbkdf2(DigestAlg::Sha3_256, b"pw", &[1], 1, 16), Err(SignError::Unsupported(_))));
+
+        // pbe_decrypt: unsupported KDF, default/SHA1/SHA384/SHA512/unknown PRFs, AES192/3DES/unknown ciphers, 2DES/RC2-128/unknown PBE.
+        let mut budget = Budget(OPEN_BUDGET);
+        assert!(matches!(
+            pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg("1.2.3.4", None, AES128_CBC, 16))?, "pw", &[0; 16], &mut budget),
+            Err(SignError::Unsupported(_))
+        ));
+        for prf in [None, Some(HMAC_SHA1), Some(HMAC_SHA384), Some(HMAC_SHA512)] {
+            assert!(pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg(PBKDF2, prf, AES128_CBC, 16))?, "pw", &[0; 16], &mut budget).is_err());
+        }
+        assert!(matches!(
+            pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg(PBKDF2, Some("1.2.3.4"), AES128_CBC, 16))?, "pw", &[0; 16], &mut budget),
+            Err(SignError::Unsupported(_))
+        ));
+        assert!(pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg(PBKDF2, None, AES192_CBC, 16))?, "pw", &[0; 16], &mut budget).is_err());
+        assert!(pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg(PBKDF2, None, DES_EDE3_CBC, 8))?, "pw", &[0; 8], &mut budget).is_err());
+        assert!(matches!(
+            pbe_decrypt(&Tlv::parse_all(&test_pbes2_alg(PBKDF2, None, "1.2.3.4", 16))?, "pw", &[0; 16], &mut budget),
+            Err(SignError::Unsupported(_))
+        ));
+        for pbe_oid in [PBE_SHA_2DES, PBE_SHA_RC2_128] {
+            let alg = der::seq(&[&der::oid(pbe_oid), &der::seq(&[&der::octets(&[1; 8]), &der::int(1)])]);
+            assert!(pbe_decrypt(&Tlv::parse_all(&alg)?, "pw", &[0; 8], &mut budget).is_err());
+        }
+        let unknown_pbe = der::seq(&[&der::oid("1.2.3.4"), &der::null()]);
+        assert!(matches!(pbe_decrypt(&Tlv::parse_all(&unknown_pbe)?, "pw", &[0; 8], &mut budget), Err(SignError::Unsupported(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn bags_pem_and_open_edge_cases() -> Result<(), SignError> {
+        let p12 = open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let other = open(include_bytes!("../tests/data/rsa-aes.p12"), "test")?;
+        let mut budget = Budget(OPEN_BUDGET);
+
+        // bags: KEY_BAG, unknown attr OID, non-X509 CERT_BAG, unknown bag OID.
+        let unknown_attr = der::set_of(&[&der::seq(&[&der::oid("1.2.3.4"), &der::set_of(&[&der::octets(&[1])])])]);
+        let key_bag = der::seq(&[&der::oid(KEY_BAG), &der::explicit(0, p12.key.pkcs8()), &unknown_attr]);
+        let non_x509_cert =
+            der::seq(&[&der::oid(CERT_BAG), &der::explicit(0, &der::seq(&[&der::oid("1.2.3.4"), &der::explicit(0, &der::octets(&[1]))]))]);
+        let unknown_bag = der::seq(&[&der::oid("1.2.3.4"), &der::explicit(0, &der::int(1))]);
+        let mut out = Vec::new();
+        bags(&der::seq(&[&key_bag, &non_x509_cert, &unknown_bag]), "pw", &mut out, &mut budget)?;
+        assert_eq!(out.len(), 1);
+
+        // pem_body with empty body.
+        assert!(pem_body(b"-----BEGIN PKCS12-----\n   \n-----END PKCS12-----").is_err());
+
+        // open: non-DATA authSafe, unsupported MAC digest, constructed [0] encryptedContent, missing encryptedContent, unknown ContentInfo.
+        let non_data_pfx = der::seq(&[&der::int(3), &der::seq(&[&der::oid("1.2.3.4"), &der::explicit(0, &der::octets(&[]))])]);
+        assert!(matches!(open(&non_data_pfx, "pw"), Err(SignError::Unsupported(_))));
+
+        let bad_mac = der::seq(&[&der::seq(&[&DigestAlg::Sha3_256.algorithm(), &der::octets(&[0; 32])]), &der::octets(&[1; 8])]);
+        let bad_mac_pfx = der::seq(&[&der::int(3), &der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(&[])))]), &bad_mac]);
+        assert!(matches!(open(&bad_mac_pfx, "pw"), Err(SignError::Unsupported(_))));
+
+        // EncryptedData with constructed [0] OCTET STRING segments (fails decryption -> WrongPassword, covering lines 452-457).
+        let enc_alg = test_pbes2_alg(PBKDF2, None, AES128_CBC, 16);
+        let seg_ct = der::tlv(tag::ctx(0), &[der::octets(&[0; 8]), der::octets(&[0; 8])].concat());
+        let ed_seg = der::seq(&[&der::int(0), &der::seq(&[&der::oid(DATA), &enc_alg, &seg_ct])]);
+        let ci_seg = der::seq(&[&der::oid(ENCRYPTED_DATA), &der::explicit(0, &ed_seg)]);
+        let pfx_seg = der::seq(&[&der::int(3), &der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(&[&ci_seg])))])]);
+        assert!(matches!(open(&pfx_seg, "pw"), Err(SignError::WrongPassword)));
+
+        // EncryptedData missing encryptedContent -> Malformed.
+        let ed_missing = der::seq(&[&der::int(0), &der::seq(&[&der::oid(DATA), &enc_alg])]);
+        let ci_missing = der::seq(&[&der::oid(ENCRYPTED_DATA), &der::explicit(0, &ed_missing)]);
+        let pfx_missing = der::seq(&[&der::int(3), &der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(&[&ci_missing])))])]);
+        assert!(matches!(open(&pfx_missing, "pw"), Err(SignError::Malformed(_))));
+
+        // Unknown ContentInfo + no private key -> Malformed("no private key").
+        let ci_unknown = der::seq(&[&der::oid("1.2.3.4"), &der::explicit(0, &der::octets(&[]))]);
+        let pfx_nokey = der::seq(&[&der::int(3), &der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(&[&ci_unknown])))])]);
+        assert!(matches!(open(&pfx_nokey, "pw"), Err(SignError::Malformed(_))));
+
+        // Key bag without local_key_id: matched by public key, missing cert error, and mismatched cert with same local_key_id.
+        let cert_bag_plain = |c: &Certificate, attrs: Option<&[u8]>| {
+            let val = der::explicit(0, &der::seq(&[&der::oid(X509_CERT), &der::explicit(0, &der::octets(&c.raw))]));
+            match attrs {
+                Some(a) => der::seq(&[&der::oid(CERT_BAG), &val, a]),
+                None => der::seq(&[&der::oid(CERT_BAG), &val]),
+            }
+        };
+        let wrap_bags = |bags_der: &[&[u8]]| {
+            let ci = der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(bags_der)))]);
+            der::seq(&[&der::int(3), &der::seq(&[&der::oid(DATA), &der::explicit(0, &der::octets(&der::seq(&[&ci])))])])
+        };
+        let pfx_by_pub = wrap_bags(&[&key_bag, &cert_bag_plain(&p12.certificate, None)]);
+        assert_eq!(open(&pfx_by_pub, "")?.certificate, p12.certificate);
+        let pfx_no_cert = wrap_bags(&[&key_bag]);
+        assert!(matches!(open(&pfx_no_cert, ""), Err(SignError::Malformed(_))));
+        let lkid = der::set_of(&[&der::seq(&[&der::oid(LOCAL_KEY_ID), &der::set_of(&[&der::octets(&[9, 9])])])]);
+        let key_with_id = der::seq(&[&der::oid(KEY_BAG), &der::explicit(0, p12.key.pkcs8()), &lkid]);
+        let pfx_mismatch = wrap_bags(&[&key_with_id, &cert_bag_plain(&other.certificate, Some(&lkid))]);
+        assert!(matches!(open(&pfx_mismatch, ""), Err(SignError::Malformed(_))));
+        Ok(())
+    }
 }

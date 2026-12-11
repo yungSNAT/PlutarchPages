@@ -209,7 +209,7 @@ pub(super) fn lock_fields(doc: &mut Document, lock: &FieldLock) -> Result<(), Si
 
 #[cfg(test)]
 mod tests {
-    use super::FieldLock;
+    use super::*;
 
     /// A lock's name covers that field and the fields below it, not another whose name starts
     /// the same way.
@@ -221,5 +221,31 @@ mod tests {
         let except = FieldLock::Exclude(vec!["Buyer".into()]);
         assert!(!except.covers("Buyer.Name") && except.covers("Notes"));
         assert!(FieldLock::All.covers("Notes"));
+    }
+
+    #[test]
+    fn policies_flags_and_unreadable_form_lock_fields() {
+        let mut doc = Document::new_empty();
+        // policies reads FieldMDP references from /V /Reference.
+        let lock = FieldLock::Include(vec!["Amount".into()]);
+        let root = doc.root().expect("catalog");
+        let sig_ref = reference(&lock, root);
+        let mut v = Dict::new();
+        v.set(b"Reference".to_vec(), Object::Array(vec![sig_ref]));
+        assert_eq!(policies(&doc, &Dict::new(), &v), vec![lock.clone()]);
+
+        // flags inherits /Ff from /Parent.
+        let mut parent = Dict::new();
+        parent.set(b"Ff".to_vec(), Object::Int(READ_ONLY));
+        let parent_ref = doc.add(Object::Dict(parent));
+        let mut child = Dict::new();
+        child.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        assert_eq!(flags(&doc, &child), Some(READ_ONLY));
+
+        // lock_fields refuses a form that walk_fields cannot read whole.
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Int(1));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).expect("set AcroForm");
+        assert!(lock_fields(&mut doc, &lock).is_err());
     }
 }

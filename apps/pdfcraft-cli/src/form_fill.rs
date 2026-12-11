@@ -51,10 +51,7 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     let opened = auto.call("doc_open", &open).map_err(|e| format!("form-fill-batch: {form}: {e}"))?;
     let doc = opened
         .iter()
-        .find_map(|c| match c {
-            pdfcraft_automation::Content::Json(v) => v["doc"].as_u64(),
-            _ => None,
-        })
+        .find_map(|c| if let pdfcraft_automation::Content::Json(v) = c { v["doc"].as_u64() } else { None })
         .ok_or("form-fill-batch: the form did not open")?;
     let mut params =
         json!({ "doc": doc, "data": data, "out_dir": out, "flatten": seen.contains("--flatten"), "verbose": seen.contains("--verbose") });
@@ -65,4 +62,19 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     let failed = content.iter().any(|c| matches!(c, pdfcraft_automation::Content::Json(v) if v["failed"].as_u64().is_some_and(|n| n > 0)));
     print_output(&auto, content, None)?;
     if failed { Err("form-fill-batch: one or more rows failed; see the JSON report".into()) } else { Ok(()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_option_is_forwarded_to_doc_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let form = dir.path().join("missing.pdf").to_string_lossy().into_owned();
+        let out = dir.path().join("out").to_string_lossy().into_owned();
+        let err = run(&[form, "--data".into(), "rows.csv".into(), "--out-dir".into(), out, "--password".into(), "secret".into()])
+            .expect_err("missing form");
+        assert!(err.to_string().contains("form-fill-batch:"));
+    }
 }

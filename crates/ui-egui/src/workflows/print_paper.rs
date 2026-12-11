@@ -170,8 +170,19 @@ mod tests {
         assert_eq!((d.paper_count(), d.paper_size()), (PAPERS.len() + 1, (300.0, 400.0)));
         d.remove_custom_paper();
         assert_eq!((d.paper_count(), d.paper), (PAPERS.len(), 0));
+        // Removing a standard or stale selection is a no-op.
+        d.remove_custom_paper();
+        assert_eq!(d.paper_count(), PAPERS.len());
         // A stale index reads as the first size, never out of bounds.
         d.paper = PAPERS.len() + 7;
         assert_eq!(d.paper_size(), PAPERS[0].1);
+        d.remove_custom_paper();
+        assert_eq!(d.paper, PAPERS.len() + 7);
+        // Adding beyond MAX_CUSTOM drops the oldest entry.
+        for i in 0..=MAX_CUSTOM {
+            d.add_custom_paper(CustomPaper::new(&format!("Custom {i}"), 288.0, 432.0).unwrap());
+        }
+        assert_eq!(d.custom_papers.len(), MAX_CUSTOM);
+        assert_eq!(d.custom_papers[0].name, "Custom 1");
     }
 }

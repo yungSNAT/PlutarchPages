@@ -59,3 +59,39 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
     print_output(&auto, content, None)?;
     if failed { Err("batch: one or more files failed; see the JSON report".into()) } else { Ok(()) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_parses_numeric_language_and_ocr_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out").to_string_lossy().into_owned();
+        let missing_root = dir.path().join("missing-root").to_string_lossy().into_owned();
+        let err = run(&["--steps".into(), "optimize".into(), "--out-dir".into(), out.clone(), "--ppi".into(), "not-a-number".into()])
+            .expect_err("bad --ppi");
+        assert!(err.to_string().contains("--ppi needs a number"));
+
+        let err = run(&[
+            dir.path().to_string_lossy().into_owned(),
+            "--steps".into(),
+            "optimize".into(),
+            "--out-dir".into(),
+            out,
+            "--ppi".into(),
+            "150".into(),
+            "--quality".into(),
+            "80".into(),
+            "--dpi".into(),
+            "150".into(),
+            "--language".into(),
+            "eng".into(),
+            "--ocr-all-pages".into(),
+            "--root".into(),
+            missing_root,
+        ])
+        .expect_err("missing root");
+        assert!(err.to_string().contains("--root"));
+    }
+}

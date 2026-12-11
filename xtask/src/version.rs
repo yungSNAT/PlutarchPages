@@ -205,4 +205,25 @@ mod tests {
         assert!(run(dir.path(), &["set", "bad-ver"]).is_err());
         assert!(run(&dir.path().join("missing"), &[]).unwrap_err().contains("read "));
     }
+
+    #[test]
+    fn run_set_updates_manifest_and_falls_back_when_cargo_update_fails() {
+        let dir = crate::gates::PrivateDir::new("version-set").expect("temp dir");
+        std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nversion = \"0.1.0\"\n")
+            .expect("write root manifest");
+        std::fs::create_dir_all(dir.path().join("a/src")).expect("create member dir");
+        std::fs::write(dir.path().join("a/Cargo.toml"), "[package]\nname = \"a\"\nversion.workspace = true\nedition = \"2024\"\n")
+            .expect("write member manifest");
+        std::fs::write(dir.path().join("a/src/lib.rs"), "").expect("write lib.rs");
+
+        run(dir.path(), &["set", "0.2.0"]).expect("set version in minimal workspace");
+        let updated = std::fs::read_to_string(dir.path().join("Cargo.toml")).expect("read updated manifest");
+        assert_eq!(read(&updated).expect("parse updated version"), "0.2.0");
+
+        let broken = crate::gates::PrivateDir::new("version-set-fail").expect("temp dir");
+        std::fs::write(broken.path().join("Cargo.toml"), "[workspace]\nmembers = [\"missing\"]\n\n[workspace.package]\nversion = \"0.1.0\"\n")
+            .expect("write broken manifest");
+        let err = run(broken.path(), &["set", "0.3.0"]).expect_err("broken workspace fails cargo update");
+        assert!(err.contains("cargo update --workspace"), "{err}");
+    }
 }

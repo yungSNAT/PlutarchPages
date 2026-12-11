@@ -764,4 +764,62 @@ mod shared_certificate_tests {
             }
         }
     }
+
+    #[test]
+    fn name_extensions_subject_of_curves_and_base64_edge_cases() -> Result<(), SignError> {
+        // Name::parse skipping malformed ATV + Name::display for L, ST and custom OID.
+        let weird_rdn = der::seq(&[
+            &der::set_of(&[&der::seq(&[&der::oid("2.5.4.7")])]),
+            &der::set_of(&[&der::seq(&[&der::oid("2.5.4.7"), &der::utf8("Perth")])]),
+            &der::set_of(&[&der::seq(&[&der::oid("2.5.4.8"), &der::utf8("WA")])]),
+            &der::set_of(&[&der::seq(&[&der::oid("1.2.3.4"), &der::utf8("Custom")])]),
+        ]);
+        let parsed_name = Name::parse(&Tlv::parse_all(&weird_rdn)?)?;
+        assert_eq!(parsed_name.display(), "L=Perth, ST=WA, 1.2.3.4=Custom");
+
+        // Extensions::read for keyUsage (valid + empty), EKU, AIA OCSP, CRL DP non-ctx(0) and non-URI.
+        let mut ext = Extensions::default();
+        let ku = der::octets(&der::tlv(tag::BIT_STRING, &[6, 0b1100_0000]));
+        ext.read("2.5.29.15", &Tlv::parse_all(&ku)?);
+        assert_eq!(ext.key_usage, Some(0b11));
+        let ku_empty = der::octets(&der::tlv(tag::BIT_STRING, &[]));
+        ext.read("2.5.29.15", &Tlv::parse_all(&ku_empty)?);
+        assert_eq!(ext.key_usage, Some(0));
+
+        let eku = der::octets(&der::seq(&[&der::oid(EKU_TIME_STAMPING)]));
+        ext.read("2.5.29.37", &Tlv::parse_all(&eku)?);
+        assert_eq!(ext.extended_key_usage, Some(vec![EKU_TIME_STAMPING.to_string()]));
+
+        let aia = der::octets(&der::seq(&[&der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1"), &der::tlv(tag::ctx_prim(6), b"http://ocsp.example")])]));
+        ext.read("1.3.6.1.5.5.7.1.1", &Tlv::parse_all(&aia)?);
+        assert_eq!(ext.ocsp_urls, vec!["http://ocsp.example".to_string()]);
+
+        let crl_dp = der::octets(&der::seq(&[&der::seq(&[
+            &der::tlv(tag::ctx(1), &[]),
+            &der::tlv(tag::ctx(0), &der::tlv(tag::ctx(1), &[])),
+            &der::tlv(tag::ctx(0), &der::tlv(tag::ctx(0), &der::tlv(tag::ctx_prim(2), b"example.com"))),
+        ])]));
+        ext.read("2.5.29.31", &Tlv::parse_all(&crl_dp)?);
+        assert!(ext.crl_urls.is_empty());
+
+        // Certificate::from_shared for P521, BrainpoolP256, BrainpoolP384 + subject_of (v3, v1, invalid) + signed_by_cached fallback.
+        let now = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
+        let name = Name::build("Curve Test", "", "", "", "");
+        let bare_rsa = der::seq(&[&der::oid(keys::oid::RSA)]);
+        for curve_oid in [keys::oid::P521, keys::oid::BRAINPOOL_P256, keys::oid::BRAINPOOL_P384] {
+            let spki = der::seq(&[&der::seq(&[&der::oid(keys::oid::EC), &der::oid(curve_oid)]), &der::bit_string(&[4, 1, 2])]);
+            let tbs = der::seq(&[&der::int(1), &bare_rsa, &name.raw, &der::seq(&[&now.encode(), &now.encode()]), &name.raw, &spki]);
+            let raw = der::seq(&[&tbs, &bare_rsa, &der::bit_string(&[0; 8])]);
+            let cert = Certificate::parse(&raw)?;
+            assert!(!cert.signed_by(&cert.public_key));
+            assert_eq!(subject_of(&raw).map(|n| n.display_name()), Some("Curve Test".to_string()));
+        }
+        let v3_id = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        assert!(subject_of(&v3_id.certificate.raw).is_some());
+        assert!(subject_of(&[]).is_none());
+
+        // base64 rejects invalid characters.
+        assert_eq!(base64("!!!!"), None);
+        Ok(())
+    }
 }

@@ -154,6 +154,7 @@ struct PageTree<'a> {
     // Weight left for copying inherited values into leaves. A large direct value on an
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
+    max_seen: usize,
 }
 
 impl<'a> PageTree<'a> {
@@ -167,7 +168,7 @@ impl<'a> PageTree<'a> {
             .into_iter()
             .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget }
+        Self { doc, seen: Default::default(), pending, budget, max_seen: 1_000_000 }
     }
 }
 
@@ -184,7 +185,7 @@ impl Iterator for PageTree<'_> {
             // A successful get means next is strictly below the allocated array length.
             parent.next += 1;
             let Some(node) = node else { continue };
-            if self.seen.len() >= 1_000_000 {
+            if self.seen.len() >= self.max_seen {
                 self.pending.clear();
                 return None;
             }
@@ -511,5 +512,17 @@ mod tests {
             let d = doc_with(0, pages_attrs, page_attrs);
             assert_eq!(pages(&d)[0].user_unit(&d), unit, "{pages_attrs} {page_attrs}");
         }
+    }
+
+    #[test]
+    fn page_tree_bounds_depth_seen_and_missing_kids() {
+        assert_eq!(weight(&Object::Null, 257), usize::MAX);
+        let no_kids = doc_from(&["<< /Type /Catalog /Pages 2 0 R >>".to_string(), "<< /Type /Pages /Count 0 >>".to_string()]);
+        assert!(pages(&no_kids).is_empty());
+        let d = doc(0);
+        let mut walk = PageTree::new(&d);
+        walk.max_seen = 1;
+        assert!(walk.next().is_none());
+        assert!(walk.pending.is_empty());
     }
 }

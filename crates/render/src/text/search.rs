@@ -476,3 +476,16 @@ fn unspaced_script(c: char) -> bool {
         | 0x20000..=0x3FFFF
     )
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn find_in_text_skips_invisible_characters_and_tracks_zwsp_boundaries() {
+        let hits = find_in_text("foo\u{200B}bar", "bar", false, true, 10);
+        assert_eq!(hits, vec![6..9]);
+        let hits = find_in_text("soft\u{00AD}hyphen", "softhyphen", false, false, 10);
+        assert_eq!(hits, vec![0..12]);
+    }
+}

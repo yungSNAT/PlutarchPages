@@ -396,6 +396,11 @@ mod tests {
             assert_eq!(pick_face(inter, script.probe(), &[], false), None, "{script:?}");
         }
         assert_eq!(pick_face(inter, 'A', &[], false), Some(0));
+        let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/fonts/Inter-Regular.ttf"));
+        let cand = Candidate { path: path.to_path_buf(), region: &["Inter"] };
+        assert_eq!(read(&cand, 'A', false).map(|(_, idx)| idx), Some(0));
+        assert!(windows_fonts().ends_with("Fonts"));
+        let _ = macos_font_asset_dirs();
     }
 
     /// Platform candidates are absolute TrueType paths and exclude the font families barred

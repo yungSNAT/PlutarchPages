@@ -176,3 +176,15 @@ fn image_xobject(doc: &mut Document, width: u32, height: u32, rgba: &[u8]) -> Ob
     }
     doc.add(Object::Stream(Stream::flate(d, &rgb)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_rejects_overflowing_span() {
+        let huge = [[-1e308, 0.0], [1e308, 0.0]];
+        let err = bounds(huge.iter()).expect_err("overflowing span must fail");
+        assert!(err.to_string().contains("too large"));
+    }
+}

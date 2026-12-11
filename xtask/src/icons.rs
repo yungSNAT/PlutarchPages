@@ -25,11 +25,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     if let Some(arg) = args.first() {
         bail!("unexpected argument `{arg}` (usage: cargo xtask icons)");
     }
-    let dir = gates::root().join("assets/app-icon");
-    let svg = dir.join("pdfcraft.svg");
-    if !on_path("resvg") {
+    let resvg = on_path("resvg").then_some(Path::new("resvg"));
+    let iconutil = on_path("iconutil").then_some(Path::new("iconutil"));
+    run_with(&gates::root().join("assets/app-icon"), resvg, iconutil)
+}
+
+fn run_with(dir: &Path, resvg: Option<&Path>, iconutil: Option<&Path>) -> anyhow::Result<()> {
+    let Some(resvg) = resvg else {
         bail!("resvg not found (brew install resvg)");
-    }
+    };
+    let svg = dir.join("pdfcraft.svg");
     let tmp = PrivateDir::new("pdfcraft-icons")?;
 
     // The master is a full-bleed 512 tile (rx=112): right for Windows and Linux. macOS icons
@@ -38,12 +43,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     fs::write(&mac, mac_svg(&svg)).with_context(|| format!("write {}", mac.display()))?;
 
     // 1024 px PNG on Apple's grid (also the runtime Dock icon on macOS, see apps/pdfcraft/src/main.rs).
-    render(&mac, 1024, &dir.join("pdfcraft-1024.png"))?;
+    render(resvg, &mac, 1024, &dir.join("pdfcraft-1024.png"))?;
 
     for s in HICOLOR {
         let apps = dir.join(format!("hicolor/{s}x{s}/apps"));
         fs::create_dir_all(&apps).with_context(|| format!("create {}", apps.display()))?;
-        render(&svg, s, &apps.join(format!("{ID}.png")))?;
+        render(resvg, &svg, s, &apps.join(format!("{ID}.png")))?;
     }
     let scalable = dir.join("hicolor/scalable/apps");
     fs::create_dir_all(&scalable).with_context(|| format!("create {}", scalable.display()))?;
@@ -55,22 +60,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let mut pngs = Vec::with_capacity(ICO.len());
         for s in ICO {
             let png = tmp.path().join(format!("{name}-{s}.png"));
-            render(&dir.join(format!("{name}.svg")), s, &png)?;
+            render(resvg, &dir.join(format!("{name}.svg")), s, &png)?;
             pngs.push(fs::read(&png).with_context(|| format!("read {}", png.display()))?);
         }
         let ico = dir.join(format!("{name}.ico"));
         fs::write(&ico, ico_bytes(&pngs)?).with_context(|| format!("write {}", ico.display()))?;
     }
 
-    if on_path("iconutil") {
+    if let Some(iconutil) = iconutil {
         let set = tmp.path().join("pdfcraft.iconset");
         fs::create_dir_all(&set).with_context(|| format!("create {}", set.display()))?;
         for s in ICNS {
-            render(&mac, s, &set.join(format!("icon_{s}x{s}.png")))?;
-            render(&mac, s * 2, &set.join(format!("icon_{s}x{s}@2x.png")))?;
+            render(resvg, &mac, s, &set.join(format!("icon_{s}x{s}.png")))?;
+            render(resvg, &mac, s * 2, &set.join(format!("icon_{s}x{s}@2x.png")))?;
         }
         let icns = dir.join("pdfcraft.icns");
-        let status = Command::new("iconutil").arg("-c").arg("icns").arg("-o").arg(&icns).arg(&set).status().context("run iconutil")?;
+        let status = Command::new(iconutil).arg("-c").arg("icns").arg("-o").arg(&icns).arg(&set).status().context("run iconutil")?;
         if !status.success() {
             bail!("iconutil failed ({status})");
         }
@@ -91,9 +96,9 @@ fn mac_svg(master: &Path) -> String {
     )
 }
 
-fn render(src: &Path, size: u32, out: &Path) -> anyhow::Result<()> {
+fn render(resvg: &Path, src: &Path, size: u32, out: &Path) -> anyhow::Result<()> {
     let size = size.to_string();
-    let status = Command::new("resvg").args(["-w", &size, "-h", &size]).arg(src).arg(out).stdin(Stdio::null()).status().context("run resvg")?;
+    let status = Command::new(resvg).args(["-w", &size, "-h", &size]).arg(src).arg(out).stdin(Stdio::null()).status().context("run resvg")?;
     if !status.success() {
         bail!("resvg failed on {} at {size} px ({status})", src.display());
     }
@@ -204,5 +209,45 @@ mod tests {
     fn run_rejects_unexpected_arguments() {
         let err = run(&["--unexpected".into()]).unwrap_err();
         assert!(err.to_string().contains("unexpected argument"), "{err:#}");
+        assert!(on_path("resvg") || run(&[]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_generates_all_icon_outputs_and_handles_tool_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = PrivateDir::new("icons-run").expect("temp dir");
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+            path
+        };
+
+        let out_dir = dir.path().join("app-icon");
+        fs::create_dir_all(&out_dir).expect("create app-icon");
+        fs::write(out_dir.join("pdfcraft.svg"), "<svg/>").expect("write master svg");
+        fs::write(out_dir.join("pdfcraft-document.svg"), "<svg/>").expect("write doc svg");
+        fs::write(dir.path().join("stub.png"), png(16, 16, 4)).expect("write stub png");
+
+        let ok_resvg = script("resvg", r#"cp "$(dirname "$0")/stub.png" "$6""#);
+        let fail_resvg = script("resvg-fail", "exit 1");
+        let ok_iconutil = script("iconutil", r#"printf 'icns' > "$4""#);
+        let fail_iconutil = script("iconutil-fail", "exit 1");
+
+        assert!(run_with(&out_dir, None, None).expect_err("missing resvg").to_string().contains("resvg not found"));
+        run_with(&out_dir, Some(&ok_resvg), Some(&ok_iconutil)).expect("full icon build");
+        assert!(out_dir.join("pdfcraft-1024.png").is_file());
+        assert!(out_dir.join("pdfcraft.ico").is_file());
+        assert!(out_dir.join("pdfcraft-document.ico").is_file());
+        assert!(out_dir.join("pdfcraft.icns").is_file());
+        assert!(out_dir.join(format!("hicolor/scalable/apps/{ID}.svg")).is_file());
+
+        run_with(&out_dir, Some(&ok_resvg), None).expect("without iconutil");
+        let err = run_with(&out_dir, Some(&ok_resvg), Some(&fail_iconutil)).expect_err("iconutil failure");
+        assert!(err.to_string().contains("iconutil failed"), "{err:#}");
+        let err = render(&fail_resvg, &out_dir.join("pdfcraft.svg"), 16, &dir.path().join("bad.png")).expect_err("resvg failure");
+        assert!(err.to_string().contains("resvg failed"), "{err:#}");
     }
 }

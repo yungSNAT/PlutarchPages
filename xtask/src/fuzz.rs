@@ -407,16 +407,20 @@ enum Outcome {
 /// Address-space cap for each child on Linux and FreeBSD, in KiB (4 GiB). An input that makes us allocate
 /// without bound then fails its allocation in the child (an abort, kept as a crash finding)
 /// instead of exhausting the machine: on CI that killed the runner and lost the findings.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 const CHILD_ADDRESS_SPACE_KIB: u64 = 4 * 1024 * 1024;
 
 /// The child process, under the address-space cap where the shell can set one (Linux and
 /// FreeBSD; macOS does not support `ulimit -v` and Windows has no `sh`).
 fn child_command(exe: &Path) -> Command {
-    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("ulimit -v {CHILD_ADDRESS_SPACE_KIB} && exec \"$0\" \"$@\"")]).arg(exe);
         c
-    } else {
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
         Command::new(exe)
     }
 }
@@ -433,10 +437,7 @@ fn run_one(exe: &Path, file: &Path, timeout: Duration) -> (Outcome, String) {
                     return (Outcome::Ok, String::new());
                 }
                 let mut err = String::new();
-                if let Some(mut e) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = e.read_to_string(&mut err);
-                }
+                let _ = child.stderr.take().map(|mut e| std::io::Read::read_to_string(&mut e, &mut err));
                 // Keep the first panic location or abort message: it identifies the bug.
                 let what = err
                     .lines()
@@ -902,12 +903,13 @@ mod tests {
         assert!(all_seeds.len() >= 6);
         // Linux and FreeBSD wrap the child in `sh` to cap its address space; elsewhere it runs as is.
         let child = child_command(Path::new("pdfcraft-cli"));
-        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
             assert_eq!(child.get_program(), "sh");
             assert_eq!(child.get_args().last(), Some(std::ffi::OsStr::new("pdfcraft-cli")));
-        } else {
-            assert_eq!(child.get_program(), "pdfcraft-cli");
         }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        assert_eq!(child.get_program(), "pdfcraft-cli");
 
         for bad in [["--time", "nope"], ["--iterations", "nope"], ["--seed", "nope"], ["--jobs", "nope"], ["--timeout", "nope"]] {
             let args: Vec<String> = bad.iter().map(|s| (*s).to_owned()).collect();
@@ -927,5 +929,18 @@ mod tests {
 
         let kept = minimize(Path::new("git"), dir.path(), b"ab".to_vec(), Outcome::Crash, "unrelated-signature", Duration::from_secs(5));
         assert_eq!(kept, b"ab");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flaky_hang_that_passes_solo_recheck_is_not_recorded() {
+        let dir = crate::gates::PrivateDir::new("pdfcraft-fuzz-flaky-hang").expect("temp dir");
+        let marker = dir.path().join("seen");
+        let exe =
+            script(dir.path(), "flaky", &format!("if [ ! -e '{}' ]; then : > '{}'; exec sleep 5; fi; exit 0", marker.display(), marker.display()));
+        let out = dir.path().join("fuzz-out");
+        let seeds = vec![("one".to_string(), b"%PDF-1.7 seed".to_vec())];
+        campaign(&exe, &out, seeds, settings(1, Duration::from_millis(50))).expect("flaky hang ignored");
+        assert!(findings(&out).is_empty());
     }
 }

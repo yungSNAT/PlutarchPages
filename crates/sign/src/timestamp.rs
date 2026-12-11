@@ -244,9 +244,66 @@ mod tests {
 
     #[test]
     fn rejects_oversized_response_before_parsing() {
-        let q = TimestampQuery::new(DigestAlg::Sha256, vec![0; 32]).unwrap();
+        let q = TimestampQuery::new(DigestAlg::Sha256, vec![0; 32]).expect("valid query");
         assert!(parse_response(&vec![0; MAX_RESPONSE + 1], &q).is_err());
         assert!(parse_request(&vec![0; MAX_REQUEST + 1]).is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_queries_tokens_and_responses() -> Result<(), SignError> {
+        let p12 = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let now = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
+
+        // Imprint length mismatch.
+        assert!(TimestampQuery::new(DigestAlg::Sha256, vec![0; 10]).is_err());
+        // Empty token.
+        assert!(parse_token(&[]).is_err());
+
+        // Wrong content type in CMS SignedData.
+        let wrong_ct = crate::cms::sign_encapsulated(&p12.key, &p12.certificate, &[], DigestAlg::Sha256, "1.2.3.4", b"x")?;
+        assert!(parse_token(&wrong_ct).is_err());
+
+        // TSTInfo with empty AlgorithmIdentifier in messageImprint.
+        let bad_alg_info =
+            der::seq(&[&der::int(1), &der::oid("1.2.3.4"), &der::seq(&[&der::seq(&[]), &der::octets(&[0; 32])]), &der::int(1), &now.encode()]);
+        let bad_alg_tok = crate::cms::sign_encapsulated(&p12.key, &p12.certificate, &[], DigestAlg::Sha256, TST_INFO, &bad_alg_info)?;
+        assert!(parse_token(&bad_alg_tok).is_err());
+
+        // TSTInfo with missing digest OCTET STRING in messageImprint.
+        let no_digest_info =
+            der::seq(&[&der::int(1), &der::oid("1.2.3.4"), &der::seq(&[&DigestAlg::Sha256.algorithm()]), &der::int(1), &now.encode()]);
+        let no_digest_tok = crate::cms::sign_encapsulated(&p12.key, &p12.certificate, &[], DigestAlg::Sha256, TST_INFO, &no_digest_info)?;
+        assert!(parse_token(&no_digest_tok).is_err());
+
+        // Valid token, then tamper with TSTInfo byte (digest mismatch) and signature byte (bad sig).
+        let q = TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[b"doc"]))?;
+        let resp = respond(
+            TimestampSigner { key: &p12.key, certificate: &p12.certificate, chain: &[], digest: DigestAlg::Sha256 },
+            TimestampIssuance { query: &q, policy: "1.2.3.4", generation_time: now, serial: 9 },
+        )?;
+        let resp_fields = Tlv::parse_all(&resp)?.children()?;
+        let tok_bytes = resp_fields[1].raw.to_vec();
+
+        // Flip a byte inside the encapsulated TSTInfo (serial 9 -> 8) without updating messageDigest.
+        let mut tampered_info = tok_bytes.clone();
+        let pos = tampered_info.windows(3).position(|w| w == [0x02, 0x01, 0x09]).expect("serial TLV");
+        tampered_info[pos + 2] = 0x08;
+        assert!(parse_token(&tampered_info).is_err());
+
+        // Flip the last byte of the CMS signature value (invalid TSA signature).
+        let mut tampered_sig = tok_bytes.clone();
+        let last = tampered_sig.last_mut().expect("non-empty token");
+        *last ^= 0x01;
+        assert!(parse_token(&tampered_sig).is_err());
+
+        // Rejected status in TimeStampResp.
+        let rejected = der::seq(&[&der::seq(&[&der::int(2)])]);
+        assert!(parse_response(&rejected, &q).is_err());
+
+        // Response whose imprint does not match the query.
+        let other_q = TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[b"other"]))?;
+        assert!(parse_response(&resp, &other_q).is_err());
+        Ok(())
     }
 }
 
@@ -310,5 +367,7 @@ mod request_parity {
         }
         compare(&vec![0; MAX_REQUEST]);
         compare(&vec![0; MAX_REQUEST + 1]);
+        compare(&der::seq(&[&der::int(1), &der::seq(&[])]));
+        compare(&der::seq(&[&der::int(1), &der::seq(&[&der::seq(&[]), &der::octets(&[0; 32])])]));
     }
 }
