@@ -257,4 +257,18 @@ mod tests {
         assert!(read.text.find("Page 3") < read.text.find("Page 1"), "{}", read.text);
         assert!(s.speech_pages(id, &[0; READ_PAGES + 1]).is_err());
     }
+
+    #[test]
+    fn external_errors_and_speech_truncation_are_handled() {
+        let cancel = AtomicBool::new(false);
+        let ext = ExternalConverters { enabled: true, browser: Some("/nonexistent/browser-binary".into()), office: None };
+        assert!(ext.convert(SourceKind::Pdf, "a.pdf", b"", &cancel).is_err());
+        assert!(ext.web_page("https://example.org/", &cancel).is_err());
+        assert!(checked("bad.pdf", b"not a pdf".to_vec()).is_err());
+
+        let mut s = Session::new();
+        let id = s.open("one.pdf", None, Arc::new(crate::tests::fixture(1)), None).unwrap();
+        s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
+        assert!(s.speech_text(id, 0).is_err());
+    }
 }

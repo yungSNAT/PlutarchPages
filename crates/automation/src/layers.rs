@@ -46,3 +46,25 @@ impl Automation {
         Ok(json!({ "layers": layers.iter().map(|l| json!({ "name": l.name, "visible": l.visible })).collect::<Vec<_>>() }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Automation, ToolError};
+
+    #[test]
+    fn layer_set_requires_layer_argument() {
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+        let err = a.call("layer_set", &json!({ "doc": doc.0, "visible": true })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("missing argument layer")));
+    }
+}

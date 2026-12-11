@@ -76,5 +76,10 @@ mod tests {
         assert!(update(&full, &["extra"], &[]).is_err());
         assert_eq!(update(&full, &["extra"], &["word0"]).unwrap().lines().count(), 65536);
         assert!(words(&"a".repeat(MAX_BYTES + 1)).is_err());
+        let too_many: String = (0..65537).map(|i| format!("w{i}\n")).collect();
+        assert!(words(&too_many).is_err());
+        let over_cap = vec!["a"; 65537];
+        assert!(update("", &over_cap, &[]).is_err());
+        assert!(update("", &[], &over_cap).is_err());
     }
 }

@@ -34,3 +34,28 @@ impl Automation {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn view_reading_colors_requires_mode_and_handles_no_change() {
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+        let err = a.view_reading_colors(&Args(&json!({ "doc": doc.0 }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("mode is required")));
+        // Setting the already-active default ("off") leaves the renderer cache untouched.
+        let out = a.call("view_reading_colors", &json!({ "doc": doc.0, "mode": "off" })).unwrap();
+        assert!(!out.is_empty());
+    }
+}

@@ -582,3 +582,102 @@ fn clipped(clip: Option<[f64; 4]>, path: Option<&[[f64; 4]]>) -> Option<[f64; 4]
 #[cfg(test)]
 #[path = "backdrop_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        Backdrop, CANONICAL_DEPTH, Dict, Document, ObjRef, Object, Op, SCAN_BYTES, SCAN_OPS, Stream, backdrops_left_off, canonical, clipped,
+        ops_hash, page_backdrop, scan, walk,
+    };
+    use pdfcraft_model::Page;
+    use sha2::{Digest, Sha256};
+
+    fn doc_with(contents: Option<Object>) -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        if let Some(c) = contents {
+            page.set(b"Contents".to_vec(), c);
+        }
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn backdrop_canonical_walk_scan_and_clipped_edge_cases() {
+        // Page without /Contents.
+        assert!(backdrops_left_off(&doc_with(None)).is_empty());
+
+        // ops_hash / canonical / canonical_dict with Null, Bool, Dict, Ref, inline image and depth cap.
+        let mut d = Dict::new();
+        d.set(b"K".to_vec(), Object::Bool(true));
+        let op = Op {
+            op: b"BI".to_vec(),
+            operands: vec![Object::Null, Object::Bool(true), Object::Bool(false), Object::Dict(d.clone()), Object::Ref(ObjRef::new(1, 0))],
+            inline: Some((d.clone(), b"img".to_vec())),
+            span: 0..0,
+        };
+        let op2 = Op { op: b"BI".to_vec(), operands: op.operands.clone(), inline: Some((d, b"im2".to_vec())), span: 0..0 };
+        let h1 = ops_hash(std::slice::from_ref(&op));
+        let h2 = ops_hash(&[op2]);
+        assert_ne!(h1, [0u8; 32]);
+        assert_eq!(h1, ops_hash(std::slice::from_ref(&op)));
+        assert_ne!(h1, h2);
+        let mut h = Sha256::new();
+        canonical(&Object::Null, &mut h, CANONICAL_DEPTH + 1);
+        assert_eq!(h.finalize(), Sha256::digest(b"~"));
+
+        // scan with > SCAN_OPS entries.
+        let too_many = doc_with(Some(Object::Array(vec![Object::Null; SCAN_OPS + 1])));
+        assert_eq!(page_backdrop(&too_many, 0).expect("many"), None);
+
+        // scan hitting SCAN_BYTES break (two streams: SCAN_BYTES - 1 then another) and overflow (SCAN_BYTES).
+        let mut doc = doc_with(None);
+        let s1 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![b' '; SCAN_BYTES - 1])));
+        let s2 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"1 g".to_vec())));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(s1), Object::Ref(s2)]))).expect("c");
+        assert_eq!(page_backdrop(&doc, 0).expect("break"), None);
+
+        let mut doc_big = doc_with(None);
+        let s_big = doc_big.add(Object::Stream(Stream::from_raw(Dict::new(), vec![b' '; SCAN_BYTES])));
+        let p_big = pdfcraft_model::pages(&doc_big)[0].obj;
+        doc_big.update_dict(p_big, |d| d.set(b"Contents".to_vec(), Object::Ref(s_big))).expect("c");
+        assert_eq!(page_backdrop(&doc_big, 0).expect("big"), None);
+
+        // scan with swap exceeding SCAN_BYTES.
+        let p_model: Page = pdfcraft_model::pages(&doc)[0].clone();
+        assert!(scan(&doc, &p_model, Some((s1, &vec![b' '; SCAN_BYTES + 1]))).is_none());
+
+        // walk: >64 q, non-finite cm, DeviceGray/DeviceCMYK cs, and BI inline image.
+        let empty_doc = Document::new_empty();
+        let res = Dict::new();
+        let crop = [0.0, 0.0, 100.0, 100.0];
+        let deep_q: Vec<Op> = (0..65).map(|_| Op::new("q", Vec::new())).collect();
+        assert!(walk(&empty_doc, &res, crop, &deep_q).is_none());
+        let inf_cm =
+            vec![Op::new("cm", vec![Object::Real(f64::INFINITY), Object::Int(0), Object::Int(0), Object::Int(1), Object::Int(0), Object::Int(0)])];
+        assert!(walk(&empty_doc, &res, crop, &inf_cm).is_none());
+        let cs_ops = vec![
+            Op::new("cs", vec![Object::name("DeviceGray")]),
+            Op::new("cs", vec![Object::name("DeviceCMYK")]),
+            Op::new("cm", vec![Object::Int(100), Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(0), Object::Int(0)]),
+            Op { op: b"BI".to_vec(), operands: Vec::new(), inline: Some((Dict::new(), Vec::new())), span: 0..0 },
+        ];
+        assert_eq!(walk(&empty_doc, &res, crop, &cs_ops), Some((Backdrop::Image, None)));
+
+        assert_eq!(clipped(Some(crop), None), None);
+    }
+}

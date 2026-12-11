@@ -442,4 +442,15 @@ mod thai_wrap_tests {
         let t = AddedText { text: "\u{0E3B}".into(), ..Default::default() };
         assert!(shaped_layout(&t, &t.text, false).is_err());
     }
+
+    #[test]
+    fn wrap_words_drops_leading_space_after_wrap_and_first_undrawable_catches_missing_glyphs() {
+        use super::{AddedText, first_undrawable};
+        let words = vec![vec![("ab".into(), 2.0)], vec![(" ".into(), 1.0), ("cd".into(), 2.0)]];
+        assert_eq!(wrap_words(words, 3.0), ["ab", "cd"]);
+        let bad_thai = AddedText { text: "\u{0E3B}".into(), ..Default::default() };
+        assert_eq!(first_undrawable(&bad_thai), Some('\u{0E3B}'));
+        let bad_hebrew = AddedText { text: "\u{05C8}".into(), ..Default::default() };
+        assert_eq!(first_undrawable(&bad_hebrew), Some('\u{05C8}'));
+    }
 }

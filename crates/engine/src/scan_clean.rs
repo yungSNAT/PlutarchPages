@@ -306,3 +306,35 @@ pub(crate) fn write_back(doc: &mut pdfcraft_cos::Document, images: &[(ObjRef, St
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{EditError, ObjRef, ScanCleanSettings, Stream, clean_image, write_back};
+    use crate::Session;
+    use std::sync::Arc;
+
+    #[test]
+    fn readonly_non_scanned_and_non_image_paths_are_handled() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+                .stream("", b"")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("blank.pdf", None, bytes.clone(), None).unwrap();
+        let job = s.scan_clean_job(id, &[0], ScanCleanSettings::default()).unwrap();
+        assert_eq!(job.report.not_scanned, vec![0]);
+
+        s.doc_mut(id).unwrap().read_only_reason = Some("locked".into());
+        assert!(matches!(s.scan_clean_job(id, &[0], ScanCleanSettings::default()), Err(EditError::ReadOnly(_))));
+
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let mut budget = pdfcraft_cos::ImageBudget::new(&cos);
+        assert!(clean_image(&cos, ObjRef::new(4, 0), ScanCleanSettings::default(), &mut budget).is_err());
+        let dummy = Stream::from_raw(pdfcraft_cos::Dict::new(), Vec::new());
+        assert!(write_back(&mut cos, &[(ObjRef::new(1, 0), dummy)]).is_err());
+    }
+}

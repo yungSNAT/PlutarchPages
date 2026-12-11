@@ -372,13 +372,11 @@ impl Automation {
         }
         let mut out = json!({ "query": query, "count": matches.len(), "complete": next.is_none() && warning_count == 0, "matches": matches,
             "warnings_truncated": warning_count > warnings.len(), "warning_count": warning_count, "warnings": warnings });
-        if let Some(o) = out.as_object_mut() {
-            if let Some(next) = next {
-                o.insert("next".into(), next);
-            }
-            if stop_at_limit {
-                o.insert("stopped_at_limit".into(), stopped.into());
-            }
+        if let Some(next) = next {
+            out["next"] = next;
+        }
+        if stop_at_limit {
+            out["stopped_at_limit"] = stopped.into();
         }
         Ok(out)
     }
@@ -586,4 +584,42 @@ pub(crate) fn extract_parallel(bytes: &Arc<Vec<u8>>, config: &RenderConfig, page
     });
     out.sort_by_key(|(p, _)| *p);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::RenderWarning;
+    use serde_json::json;
+
+    use super::render_warning_text;
+    use crate::{Args, Automation, ToolError};
+
+    fn ten_pages_last_match() -> Vec<u8> {
+        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        let kids: Vec<String> = (0..10).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+        pdf = pdf
+            .obj(format!("<< /Type /Pages /Kids [{}] /Count 10 /MediaBox [0 0 200 300] >>", kids.join(" ")))
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        for i in 0..10 {
+            let text = if i == 9 { "Needle" } else { "Filler" };
+            pdf = pdf
+                .obj(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 5 + 2 * i))
+                .stream("", format!("BT /F1 18 Tf 20 150 Td ({text}) Tj ET"));
+        }
+        pdf.build()
+    }
+
+    #[test]
+    fn page_render_rejects_bad_dpi_and_replace_first_scans_across_batches() {
+        let mut a = Automation::new();
+        let doc = a.session.open("ten.pdf", None, Arc::new(ten_pages_last_match()), None).unwrap();
+        let err = a.call("page_render", &json!({ "doc": doc.0, "page": 1, "dpi": 0.5 })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("dpi must be between")));
+
+        let res = a.text_replace(&Args(&json!({ "doc": doc.0, "find": "Needle", "replace": "Pin", "all": false }))).unwrap();
+        assert_eq!(res["replaced"], 1);
+        assert!(render_warning_text(RenderWarning::Type3WidthsMissing).contains("Type 3"));
+    }
 }

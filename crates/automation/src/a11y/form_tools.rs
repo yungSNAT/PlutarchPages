@@ -385,3 +385,60 @@ fn merge_runs(total: &mut pdfcraft_engine::ScriptRun, run: pdfcraft_engine::Scri
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_engine::js::{Panel, Request as R};
+    use serde_json::json;
+
+    use super::request_json;
+    use crate::{Args, Automation};
+
+    #[test]
+    fn request_json_and_form_actions_variants() {
+        assert_eq!(request_json(&R::Reset(vec!["a".into()]))["reset"], json!(["a"]));
+        assert_eq!(request_json(&R::LaunchUrl("https://a.test".into()))["url"], "https://a.test");
+        assert_eq!(request_json(&R::Submit("https://s.test".into()))["submit"], "https://s.test");
+        assert_eq!(request_json(&R::Focus("f1".into()))["focus"], "f1");
+        assert_eq!(request_json(&R::FocusField { name: "f1".into(), object_id: 7 })["field_id"], 7);
+        assert_eq!(request_json(&R::Zoom(1.5))["zoom"], 1.5);
+        assert_eq!(request_json(&R::Beep)["beep"], true);
+        assert_eq!(request_json(&R::Highlight(true))["highlight"], true);
+        assert_eq!(request_json(&R::SaveAs)["save_as"], true);
+        assert_eq!(request_json(&R::OpenAttachment { name: "a.txt".into(), open: true })["attachment"], "a.txt");
+        assert_eq!(request_json(&R::ShowPanel(Panel::Bookmarks))["panel"], Panel::Bookmarks.id());
+        assert_eq!(request_json(&R::SpawnTemplate { name: "T".into(), page: 0, rename: true, overlay: false })["page"], 1);
+        assert_eq!(request_json(&R::SetTemplateHidden { name: "T".into(), hidden: true })["hidden"], true);
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("f.pdf", None, Arc::new(bytes), None).unwrap();
+        a.call("form_add_field", &json!({ "doc": doc.0, "page": 1, "type": "button", "rect": [10, 10, 80, 30], "name": "Btn" })).unwrap();
+
+        // Missing field in js_event
+        assert!(a.js_event(&Args(&json!({ "doc": doc.0, "event": "mouse_up", "field": "NoSuch" }))).is_err());
+
+        // Set url, menu, show actions and read them back via form_actions
+        let out = a
+            .form_set_actions(&Args(&json!({
+                "doc": doc.0,
+                "field": "Btn",
+                "actions": [
+                    { "trigger": "mouse_up", "url": "https://a.test" },
+                    { "trigger": "mouse_down", "menu": "NextPage" },
+                    { "trigger": "mouse_enter", "show": ["Btn"] }
+                ]
+            })))
+            .unwrap();
+        assert_eq!(out["actions"].as_array().unwrap().len(), 3);
+
+        // Missing action key
+        assert!(a.form_set_actions(&Args(&json!({ "doc": doc.0, "field": "Btn", "actions": [{ "trigger": "mouse_up" }] }))).is_err());
+    }
+}

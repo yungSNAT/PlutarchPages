@@ -345,3 +345,112 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
     }
     Ok(streams)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Dict, Document, MAX_PAGE_OBJECTS, Object, ObjectKind, ObjectTarget, editable_objects, move_objects};
+    use pdfcraft_cos::Stream;
+
+    fn make_doc(contents: Option<Object>) -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(600), Object::Int(800)]));
+        if let Some(c) = contents {
+            page.set(b"Contents".to_vec(), c);
+        }
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    fn added_stream(bytes: &[u8], rect: [f64; 4], move_origin: Option<Object>) -> Stream {
+        let mut params = Dict::new();
+        params.set(b"Kind".to_vec(), Object::name("Text"));
+        params.set(b"Text".to_vec(), pdfcraft_cos::PdfString::text("hi"));
+        params.set(b"Rect".to_vec(), Object::Array(rect.map(Object::Real).to_vec()));
+        if let Some(mo) = move_origin {
+            params.set(b"MoveOrigin".to_vec(), mo);
+        }
+        let mut sd = Dict::new();
+        sd.set(b"PCMark".to_vec(), Object::name("Added"));
+        sd.set(b"PCAdded".to_vec(), Object::Dict(params));
+        Stream::flate(sd, bytes)
+    }
+
+    #[test]
+    fn editable_objects_and_move_objects_cover_malformed_and_edge_cases() {
+        // Page without /Contents.
+        assert!(editable_objects(&make_doc(None), 0).expect("empty").is_empty());
+
+        // Too many content streams.
+        let many = make_doc(Some(Object::Array(vec![Object::Null; MAX_PAGE_OBJECTS + 1])));
+        assert!(editable_objects(&many, 0).is_err());
+
+        // Added stream not starting with `q`.
+        let mut doc = make_doc(None);
+        let s = doc.add(Object::Stream(added_stream(b"1 0 0 1 0 0 cm", [10.0, 10.0, 50.0, 30.0], None)));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(s))).expect("c");
+        assert!(editable_objects(&doc, 0).is_err());
+
+        // Added stream starting with `q` then non-`cm`.
+        let mut doc = make_doc(None);
+        let s = doc.add(Object::Stream(added_stream(b"q Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(s))).expect("c");
+        assert!(editable_objects(&doc, 0).is_err());
+
+        // Added stream with only `q` (no placement).
+        let mut doc = make_doc(None);
+        let s = doc.add(Object::Stream(added_stream(b"q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(s))).expect("c");
+        assert!(editable_objects(&doc, 0).is_err());
+
+        // Invalid MoveOrigin.
+        let mut doc = make_doc(None);
+        let s = doc.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], Some(Object::Array(vec![Object::Int(1)])))));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(s))).expect("c");
+        assert!(editable_objects(&doc, 0).is_err());
+
+        // Invalid local rect (zero width).
+        let mut doc = make_doc(None);
+        let s = doc.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 10.0, 30.0], None)));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(s))).expect("c");
+        assert!(editable_objects(&doc, 0).is_err());
+
+        // Single-stream added item moved (hits single-ref branch in translate_added and move-too-large).
+        let mut doc = make_doc(None);
+        let pre = doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 2 cm")));
+        let s = doc.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(pre), Object::Ref(s)]))).expect("c");
+        assert!(move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Added, index: 0 }], [1e9, 0.0]).is_err());
+
+        let mut doc_single = make_doc(None);
+        let s2 = doc_single.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p2 = pdfcraft_model::pages(&doc_single)[0].obj;
+        doc_single.update_dict(p2, |d| d.set(b"Contents".to_vec(), Object::Ref(s2))).expect("c");
+        move_objects(&mut doc_single, 0, &[ObjectTarget { kind: ObjectKind::Added, index: 0 }], [5.0, 5.0]).expect("move single");
+
+        // Tiny origin scale causes local rect overflow in translate_added.
+        let mut doc_tiny = make_doc(None);
+        let s3 = doc_tiny.add(Object::Stream(added_stream(b"q 1e-4 0 0 1e-4 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p3 = pdfcraft_model::pages(&doc_tiny)[0].obj;
+        doc_tiny.update_dict(p3, |d| d.set(b"Contents".to_vec(), Object::Ref(s3))).expect("c");
+        assert!(move_objects(&mut doc_tiny, 0, &[ObjectTarget { kind: ObjectKind::Added, index: 0 }], [1e6, 0.0]).is_err());
+    }
+}

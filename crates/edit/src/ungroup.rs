@@ -358,9 +358,7 @@ pub(crate) fn ungroup_ops(
                     fresh
                 }
             };
-            if let Some(operand) = op.operands.get_mut(i) {
-                *operand = Object::Name(to);
-            }
+            op.operands[i] = Object::Name(to);
         }
         if !patterns.is_empty() {
             merged.set(b"Pattern".to_vec(), Object::Dict(table));
@@ -502,7 +500,7 @@ const MAX_NESTED_READS: usize = 1024;
 /// count (they do in a group).
 struct BlendWalk<'a> {
     path: Vec<pdfcraft_cos::ObjRef>,
-    known: HashMap<pdfcraft_cos::ObjRef, (bool, bool)>,
+    known: HashMap<pdfcraft_cos::ObjRef, bool>,
     reads: usize,
     budget: &'a mut DecodeBudget,
     text: bool,
@@ -650,10 +648,7 @@ fn blends_inside(doc: &Document, resources: &Dict, ops: &[Op], depth: usize, wal
         };
         let r = o.as_ref();
         let drawn_form = op.is("Do");
-        if let Some((known, text)) = r.and_then(|r| walk.known.get(&r)).copied() {
-            if known {
-                return true;
-            }
+        if let Some(text) = r.and_then(|r| walk.known.get(&r)).copied() {
             walk.text |= drawn_form && text;
             continue;
         }
@@ -676,14 +671,14 @@ fn blends_inside(doc: &Document, resources: &Dict, ops: &[Op], depth: usize, wal
         let blends = blends_inside(doc, &own, &inner.ops, depth + 1, walk);
         let inner_text = walk.text;
         walk.text = outer_text || (drawn_form && inner_text);
+        if blends {
+            return true;
+        }
         if let Some(r) = r {
             walk.path.retain(|x| *x != r);
             if has_own {
-                walk.known.insert(r, (blends, inner_text));
+                walk.known.insert(r, inner_text);
             }
-        }
-        if blends {
-            return true;
         }
     }
     false
@@ -769,4 +764,124 @@ fn state_at(doc: &Document, resources: &Dict, ops: &[Op], at: usize) -> (bool, b
         }
     }
     (now.iter().any(|v| *v), path || text)
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        BlendWalk, DecodeBudget, Dict, Document, HashMap, MAX_MOVED_PATTERNS, MAX_RESOURCES, Matrix, Object, Op, blends_inside, inherits_resources,
+        merges_without_renaming, moved_pattern, names_resources, state_at, ungroup_ops,
+    };
+    use pdfcraft_cos::Stream;
+
+    fn form_stream(extra: Dict, bytes: &[u8]) -> Stream {
+        let mut d = extra;
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Form"));
+        d.set(b"BBox".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+        Stream::from_raw(d, bytes.to_vec())
+    }
+
+    #[test]
+    fn ungroup_covers_validation_merges_patterns_and_blends() {
+        let mut doc = Document::new_empty();
+        let mut budget = DecodeBudget::new(1 << 20, 0);
+        let do_f = [Op::new("Do", vec![Object::name("F")])];
+
+        // Non-form XObject (Image).
+        let img = doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Image"))]), Vec::new())));
+        let res_img = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(img))])))]);
+        assert!(ungroup_ops(&doc, &res_img, &do_f, 0, None, Matrix::IDENTITY, &mut budget).is_err());
+
+        // Unreadable /Resources and /Group.
+        let bad_res = doc.add(Object::Stream(form_stream(Dict::from_iter([(b"Resources".to_vec(), Object::Null)]), b"")));
+        let r1 = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(bad_res))])))]);
+        assert!(ungroup_ops(&doc, &r1, &do_f, 0, None, Matrix::IDENTITY, &mut budget).is_err());
+
+        let bad_grp = doc.add(Object::Stream(form_stream(Dict::from_iter([(b"Group".to_vec(), Object::Null)]), b"")));
+        let r2 = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(bad_grp))])))]);
+        assert!(ungroup_ops(&doc, &r2, &do_f, 0, None, Matrix::IDENTITY, &mut budget).is_err());
+
+        // Too many resources in form and in page.
+        let mut big = Dict::new();
+        for i in 0..=MAX_RESOURCES {
+            big.set(format!("F{i}").into_bytes(), Object::Null);
+        }
+        let big_form = doc.add(Object::Stream(form_stream(
+            Dict::from_iter([(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(big.clone()))])))]),
+            b"",
+        )));
+        let r3 = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(big_form))])))]);
+        assert!(ungroup_ops(&doc, &r3, &do_f, 0, None, Matrix::IDENTITY, &mut budget).is_err());
+
+        let small_form = doc.add(Object::Stream(form_stream(
+            Dict::from_iter([(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::new()))])))]),
+            b"",
+        )));
+        let r4 = Dict::from_iter([
+            (b"Font".to_vec(), Object::Dict(big)),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(small_form))]))),
+        ]);
+        assert!(ungroup_ops(&doc, &r4, &do_f, 0, None, Matrix::IDENTITY, &mut budget).is_err());
+
+        // merges_without_renaming: missing, non-stream, no resources, matching resources.
+        assert!(!merges_without_renaming(&doc, &Dict::new(), b"F"));
+        let non_stream = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Null)])))]);
+        assert!(!merges_without_renaming(&doc, &non_stream, b"F"));
+        let no_res_form = doc.add(Object::Stream(form_stream(Dict::new(), b"")));
+        let r_no_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(no_res_form))])))]);
+        assert!(!merges_without_renaming(&doc, &r_no_res, b"F"));
+        let r_match = Dict::from_iter([
+            (b"Font".to_vec(), Object::Dict(Dict::new())),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(small_form))]))),
+        ]);
+        assert!(merges_without_renaming(&doc, &r_match, b"F"));
+
+        // moved_pattern edge cases: non-dict/stream, wrong Matrix length, non-finite Matrix.
+        assert!(moved_pattern(&doc, &Object::Null, Matrix::IDENTITY).is_none());
+        let bad_len = Object::Dict(Dict::from_iter([(b"Matrix".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2)]))]));
+        assert!(moved_pattern(&doc, &bad_len, Matrix::IDENTITY).is_none());
+        let inf_mat = Object::Dict(Dict::from_iter([(
+            b"Matrix".to_vec(),
+            Object::Array(vec![Object::Real(f64::INFINITY), Object::Int(0), Object::Int(0), Object::Int(1), Object::Int(0), Object::Int(0)]),
+        )]));
+        assert!(moved_pattern(&doc, &inf_mat, Matrix::IDENTITY).is_none());
+
+        // Pattern name collision (PCUgPat1 taken) and > MAX_MOVED_PATTERNS.
+        let mut pat_table = Dict::new();
+        pat_table.set(b"PCUgPat1".to_vec(), Object::Dict(Dict::new()));
+        let mut pat_ops = String::new();
+        for i in 0..=MAX_MOVED_PATTERNS {
+            let p = doc.add(Object::Dict(Dict::new()));
+            pat_table.set(format!("P{i}").into_bytes(), Object::Ref(p));
+            pat_ops.push_str(&format!("/P{i} scn "));
+        }
+        let pat_form = doc.add(Object::Stream(form_stream(Dict::new(), pat_ops.as_bytes())));
+        let r_pat = Dict::from_iter([
+            (b"Pattern".to_vec(), Object::Dict(pat_table)),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(pat_form))]))),
+        ]);
+        assert!(ungroup_ops(&doc, &r_pat, &do_f, 0, None, Matrix::translate(10.0, 0.0), &mut budget).is_err());
+
+        // inherits_resources missing / non-dict and names_resources DeviceRGB.
+        assert!(!inherits_resources(&doc, &Dict::new(), &Op::new("Do", vec![Object::name("X")]), &mut budget));
+        assert!(!inherits_resources(&doc, &non_stream, &Op::new("Do", vec![Object::name("F")]), &mut budget));
+        assert!(!names_resources(&doc, &Stream::from_raw(Dict::new(), b"/DeviceRGB cs".to_vec()), &mut budget));
+
+        // blends_inside: shading pattern stream with Multiply ExtGState, and inline Form XObject.
+        let mul_gs = Dict::from_iter([(b"BM".to_vec(), Object::name("Multiply"))]);
+        let sh_pat =
+            Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(2)), (b"ExtGState".to_vec(), Object::Dict(mul_gs))]), Vec::new());
+        let inline_form = form_stream(Dict::new(), b"");
+        let b_res = Dict::from_iter([
+            (b"Pattern".to_vec(), Object::Dict(Dict::from_iter([(b"P".to_vec(), Object::Stream(sh_pat))]))),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"In".to_vec(), Object::Stream(inline_form))]))),
+        ]);
+        let mut walk = BlendWalk { path: Vec::new(), known: HashMap::new(), reads: 0, budget: &mut budget, text: false, group: true };
+        assert!(!blends_inside(&doc, &b_res, &[Op::new("Do", vec![Object::name("In")])], 0, &mut walk));
+        assert!(blends_inside(&doc, &b_res, &[Op::new("scn", vec![Object::name("P")])], 0, &mut walk));
+
+        // state_at with missing ExtGState name.
+        assert_eq!(state_at(&doc, &Dict::new(), &[Op::new("gs", vec![Object::name("Missing")])], 1), (false, false));
+    }
 }

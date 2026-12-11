@@ -350,8 +350,7 @@ fn background(px: &[u8], n: usize, w: usize, h: usize) -> Background {
 fn despeckle(px: &mut [u8], n: usize, w: usize, h: usize) {
     let lum = |p: &[u8]| match p {
         [r, g, b] => (*r as u32 * 299 + *g as u32 * 587 + *b as u32 * 114) / 1000,
-        [v, ..] => *v as u32,
-        [] => 255,
+        _ => p.first().copied().unwrap_or(255) as u32,
     };
     let dark: Vec<bool> = px.chunks_exact(n.max(1)).map(|p| lum(p) < 128).collect();
     let is_dark = |x: isize, y: isize| {
@@ -493,12 +492,26 @@ mod tests {
             assert_eq!(bw[3 * w + x], 255, "paper at x {x}");
         }
         assert_eq!(bw[13 * w + w / 2 + 1], 0, "text");
-        // The level moves the threshold: more black at the top than at the bottom.
-        let black = |level| match apply(&img, w as u32, h as u32, Look::BlackWhite, level) {
-            Some(Pixels::Grey(g)) => g.iter().filter(|&&v| v == 0).count(),
-            _ => 0,
+        // The level moves the threshold: a faint mid-grey patch turns black as level rises from 0 to 100.
+        let mut faint = vec![255u8; w * h * 3];
+        for y in 40..60 {
+            for x in 40..60 {
+                let p = (y * w + x) * 3;
+                faint[p..p + 3].copy_from_slice(&[150, 150, 150]);
+            }
+        }
+        let black = |src: &[u8], level| {
+            let Some(Pixels::Grey(g)) = apply(src, w as u32, h as u32, Look::BlackWhite, level) else { panic!("bw at level {level}") };
+            g.iter().filter(|&&v| v == 0).count()
         };
-        assert!(black(0) <= black(50) && black(50) <= black(100), "{} {} {}", black(0), black(50), black(100));
+        assert!(black(&img, 0) <= black(&img, 50) && black(&img, 50) <= black(&img, 100));
+        assert!(
+            black(&faint, 0) <= black(&faint, 50) && black(&faint, 50) <= black(&faint, 100) && black(&faint, 0) < black(&faint, 100),
+            "{} {} {}",
+            black(&faint, 0),
+            black(&faint, 50),
+            black(&faint, 100)
+        );
         for look in Look::ALL {
             assert_eq!(Look::from_name(look.name()), Some(look));
         }

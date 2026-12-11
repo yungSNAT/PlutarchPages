@@ -90,3 +90,14 @@ fn align_from(code: Option<i64>) -> Align {
 mod arabic_tests;
 #[cfg(test)]
 mod thai_tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{AddedImage, Content, ObjRef};
+
+    #[test]
+    fn scaled_scales_image_rect() {
+        let img = Content::Image(AddedImage::new([10.0, 20.0, 30.0, 40.0], ObjRef::new(1, 0)));
+        assert_eq!(img.scaled(2.0).rect(), [20.0, 40.0, 60.0, 80.0]);
+    }
+}

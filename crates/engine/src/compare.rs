@@ -358,3 +358,25 @@ impl crate::Document {
         OfficeExport { bytes, truncated_pages }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Session};
+
+    #[test]
+    fn words_and_visual_compare_skip_unrenderable_pages() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("cmp.pdf", None, bytes, None).unwrap();
+        s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
+        assert!(s.get(id).unwrap().words().is_empty());
+        let regions = s.compare_visual(id, id, 72.0).unwrap();
+        assert!(regions.is_empty());
+    }
+}

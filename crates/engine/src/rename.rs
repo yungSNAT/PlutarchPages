@@ -597,6 +597,18 @@ mod tests {
         std::fs::create_dir(root.join("d1")).unwrap();
         rooted::fallback_move(&dir, OsStr::new("d1"), OsStr::new("d2")).unwrap();
         assert!(root.join("d2").is_dir() && !root.join("d1").exists());
+        // Different folder target and missing dir entry hit rooted error paths.
+        std::fs::create_dir(root.join("sub")).unwrap();
+        let in_root = root.join("in_root.pdf");
+        std::fs::write(&in_root, b"x").unwrap();
+        assert!(rooted::move_no_replace(&root, &in_root, &root.join("sub").join("in_root.pdf")).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rename_error_display_covers_all_variants() {
+        assert!(RenameError::NoFile.to_string().contains("no file"));
+        assert!(RenameError::Empty.to_string().contains("empty"));
+        assert!(RenameError::Failed("disk".into()).to_string().contains("disk"));
     }
 }

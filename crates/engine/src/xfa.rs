@@ -1863,4 +1863,38 @@ mod tests {
         let before = [field(text, K::Text, &["same"]), field(list, K::List, &["b", "a"]), field(check, K::CheckBox, &["Yes"])];
         assert!(relayout_changed_text(&mut doc, None, &before).is_err());
     }
+
+    #[test]
+    fn tree_walks_stop_at_depth_limit() {
+        let field = FormNode {
+            som: "f[0]".into(),
+            kind: Some(NodeKind::Field),
+            value: "v".into(),
+            presence: "visible".into(),
+            access: "open".into(),
+            ..FormNode::default()
+        };
+        let container = FormNode { som: "x".into(), kind: Some(NodeKind::Subform), children: vec![field.clone()], ..FormNode::default() };
+
+        let mut soms = HashSet::new();
+        field_soms(&field, &mut soms, 64);
+        assert_eq!(soms, HashSet::from(["f[0]".to_string()]));
+        soms.clear();
+        field_soms(&field, &mut soms, 65);
+        assert!(soms.is_empty());
+        field_soms(&container, &mut soms, 64);
+        assert!(soms.is_empty());
+
+        assert_eq!(find_container(&container, "x", 64).map(|n| n.som.as_str()), Some("x"));
+        assert!(find_container(&container, "x", 65).is_none());
+
+        let mut collected = Vec::new();
+        collect_fields(&field, &mut collected, 64);
+        assert_eq!(collected, vec![("f[0]".into(), "v".into(), "visible".into(), "open".into())]);
+        collected.clear();
+        collect_fields(&field, &mut collected, 65);
+        assert!(collected.is_empty());
+        collect_fields(&container, &mut collected, 64);
+        assert!(collected.is_empty());
+    }
 }

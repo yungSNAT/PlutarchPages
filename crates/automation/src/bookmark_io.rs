@@ -207,3 +207,27 @@ fn bad(at: &[usize], what: &str) -> ToolError {
     }
     ToolError::InvalidArgs(format!("bookmark {at:?}: {what}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{node_json, nodes_of, view_of};
+    use crate::ToolError;
+    use pdfcraft_engine::OutlineNode;
+
+    #[test]
+    fn bookmark_json_italic_limit_and_bad_view_values() {
+        let italic =
+            OutlineNode { title: "Ital".into(), page: Some(0), view: None, color: None, italic: true, bold: false, open: true, children: Vec::new() };
+        let v = node_json(&italic);
+        assert_eq!(v["italic"], true);
+
+        let too_many = json!(vec![json!({ "title": "x" }); pdfcraft_engine::MAX_IMPORT_BOOKMARKS + 1]);
+        let err = nodes_of(&too_many).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("at most")));
+
+        let err = view_of(&json!({ "type": "XYZ", "values": ["bad", null, null] }), &[1]).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("numbers or null")));
+    }
+}

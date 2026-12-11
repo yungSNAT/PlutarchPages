@@ -483,4 +483,29 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn editorless_bookmarks_and_failed_font_refresh_are_handled() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .obj("<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>")
+                .obj("<< /Title (Chap 1) /Parent 4 0 R /Dest [3 0 R /Fit] >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open_new("book.pdf", bytes).unwrap();
+        s.doc_mut(id).unwrap().editor = None;
+        let page = s.bookmark_page(id, 0, 10).unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(s.bookmark_splits(id).len(), 1);
+
+        let doc = s.doc_mut(id).unwrap();
+        doc.bytes = Arc::new(b"not a pdf".to_vec());
+        doc.fonts_stale = true;
+        s.refresh_fonts(id);
+        assert!(s.get(id).is_some_and(|d| !d.fonts_stale));
+    }
 }

@@ -38,3 +38,29 @@ impl Automation {
         Ok(json!({ "fixed": found.lines, "pages": found.pages, "elsewhere": found.elsewhere, "undo": r["undo"] }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation};
+
+    #[test]
+    fn fix_hairlines_applies_edit_when_thin_strokes_exist() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>")
+            .stream("", b"0.05 w 10 10 m 100 10 l S")
+            .build();
+
+        let mut a = Automation::new();
+        let id = a.session.open("hair.pdf", None, Arc::new(bytes), None).unwrap();
+        let res = a.fix_hairlines(&Args(&json!({ "doc": id.0 }))).unwrap();
+        assert_eq!(res["fixed"], 1);
+        assert_eq!(res["pages"], 1);
+        assert!(res.get("undo").is_some());
+    }
+}

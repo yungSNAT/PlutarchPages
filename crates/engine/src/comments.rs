@@ -173,3 +173,46 @@ pub fn comment_summary(name: &str, all: &[pdfcraft_render::Annotation], sort: Su
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SummarySort, comment_kind, comment_summary, comment_type_name};
+
+    #[test]
+    fn type_names_intents_and_summary_sorts_cover_all_kinds() {
+        for (sub, exp) in [
+            ("Highlight", "Highlight"),
+            ("Underline", "Underline"),
+            ("StrikeOut", "Strikethrough"),
+            ("Squiggly", "Squiggly"),
+            ("Circle", "Oval"),
+            ("Line", "Line"),
+            ("Ink", "Pencil"),
+            ("Polygon", "Polygon"),
+            ("PolyLine", "Polygonal Line"),
+            ("Caret", "Inserted Text"),
+            ("FileAttachment", "File Attachment"),
+            ("Sound", "Sound"),
+            ("Redact", "Redaction"),
+            ("Custom", "Custom"),
+        ] {
+            assert_eq!(comment_type_name(sub), exp);
+        }
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /StrikeOut /Rect [0 0 10 10] /IT /StrikeOutTextEdit /M (D:20260102) >>")
+                .obj("<< /Type /Annot /Subtype /Ink /Rect [0 0 10 10] /IT /FreehandHighlight /M (D:20260101) >>")
+                .obj("<< /Type /Annot /Subtype /FreeText /Rect [0 0 10 10] /IT /FreeTextCallout /M (D:20260104) >>")
+                .obj("<< /Type /Annot /Subtype /Polygon /Rect [0 0 10 10] /IT /PolygonCloud /M (D:20260103) >>")
+                .build(),
+        );
+        let info = pdfcraft_render::inspect(bytes, None).unwrap();
+        let kinds: Vec<&str> = info.annotations.iter().map(comment_kind).collect();
+        assert_eq!(kinds, ["Replace Text", "Freehand Highlight", "Callout", "Cloud"]);
+        assert!(comment_summary("doc.pdf", &info.annotations, SummarySort::Date).contains("Freehand Highlight"));
+        assert!(comment_summary("doc.pdf", &info.annotations, SummarySort::Type).contains("Callout"));
+    }
+}

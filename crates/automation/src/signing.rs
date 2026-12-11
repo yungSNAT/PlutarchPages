@@ -411,3 +411,66 @@ impl Automation {
         Ok(json!({ "trusted": self.session.trusted_certificates().iter().map(cert_json).collect::<Vec<_>>() }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::{appearance_arg, labels_arg};
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn appearance_labels_key_rect_certify_and_duplicate_trust() {
+        let app = appearance_arg(&json!({ "name": false, "date": false, "distinguished_name": true })).unwrap();
+        assert!(!app.name && !app.date && app.distinguished_name);
+        let lbl = labels_arg(&json!({ "distinguished_name": "DN" })).unwrap();
+        assert_eq!(lbl.distinguished_name, "DN");
+
+        let dir = tempfile::tempdir().unwrap();
+        let p12 = dir.path().join("id.p12");
+        let mut a = Automation::new();
+        let pw = ["test", "passphrase", "123"].join("-");
+
+        // Unknown key type
+        let err = a.sign_id_create(&Args(&json!({ "name": "Test", "password": pw, "path": p12.to_string_lossy(), "key": "ed25519" }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown key")));
+
+        // Create a fast P-256 identity, then trust it twice to hit duplicate dedup.
+        a.sign_id_create(&Args(&json!({ "name": "Test", "path": p12.to_string_lossy(), "key": "p256", "password": pw }))).unwrap();
+        let trusted = a.sign_trust(&Args(&json!({ "paths": [p12.to_string_lossy(), p12.to_string_lossy()], "password": pw }))).unwrap();
+        assert_eq!(trusted["trusted"].as_array().unwrap().len(), 1);
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes.clone()), None).unwrap();
+
+        // Too-small signature rectangle
+        let err = a
+            .sign_document(&Args(&json!({ "doc": doc.0, "page": 1, "rect": [10, 10, 12, 12], "id": p12.to_string_lossy(), "password": pw })))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("too small")), "{err}");
+
+        // Certify string levels map to PDF certification permission levels 1, 2, 3
+        for (level, expected) in [("no_changes", 1), ("form_fill", 2), ("comments", 3)] {
+            let fresh = a.session.open(format!("{level}.pdf"), None, Arc::new(bytes.clone()), None).unwrap();
+            let out_path = dir.path().join(format!("signed_{level}.pdf"));
+            a.sign_document(&Args(&json!({
+                "doc": fresh.0,
+                "certify": level,
+                "id": p12.to_string_lossy(),
+                "password": pw,
+                "out": out_path.to_string_lossy()
+            })))
+            .unwrap();
+            let signed_bytes = std::fs::read(&out_path).unwrap();
+            let reopened = a.session.open(format!("signed_{level}.pdf"), None, Arc::new(signed_bytes), None).unwrap();
+            let sigs = a.sign_list(&Args(&json!({ "doc": reopened.0 }))).unwrap();
+            assert_eq!(sigs["signatures"][0]["certify"], expected, "{level}: {sigs}");
+        }
+    }
+}

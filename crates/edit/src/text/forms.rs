@@ -275,3 +275,95 @@ fn strict_streams(doc: &Document, page: &Dict) -> Result<Vec<ContentStream>, Edi
     }
     Ok(streams)
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Dict, Document, Object, grouped_text_at, prepare, repair_thai_fonts};
+    use pdfcraft_cos::Stream;
+
+    fn make_doc(content: Object, resources: Option<Dict>) -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect()));
+        page.set(b"Contents".to_vec(), content);
+        if let Some(res) = resources {
+            page.set(b"Resources".to_vec(), Object::Dict(res));
+        }
+        let p_ref = doc.add(Object::Dict(page));
+        let pages_ref = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p_ref)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let cat_ref =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages_ref))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn prepare_and_grouped_text_at_cover_skipped_unreadable_visits_and_thai_cap() {
+        // Unreadable content stream.
+        let mut bad_d = Dict::new();
+        bad_d.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        let mut doc_bad = make_doc(Object::Stream(Stream::from_raw(bad_d, b"not flate".to_vec())), None);
+        assert!(prepare(&mut doc_bad, 0).is_err());
+
+        // Skipped tokens in content stream.
+        let mut form_d = Dict::new();
+        form_d.set(b"Type".to_vec(), Object::name("XObject"));
+        form_d.set(b"Subtype".to_vec(), Object::name("Form"));
+        form_d.set(b"BBox".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+        let mut doc_skip = make_doc(Object::Null, None);
+        let f_ref = doc_skip.add(Object::Stream(Stream::from_raw(form_d.clone(), b"".to_vec())));
+        let c_ref = doc_skip.add(Object::Stream(Stream::from_raw(Dict::new(), b"] /F0 Do".to_vec())));
+        let mut xo = Dict::new();
+        xo.set(b"F0".to_vec(), Object::Ref(f_ref));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xo));
+        let p = pdfcraft_model::pages(&doc_skip)[0].obj;
+        doc_skip
+            .update_dict(p, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(c_ref));
+                d.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .expect("u");
+        assert!(prepare(&mut doc_skip, 0).is_err());
+        assert!(!grouped_text_at(&doc_skip, 0, 0).expect("grouped"));
+
+        // > 64 form placements.
+        let mut doc_many = make_doc(Object::Null, None);
+        let mut xo_many = Dict::new();
+        let mut content = String::new();
+        for i in 0..65 {
+            let r = doc_many.add(Object::Stream(Stream::from_raw(form_d.clone(), b"".to_vec())));
+            xo_many.set(format!("F{i}").into_bytes(), Object::Ref(r));
+            content.push_str(&format!("/F{i} Do\n"));
+        }
+        let c_many = doc_many.add(Object::Stream(Stream::from_raw(Dict::new(), content.into_bytes())));
+        let mut res_many = Dict::new();
+        res_many.set(b"XObject".to_vec(), Object::Dict(xo_many));
+        let p_many = pdfcraft_model::pages(&doc_many)[0].obj;
+        doc_many
+            .update_dict(p_many, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(c_many));
+                d.set(b"Resources".to_vec(), Object::Dict(res_many));
+            })
+            .expect("u");
+        assert!(prepare(&mut doc_many, 0).is_err());
+
+        // > 64 THSarabunPSK fonts.
+        let mut fonts = Dict::new();
+        for i in 0..65 {
+            let mut f = Dict::new();
+            f.set(b"BaseFont".to_vec(), Object::name("THSarabunPSK"));
+            fonts.set(format!("F{i}").into_bytes(), Object::Dict(f));
+        }
+        let mut res_thai = Dict::new();
+        res_thai.set(b"Font".to_vec(), Object::Dict(fonts));
+        let mut doc_thai = make_doc(Object::Array(Vec::new()), Some(res_thai));
+        assert!(repair_thai_fonts(&mut doc_thai, 0).is_err());
+    }
+}

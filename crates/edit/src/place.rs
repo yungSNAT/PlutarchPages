@@ -588,3 +588,64 @@ pub(crate) fn undrawable(c: char) -> EditError {
 pub fn undrawable_message(c: char) -> String {
     format!("the standard fonts can't draw \"{c}\" (U+{:04X}); only Western European characters can be added as text for now", u32::from(c))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{ISOLATION_MAX_STREAMS, Isolation, check_on_top, contents, isolation, page_list, stream_bytes};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    fn doc_with_contents(contents_obj: Object) -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        page.set(b"Contents".to_vec(), contents_obj);
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn contents_check_on_top_stream_bytes_and_isolation_limit() {
+        let mut doc = doc_with_contents(Object::Stream(Stream::flate(Dict::new(), b"")));
+        let p = page_list(&doc).remove(0);
+        check_on_top(&doc, &p).expect("inline stream");
+        assert_eq!(contents(&mut doc, &p).expect("inline contents").len(), 1);
+
+        let mut doc2 = Document::new_empty();
+        let s = doc2.add(Object::Stream(Stream::flate(Dict::new(), b"")));
+        let arr_ref = doc2.add(Object::Array(vec![Object::Ref(s)]));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        page.set(b"Contents".to_vec(), Object::Ref(arr_ref));
+        let page_ref = doc2.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc2.add(Object::Dict(pages));
+        doc2.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc2.add(Object::Dict(catalog));
+        doc2.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        let p2 = page_list(&doc2).remove(0);
+        assert_eq!(contents(&mut doc2, &p2).expect("indirect array").len(), 1);
+
+        assert_eq!(stream_bytes(&doc2, &Object::Null), None);
+        let too_many = vec![Object::Null; ISOLATION_MAX_STREAMS + 1];
+        assert!(matches!(isolation(&doc2, &too_many), Isolation::Unknown { unclosed: 0, marked: 0 }));
+    }
+}

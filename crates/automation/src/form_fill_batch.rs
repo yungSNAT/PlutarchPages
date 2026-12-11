@@ -391,3 +391,52 @@ fn text_value(field: &FormField, text: &str, verbose: bool) -> RowResult<Value> 
         _ => json!(text),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::{Value, json};
+
+    use super::{Row, fill, json_rows, read_data, text_value};
+    use crate::Automation;
+
+    #[test]
+    fn read_data_json_rows_empty_row_and_radio_blank() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = read_data(&dir.path().join("missing.json")).unwrap_err().to_string();
+        assert!(err.contains("missing.json"), "{err}");
+
+        // Non-array non-object JSON triggers Items::expecting
+        let err = json_rows("42", None).err().unwrap().to_string();
+        assert!(!err.is_empty(), "{err}");
+
+        // name_column = None and invalid name_column value type
+        let rows = json_rows(r#"[{"a": "1"}]"#, None).unwrap();
+        assert!(rows[0].as_ref().unwrap().file.is_none());
+        let rows = json_rows(r#"[{"id": true, "a": "1"}]"#, Some("id")).unwrap();
+        assert!(rows[0].as_ref().err().unwrap().contains("string or a number"));
+
+        // Empty row
+        let empty = Row { values: Vec::new(), file: None };
+        let err = fill("f.pdf", &Arc::new(Vec::new()), None, false, &empty, false, false).unwrap_err();
+        assert!(err.contains("fills no field"), "{err}");
+
+        // Radio field with empty or "Off" cell
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("form.pdf", None, Arc::new(bytes), None).unwrap();
+        a.call(
+            "form_add_field",
+            &json!({ "doc": doc.0, "page": 1, "type": "radio", "rect": [10, 10, 30, 30], "name": "Choice", "group": "Choice", "export": "A" }),
+        )
+        .unwrap();
+        let radio = a.session.get(doc).unwrap().form.iter().find(|f| f.name == "Choice").unwrap();
+        assert_eq!(text_value(radio, "", false).unwrap(), Value::Null);
+        assert_eq!(text_value(radio, "Off", false).unwrap(), Value::Null);
+    }
+}

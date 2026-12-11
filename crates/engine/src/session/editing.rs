@@ -838,3 +838,45 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
     }
     notices
 }
+
+#[cfg(test)]
+mod editing_coverage_tests {
+    use super::{Scope, Session, icon_changed};
+    use pdfcraft_cos::{Document as Cos, Object};
+    use std::sync::Arc;
+
+    #[test]
+    fn icon_changed_handles_cycles_differences_and_budget() {
+        let mut a = Cos::new_empty();
+        let r1 = a.add(Object::Array(vec![Object::Int(1)]));
+        let r2 = a.add(Object::Array(vec![Object::Ref(r1), Object::Ref(r1)]));
+        let b = a.clone();
+        let mut budget = 100;
+        assert!(!icon_changed(&a, &b, r2, &mut budget));
+
+        let mut zero_budget = 0;
+        assert!(icon_changed(&a, &b, r2, &mut zero_budget));
+
+        let mut c = a.clone();
+        c.set(r1, Object::Array(vec![Object::Int(2)]));
+        let mut budget = 100;
+        assert!(icon_changed(&a, &c, r2, &mut budget));
+    }
+
+    #[test]
+    fn refresh_scoped_handles_all_scopes() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("scope.pdf", None, bytes, None).unwrap();
+        let doc = s.doc_mut(id).unwrap();
+        for scope in [Scope::Metadata, Scope::Links, Scope::Content, Scope::Full] {
+            assert!(Session::refresh_scoped(doc, scope).is_ok());
+        }
+    }
+}

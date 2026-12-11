@@ -307,3 +307,54 @@ impl Automation {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::REDACT_MAX_WORDS;
+    use crate::{Automation, ToolError};
+
+    fn text_pdf(text: &str) -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 600 600] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", format!("BT /F1 12 Tf 10 500 Td ({text}) Tj ET"))
+            .build()
+    }
+
+    #[test]
+    fn redact_mark_pages_fill_word_cap_and_regex_match_limit() {
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, Arc::new(text_pdf("secret word")), None).unwrap();
+
+        a.call("redact_mark", &json!({ "doc": doc.0, "pages": [1], "find": "secret", "fill": "#112233" })).unwrap();
+
+        let too_many_words: Vec<String> = (0..=REDACT_MAX_WORDS).map(|i| format!("w{i}")).collect();
+        let err = a.call("redact_mark", &json!({ "doc": doc.0, "words": too_many_words })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("at most")));
+
+        let mut stream = String::from("BT /F1 1 Tf 1 590 Td 1 TL ");
+        let row = "a".repeat(200);
+        for _ in 0..55 {
+            stream.push('(');
+            stream.push_str(&row);
+            stream.push_str(") Tj T* ");
+        }
+        stream.push_str("ET");
+        let many_pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 600 600] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", stream)
+            .build();
+        let big = a.session.open("many.pdf", None, Arc::new(many_pdf), None).unwrap();
+        let err = a.call("redact_mark", &json!({ "doc": big.0, "regex": "a" })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("10000")));
+    }
+}

@@ -512,4 +512,129 @@ mod tests {
         let res = convert_colours(&mut doc, &[0], &settings, &mut |_, _, _| None).unwrap();
         assert_eq!(res.pages, 1);
     }
+
+    #[test]
+    fn convert_colours_edge_cases_and_shared_objects() {
+        assert_eq!(components(ColourTarget::Cmyk, [0.0005, 0.0005, 0.0005], false), vec![0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(op_for(ColourTarget::Rgb, true), "RG");
+        let empty = Document::new_empty();
+        assert!(!device_cmyk(&empty, &Object::Null, &Dict::new()));
+
+        // Deep q stack (>512) and unmatched Q.
+        let deep = format!("{} {} Q 1 0 0 rg", "q ".repeat(514), "Q ".repeat(514));
+        let mut st = State::default();
+        let (out, n) = rewrite(deep.as_bytes(), &mut st, &empty, &Dict::new(), &ConvertColours::default());
+        assert!(out.is_some() && n == 1);
+
+        // Two-page doc with shared form (referenced twice on p0), bad-filter form, unchanged form,
+        // outer form with inner shared form, shared annotation, null annot, null XObject on p1.
+        let mut doc = Document::new_empty();
+        let make_form = |doc: &mut Document, extra: Dict, bytes: &[u8]| {
+            let mut d = extra;
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Form"));
+            doc.add(Object::Stream(Stream::from_raw(d, bytes.to_vec())))
+        };
+        let shared_form = make_form(&mut doc, Dict::new(), b"1 0 0 rg");
+        let mut bad_dict = Dict::new();
+        bad_dict.set(b"Filter".to_vec(), Object::name("NoSuchFilter"));
+        let bad_form = make_form(&mut doc, bad_dict, b"garbage");
+        let plain_form = make_form(&mut doc, Dict::new(), b"0 0 m 10 10 l S");
+
+        let mut inner_xo = Dict::new();
+        inner_xo.set(b"S".to_vec(), Object::Ref(shared_form));
+        let mut outer_res = Dict::new();
+        outer_res.set(b"XObject".to_vec(), Object::Dict(inner_xo));
+        let mut outer_d = Dict::new();
+        outer_d.set(b"Resources".to_vec(), Object::Dict(outer_res));
+        let outer_form = make_form(&mut doc, outer_d, b"/S Do");
+
+        let shared_ap = make_form(&mut doc, Dict::new(), b"1 0 0 rg");
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(shared_ap));
+        let mut annot = Dict::new();
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        let annot_ref = doc.add(Object::Dict(annot));
+        let null_ref = doc.add(Object::Null);
+
+        let mut p0_xo = Dict::new();
+        p0_xo.set(b"A".to_vec(), Object::Ref(shared_form));
+        p0_xo.set(b"B".to_vec(), Object::Ref(shared_form));
+        p0_xo.set(b"Bad".to_vec(), Object::Ref(bad_form));
+        p0_xo.set(b"Plain".to_vec(), Object::Ref(plain_form));
+        p0_xo.set(b"Outer".to_vec(), Object::Ref(outer_form));
+        let mut p0_res = Dict::new();
+        p0_res.set(b"XObject".to_vec(), Object::Dict(p0_xo));
+
+        let mut p1_xo = Dict::new();
+        p1_xo.set(b"A".to_vec(), Object::Ref(shared_form));
+        p1_xo.set(b"A2".to_vec(), Object::Ref(shared_form));
+        p1_xo.set(b"Null".to_vec(), Object::Ref(null_ref));
+        let mut p1_res = Dict::new();
+        p1_res.set(b"XObject".to_vec(), Object::Dict(p1_xo));
+
+        let p0 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(p0_res)),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot_ref)])),
+        ])));
+        let p1 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(p1_res)),
+            (b"Annots".to_vec(), Object::Array(vec![Object::Ref(annot_ref), Object::Null])),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0), Object::Ref(p1)])),
+            (b"Count".to_vec(), Object::Int(2)),
+        ])));
+        doc.update_dict(p0, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("p0");
+        doc.update_dict(p1, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("p1");
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        let settings = ConvertColours { target: ColourTarget::Gray, annotations: true, ..Default::default() };
+        let res = convert_colours(&mut doc, &[0], &settings, &mut |_, _, _| None).expect("convert");
+        assert_eq!((res.pages, res.colours), (1, 1));
+
+        let xobjects_of = |page_ref| {
+            doc.get(page_ref)
+                .as_dict()
+                .and_then(|d| d.get(b"Resources"))
+                .and_then(|r| doc.resolve(r).as_dict().cloned())
+                .and_then(|r| r.get(b"XObject").cloned())
+                .and_then(|x| doc.resolve(&x).as_dict().cloned())
+                .expect("xobjects")
+        };
+        let p0_xo_after = xobjects_of(p0);
+        let p1_xo_after = xobjects_of(p1);
+        let p0_a = p0_xo_after.get(b"A").and_then(Object::as_ref).expect("p0 A");
+        let p0_b = p0_xo_after.get(b"B").and_then(Object::as_ref).expect("p0 B");
+        assert_ne!(p0_a, shared_form);
+        assert_eq!(p0_a, p0_b);
+        let copy_bytes = String::from_utf8(stream_of(&doc, p0_a).expect("copy").decoded().expect("dec")).expect("utf8");
+        let tokens: Vec<&str> = copy_bytes.split_whitespace().collect();
+        assert_eq!(tokens.len(), 2, "unexpected rewritten stream: {copy_bytes}");
+        assert_eq!(tokens[1], "g");
+        let gray: f64 = tokens[0].parse().expect("grayscale operand");
+        assert!((gray - 0.299).abs() < 1e-3, "expected BT.601 luma ~0.299 for red, got {gray}");
+        assert_eq!(p0_xo_after.get(b"Bad").and_then(Object::as_ref), Some(bad_form));
+        assert_eq!(stream_of(&doc, bad_form).expect("bad").raw.as_ref(), b"garbage");
+        assert_eq!(p0_xo_after.get(b"Plain").and_then(Object::as_ref), Some(plain_form));
+        assert_eq!(stream_of(&doc, plain_form).expect("plain").decoded().expect("dec"), b"0 0 m 10 10 l S");
+        let outer_s = stream_of(&doc, outer_form)
+            .expect("outer")
+            .dict
+            .get(b"Resources")
+            .and_then(|r| doc.resolve(r).as_dict().cloned())
+            .and_then(|r| r.get(b"XObject").cloned())
+            .and_then(|x| doc.resolve(&x).as_dict().cloned())
+            .and_then(|x| x.get(b"S").and_then(Object::as_ref));
+        assert_eq!(outer_s, Some(p0_a));
+        assert_eq!(p1_xo_after.get(b"A").and_then(Object::as_ref), Some(shared_form));
+        assert_eq!(stream_of(&doc, shared_form).expect("orig").decoded().expect("dec"), b"1 0 0 rg");
+        assert_eq!(stream_of(&doc, shared_ap).expect("ap").decoded().expect("dec"), b"1 0 0 rg");
+    }
 }

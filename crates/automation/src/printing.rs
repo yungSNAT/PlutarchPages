@@ -606,4 +606,40 @@ mod tests {
             assert_eq!(paper_size(spec), None, "{spec}");
         }
     }
+
+    #[test]
+    fn print_and_colour_option_variants_and_errors() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out.pdf").to_string_lossy().into_owned();
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, std::sync::Arc::new(bytes), None).unwrap();
+
+        // doc_convert_colours to rgb
+        a.convert_colours(&Args(&json!({ "doc": doc.0, "to": "rgb" }))).unwrap();
+
+        // printer_papers with "default" returns a well-formed payload regardless of host printers
+        let papers = a.printer_papers(&Args(&json!({ "printer": "default" }))).unwrap();
+        assert_eq!(papers["printer"], "default");
+        assert_eq!(papers["count"], papers["papers"].as_array().unwrap().len());
+
+        // doc_print subset, layout custom/multiple/booklet, orientation errors & valid arms
+        a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "subset": "odd", "layout": "custom", "scale": 80.0 }))).unwrap();
+        assert!(a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "subset": "bogus" }))).is_err());
+        assert!(a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "orientation": "bogus" }))).is_err());
+
+        for order in ["horizontal-reversed", "vertical", "vertical-reversed"] {
+            a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "layout": "multiple", "order": order }))).unwrap();
+        }
+        assert!(a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "layout": "multiple", "order": "bogus" }))).is_err());
+
+        for sub in ["front", "back"] {
+            a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "layout": "booklet", "booklet_subset": sub }))).unwrap();
+        }
+        assert!(a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "layout": "booklet", "booklet_subset": "bogus" }))).is_err());
+    }
 }

@@ -308,7 +308,9 @@ pub(crate) fn outline_glyph_resources(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::types::{AddedImage, AddedText, Family};
+    use super::{Content, Dict, Document, ShapedScript, draw, draw_laid_shaped, outline_glyph_resources, shaped_glyph};
+    use pdfcraft_cos::ObjRef;
 
     #[test]
     fn outline_glyph_resources_handles_hebrew_and_latin_scripts() {
@@ -316,7 +318,28 @@ mod tests {
         let mut fonts = Dict::new();
         let empty = pdfcraft_fonts::source_shaping::ShapedRun { glyphs: Vec::new(), advance: 0.0 };
         for script in [ShapedScript::Hebrew, ShapedScript::Latin] {
-            assert!(outline_glyph_resources(&mut doc, &mut fonts, &empty, script).unwrap().is_empty());
+            assert!(outline_glyph_resources(&mut doc, &mut fonts, &empty, script).expect("empty run").is_empty());
         }
+    }
+
+    #[test]
+    fn draw_covers_courier_ascii_invalid_image_shaped_error_and_char_spacing() {
+        let mut doc = Document::new_empty();
+        let view = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let courier = AddedText { rect: [0.0, 0.0, 100.0, 50.0], text: "hi".into(), family: Family::Courier, ..Default::default() };
+        let (_, res) = draw(&mut doc, &Content::Text(courier), view, &Dict::new(), false).expect("courier ascii");
+        assert!(res.get(b"Font").is_some());
+
+        let bad_img = Content::Image(AddedImage::new([0.0, 0.0, 20.0, 20.0], ObjRef::new(999, 0)));
+        assert!(draw(&mut doc, &bad_img, view, &Dict::new(), false).is_err());
+
+        let bad_thai = AddedText { rect: [0.0, 0.0, 100.0, 50.0], text: "\u{0E3B}".into(), ..Default::default() };
+        assert!(draw(&mut doc, &Content::Text(bad_thai), view, &Dict::new(), false).is_err());
+
+        let spaced = AddedText { rect: [0.0, 0.0, 100.0, 50.0], text: "a".into(), char_spacing: 1.5, ..Default::default() };
+        let mut fonts = Dict::new();
+        let mut out = Vec::new();
+        draw_laid_shaped(&mut doc, &spaced, &[], &Dict::new(), &mut fonts, &mut out, shaped_glyph).expect("laid shaped");
+        assert!(String::from_utf8_lossy(&out).contains("1.5 Tc"));
     }
 }

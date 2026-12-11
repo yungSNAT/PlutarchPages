@@ -690,3 +690,74 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Dict, Document, HashSet, ObjRef, Object, flatten, has_value, refreshed, retained_annotations, take_threads, xobject_name};
+    use pdfcraft_cos::Stream;
+
+    #[test]
+    fn flatten_helpers_and_indirect_annots_array() {
+        let mut doc = Document::new_empty();
+        let mut d_null = Dict::new();
+        d_null.set(b"V".to_vec(), Object::Null);
+        assert!(!has_value(&doc, &d_null));
+        let mut d_arr = Dict::new();
+        d_arr.set(b"V".to_vec(), Object::Array(Vec::new()));
+        assert!(!has_value(&doc, &d_arr));
+
+        let mut max_n = u32::MAX;
+        assert_eq!(xobject_name(&Dict::new(), &Dict::new(), &mut max_n), "PCFl0");
+
+        // refreshed when page.obj is not a dict.
+        let p = pdfcraft_model::Page { obj: ObjRef::new(999, 0), dict: Dict::new() };
+        assert_eq!(refreshed(&doc, &p).obj, p.obj);
+
+        // retained_annotations with inline non-transferable and duplicate ref.
+        let mut bad_oc = Dict::new();
+        bad_oc.set(b"OC".to_vec(), Object::Null);
+        let bad_ref = doc.add(Object::Dict(bad_oc.clone()));
+        let ret = retained_annotations(&doc, &[Object::Dict(bad_oc), Object::Ref(bad_ref), Object::Ref(bad_ref)], true);
+        assert!(ret.inline.contains(&0) && ret.refs.contains(&bad_ref));
+
+        // take_threads when a reply is already in `gone`.
+        let parent_ref = doc.add(Object::Dict(Dict::new()));
+        let mut reply_d = Dict::new();
+        reply_d.set(b"Subtype".to_vec(), Object::name("Text"));
+        reply_d.set(b"IRT".to_vec(), Object::Ref(parent_ref));
+        let reply_ref = doc.add(Object::Dict(reply_d));
+        let mut gone = HashSet::from([parent_ref, reply_ref]);
+        let mut gone_inline = HashSet::new();
+        take_threads(&doc, &[Object::Ref(parent_ref), Object::Ref(reply_ref)], &mut gone, &mut gone_inline, |_, _| false);
+
+        // Indirect /Annots array on page.
+        let mut ap_d = Dict::new();
+        ap_d.set(b"Type".to_vec(), Object::name("XObject"));
+        ap_d.set(b"Subtype".to_vec(), Object::name("Form"));
+        ap_d.set(b"BBox".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+        let ap_ref = doc.add(Object::Stream(Stream::from_raw(ap_d, b"0 0 10 10 re f".to_vec())));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(ap_ref));
+        let mut annot = Dict::new();
+        annot.set(b"Subtype".to_vec(), Object::name("Square"));
+        annot.set(b"Rect".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+        annot.set(b"AP".to_vec(), Object::Dict(ap));
+        let a_ref = doc.add(Object::Dict(annot));
+        let annots_ref = doc.add(Object::Array(vec![Object::Ref(a_ref)]));
+        let p_ref = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+            (b"Annots".to_vec(), Object::Ref(annots_ref)),
+        ])));
+        let pages_ref = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p_ref)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let cat_ref =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages_ref))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        assert_eq!(flatten(&mut doc, &[0], true, false).expect("flatten"), 1);
+    }
+}

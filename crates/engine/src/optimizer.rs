@@ -158,3 +158,24 @@ impl OptimizeJob {
         Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, EditError, Session, optimize};
+
+    #[test]
+    fn optimize_job_returns_cancelled_when_progress_stops_mid_run() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("opt.pdf", None, bytes, None).unwrap();
+        let job = s.optimize_job(id, &optimize::Settings::default(), &[]).unwrap();
+        let res = job.run(|_| false);
+        assert!(matches!(res, Err(EditError::Cancelled)));
+    }
+}

@@ -54,22 +54,27 @@ impl Automation {
 /// Read a resolved model file of at most `max` bytes. Its size (from the file system) and its first
 /// bytes are checked before the rest is read, so a large file that is not a model is never loaded.
 fn read_model(path: &Path, max: usize) -> Result<Vec<u8>> {
-    use std::io::Read as _;
     let io = |e: std::io::Error| failed(format!("{}: {e}", path.display()));
     let too_large = |size: u64| failed(format!("the 3D model is {size} bytes; the largest accepted is {max}"));
     let cap = u64::try_from(max).unwrap_or(u64::MAX);
-    let mut file = std::fs::File::open(path).map_err(io)?;
+    let file = std::fs::File::open(path).map_err(io)?;
     if let Ok(meta) = file.metadata()
         && meta.is_file()
         && meta.len() > cap
     {
         return Err(too_large(meta.len()));
     }
+    read_model_bounded(file, max, io)
+}
+
+fn read_model_bounded(mut reader: impl std::io::Read, max: usize, io: impl Fn(std::io::Error) -> ToolError) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let cap = u64::try_from(max).unwrap_or(u64::MAX);
     let mut bytes = Vec::new();
-    (&mut file).take(4).read_to_end(&mut bytes).map_err(io)?;
+    (&mut reader).take(4).read_to_end(&mut bytes).map_err(&io)?;
     Model3dFormat::detect(&bytes).map_err(failed)?;
     let rest = cap.saturating_add(1).saturating_sub(bytes.len() as u64);
-    file.take(rest).read_to_end(&mut bytes).map_err(io)?;
+    reader.take(rest).read_to_end(&mut bytes).map_err(&io)?;
     if bytes.len() > max {
         return Err(failed(format!("the 3D model is more than {max} bytes, the largest accepted")));
     }
@@ -110,5 +115,14 @@ mod tests {
             let err = read_model(&file(dir.path(), "junk.bin", junk), 64).unwrap_err().to_string();
             assert!(err.contains("not a 3D model"), "{junk:?}: {err}");
         }
+    }
+
+    #[test]
+    fn missing_file_and_streaming_overflow_report_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = read_model(&dir.path().join("missing.prc"), 64).unwrap_err().to_string();
+        assert!(err.contains("missing.prc"), "{err}");
+        let err = read_model_bounded(&b"PRC\0morebytes"[..], 6, failed).unwrap_err().to_string();
+        assert!(err.contains("more than 6 bytes"), "{err}");
     }
 }

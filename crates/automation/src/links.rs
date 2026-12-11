@@ -364,3 +364,50 @@ fn dest_view_value(view: DestView) -> Value {
         DestView::FitR { rect } => json!({ "kind": "fit_r", "rect": rect }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_engine::{LinkHighlight, LinkStyle, LinkZoom};
+    use pdfcraft_render::DestView;
+    use serde_json::json;
+
+    use super::{dest_view_value, link_zoom, zoom_value};
+    use crate::{Args, Automation};
+
+    #[test]
+    fn link_helpers_and_validation_paths() {
+        assert_eq!(link_zoom(&Args(&json!({ "zoom": "fit_height" }))).unwrap(), Some(LinkZoom::FitHeight));
+        assert_eq!(zoom_value(LinkZoom::FitHeight), json!("fit_height"));
+        assert_eq!(dest_view_value(DestView::FitV { left: Some(0.2) })["kind"], "fit_v");
+        assert_eq!(dest_view_value(DestView::FitR { rect: [0.0, 0.0, 10.0, 10.0] })["kind"], "fit_r");
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // link_action errors
+        assert!(a.link_action(&Args(&json!({ "doc": doc.0, "url": "https://a.test", "to_page": 1 })), None).is_err());
+        assert!(a.link_action(&Args(&json!({ "doc": doc.0, "to_page": 5 })), None).is_err());
+
+        // link_style width + all highlight variants + unknown
+        for (h, expected) in
+            [("none", LinkHighlight::None), ("invert", LinkHighlight::Invert), ("outline", LinkHighlight::Outline), ("inset", LinkHighlight::Inset)]
+        {
+            let s = a.link_style(&Args(&json!({ "width": 2.0, "highlight": h })), LinkStyle::default()).unwrap();
+            assert_eq!(s.highlight, expected);
+            assert_eq!(s.width, 2.0);
+        }
+        assert!(a.link_style(&Args(&json!({ "highlight": "bogus" })), LinkStyle::default()).is_err());
+
+        // link_open / link_delete error paths
+        assert!(a.link_open(&Args(&json!({ "doc": doc.0, "page": 2, "index": 1 }))).is_err());
+        assert!(a.link_open(&Args(&json!({ "doc": doc.0, "page": 1, "index": 1 }))).is_err());
+        assert!(a.link_delete(&Args(&json!({ "doc": doc.0, "page": 1, "index": 1 }))).is_err());
+    }
+}

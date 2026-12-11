@@ -157,3 +157,50 @@ impl Automation {
         Ok(json!({"path":target,"count":all.measurements.len(),"unsupported":all.unsupported.len(),"truncated":all.truncated}))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    fn blank_pdf() -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build()
+    }
+
+    #[test]
+    fn measurement_validation_and_unsupported_listing() {
+        let mut a = Automation::new();
+        let doc = a.session.open("doc.pdf", None, Arc::new(blank_pdf()), None).unwrap();
+
+        let many = vec![json!([1.0, 2.0]); pdfcraft_engine::measure::MAX_POINTS + 1];
+        let err = a.call("measure_info", &json!({ "doc": doc.0, "page": 1, "points": many })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("2048")));
+
+        let err = a.call("measure_info", &json!({ "doc": doc.0, "page": 1, "points": [[2e9, 0.0], [1.0, 1.0]] })).unwrap_err();
+        assert!(err.to_string().contains("within 1e9"));
+
+        let err = a.call("measure_scale", &json!({ "doc": doc.0, "page": 1, "points": [[1.0, 1.0]], "distance": 10.0 })).unwrap_err();
+        assert!(err.to_string().contains("exactly two points"));
+
+        let err = a.call("measure_scale", &json!({ "doc": doc.0, "page": 1, "units_per_point": 1.0, "rect": [0.0, 0.0, 2e9, 100.0] })).unwrap_err();
+        assert!(err.to_string().contains("viewport coordinates"));
+
+        // An annotation with a geospatial /Measure dictionary is reported in `unsupported`.
+        let unsupported_pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /Line /Rect [10 10 90 90] /L [10 10 90 90] /IT /LineDimension /Measure << /Type /Measure /Subtype /GEO >> >>")
+            .build();
+        let doc2 = a.session.open("unsup.pdf", None, Arc::new(unsupported_pdf), None).unwrap();
+        let list = a.measurement_list(&Args(&json!({ "doc": doc2.0, "page": 1 }))).unwrap();
+        assert_eq!(list["unsupported"].as_array().unwrap().len(), 1);
+    }
+}

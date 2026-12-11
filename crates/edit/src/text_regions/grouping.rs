@@ -310,12 +310,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // second step to compare, stays a break. The old cap of 2.5 × the size joined the
             // blank line too.
             let own_leading = block.rows.len().checked_sub(2).and_then(|i| {
-                let above = block.rows.get(i)?.first().and_then(|n| lines.get(*n));
-                let below = prev_row.first().and_then(|n| lines.get(*n));
-                match (above, below) {
-                    (Some(above), Some(below)) => Some((above.frame_origin().1 - below.frame_origin().1).abs()),
-                    _ => None,
-                }
+                let above = lines.get(*block.rows.get(i)?.first()?)?;
+                let below = lines.get(*prev_row.first()?)?;
+                Some((above.frame_origin().1 - below.frame_origin().1).abs())
             });
             let stated = (prev.origin.state.leading > 0.0).then(|| prev.wrap_leading()).filter(|lead| lead.is_finite() && *lead > tol * 0.4);
             // The next row is not in this block yet. Its gap is only a leading when it matches
@@ -489,4 +486,30 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
     let middle = sizes.len() / 2;
     let upper = sizes.get(middle).copied()?;
     if sizes.len().is_multiple_of(2) { sizes.get(middle.saturating_sub(1)).map(|lower| (lower + upper) / 2.0) } else { Some(upper) }
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{TextBlock, reflow_text};
+
+    #[test]
+    fn reflow_text_returns_editor_text_when_row_count_mismatches() {
+        let block = TextBlock {
+            text: "a\nb".into(),
+            rect: [0.0, 0.0, 50.0, 20.0],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: vec![0],
+            rows: vec![vec![0]],
+            editor_text: "a\nb".into(),
+            reflow_text: String::new(),
+            spans: vec![(0..3, 0)],
+            invisible: false,
+        };
+        assert_eq!(reflow_text(&block, &[]), "a\nb");
+    }
 }

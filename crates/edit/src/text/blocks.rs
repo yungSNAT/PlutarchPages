@@ -151,9 +151,7 @@ fn edit_script<T: PartialEq>(a: &[T], b: &[T], max: usize) -> Option<Vec<Step>> 
                 x += 1;
                 y += 1;
             }
-            if let Some(slot) = usize::try_from(k + max + 1).ok().and_then(|i| v.get_mut(i)) {
-                *slot = x;
-            }
+            v[(k + max + 1) as usize] = x;
             if x >= n && y >= m {
                 return Some(backtrack(&trace, n, m, max));
             }
@@ -381,10 +379,7 @@ pub fn clear_block(doc: &mut Document, page: usize, block: usize) -> Result<(), 
         if !adjustment.is_finite() || (denominator == 0.0 && s.advance != 0.0) {
             return Err(EditError::Invalid("the paragraph's text advance cannot be previewed".into()));
         }
-        let mut replacement = Vec::new();
-        if let Some(op) = ops.get(s.op) {
-            replacement.extend(show_side_effects(op));
-        }
+        let mut replacement = show_side_effects(&ops[s.op]);
         replacement.push(Op::new("TJ", vec![Object::Array(vec![pdfcraft_content::num(adjustment)])]));
         patches.insert(s.op, replacement);
     }
@@ -454,7 +449,6 @@ pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec
         let mut soft = false;
         // The gap consumed right before `line` started: 0 until a wrap sets it.
         let mut wrap_gap = 0usize;
-        let start = out.len();
         // The separators read since the last word: each one boundary between `split` pieces.
         let mut gap = 0usize;
         for (k, word) in row.split(paragraph_separator).enumerate() {
@@ -482,9 +476,7 @@ pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec
             }
         }
         line.push_str(&" ".repeat(gap));
-        if !line.is_empty() || out.len() == start {
-            out.push((line, soft, wrap_gap));
-        }
+        out.push((line, soft, wrap_gap));
     }
     out
 }
@@ -562,4 +554,67 @@ pub struct RangeStyle {
     pub underline: Option<bool>,
     pub char_spacing: Option<f64>,
     pub scale: Option<f64>,
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{Document, Object, TextBlock, clear_block};
+    use pdfcraft_cos::{Dict, Stream};
+
+    #[test]
+    fn edited_spans_handles_size_cap_and_changed_word_cap() {
+        let old: String = (0..70).map(|i| format!("a{i}")).collect::<Vec<_>>().join(" ");
+        let new: String = (0..70).map(|i| format!("b{i}")).collect::<Vec<_>>().join(" ");
+        let block = TextBlock {
+            text: old.clone(),
+            rect: [0.0, 0.0, 100.0, 20.0],
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: vec![0],
+            rows: vec![vec![0]],
+            editor_text: old.clone(),
+            reflow_text: old,
+            spans: vec![(0..20, 0)],
+            invisible: false,
+        };
+        assert!(!block.edited_spans(&new).is_empty());
+        let huge = "x".repeat(4_000_001);
+        assert_eq!(block.edited_spans(&huge), vec![(0..huge.len(), 0)]);
+    }
+
+    #[test]
+    fn clear_block_rejects_non_finite_advance() {
+        let mut doc = Document::new_empty();
+        let mut font = Dict::new();
+        font.set(b"Type".to_vec(), Object::name("Font"));
+        font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(font));
+        let mut res = Dict::new();
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+        let stream = doc.add(Object::Stream(Stream::flate(Dict::new(), b"BT /F1 12 Tf 1e308 Tc 10 100 Td (a) Tj ET")));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(200)]));
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        page.set(b"Contents".to_vec(), Object::Ref(stream));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        assert!(clear_block(&mut doc, 0, 0).is_err());
+    }
 }

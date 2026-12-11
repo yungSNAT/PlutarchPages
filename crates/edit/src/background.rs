@@ -204,3 +204,52 @@ fn covers(outer: &Quad, page: &[f64; 4]) -> bool {
     }
     [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].iter().all(|&p| (0..4).all(|i| cross(outer[i], outer[(i + 1) % 4], p) * area.signum() >= 0.0))
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::page_background;
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    fn doc_with(content: &[u8], gstates: Option<Dict>) -> Document {
+        let mut doc = Document::new_empty();
+        let stream = doc.add(Object::Stream(Stream::flate(Dict::new(), content)));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        page.set(b"Contents".to_vec(), Object::Ref(stream));
+        if let Some(gs) = gstates {
+            let mut res = Dict::new();
+            res.set(b"ExtGState".to_vec(), Object::Dict(gs));
+            page.set(b"Resources".to_vec(), Object::Dict(res));
+        }
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        doc.update_dict(page_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).expect("parent");
+        let mut catalog = Dict::new();
+        catalog.set(b"Type".to_vec(), Object::name("Catalog"));
+        catalog.set(b"Pages".to_vec(), Object::Ref(pages_ref));
+        let cat_ref = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat_ref));
+        doc
+    }
+
+    #[test]
+    fn page_background_handles_deep_saves_cs_sc_gstate_and_degenerate_rects() {
+        let deep = format!("{} {} Q 1 2 cm /Missing gs n /DeviceGray cs 0.5 sc 0 0 100 100 re f", "q ".repeat(66), "Q ".repeat(66));
+        assert_eq!(page_background(&doc_with(deep.as_bytes(), None), 0).expect("gray"), Some([0.5, 0.5, 0.5]));
+
+        let mut gs = Dict::new();
+        let mut g1 = Dict::new();
+        g1.set(b"BM".to_vec(), Object::Array(vec![Object::name("Normal")]));
+        gs.set(b"G1".to_vec(), Object::Dict(g1));
+        let cmyk_doc = doc_with(b"/G1 gs /DeviceCMYK cs 0 0 0 1 sc 0 0 100 100 re f", Some(gs));
+        assert_eq!(page_background(&cmyk_doc, 0).expect("cmyk"), Some([0.0, 0.0, 0.0]));
+
+        assert_eq!(page_background(&doc_with(b"0 0 re f", None), 0).expect("bad re"), None);
+        assert_eq!(page_background(&doc_with(b"0 0 0 100 re f", None), 0).expect("zero area"), None);
+    }
+}

@@ -536,3 +536,32 @@ impl Session {
         write_full(&doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, DataFormat, Session};
+
+    #[test]
+    fn convert_and_editorless_exports_cover_fallback_paths() {
+        let mut s = Session::new();
+        assert!(s.convert_to_pdf_noted("data.csv", &Arc::new(b"a,b\n1,2\n".to_vec())).is_ok());
+        assert!(s.convert_to_pdf_noted("notes.md", &Arc::new(b"# Heading\n".to_vec())).is_ok());
+        assert!(s.convert_to_pdf_noted("mail.eml", &Arc::new(b"Subject: Hi\r\n\r\nHello\r\n".to_vec())).is_ok());
+
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let id = s.open("doc.pdf", None, bytes, None).unwrap();
+        assert!(s.export_data(id, DataFormat::Xdp, false, true).is_err());
+        s.doc_mut(id).unwrap().editor = None;
+        assert!(s.export_data(id, DataFormat::Xfdf, true, true).is_ok());
+        assert!(s.export_comments(id, &[]).is_ok());
+        assert_eq!(s.print_text_up(id, &[0]).len(), 1);
+        s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
+        assert!(s.print_text_up(id, &[0]).is_empty());
+    }
+}

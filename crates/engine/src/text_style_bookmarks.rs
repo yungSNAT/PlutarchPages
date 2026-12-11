@@ -244,4 +244,41 @@ mod tests {
         assert!(!s(12.0).matches(&TextStyle { bold: false, ..s(12.0) }));
         assert!(!s(12.0).matches(&TextStyle { font: "Times".into(), ..s(12.0) }));
     }
+
+    #[test]
+    fn headings_cap_title_continuation_and_bookmark_count() {
+        let long_title = "A".repeat(310);
+        let content = format!("BT /F1 18 Tf 20 500 Td ({long_title}) Tj ET\nBT /F1 18 Tf 20 480 Td (Continued) Tj ET\n");
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 600] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", content.as_bytes())
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        );
+        let doc = Document::open(bytes).unwrap();
+        let level = TextStyle { font: "Helvetica".into(), size: 18.0, bold: false, italic: false };
+        let entries = headings(&doc, std::slice::from_ref(&level));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.chars().count(), MAX_TITLE_CHARS);
+
+        let mut many = String::new();
+        for i in 0..=MAX_BOOKMARKS {
+            let y = 10 + i * 40;
+            many.push_str(&format!("BT /F1 18 Tf 20 {y} Td (H) Tj ET\n"));
+        }
+        let many_bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 500000] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", many.as_bytes())
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        );
+        let many_doc = Document::open(many_bytes).unwrap();
+        assert_eq!(headings(&many_doc, &[level]).len(), MAX_BOOKMARKS);
+    }
 }

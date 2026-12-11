@@ -209,3 +209,32 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &Object
 #[cfg(test)]
 #[path = "object_clip_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{ObjectClip, ObjectTarget, delete};
+    use crate::ObjectKind;
+    use std::sync::Arc;
+
+    #[test]
+    fn clip_eq_debug_and_missing_paragraph_delete() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        let clip = ObjectClip {
+            copied: pdfcraft_edit::CopiedObjects { content: Vec::new(), resources: pdfcraft_cos::Dict::new(), rect: [0.0; 4], objects: Vec::new() },
+            source: cos.clone(),
+            doc: crate::DocId(1),
+            page: 0,
+        };
+        assert_eq!(clip, clip.clone());
+        assert!(format!("{clip:?}").contains("ObjectClip"));
+        let err = delete(&mut cos, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 99 }], |_, _| Ok(()));
+        assert!(err.is_err());
+    }
+}

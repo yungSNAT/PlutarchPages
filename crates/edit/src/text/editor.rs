@@ -158,3 +158,15 @@ pub(crate) fn layout_draft(
         .is_some_and(|r| r[0] < source.rect[0] - 0.5 || r[1] < source.rect[1] - 0.5 || r[2] > source.rect[2] + 0.5 || r[3] > source.rect[3] + 0.5);
     Ok(TextEditLayout { source_rect: source.rect, draft_rect: rect, overflow })
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{BUILTIN_THAI_FONT, Dict, Object, builtin_thai_choice};
+
+    #[test]
+    fn builtin_thai_choice_disambiguates_existing_name() {
+        let mut fonts = Dict::new();
+        fonts.set(BUILTIN_THAI_FONT.as_bytes().to_vec(), Object::Null);
+        assert_eq!(builtin_thai_choice(&fonts), format!("{BUILTIN_THAI_FONT}_"));
+    }
+}

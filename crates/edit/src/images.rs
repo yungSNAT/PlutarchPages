@@ -392,9 +392,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let Some(name) = op.name(0) else { continue };
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
-                    if let Some(r) = form.obj {
-                        forms.path.push(r);
-                    }
+                    forms.path.push(form.obj);
                     let bounds =
                         drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
                             let a = b.as_array()?;
@@ -405,9 +403,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
                     let piece = stream(op);
                     walk(doc, &parse(&form.data).ops, form.resources(resources), &mut inner, &|_| piece, forms, out)?;
-                    if form.obj.is_some() {
-                        forms.path.pop();
-                    }
+                    forms.path.pop();
                     continue;
                 }
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
@@ -2034,6 +2030,218 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::{
+        Arc, BezPath, ClipPath, Dict, Document, DrawingStateTracker, EffectiveGState, ExtendedGStateTracker, ExtractedScopeState, ImageChange,
+        ImageState, MAX_ACTIVE_GS_OPS, Matrix, Object, Op, Point, app_crop_ranges, build_relocated_unit_ops, change_image, clip_path_to_ops,
+        determine_arrange_spans, extract_scope_state, image_ops, image_scopes, initial_param, page_images, scan_leaking_ops, set_color,
+        translate_images, turn_about_centre,
+    };
+    use pdfcraft_cos::Stream;
+
+    fn image_doc(content: &[u8], xobjects: Dict) -> Document {
+        let mut doc = Document::new_empty();
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.to_vec())));
+        let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xobjects))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        doc
+    }
+
+    #[test]
+    fn images_helpers_cover_state_trackers_clips_scopes_crop_and_translate() {
+        let mut st = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
+        st.apply(&Op::new("m", vec![Object::Int(0), Object::Int(0)])).expect("m");
+        st.apply(&Op::new("l", vec![Object::Int(10), Object::Int(0)])).expect("l");
+        st.apply(&Op::new("h", Vec::new())).expect("h");
+        assert!(st.current_point().is_some());
+        for _ in 0..4097 {
+            st.apply(&Op::new("q", Vec::new())).expect("q");
+        }
+        assert!(st.apply(&Op::new("q", Vec::new())).is_err());
+
+        // cm overflow to non-finite matrix.
+        let mut st_ov = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
+        let big_cm = Op::new("cm", vec![Object::Real(1e10), Object::Int(0), Object::Int(0), Object::Real(1e10), Object::Int(0), Object::Int(0)]);
+        for _ in 0..35 {
+            st_ov.apply(&big_cm).expect("cm");
+        }
+
+        // turn_about_centre quarters == 2.
+        let turned = turn_about_centre([0.0, 0.0, 10.0, 10.0], 2, false, false);
+        assert_eq!(turned[0], -1.0);
+
+        // EffectiveGState BM array, ExtendedGStateTracker overflow/Q/MAX_ACTIVE_GS_OPS.
+        let doc = Document::new_empty();
+        let mut eg = EffectiveGState::default();
+        let bm_arr = Arc::new(Object::Dict(Dict::from_iter([(b"BM".to_vec(), Object::Array(vec![Object::name("Multiply")]))])));
+        eg.merge_shared(&bm_arr, &doc, Matrix::IDENTITY);
+        assert_eq!(eg.bm.as_deref(), Some(b"Multiply".as_slice()));
+
+        let mut ext = ExtendedGStateTracker::default();
+        ext.step(&Op::new("Q", Vec::new()), &Dict::new(), &doc, Matrix::IDENTITY).expect("empty Q");
+        let mut gs_dict = Dict::new();
+        for i in 0..=MAX_ACTIVE_GS_OPS {
+            let name = format!("G{i}");
+            gs_dict.set(name.as_bytes().to_vec(), Object::Dict(Dict::new()));
+            ext.step(&Op::new("gs", vec![Object::name(&name)]), &gs_dict, &doc, Matrix::IDENTITY).expect("gs");
+        }
+        for _ in 0..4096 {
+            ext.step(&Op::new("q", Vec::new()), &Dict::new(), &doc, Matrix::IDENTITY).expect("q");
+        }
+        assert!(ext.step(&Op::new("q", Vec::new()), &Dict::new(), &doc, Matrix::IDENTITY).is_err());
+
+        // DrawingStateTracker, set_color, initial_param.
+        let mut slot = None;
+        set_color(&mut slot, &Op::new("sc", vec![Object::Int(1)]), "cs");
+        assert!(slot.is_some());
+        let mut dt = DrawingStateTracker::default();
+        dt.step(&Op::new("Q", Vec::new())).expect("empty Q");
+        for _ in 0..4096 {
+            dt.step(&Op::new("q", Vec::new())).expect("q");
+        }
+        assert!(dt.step(&Op::new("q", Vec::new())).is_err());
+        for p in ["w", "J", "M", "d", "Tz"] {
+            assert!(initial_param(p).is_some());
+        }
+
+        // clip_path_to_ops with CurveTo, QuadTo (None), and empty path.
+        let mut cpath = BezPath::new();
+        cpath.move_to(Point::new(0.0, 0.0));
+        cpath.curve_to(Point::new(1.0, 1.0), Point::new(2.0, 1.0), Point::new(3.0, 0.0));
+        cpath.close_path();
+        assert!(clip_path_to_ops(&ClipPath { path: Arc::new(cpath), even_odd: false, app_crop: false }).is_some());
+        let mut qpath = BezPath::new();
+        qpath.move_to(Point::new(0.0, 0.0));
+        qpath.quad_to(Point::new(1.0, 1.0), Point::new(2.0, 0.0));
+        assert!(clip_path_to_ops(&ClipPath { path: Arc::new(qpath), even_odd: false, app_crop: false }).is_none());
+        assert!(clip_path_to_ops(&ClipPath { path: Arc::new(BezPath::new()), even_odd: false, app_crop: false }).is_some());
+    }
+
+    #[test]
+    fn images_helpers_cover_scopes_crop_and_translate() {
+        // extract_scope_state edge cases, determine_arrange_spans unbalanced, scan_leaking_ops, build_relocated_unit_ops.
+        assert!(extract_scope_state(&[], 0, 0, Matrix::IDENTITY).expect("empty").is_none());
+        let scope_ops = vec![
+            Op::new("cm", vec![Object::Int(1), Object::Int(2)]),
+            Op::new("re", vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]),
+            Op::new("n", Vec::new()),
+            Op::new("Do", vec![Object::name("I")]),
+        ];
+        assert!(extract_scope_state(&scope_ops, 0, 3, Matrix::IDENTITY).expect("extract").is_some());
+        let unbal = vec![Op::new("q", Vec::new()), Op::new("Do", vec![Object::name("I")])];
+        assert!(determine_arrange_spans(&unbal, 1, &(0..2), false, false).is_err());
+
+        let leak_ops = vec![
+            Op::new("re", vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]),
+            Op::new("W", Vec::new()),
+            Op::new("n", Vec::new()),
+            Op::new("re", vec![Object::Int(0), Object::Int(0), Object::Int(5), Object::Int(5)]),
+            Op::new("n", Vec::new()),
+        ];
+        assert!(scan_leaking_ops(&leak_ops, 0, leak_ops.len()).1);
+
+        let ext_empty = ExtractedScopeState { clip_ops: Vec::new(), state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        let tiny = Matrix([1e-10, 0.0, 0.0, 1e-10, 0.0, 0.0]);
+        let huge = Matrix([1e308, 0.0, 0.0, 1e308, 0.0, 0.0]);
+        assert!(
+            build_relocated_unit_ops(
+                None,
+                &[(Op::new("gs", vec![Object::name("G")]), huge)],
+                &[],
+                ext_empty.clone(),
+                tiny,
+                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                false
+            )
+            .is_err()
+        );
+        assert!(build_relocated_unit_ops(None, &[], &[], ext_empty, tiny, huge.0, false).is_err());
+        let ext_clip =
+            ExtractedScopeState { clip_ops: vec![Op::new("n", Vec::new())], state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        assert!(build_relocated_unit_ops(None, &[], &[], ext_clip, Matrix::IDENTITY, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0], false).is_ok());
+
+        // image_scopes: >256 q, unmatched Q, bad cm, Do inside BT..ET.
+        let mut deep_sc: Vec<Op> = (0..257).map(|_| Op::new("q", Vec::new())).collect();
+        deep_sc.push(Op::new("Do", vec![Object::name("I")]));
+        assert!(image_scopes(&deep_sc, 257, "moved", 258).is_err());
+        let sc_ops = vec![
+            Op::new("Q", Vec::new()),
+            Op::new("cm", vec![Object::Int(1), Object::Int(2)]),
+            Op::new("BT", Vec::new()),
+            Op::new("Do", vec![Object::name("I")]),
+            Op::new("ET", Vec::new()),
+        ];
+        assert!(image_scopes(&sc_ops, 3, "moved", 5).is_err());
+
+        // app_crop_ranges with orphan marker.
+        assert!(app_crop_ranges(&[Op::new("MP", vec![Object::name("PdfCraftImageCrop")]), Op::new("Do", vec![Object::name("I")])], 0, 1).is_empty());
+
+        // page_images unknown subtype + empty BBox form, crop errors, image_ops missing, translate_images errors.
+        let mut doc_p = image_doc(b"/O Do /Z Do 50 0 0 50 10 10 cm /I Do", Dict::new());
+        let other_xo = doc_p.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Subtype".to_vec(), Object::name("PS"))]), Vec::new())));
+        let zero_form = doc_p.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"BBox".to_vec(), Object::Array([0, 0, 0, 10].into_iter().map(Object::Int).collect())),
+            ]),
+            Vec::new(),
+        )));
+        let img_xo = doc_p.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(10)),
+                (b"Height".to_vec(), Object::Int(10)),
+            ]),
+            Vec::new(),
+        )));
+        let xo =
+            Dict::from_iter([(b"O".to_vec(), Object::Ref(other_xo)), (b"Z".to_vec(), Object::Ref(zero_form)), (b"I".to_vec(), Object::Ref(img_xo))]);
+        let p0 = pdfcraft_model::pages(&doc_p)[0].obj;
+        doc_p
+            .update_dict(p0, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo))]))))
+            .expect("res");
+        assert_eq!(page_images(&doc_p, 0).expect("imgs").len(), 1);
+        assert!(change_image(&mut doc_p, 0, 0, &ImageChange::Crop([f64::NAN, 0.0, 10.0, 10.0])).is_err());
+        assert!(change_image(&mut doc_p, 0, 0, &ImageChange::Crop([100.0, 100.0, 120.0, 120.0])).is_err());
+        assert!(image_ops(&doc_p, 0, &[99]).is_err());
+        assert!(translate_images(&mut doc_p, 0, &[0], [1e14, 0.0]).is_err());
+
+        let mut doc_bt = image_doc(b"BT 50 0 0 50 10 10 cm /I Do ET", Dict::new());
+        let img_bt = doc_bt.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(10)),
+                (b"Height".to_vec(), Object::Int(10)),
+            ]),
+            Vec::new(),
+        )));
+        let p_bt = pdfcraft_model::pages(&doc_bt)[0].obj;
+        doc_bt
+            .update_dict(p_bt, |d| {
+                d.set(
+                    b"Resources".to_vec(),
+                    Object::Dict(Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"I".to_vec(), Object::Ref(img_bt))])))])),
+                );
+            })
+            .expect("res");
+        assert!(translate_images(&mut doc_bt, 0, &[0], [5.0, 0.0]).is_err());
+    }
 }
 
 #[cfg(test)]

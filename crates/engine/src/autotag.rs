@@ -92,3 +92,43 @@ impl Document {
         crate::a11y::running_text(&editor.cos).map_err(|e| e.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::Session;
+
+    fn page_pdf(content: &[u8]) -> Arc<Vec<u8>> {
+        Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 50000] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", content)
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        )
+    }
+
+    #[test]
+    fn preview_rejects_out_of_range_page_and_excess_blocks() {
+        let mut s = Session::new();
+        let id = s.open("blank.pdf", None, page_pdf(b"BT /F1 0 Tf 10 100 Td (x) Tj ET"), None).unwrap();
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.autotag_preview(5), Err("page 6 is outside the document".into()));
+        assert_eq!(
+            doc.autotag_preview(0),
+            Ok(super::Preview { candidates: Vec::new(), unclassified_images: 0, unclassified_text_blocks: 1, existing_structure: false }),
+        );
+
+        let mut many = String::new();
+        for i in 0..2_050 {
+            let y = 10 + i * 24;
+            many.push_str(&format!("BT /F1 12 Tf 10 {y} Td (b{i}) Tj ET\n"));
+        }
+        let big_id = s.open("many.pdf", None, page_pdf(many.as_bytes()), None).unwrap();
+        let big_doc = s.get(big_id).unwrap();
+        assert_eq!(big_doc.autotag_preview(0), Err("page 1 has too many text blocks to preview (maximum 2048)".into()));
+    }
+}

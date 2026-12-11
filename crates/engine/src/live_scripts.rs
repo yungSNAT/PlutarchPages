@@ -415,3 +415,19 @@ impl Document {
 #[cfg(test)]
 #[path = "live_scripts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::{DocId, Session};
+
+    #[test]
+    fn timers_handle_missing_doc_and_disabled_js() {
+        let mut s = Session::new();
+        let run = s.run_timers_at_most(DocId(999), 100.0, 1);
+        assert_eq!(run.ran, 0);
+
+        s.set_javascript(false);
+        let run = s.run_timers_at_most(DocId(999), 200.0, 2);
+        assert_eq!(run.ran, 0);
+    }
+}

@@ -456,3 +456,64 @@ impl Automation {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::{MAX_ALIGNS, opt_aligns, parse_align, style};
+    use crate::{Args, Automation, ToolError};
+    use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
+
+    fn blank_pages(n: usize) -> Vec<u8> {
+        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
+        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 200] >>", kids.join(" ")));
+        for _ in 0..n {
+            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
+        }
+        pdf.build()
+    }
+
+    #[test]
+    fn text_style_align_and_content_error_paths() {
+        let mut t = AddedText::default();
+        style(&Args(&json!({ "font": "helvetica", "italic": true })), &mut t).unwrap();
+        assert_eq!(t.family, FontFamily::Helvetica);
+        assert!(t.italic);
+        style(&Args(&json!({ "font": "courier" })), &mut t).unwrap();
+        assert_eq!(t.family, FontFamily::Courier);
+        assert!(style(&Args(&json!({ "font": "bogus" })), &mut t).is_err());
+
+        assert_eq!(parse_align("left").unwrap(), TextAlign::Left);
+        assert_eq!(parse_align("justify").unwrap(), TextAlign::Justify);
+
+        let too_many = json!({ "aligns": vec!["left"; MAX_ALIGNS + 1] });
+        assert!(opt_aligns(&Args(&too_many)).is_err());
+        assert!(opt_aligns(&Args(&json!({ "aligns": [123] }))).is_err());
+
+        let mut a = Automation::new();
+        let two = a.session.open("two.pdf", None, Arc::new(blank_pages(2)), None).unwrap();
+        let one = a.session.open("one.pdf", None, Arc::new(blank_pages(1)), None).unwrap();
+
+        // all: true on a blank page fails with 0 objects
+        let err = a.call("object_copy", &json!({ "doc": one.0, "page": 1, "all": true })).unwrap_err();
+        assert!(err.to_string().contains("0 objects"));
+
+        // Add text on page 2 of `two` and copy to 1-page `one` without `to_page`.
+        a.call("page_add_text", &json!({ "doc": two.0, "page": 2, "text": "Hi", "rect": [10, 10, 100, 40] })).unwrap();
+        let err = a.call("content_copy", &json!({ "doc": two.0, "page": 2, "index": 1, "to_doc": one.0 })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("out of range")));
+
+        // Add an image and try to set `text` on it.
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("dot.png");
+        let png = crate::encode_png(1, 1, &[255, 0, 0, 255]).unwrap();
+        std::fs::write(&img, png).unwrap();
+        a.call("page_add_image", &json!({ "doc": one.0, "page": 1, "path": img.to_string_lossy(), "rect": [10, 10, 50, 50] })).unwrap();
+        let err = a.call("content_update", &json!({ "doc": one.0, "page": 1, "index": 1, "text": "nope" })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("images have no text")));
+    }
+}

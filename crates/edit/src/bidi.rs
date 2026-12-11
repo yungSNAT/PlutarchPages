@@ -185,22 +185,17 @@ fn reading(visual: &[Cluster], rtl: bool, wide: bool) -> String {
         let bridge =
             |cl: &[Cluster], j: usize| cl.get(j).is_some_and(|c| c.class == Class::Neutral) && (wide || !neutral_between_word_and_number(cl, j));
         for r in runs(&cl, ltr, bridge) {
-            if let Some(run) = cl.get_mut(r) {
-                reverse_mirrored(run);
-            }
+            reverse_mirrored(&mut cl[r]);
         }
     } else {
         // Left to right, except right-to-left stretches; numbers inside those read left to right.
         let rtl_member = |c: &Cluster| c.class == Class::Rtl;
         let bridge = |cl: &[Cluster], j: usize| cl.get(j).is_some_and(|c| c.class == Class::Neutral || (wide && c.class == Class::Number));
         for r in runs(&cl, rtl_member, bridge) {
-            if let Some(run) = cl.get_mut(r) {
-                reverse_mirrored(run);
-                for n in runs(run, number, number_separator) {
-                    if let Some(num) = run.get_mut(n) {
-                        reverse_mirrored(num);
-                    }
-                }
+            let run = &mut cl[r];
+            reverse_mirrored(run);
+            for n in runs(run, number, number_separator) {
+                reverse_mirrored(&mut run[n]);
             }
         }
     }
@@ -369,5 +364,16 @@ mod tests {
         }
         let long = "שלום 12 abc (x) ".repeat(2_000);
         assert_eq!(to_visual(&to_logical(&to_visual(&long))), to_visual(&long));
+    }
+
+    #[test]
+    fn mirrored_delimiters_and_ltr_embedded_rtl_number_separator() {
+        for (a, b) in [('{', '}'), ('<', '>'), ('«', '»')] {
+            assert_eq!(mirrored(a), b);
+            assert_eq!(mirrored(b), a);
+        }
+        let logical = "Total amount: א 1,234 ב done";
+        let visual = drawn(logical);
+        assert_eq!(to_visual(&to_logical(&visual)), visual);
     }
 }
