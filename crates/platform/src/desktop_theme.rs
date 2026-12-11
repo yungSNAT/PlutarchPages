@@ -221,13 +221,17 @@ mod portal {
     }
 
     pub(super) async fn watch(shared: Arc<Shared>) {
-        if watch_inner(&shared).await.is_err() {
+        watch_with(&shared, zbus::connection::Builder::session()).await;
+    }
+
+    async fn watch_with(shared: &Shared, builder: zbus::Result<zbus::connection::Builder<'_>>) {
+        if watch_builder(shared, builder).await.is_err() {
             shared.publish(None);
         }
     }
 
-    async fn watch_inner(shared: &Shared) -> zbus::Result<()> {
-        let connection = zbus::connection::Builder::session()?.method_timeout(std::time::Duration::from_secs(5)).build().await?;
+    async fn watch_builder(shared: &Shared, builder: zbus::Result<zbus::connection::Builder<'_>>) -> zbus::Result<()> {
+        let connection = builder?.method_timeout(std::time::Duration::from_secs(5)).build().await?;
         watch_connection(shared, connection).await
     }
 
@@ -377,14 +381,11 @@ mod portal {
                 }
             }
             fn emit(connection: &zbus::Connection, number: u32) {
-                futures_lite::future::block_on(connection.emit_signal(
-                    None::<&str>,
-                    PATH,
-                    INTERFACE,
-                    "SettingChanged",
-                    &(NAMESPACE, KEY, OwnedValue::from(number)),
-                ))
-                .unwrap();
+                emit_any(connection, NAMESPACE, OwnedValue::from(number));
+            }
+            fn emit_any(connection: &zbus::Connection, namespace: &str, value: OwnedValue) {
+                futures_lite::future::block_on(connection.emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", &(namespace, KEY, value)))
+                    .unwrap();
             }
 
             let child = Command::new("dbus-daemon")
@@ -411,10 +412,7 @@ mod portal {
                     .build(),
             )
             .unwrap();
-            let client = futures_lite::future::block_on(
-                zbus::connection::Builder::address(address.trim()).unwrap().method_timeout(Duration::from_secs(5)).build(),
-            )
-            .unwrap();
+            let client_addr = address.trim().to_owned();
             let source = Arc::new(OnceLock::<Weak<Shared>>::new());
             let observed = Arc::clone(&source);
             let (wake, woke) = mpsc::channel();
@@ -423,7 +421,7 @@ mod portal {
                     wake.send(observed.get().unwrap().upgrade().unwrap().get()).unwrap();
                 },
                 move |shared| async move {
-                    watch_connection(&shared, client).await.unwrap();
+                    watch_with(&shared, zbus::connection::Builder::address(client_addr.as_str())).await;
                 },
             );
             source.set(Arc::downgrade(&tracker.shared)).unwrap();
@@ -451,6 +449,121 @@ mod portal {
             // Closing the tracker must cancel an idle bus subscription and join the worker.
             drop(tracker);
             drop(server);
+            run_private_bus_gnome_fallback_malformed_signal_and_disconnect();
+        }
+
+        #[cfg(target_os = "linux")]
+        fn run_private_bus_gnome_fallback_malformed_signal_and_disconnect() {
+            use crate::desktop_theme::DesktopTheme;
+            use std::io::BufRead;
+            use std::process::{Command, Stdio};
+            use std::sync::{OnceLock, Weak, mpsc};
+            use std::time::Duration;
+
+            struct Daemon(std::process::Child);
+            impl Drop for Daemon {
+                fn drop(&mut self) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            fn emit_any(connection: &zbus::Connection, namespace: &str, value: OwnedValue) {
+                futures_lite::future::block_on(connection.emit_signal(None::<&str>, PATH, INTERFACE, "SettingChanged", &(namespace, KEY, value)))
+                    .unwrap();
+            }
+
+            let child = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .arg(format!("--address=unix:abstract=pdfcraft-theme-fallback-{}", std::process::id()))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut daemon = Daemon(child);
+            let mut address = String::new();
+            std::io::BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
+            struct EmptySettings;
+            #[zbus::interface(name = "org.freedesktop.portal.Settings")]
+            impl EmptySettings {
+                async fn read(&self, _namespace: &str, _key: &str) -> zbus::fdo::Result<OwnedValue> {
+                    Err(zbus::fdo::Error::InvalidArgs("unset".into()))
+                }
+            }
+
+            let server = futures_lite::future::block_on(
+                zbus::connection::Builder::address(address.trim()).unwrap().name(DESTINATION).unwrap().serve_at(PATH, EmptySettings).unwrap().build(),
+            )
+            .unwrap();
+            let client_addr = address.trim().to_owned();
+            let source = Arc::new(OnceLock::<Weak<Shared>>::new());
+            let observed = Arc::clone(&source);
+            let (wake, woke) = mpsc::channel();
+            let (ready_tx, ready_rx) = async_channel::bounded(1);
+            let tracker = DesktopTheme::spawn(
+                move || {
+                    wake.send(observed.get().unwrap().upgrade().unwrap().get()).unwrap();
+                },
+                move |shared| async move {
+                    ready_rx.recv().await.unwrap();
+                    watch_with(&shared, zbus::connection::Builder::address(client_addr.as_str())).await;
+                },
+            );
+            source.set(Arc::downgrade(&tracker.shared)).unwrap();
+            ready_tx.send_blocking(()).unwrap();
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+
+            // A malformed signal is ignored; GNOME preference takes effect when freedesktop is unset.
+            emit_any(&server, NAMESPACE, OwnedValue::from(zbus::zvariant::Str::from("bad")));
+            emit_any(&server, GNOME_NAMESPACE, OwnedValue::from(zbus::zvariant::Str::from("prefer-light")));
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Light));
+
+            // Freedesktop overrides GNOME, and clearing freedesktop deterministically falls back to GNOME.
+            emit_any(&server, NAMESPACE, OwnedValue::from(1u32));
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Dark));
+            emit_any(&server, NAMESPACE, OwnedValue::from(0u32));
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), Some(DesktopAppearance::Light));
+
+            // Dropping the bus ends the stream and publishes None before exiting cleanly.
+            drop(server);
+            drop(daemon);
+            assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), None);
+            drop(tracker);
+        }
+
+        #[test]
+        fn watch_with_error_publishes_none() {
+            let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let woke_flag = Arc::clone(&woke);
+            let shared = Shared::new(move || {
+                woke_flag.store(true, std::sync::atomic::Ordering::Release);
+            });
+            futures_lite::future::block_on(watch_with(&shared, Err(zbus::Error::Failure("no bus".into()))));
+            assert!(woke.load(std::sync::atomic::Ordering::Acquire));
+            assert_eq!(shared.get(), None);
+        }
+
+        #[test]
+        #[cfg(target_os = "linux")]
+        fn watch_exits_cleanly_when_session_bus_is_unavailable() {
+            if std::env::var_os("PDFCRAFT_TEST_WATCH_NO_BUS").is_some() {
+                let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let woke_flag = Arc::clone(&woke);
+                let shared = Arc::new(Shared::new(move || {
+                    woke_flag.store(true, std::sync::atomic::Ordering::Release);
+                }));
+                futures_lite::future::block_on(watch(Arc::clone(&shared)));
+                assert!(woke.load(std::sync::atomic::Ordering::Acquire));
+                assert_eq!(shared.get(), None);
+                return;
+            }
+            let exe = std::env::current_exe().unwrap();
+            let status = std::process::Command::new(exe)
+                .args(["--exact", "desktop_theme::portal::tests::watch_exits_cleanly_when_session_bus_is_unavailable"])
+                .env("PDFCRAFT_TEST_WATCH_NO_BUS", "1")
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/pdfcraft-test-bus")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{status}");
         }
     }
 }
@@ -535,8 +648,28 @@ mod tests {
             },
         );
         waiting.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        tracker.shared.publish(None);
         drop(tracker);
         assert!(finished.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn dropping_unspawned_tracker_is_a_noop() {
+        let tracker = DesktopTheme { shared: Arc::new(Shared::new(|| {})), stop: None, worker: None };
+        tracker.shared.publish(None);
+        drop(tracker);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn start_and_drop_on_linux_does_not_hang() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tracker = DesktopTheme::start(move || {
+            let _ = tx.send(());
+        });
+        let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        drop(tracker);
     }
 
     #[test]

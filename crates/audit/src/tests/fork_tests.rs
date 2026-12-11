@@ -616,3 +616,119 @@ fn type3_glyphs_past_the_page_form_budget_fail_the_audit() {
     let result = audit_redactions(&doc);
     assert!(matches!(result, Err(crate::AuditError::TooManyForms)), "{result:?}");
 }
+
+/// Malformed operands, zero-area rectangles, mid-path CTM changes, transparent shapes/strokes,
+/// unknown XObject subtypes, repeated indirect tiling patterns and calibrated colour spaces are
+/// all handled cleanly by the cover walk.
+#[test]
+fn cover_walk_handles_malformed_ops_calibrated_spaces_and_repeated_patterns() {
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10";
+    let objects = [stream(tiling, "0 0 5 5 re f"), stream("/Type /XObject /Subtype /PS", "")];
+    let resources = "/Resources << /Font << /F1 5 0 R >> /Pattern << /P1 6 0 R >> /XObject << /PS 7 0 R >> \
+                     /ExtGState << /Z << /ca 0 /CA 0 >> >> \
+                     /ColorSpace << /CG [/CalGray << /WhitePoint [1 1 1] >>] /CR [/CalRGB << /WhitePoint [1 1 1] >>] >> >>";
+    let content = concat!(
+        "BT /F1 24 Tf 100 700 Td (SECRET) Tj 4 Tr Tj ET Q ",
+        "q (a) (b) m 1 2 re 1 2 cm ",
+        "0 0 m 10 0 l 2 0 0 2 0 0 cm f ",
+        "10 10 0 20 re f Do g -1 w 9 J 0 d gs f ",
+        "/Z gs 0 0 m 10 10 20 20 30 0 c f 0 0 m 100 0 l S ",
+        "/PS Do /Pattern cs /P1 scn /P1 scn /Unknown cs sc Q ",
+        "q /CG cs 0 sc 95 685 130 45 re f Q ",
+        "q /CR cs 0 0 0 sc 95 685 130 45 re f Q",
+    );
+    let doc = page_with(resources, content, &objects);
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 2, "{findings:?}");
+}
+
+/// Pages without `/Contents` or with non-stream `/Contents` entries audit cleanly, and form calls
+/// plus annotation appearances share the page's form budget.
+#[test]
+fn missing_or_non_stream_contents_and_shared_appearance_form_budget() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [null] >>");
+    assert!(audit_redactions(&open(b.build())).unwrap().is_empty());
+
+    let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "");
+    let annot = "<< /Type /Annot /Subtype /FreeText /Rect [0 0 10 10] /AP << /N 6 0 R >> >>".to_string();
+    let calls = "/F Do ".repeat(pdfcraft_cos::MAX_PAGE_FORMS);
+    let doc = page_with("/Resources << /XObject << /F 6 0 R >> >> /Annots [7 0 R]", &calls, &[form, annot]);
+    let result = audit_redactions(&doc);
+    assert!(matches!(result, Err(crate::AuditError::TooManyForms)), "{result:?}");
+}
+
+/// Appearances without resources, highlights over unreadable backdrops, spaced multi-run covered
+/// text, malformed annotations and CMYK / invalid annotation colours are handled as specified.
+#[test]
+fn annotations_multi_run_text_and_colors() {
+    // Page and appearance both without `/Resources`.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>");
+    b.add("<< /Type /Annot /Subtype /FreeText /Rect [0 0 100 100] /AP << /N 5 0 R >> >>");
+    b.add_stream_with(b"", "/Type /XObject /Subtype /Form /BBox [0 0 100 100]");
+    assert!(audit_redactions(&open(b.build())).unwrap().is_empty());
+
+    // Highlight over a page with a curved fill (`seen == None`), malformed annots (no `/Rect`,
+    // short `/Rect`), CMYK Square `/IC` and 2-component `/IC`.
+    let annots = [
+        "<< /Type /Annot /Subtype /Highlight /Rect [95 685 320 725] /C [0 0 0] >>".to_string(),
+        "<< /Type /Annot /Subtype /Square /IC [0 0 0] >>".to_string(),
+        "<< /Type /Annot /Subtype /Square /Rect [0 0 10] /IC [0 0 0] >>".to_string(),
+        "<< /Type /Annot /Subtype /Square /Rect [95 685 320 725] /IC [0 0 0 1] >>".to_string(),
+        "<< /Type /Annot /Subtype /Square /Rect [95 685 320 725] /IC [0 0] >>".to_string(),
+    ];
+    let content = "0 0 m 10 10 20 20 30 0 c f BT /F1 24 Tf 100 700 Td (SECRET) Tj 120 0 Td (DATA) Tj ET";
+    let doc = page_with(&format!("{F1} /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R]"), content, &annots);
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET DATA");
+    assert_eq!(findings[1].covered_text, "SECRET DATA");
+
+    // Non-finite annotation colour component returns `None`.
+    let mut dict = pdfcraft_cos::Dict::new();
+    dict.set(b"IC".to_vec(), pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Real(f64::NAN)]));
+    assert!(crate::annotation_color(&doc, &dict, b"IC").is_none());
+}
+
+/// `painted_text` fails with `UnreadForms` when `glyph_text` reports unread forms (here a cyclic
+/// form XObject).
+#[test]
+fn painted_text_rejects_unread_forms() {
+    let cyclic = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /F 6 0 R >> >>", "/F Do");
+    let doc = page_with("/Resources << /XObject << /F 6 0 R >> >>", "/F Do", &[cyclic]);
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let result = crate::painted_text(&doc, page, 0, 0, None, false);
+    assert!(matches!(result, Err(crate::AuditError::UnreadForms(0))));
+}
+
+/// A run whose block text splits into more words than it has ink boxes still counts as a cover
+/// when it contains only blocks and whitespace, and does not when mixed with ordinary text.
+#[test]
+fn block_glyph_run_with_mismatched_word_and_ink_counts() {
+    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Blocks /FirstChar 65 /LastChar 66 \
+                /Widths [1000 1000] /FontDescriptor 8 0 R /ToUnicode 7 0 R >>"
+        .to_string();
+    let cmap = stream(
+        "",
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Blocks def \
+         1 begincodespacerange <00> <FF> endcodespacerange \
+         2 beginbfchar <41> <258800202588> <42> <258800200041> endbfchar \
+         endcmap CMapName currentdict /CMap defineresource pop end end",
+    );
+    let desc = "<< /Type /FontDescriptor /FontName /Blocks /Flags 4 /FontBBox [0 -200 1000 800] \
+                /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>"
+        .to_string();
+    let resources = "/Resources << /Font << /F1 5 0 R /B 6 0 R >> >>";
+    let content = "BT /F1 24 Tf 100 700 Td (SECRET) Tj ET \
+                   BT /B 24 Tf 100 700 Td (AAAAAA) Tj 0 -100 Td (BBBBBB) Tj ET";
+    let doc = page_with(resources, content, &[font, cmap, desc]);
+    let findings = audit_redactions(&doc).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET");
+}

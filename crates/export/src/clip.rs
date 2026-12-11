@@ -429,5 +429,12 @@ mod tests {
         let empty = ClipText { paragraphs: vec![Vec::new(); MAX_CLIP_HTML_BYTES / 20], truncated: false };
         let (html, cut) = clip_html(&empty);
         assert!(cut && html.len() <= MAX_CLIP_HTML_BYTES, "{}", html.len());
+        // Mid-paragraph truncation closes the already-started paragraph cleanly.
+        let mid = ClipText {
+            paragraphs: vec![vec![ClipSpan { text: "keep".into(), style: a.clone() }, ClipSpan { text: "z".repeat(MAX_CLIP_HTML_BYTES), style: a }]],
+            truncated: false,
+        };
+        let (html, cut) = clip_html(&mid);
+        assert!(cut && html.contains("keep") && html.ends_with("</p>\n"), "{html}");
     }
 }

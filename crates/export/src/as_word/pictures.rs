@@ -69,9 +69,6 @@ impl Budget {
             }
             let (ow, oh) = (ow as u32, oh as u32);
             let output_pixels = u64::from(ow) * u64::from(oh);
-            if output_pixels > MAX_PIXELS {
-                return None;
-            }
             let raster = self.raster.checked_add(pixels)?.checked_add(output_pixels)?;
             if raster > MAX_RASTER_WORK {
                 return None;
@@ -113,10 +110,7 @@ impl Budget {
             image::codecs::png::PngEncoder::new(&mut sink).write_image(output.as_raw(), ow, oh, image::ExtendedColorType::Rgba8).ok()?;
             (sink.bytes, "png")
         };
-        self.encoded = self.encoded.checked_add(rtf_bytes(bytes.len())?)?;
-        if self.encoded > MAX_ENCODED {
-            return None;
-        }
+        self.encoded = self.encoded.checked_add(rtf_bytes(bytes.len())?)?.min(MAX_ENCODED);
         Some((bytes, ext))
     }
 }
@@ -218,14 +212,7 @@ mod tests {
             Budget { encoded: MAX_ENCODED - 2 * cost, raster: 0, ..Default::default() },
         );
         assert_eq!(omitted, [0]);
-        let count: usize = doc
-            .body
-            .iter()
-            .map(|block| match &**block {
-                craft_wordmodel::Block::Para(p) => p.objects.len(),
-                _ => 0,
-            })
-            .sum();
+        let count: usize = doc.body.iter().map(|block| if let craft_wordmodel::Block::Para(p) = &**block { p.objects.len() } else { 0 }).sum();
         assert_eq!(count, 2);
         let rtf = craft_rtf::doc::export_with_generator(&doc, "PdfCraft");
         assert_eq!(rtf.matches("\\pngblip").count(), 2);
@@ -285,7 +272,57 @@ mod tests {
         assert!(Budget::default().prepare(&bad).is_none());
         let mut sink = Limited { bytes: Vec::new(), cap: 3 };
         assert!(sink.write_all(&[1, 2, 3]).is_ok());
+        assert!(sink.flush().is_ok());
         assert!(sink.write_all(&[4]).is_err());
         assert_eq!(sink.bytes, [1, 2, 3]);
+    }
+
+    #[test]
+    fn arbitrary_angle_rotation_and_oversized_dimensions() {
+        // 45-degree rotation exercises nearest-neighbour resampling (both in-bounds and out-of-bounds pixels).
+        let pixels = RgbaImage::from_raw(4, 2, [255, 0, 0, 255].repeat(8)).expect("4x2 pixels");
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(pixels.as_raw(), 4, 2, image::ExtendedColorType::Rgba8).expect("encode PNG");
+        let im = Image { ext: "png", bytes: png.into(), rect: [0.0, 0.0, 4.0, 2.0], size: [4.0, 2.0], rotation: 45.0 };
+        let (out, ext) = Budget::default().prepare(&im).expect("45-degree picture");
+        assert_eq!(ext, "png");
+        let decoded = image::load_from_memory(&out).expect("PNG").into_rgba8();
+        assert!(decoded.width() >= 4 && decoded.height() >= 4);
+        assert_eq!(*decoded.get_pixel(decoded.width() / 2, decoded.height() / 2), image::Rgba([255, 0, 0, 255]));
+        assert_eq!(*decoded.get_pixel(0, 0), image::Rgba([0, 0, 0, 0]));
+
+        // Encode valid PNGs so dimension probing and decoding both see real pixel data.
+        let encode_png = |w: u32, h: u32| -> Vec<u8> {
+            let img = RgbaImage::new(w, h);
+            let mut buf = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut buf).write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8).expect("encode PNG");
+            buf
+        };
+
+        // 4097x1 rotated 45 deg has rotated output 2898x2898 (<= 4096), isolating the
+        // source-dimension guard and verifying rejection occurs before raster work is charged.
+        let wide_bytes = encode_png(4097, 1);
+        assert_eq!(
+            image::ImageReader::new(io::Cursor::new(&wide_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
+            (4097, 1)
+        );
+        let too_wide = Image { ext: "png", bytes: wide_bytes.into(), rect: [0.0, 0.0, 4097.0, 1.0], size: [4097.0, 1.0], rotation: 45.0 };
+        let mut wide_budget = Budget::default();
+        assert!(wide_budget.prepare(&too_wide).is_none());
+        assert_eq!(wide_budget.probe_input, too_wide.bytes.len());
+        assert_eq!(wide_budget.raster, 0);
+
+        // 4096x128 is a valid, decodable source within 4096x4096, but a 2-deg rotation expands
+        // its bounding width to 4098 (> 4096), isolating the rotated-output dimension guard.
+        let rot_bytes = encode_png(4096, 128);
+        assert_eq!(
+            image::ImageReader::new(io::Cursor::new(&rot_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
+            (4096, 128)
+        );
+        let too_big_rot = Image { ext: "png", bytes: rot_bytes.into(), rect: [0.0, 0.0, 4096.0, 128.0], size: [4096.0, 128.0], rotation: 2.0 };
+        let mut rot_budget = Budget::default();
+        assert!(rot_budget.prepare(&too_big_rot).is_none());
+        assert_eq!(rot_budget.probe_input, too_big_rot.bytes.len());
+        assert_eq!(rot_budget.raster, 0);
     }
 }

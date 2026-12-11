@@ -480,3 +480,10 @@ fn pptx_bounds_distinct_pictures_and_reuses_media_across_slides() {
     assert!(rels.contains("Target=\"../media/image1.png\""));
     assert!(part(&bytes, "ppt/slides/_rels/slide1.xml.rels").contains("../media/image1000.png"));
 }
+
+#[test]
+fn pptx_helpers_reject_non_finite_heights_and_short_hex() {
+    assert_eq!(super::height_pt(f64::NAN), 0.0);
+    assert_eq!(super::height_pt(f64::NEG_INFINITY), 0.0);
+    assert!(super::rgba_from_hex("FFF").is_none());
+}

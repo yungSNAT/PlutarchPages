@@ -125,3 +125,12 @@ fn decoding_stops_at_the_structure_that_passes_the_ceiling() {
     assert_eq!(decode(structures, nearly_full).err(), Some(RenderError::TooManyTriangles));
     assert_eq!(pulled.get(), 2, "the third structure is never decoded");
 }
+
+#[test]
+fn non_mesh_tessellations_are_skipped_when_placing() {
+    let tessellations = vec![vec![Tessellation::Markup, Tessellation::Mesh(triangle())]];
+    let (mut budget, mut out) = (Budget::default(), Vec::new());
+    place_items(&tessellations, [item(0, 0, 0.0, None), item(0, 1, 2.0, None)], &mut budget, &mut out).unwrap();
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].mesh.positions[0], [2.0, 0.0, 0.0]);
+}

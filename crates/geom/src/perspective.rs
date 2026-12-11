@@ -219,4 +219,15 @@ mod tests {
         let (tl, tr, br, bl) = ([0.0, 0.0], [s, 0.0], [s, s], [0.0, s]);
         assert_eq!(order_quad([bl, tr, br, tl]), Some([tl, tr, br, bl]));
     }
+
+    #[test]
+    fn solve8_rejects_overflowing_quotient() {
+        let mut m = [[0.0; 9]; 8];
+        for (i, row) in m.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        m[0][0] = 1e-10;
+        m[0][8] = f64::MAX;
+        assert_eq!(solve8(m), None);
+    }
 }

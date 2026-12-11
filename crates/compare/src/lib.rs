@@ -168,7 +168,6 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
     let mut v = vec![0usize; 2 * max + 3];
     // Frontier d only spans diagonals -d..=d: save just that slice.
     let mut trace: Vec<Vec<usize>> = Vec::new();
-    let mut found = false;
     'outer: for d in 0..=max as isize {
         trace.push(v[(off - d - 1).max(0) as usize..=(off + d + 1) as usize].to_vec());
         let mut k = -d;
@@ -182,15 +181,10 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Op> {
             }
             v[i] = x;
             if x >= n && y >= m {
-                found = true;
                 break 'outer;
             }
             k += 2;
         }
-    }
-    if !found {
-        // Too different: replace everything.
-        return std::iter::repeat_n(Op::Delete, n).chain(std::iter::repeat_n(Op::Insert, m)).collect();
     }
     // Walk back through the saved frontiers.
     let mut ops = Vec::new();
@@ -409,6 +403,11 @@ mod tests {
         assert_eq!(c.changes.len(), 1);
         assert_eq!(c.changes[0].kind, Kind::Replaced);
     }
+
+    #[test]
+    fn anchors_pick_longest_increasing_subsequence_when_reordered() {
+        assert_eq!(anchors(&[1, 2, 3], &[3, 1, 2]), vec![(0, 1), (1, 2)]);
+    }
 }
 
 /// Byte offset of pixel (`x`, `y`) in a `w`-wide RGBA buffer, in wide integers so an image past 4 GiB
@@ -520,6 +519,8 @@ mod visual_hostile_tests {
         let px = [0u8; 16];
         let r = visual_regions((&px, u32::MAX, u32::MAX), (&px, 2, 2), 0);
         assert!(r.is_empty());
+        assert!(visual_regions((&[], 0, 0), (&px, 2, 2), 0).is_empty());
+        assert!(visual_regions((&px, 2, 2), (&[], 0, 0), 0).is_empty());
     }
 
     #[test]

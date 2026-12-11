@@ -345,3 +345,16 @@ fn an_on_screen_triangle_is_drawn_when_projecting_it_would_overflow() {
     let big = mesh(vec![[-5e307, -5e307, 0.0], [5e307, -5e307, 0.0], [0.0, 5e307, 0.0]], vec![[0, 1, 2]]);
     assert_eq!(pixel(&render(&[WorldMesh::new(big)], &ortho(1.5e308), &wide).unwrap(), 15, 5), [190, 192, 200, 255]);
 }
+
+#[test]
+fn degenerate_bounds_and_collinear_triangles_are_handled() {
+    let point = Bounds { min: [0.0; 3], max: [0.0; 3] };
+    assert!(Camera::fit(&point, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], false, 1.0).is_ok());
+
+    let nan_bounds = Bounds { min: [f64::NAN; 3], max: [1.0; 3] };
+    assert!(matches!(Camera::fit(&nan_bounds, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], false, 1.0), Err(RenderError::Camera(_))));
+
+    let line = WorldMesh::new(mesh(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], vec![[0, 1, 2]]));
+    let image = render(&[line], &ortho(4.0), &small()).unwrap();
+    assert!(image.rgba.chunks(4).all(|p| p == [255, 255, 255, 255]));
+}

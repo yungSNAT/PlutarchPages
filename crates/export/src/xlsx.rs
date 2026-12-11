@@ -274,4 +274,23 @@ mod tests {
         assert!(bytes.starts_with(b"PK"));
         assert!(!xlsx(&[], "Empty").is_empty());
     }
+
+    #[test]
+    fn sheet_limits_merges_and_images_are_handled() {
+        let mut s = Sheet::new();
+        s.blank();
+        assert_eq!(s.next_row, 1);
+        s.row(&[(0, "Merged", true, 2), (MAX_COLS, "overflow", false, 1)]);
+        let xml = s.xml();
+        assert!(xml.contains("<mergeCells count=\"1\"><mergeCell ref=\"A1:B1\"/></mergeCells>"), "{xml}");
+        assert!(!xml.contains("overflow"), "{xml}");
+
+        s.next_row = MAX_ROWS + 1;
+        s.row(&[(0, "ignored", false, 1)]);
+        assert_eq!(s.rows.len(), 1);
+
+        let im = crate::Image { ext: "png", bytes: vec![1, 2, 3].into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 0.0 };
+        let page = Page { width: 612.0, height: 792.0, background: None, blocks: vec![], images: vec![im], rules: vec![] };
+        assert!(sheet_for(&page).rows.is_empty());
+    }
 }

@@ -349,10 +349,8 @@ impl Scene {
         });
         let screen: Vec<Corner> = self.view.clip(view_corners).into_iter().map(|v| self.view.project(v, target.width, target.height)).collect();
         if let Some((&a, rest)) = screen.split_first() {
-            for pair in rest.windows(2) {
-                if let [b, c] = pair {
-                    target.fill([a, *b, *c], colour)?;
-                }
+            for (&b, &c) in rest.iter().zip(rest.iter().skip(1)) {
+                target.fill([a, b, c], colour)?;
             }
         }
         Ok(())

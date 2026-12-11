@@ -52,12 +52,16 @@ pub(crate) fn spawn_with_stdout(mut cmd: Command, what: &str) -> Result<Child, E
     }
     // A program file still open for writing somewhere (being installed or updated, or just
     // written while another thread forks) can't start yet: try again briefly.
+    spawn_retrying(|| cmd.spawn(), what, Duration::from_millis(50))
+}
+
+fn spawn_retrying(mut spawn: impl FnMut() -> std::io::Result<Child>, what: &str, delay: Duration) -> Result<Child, ExternalError> {
     let mut attempt = 0;
     loop {
-        match cmd.spawn() {
+        match spawn() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
                 attempt += 1;
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(delay);
             }
             result => return result.map_err(|e| ExternalError::ProcessFailed(format!("couldn't start {what}: {e}"))),
         }
@@ -67,16 +71,36 @@ pub(crate) fn spawn_with_stdout(mut cmd: Command, what: &str) -> Result<Child, E
 /// Wait for `child` until it exits, `done` returns true, `cancel` is set or `deadline` passes. In
 /// every case but a normal exit the process group (Unix) or tree (Windows) is ended and the
 /// child reaped before returning; after a normal exit what is left in its group is ended.
-pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, mut done: impl FnMut() -> bool) -> Ended {
+pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, done: impl FnMut() -> bool) -> Ended {
+    wait_with(
+        child,
+        deadline,
+        cancel,
+        done,
+        (
+            exited,
+            |c: &mut Child| {
+                end_leftovers(c);
+                c.wait().map_or(Ended::Cancelled, Ended::Exited)
+            },
+            end_tree,
+        ),
+    )
+}
+
+fn wait_with<P>(
+    proc: &mut P,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    mut done: impl FnMut() -> bool,
+    mut ops: (impl FnMut(&mut P) -> std::io::Result<bool>, impl FnMut(&mut P) -> Ended, impl FnMut(&mut P)),
+) -> Ended {
     loop {
-        match exited(child) {
-            Ok(true) => {
-                end_leftovers(child);
-                return child.wait().map_or(Ended::Cancelled, Ended::Exited);
-            }
+        match (ops.0)(proc) {
+            Ok(true) => return (ops.1)(proc),
             Ok(false) => {}
             Err(_) => {
-                end_tree(child);
+                (ops.2)(proc);
                 return Ended::Cancelled;
             }
         }
@@ -90,7 +114,7 @@ pub(crate) fn wait(child: &mut Child, deadline: Instant, cancel: &AtomicBool, mu
             None
         };
         if let Some(e) = ended {
-            end_tree(child);
+            (ops.2)(proc);
             return e;
         }
         thread::sleep(Duration::from_millis(100));
@@ -121,9 +145,10 @@ pub(crate) fn exited(child: &mut Child) -> std::io::Result<bool> {
 pub(crate) fn end_leftovers(child: &Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        let _ = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .map(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL));
     }
     #[cfg(not(unix))]
     let _ = child;
@@ -135,9 +160,10 @@ pub(crate) fn end_leftovers(child: &Child) {
 pub(crate) fn end_tree(child: &mut Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        let _ = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .map(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL));
     }
     #[cfg(windows)]
     {
@@ -216,5 +242,48 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(matches!(ended, Ended::Done | Ended::Cancelled), "{ended:?}");
         }
+    }
+
+    #[test]
+    fn spawn_retries_on_executable_file_busy_and_wait_handles_reaped_child() {
+        let mut tries = 0;
+        let err = spawn_retrying(
+            || {
+                tries += 1;
+                if tries == 1 {
+                    Err(std::io::Error::new(std::io::ErrorKind::ExecutableFileBusy, "busy"))
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"))
+                }
+            },
+            "fake",
+            Duration::ZERO,
+        )
+        .unwrap_err();
+        assert_eq!(tries, 2);
+        assert!(matches!(err, ExternalError::ProcessFailed(_)));
+
+        let cleaned = std::cell::Cell::new(false);
+        let run = |mode: u8| {
+            wait_with(
+                &mut (),
+                Instant::now() + Duration::from_secs(1),
+                &AtomicBool::new(false),
+                || mode == 2,
+                (
+                    |()| match mode {
+                        0 => Err(std::io::Error::other("wait failed")),
+                        1 => Ok(true),
+                        _ => Ok(false),
+                    },
+                    |()| Ended::Done,
+                    |()| cleaned.set(true),
+                ),
+            )
+        };
+        assert!(matches!(run(0), Ended::Cancelled));
+        assert!(cleaned.get());
+        assert!(matches!(run(1), Ended::Done));
+        assert!(matches!(run(2), Ended::Done));
     }
 }

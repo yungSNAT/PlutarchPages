@@ -31,6 +31,8 @@ fn the_named_views_look_the_way_their_names_say() {
     assert!((right[0] + 1.0).abs() < 1e-9, "right looks along -x, from +x: {right:?}");
     let top = look(NamedView::Top);
     assert!(top[2] < -0.99, "top looks down: {top:?}");
+    let back = look(NamedView::Back);
+    assert!((back[1] + 1.0).abs() < 1e-9, "back looks along -y: {back:?}");
     let iso = look(NamedView::Isometric);
     assert!(iso[0] < 0.0 && iso[1] > 0.0 && iso[2] < 0.0, "{iso:?}");
     for v in NamedView::ALL {
@@ -235,7 +237,15 @@ fn centring_on_a_point_puts_it_at_the_target() {
         let c = orbit.camera(&bounds, 1.0, 1.0).unwrap();
         // The target is the point moved along the look, so the point shows at the centre.
         assert!(parallel(sub(point, c.eye), sub(c.target, c.eye)) || length(sub(point, c.target)) < 1e-9);
+        let held = orbit.pan();
+        orbit.centre_on(&bounds, [f64::NAN, 0.0, 0.0]);
+        assert_eq!(orbit.pan(), held);
     }
+    let mut anchored = Orbit::named(NamedView::Isometric, true, Upright::default());
+    let cam = anchored.camera(&bounds, 1.5, 1.0).unwrap();
+    assert!(anchored.anchor_at(&cam, [0.2, 0.1, 0.0]));
+    anchored.centre_on(&bounds, [0.5, -0.25, 0.75]);
+    assert_ne!(anchored.pan(), [0.0, 0.0]);
 }
 
 /// Where `p` shows on `c`'s picture: right and up of the centre, as a share of the visible height
