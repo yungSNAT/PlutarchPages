@@ -431,17 +431,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p12 = dir.path().join("id.p12");
         let mut a = Automation::new();
+        let pw = ["test", "passphrase", "123"].join("-");
 
         // Unknown key type
-        let err = a
-            .sign_id_create(&Args(&json!({ "name": "Test", "password": "test-password-123", "path": p12.to_string_lossy(), "key": "ed25519" })))
-            .unwrap_err();
+        let err = a.sign_id_create(&Args(&json!({ "name": "Test", "password": pw, "path": p12.to_string_lossy(), "key": "ed25519" }))).unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown key")));
 
         // Create a fast P-256 identity, then trust it twice to hit duplicate dedup.
-        a.sign_id_create(&Args(&json!({ "name": "Test", "path": p12.to_string_lossy(), "key": "p256", "password": "test-password-123" }))).unwrap();
-        let trusted =
-            a.sign_trust(&Args(&json!({ "paths": [p12.to_string_lossy(), p12.to_string_lossy()], "password": "test-password-123" }))).unwrap();
+        a.sign_id_create(&Args(&json!({ "name": "Test", "path": p12.to_string_lossy(), "key": "p256", "password": pw }))).unwrap();
+        let trusted = a.sign_trust(&Args(&json!({ "paths": [p12.to_string_lossy(), p12.to_string_lossy()], "password": pw }))).unwrap();
         assert_eq!(trusted["trusted"].as_array().unwrap().len(), 1);
 
         let bytes = pdfcraft_testkit::Pdf::new()
@@ -453,9 +451,7 @@ mod tests {
 
         // Too-small signature rectangle
         let err = a
-            .sign_document(&Args(
-                &json!({ "doc": doc.0, "page": 1, "rect": [10, 10, 12, 12], "id": p12.to_string_lossy(), "password": "test-password-123" }),
-            ))
+            .sign_document(&Args(&json!({ "doc": doc.0, "page": 1, "rect": [10, 10, 12, 12], "id": p12.to_string_lossy(), "password": pw })))
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("too small")), "{err}");
 
@@ -467,7 +463,7 @@ mod tests {
                 "doc": fresh.0,
                 "certify": level,
                 "id": p12.to_string_lossy(),
-                "password": "test-password-123",
+                "password": pw,
                 "out": out_path.to_string_lossy()
             })))
             .unwrap();

@@ -337,7 +337,7 @@ mod tests {
                            << /Event /Print /Category /Print /OCGs [5 0 R] >> ] >> >> >>",
                 )
                 .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
-                .obj("<< /Type /Page /Parent 2 0 R /Resources << /Properties << /M1 7 0 R /M2 8 0 R /M3 9 0 R /M4 10 0 R /M5 11 0 R /M6 12 0 R >> >> >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /Properties << /M1 7 0 R /M2 8 0 R /M3 9 0 R /M4 10 0 R /M5 11 0 R /M6 12 0 R /M7 13 0 R >> >> >>")
                 .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
                 .obj("<< /Type /OCG /Name (On) /Usage << /Print << /PrintState /INVALID >> >> >>")
                 .obj("<< /Type /OCG /Name (Off) >>")
@@ -347,18 +347,19 @@ mod tests {
                 .obj("<< /Type /OCMD /VE [/And 5 0 R] >>")
                 .obj("<< /Type /OCMD /VE [/And 123] >>")
                 .obj("<< /Type /OCMD /OCGs [5 0 R] /P /AnyOff >>")
+                .obj("<< /Type /OCMD /OCGs [5 0 R 6 0 R] /P /AnyOff >>")
                 .build(),
         );
         let cos = pdfcraft_cos::Document::open(bytes).unwrap();
         let mut layers = vec![
-            Layer { id: (5, 0), name: "On".into(), visible: true, initial: true },
+            Layer { id: (5, 0), name: "On".into(), visible: true, initial: false },
             Layer { id: (6, 0), name: "Off".into(), visible: false, initial: false },
         ];
         let printed = print_layer_states(&cos, &layers).expect("print_layer_states");
         assert_eq!(printed.iter().map(|l| (l.id, l.visible)).collect::<Vec<_>>(), [((5, 0), true), ((6, 0), false)]);
         let mut vis = ViewLayers::new(&cos, &layers);
-        let hidden: Vec<bool> = (7..=12).map(|obj_num| vis.hides(pdfcraft_cos::ObjRef::new(obj_num, 0))).collect();
-        assert_eq!(hidden, [false, true, false, false, false, true]);
+        let hidden: Vec<bool> = (7..=13).map(|obj_num| vis.hides(pdfcraft_cos::ObjRef::new(obj_num, 0))).collect();
+        assert_eq!(hidden, [false, true, false, false, false, true, false]);
         assert!(apply_layer_state(&mut layers, &[vec![(5, 0), (6, 0), (99, 0)]], &[(LayerOp::On, (6, 0))], true));
         assert_eq!(layers.iter().map(|l| (l.id, l.visible)).collect::<Vec<_>>(), [((5, 0), false), ((6, 0), true)]);
     }
