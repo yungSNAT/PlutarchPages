@@ -449,12 +449,11 @@ mod portal {
             // Closing the tracker must cancel an idle bus subscription and join the worker.
             drop(tracker);
             drop(server);
+            run_private_bus_gnome_fallback_malformed_signal_and_disconnect();
         }
 
-        #[test]
         #[cfg(target_os = "linux")]
-        #[ignore = "requires dbus-daemon; uses only a private test session bus"]
-        fn private_bus_gnome_fallback_malformed_signal_and_disconnect() {
+        fn run_private_bus_gnome_fallback_malformed_signal_and_disconnect() {
             use crate::desktop_theme::DesktopTheme;
             use std::io::BufRead;
             use std::process::{Command, Stdio};
@@ -483,9 +482,18 @@ mod portal {
             let mut daemon = Daemon(child);
             let mut address = String::new();
             std::io::BufReader::new(daemon.0.stdout.take().unwrap()).read_line(&mut address).unwrap();
-            let server =
-                futures_lite::future::block_on(zbus::connection::Builder::address(address.trim()).unwrap().name(DESTINATION).unwrap().build())
-                    .unwrap();
+            struct EmptySettings;
+            #[zbus::interface(name = "org.freedesktop.portal.Settings")]
+            impl EmptySettings {
+                async fn read(&self, _namespace: &str, _key: &str) -> zbus::fdo::Result<OwnedValue> {
+                    Err(zbus::fdo::Error::InvalidArgs("unset".into()))
+                }
+            }
+
+            let server = futures_lite::future::block_on(
+                zbus::connection::Builder::address(address.trim()).unwrap().name(DESTINATION).unwrap().serve_at(PATH, EmptySettings).unwrap().build(),
+            )
+            .unwrap();
             let client_addr = address.trim().to_owned();
             let source = Arc::new(OnceLock::<Weak<Shared>>::new());
             let observed = Arc::clone(&source);
