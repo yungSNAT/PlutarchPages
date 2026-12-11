@@ -490,15 +490,18 @@ mod portal {
             let source = Arc::new(OnceLock::<Weak<Shared>>::new());
             let observed = Arc::clone(&source);
             let (wake, woke) = mpsc::channel();
+            let (ready_tx, ready_rx) = async_channel::bounded(1);
             let tracker = DesktopTheme::spawn(
                 move || {
                     wake.send(observed.get().unwrap().upgrade().unwrap().get()).unwrap();
                 },
                 move |shared| async move {
+                    ready_rx.recv().await.unwrap();
                     watch_with(&shared, zbus::connection::Builder::address(client_addr.as_str())).await;
                 },
             );
             source.set(Arc::downgrade(&tracker.shared)).unwrap();
+            ready_tx.send_blocking(()).unwrap();
             assert_eq!(woke.recv_timeout(Duration::from_secs(5)).unwrap(), None);
 
             // A malformed signal is ignored; GNOME preference takes effect when freedesktop is unset.

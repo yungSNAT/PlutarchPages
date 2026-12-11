@@ -291,40 +291,38 @@ mod tests {
         assert_eq!(*decoded.get_pixel(decoded.width() / 2, decoded.height() / 2), image::Rgba([255, 0, 0, 255]));
         assert_eq!(*decoded.get_pixel(0, 0), image::Rgba([0, 0, 0, 0]));
 
-        // Valid minimal PNG (IHDR + IDAT + IEND) so dimension probing succeeds before size limits reject it.
-        let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
-            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            out.extend_from_slice(kind);
-            out.extend_from_slice(data);
-            let mut crc = flate2::Crc::new();
-            crc.update(kind);
-            crc.update(data);
-            out.extend_from_slice(&crc.sum().to_be_bytes());
+        // Encode valid PNGs so dimension probing and decoding both see real pixel data.
+        let encode_png = |w: u32, h: u32| -> Vec<u8> {
+            let img = RgbaImage::new(w, h);
+            let mut buf = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut buf).write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8).expect("encode PNG");
+            buf
         };
-        let stub_png = |w: u32, h: u32| -> Vec<u8> {
-            let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-            let mut ihdr = Vec::with_capacity(13);
-            ihdr.extend_from_slice(&w.to_be_bytes());
-            ihdr.extend_from_slice(&h.to_be_bytes());
-            ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-            chunk(&mut b, b"IHDR", &ihdr);
-            chunk(&mut b, b"IDAT", &[0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
-            chunk(&mut b, b"IEND", &[]);
-            b
-        };
-        let wide_bytes = stub_png(4097, 1);
+
+        // 4097x1 rotated 45 deg has rotated output 2898x2898 (<= 4096), isolating the
+        // source-dimension guard and verifying rejection occurs before raster work is charged.
+        let wide_bytes = encode_png(4097, 1);
         assert_eq!(
             image::ImageReader::new(io::Cursor::new(&wide_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
             (4097, 1)
         );
-        let too_wide = Image { ext: "png", bytes: wide_bytes.into(), rect: [0.0, 0.0, 10.0, 10.0], size: [10.0, 10.0], rotation: 90.0 };
-        assert!(Budget::default().prepare(&too_wide).is_none());
-        let big_bytes = stub_png(4096, 4096);
+        let too_wide = Image { ext: "png", bytes: wide_bytes.into(), rect: [0.0, 0.0, 4097.0, 1.0], size: [4097.0, 1.0], rotation: 45.0 };
+        let mut wide_budget = Budget::default();
+        assert!(wide_budget.prepare(&too_wide).is_none());
+        assert_eq!(wide_budget.probe_input, too_wide.bytes.len());
+        assert_eq!(wide_budget.raster, 0);
+
+        // 4096x128 is a valid, decodable source within 4096x4096, but a 2-deg rotation expands
+        // its bounding width to 4098 (> 4096), isolating the rotated-output dimension guard.
+        let rot_bytes = encode_png(4096, 128);
         assert_eq!(
-            image::ImageReader::new(io::Cursor::new(&big_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
-            (4096, 4096)
+            image::ImageReader::new(io::Cursor::new(&rot_bytes)).with_guessed_format().expect("fmt").into_dimensions().expect("dims"),
+            (4096, 128)
         );
-        let too_big_rot = Image { ext: "png", bytes: big_bytes.into(), rect: [0.0, 0.0, 4096.0, 4096.0], size: [4096.0, 4096.0], rotation: 45.0 };
-        assert!(Budget::default().prepare(&too_big_rot).is_none());
+        let too_big_rot = Image { ext: "png", bytes: rot_bytes.into(), rect: [0.0, 0.0, 4096.0, 128.0], size: [4096.0, 128.0], rotation: 2.0 };
+        let mut rot_budget = Budget::default();
+        assert!(rot_budget.prepare(&too_big_rot).is_none());
+        assert_eq!(rot_budget.probe_input, too_big_rot.bytes.len());
+        assert_eq!(rot_budget.raster, 0);
     }
 }
