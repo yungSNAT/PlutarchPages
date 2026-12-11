@@ -47,14 +47,9 @@ mod tests {
     fn open_error_mapping_covers_panic_allocation_and_unsupported_encryption() {
         assert!(matches!(map_open_error(craft_pdf::OpenError::BackendPanic, None), OpenError::Invalid(m) if m.contains("crashed")));
         assert!(matches!(map_open_error(craft_pdf::OpenError::Allocation, None), OpenError::Invalid(_)));
-        let pubsec = pdfcraft_testkit::Pdf::new()
-            .obj("<< /Type /Catalog /Pages 2 0 R >>")
-            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
-            .obj("<< /Filter /Adobe.PubSec /V 4 /R 4 >>")
-            .trailer_entry("/Encrypt 4 0 R")
-            .build();
-        let err = open(Arc::new(pubsec), None).err().expect("unsupported encryption");
-        assert!(matches!(err, OpenError::Unsupported(_) | OpenError::Invalid(_)), "{err:?}");
+        assert!(matches!(
+            map_open_error(craft_pdf::OpenError::Load(LoadPdfError::Decryption(DecryptionError::UnsupportedAlgorithm)), None),
+            OpenError::Unsupported(m) if m.contains("UnsupportedAlgorithm")
+        ));
     }
 }

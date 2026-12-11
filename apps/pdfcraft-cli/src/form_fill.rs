@@ -71,10 +71,38 @@ mod tests {
     #[test]
     fn password_option_is_forwarded_to_doc_open() {
         let dir = tempfile::tempdir().unwrap();
-        let form = dir.path().join("missing.pdf").to_string_lossy().into_owned();
+        let root = dir.path().to_string_lossy().into_owned();
+        let form = dir.path().join("protected.pdf").to_string_lossy().into_owned();
+        let data = dir.path().join("rows.csv").to_string_lossy().into_owned();
         let out = dir.path().join("out").to_string_lossy().into_owned();
-        let err = run(&[form, "--data".into(), "rows.csv".into(), "--out-dir".into(), out, "--password".into(), "secret".into()])
-            .expect_err("missing form");
-        assert!(err.to_string().contains("form-fill-batch:"));
+
+        let mut auto = automation(&["--root".into(), root.clone()]).unwrap();
+        auto.call("doc_create", &json!({ "from": "blank", "width": 300, "height": 300 })).unwrap();
+        auto.call("form_add_field", &json!({ "doc": 1, "page": 1, "type": "text", "rect": [20, 20, 200, 42], "name": "Name" })).unwrap();
+        auto.call("doc_protect", &json!({ "doc": 1, "open_password": "secret" })).unwrap();
+        auto.call("doc_save", &json!({ "doc": 1, "path": form })).unwrap();
+        std::fs::write(&data, "Name\nAda\n").unwrap();
+
+        let absent = run(&[form.clone(), "--data".into(), data.clone(), "--out-dir".into(), out.clone(), "--root".into(), root.clone()])
+            .expect_err("absent password must fail");
+        assert!(absent.to_string().to_lowercase().contains("password"), "{absent}");
+
+        let wrong = run(&[
+            form.clone(),
+            "--data".into(),
+            data.clone(),
+            "--out-dir".into(),
+            out.clone(),
+            "--root".into(),
+            root.clone(),
+            "--password".into(),
+            "wrong".into(),
+        ])
+        .expect_err("wrong password must fail");
+        assert!(wrong.to_string().to_lowercase().contains("password"), "{wrong}");
+
+        run(&[form, "--data".into(), data, "--out-dir".into(), out, "--root".into(), root, "--password".into(), "secret".into()])
+            .expect("correct password opens and fills protected form");
+        assert!(dir.path().join("out/protected-1.pdf").is_file());
     }
 }

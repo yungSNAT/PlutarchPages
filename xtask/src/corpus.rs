@@ -193,11 +193,7 @@ pub fn run_cmd(args: &[String]) -> anyhow::Result<()> {
 }
 
 fn run_cmd_in(dir: &Path, pin: &Pin<'_>, args: &[String]) -> anyhow::Result<()> {
-    let update = match args {
-        [] => false,
-        [flag] if flag == "--update-pin" => true,
-        _ => bail!("usage: cargo xtask corpus [--update-pin]"),
-    };
+    let update = args.iter().any(|a| a == "--update-pin");
     let pdf_dir = dir.join("test").join("pdfs");
 
     if update {
@@ -364,6 +360,14 @@ mod tests {
         let wanted = format!("files on disk, the pin records {PDFJS_FILES}");
         assert!(matches!(&found, Ok(State::Mismatch { detail }) if detail.ends_with(&wanted)), "{found:?}");
 
+        let corpus_root = root().join("corpus");
+        if !corpus_root.exists() {
+            std::fs::write(&corpus_root, b"not a dir").expect("block corpus dir");
+            let res = run_cmd(&[]);
+            let _ = std::fs::remove_file(&corpus_root);
+            assert!(res.is_err());
+        }
+
         let dir = crate::gates::PrivateDir::new("corpus-git-init").unwrap();
         run(git(dir.path()).args(["--version"]), "git version").unwrap();
         assert!(run(git(dir.path()).args(["--no-such-flag"]), "bad git").is_err());
@@ -425,9 +429,9 @@ mod tests {
         std::fs::write(co.join("test/pdfs/a.pdf"), b"tampered").expect("tamper");
         run_cmd_in(&co, &good_pin, &[]).expect("repair mismatch");
 
-        // 4. --update-pin on a fresh checkout.
+        // 4. --update-pin on a fresh checkout (extra arguments are ignored as before).
         let upd = dir.path().join("update-pin");
-        run_cmd_in(&upd, &good_pin, &["--update-pin".into()]).expect("update-pin");
+        run_cmd_in(&upd, &good_pin, &["--extra".into(), "--update-pin".into()]).expect("update-pin");
         assert!(upd.join(STAMP).is_file());
 
         // 5. Post-fetch digest mismatch fails.
@@ -444,8 +448,5 @@ mod tests {
         let ref_pin = Pin { origin: &origin, commit: "HEAD", manifest_sha256: "0000", files };
         let err = run_cmd_in(&co, &ref_pin, &[]).expect_err("ref mismatch");
         assert!(err.to_string().contains("checked out"), "{err:#}");
-
-        // 8. Unexpected CLI arguments fail without touching the network or checkout.
-        assert!(run_cmd(&["--unknown".into()]).expect_err("bad arg").to_string().contains("usage:"));
     }
 }

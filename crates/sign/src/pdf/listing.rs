@@ -296,11 +296,11 @@ pub(super) fn walk_fields(doc: &Document, sig_only: bool) -> (Vec<Field>, bool) 
         if let Some(s) = slot(f, top.as_ref(), i) {
             seen.insert(s);
         }
+        entries_left = entries_left.saturating_sub(1);
         if !take(&mut fields_left) {
             whole = false;
             break;
         }
-        entries_left = entries_left.saturating_sub(1);
         stack.push((f.clone(), unnamed.clone(), false));
     }
     stack.reverse();
@@ -657,21 +657,80 @@ mod tests {
     }
 
     #[test]
+    fn walk_fields_charges_entry_budget_before_field_limit() {
+        let mut doc = Document::new_empty();
+        let widget_ref = doc.add(Object::Dict(Dict::new()));
+        let mut sig = Dict::new();
+        sig.set(b"FT".to_vec(), Object::name("Sig"));
+        sig.set(b"T".to_vec(), Object::name("Sig0"));
+        sig.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(widget_ref); MAX_ENTRIES - MAX_FIELDS]));
+        let sig_ref = doc.add(Object::Dict(sig));
+        let mut top = Vec::with_capacity(MAX_FIELDS + 1);
+        top.push(Object::Ref(sig_ref));
+        top.resize(MAX_FIELDS + 1, Object::Null);
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(top));
+        let root = doc.root().expect("catalog");
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).expect("set AcroForm");
+        let (fields, whole) = walk_sig_fields(&doc);
+        assert!(!whole);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Sig0");
+        // The (MAX_FIELDS + 1)-th top-level entry consumed 1 entry from `entries_left` before breaking.
+        assert_eq!(fields[0].widgets.len(), MAX_ENTRIES - MAX_FIELDS - 1);
+    }
+
+    #[test]
     fn digest_cache_evicts_revisions_and_digests_and_skips_stale_candidate() {
         let cache = DigestCache::default();
         let mut doc = Document::new_empty();
-        // Exercise digest cache eviction past 64 entries.
+        // Exercise digest cache eviction past 64 entries (clears on 66th distinct key).
         let buf = vec![0u8; 128];
-        for i in 0..66 {
-            let _ = cache.digest(DigestAlg::Sha256, &buf, i, i + 1, 128);
+        let first_digest_key = (0, 1, 128, DigestAlg::Sha256, fingerprint(&buf));
+        for i in 0..65 {
+            let got = cache.digest(DigestAlg::Sha256, &buf, i, i + 1, 128);
+            assert_eq!(got, DigestAlg::Sha256.digest(&[&buf[..i], &buf[i + 1..128]]));
         }
-        // Exercise revision cache eviction past 8 entries.
+        {
+            let map = cache.map.lock().expect("lock");
+            assert_eq!(map.len(), 65);
+            assert!(map.contains_key(&first_digest_key));
+        }
+        let trigger = cache.digest(DigestAlg::Sha256, &buf, 65, 66, 128);
+        assert_eq!(trigger, DigestAlg::Sha256.digest(&[&buf[..65], &buf[66..128]]));
+        let last_digest_key = (65, 66, 128, DigestAlg::Sha256, fingerprint(&buf));
+        {
+            let map = cache.map.lock().expect("lock");
+            assert_eq!(map.len(), 1);
+            assert!(!map.contains_key(&first_digest_key));
+            assert!(map.contains_key(&last_digest_key));
+        }
+        // Exercise revision cache eviction past 8 entries (clears on 10th distinct key).
         let mut base = pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).expect("write pdf");
         let opened = Document::open(Arc::new(base.clone())).expect("open pdf");
+        let mut first_rev_key = None;
+        let mut last_rev_key = None;
         for i in 0..10 {
             base.push(b' ');
             base.push(b'0' + (i as u8 % 10));
-            let _ = cache.revision(&opened, &base, base.len());
+            let rev_key = (base.len(), fingerprint(&base));
+            let rev = cache.revision(&opened, &base, base.len()).expect("parse revision");
+            assert!(rev.root().is_some());
+            if i == 0 {
+                first_rev_key = Some(rev_key);
+            }
+            if i == 8 {
+                let revisions = cache.revisions.lock().expect("lock");
+                assert_eq!(revisions.len(), 9);
+                assert!(revisions.contains_key(first_rev_key.as_ref().expect("first rev key")));
+            }
+            last_rev_key = Some(rev_key);
+        }
+        {
+            let revisions = cache.revisions.lock().expect("lock");
+            assert_eq!(revisions.len(), 1);
+            assert!(!revisions.contains_key(first_rev_key.as_ref().expect("first rev key")));
+            assert!(revisions.contains_key(last_rev_key.as_ref().expect("last rev key")));
         }
         // Exercise list_cached skipping a cached candidate that is not a document timestamp.
         let non_ts = doc.add(Object::Dict(Dict::new()));

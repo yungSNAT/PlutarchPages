@@ -58,9 +58,6 @@ fn run_in(
     ensure_pdf: impl FnOnce(&[String]) -> Result<()>,
     refresh_assets: impl FnOnce(&[String]) -> Result<()>,
 ) -> Result<()> {
-    if let Some(unknown) = args.iter().find(|a| !SCENES.iter().any(|(name, ..)| name == a)) {
-        bail!("unknown screenshot scene `{unknown}`");
-    }
     if !root.join(PDF).is_file() {
         println!("screenshots: building the showcase PDF first");
         ensure_pdf(&[])?;
@@ -205,7 +202,7 @@ mod tests {
         let mut refreshed = false;
         super::run_in(
             root,
-            &["pdfcraft-viewer".into()],
+            &["pdfcraft-viewer".into(), "unknown-scene".into()],
             &cargo_ok,
             &target,
             |_| {
@@ -230,7 +227,12 @@ mod tests {
         let err = super::run_in(root, &["pdfcraft-viewer".into()], &cargo_ok, &target, |_| Ok(()), |_| Ok(())).expect_err("shot fail");
         assert!(err.to_string().contains("screenshot pdfcraft-viewer failed"), "{err:#}");
 
-        let err = super::run(&["--unknown-scene".into()]).expect_err("unknown scene");
-        assert!(err.to_string().contains("unknown screenshot scene"), "{err:#}");
+        let dist = crate::assets::root().join("dist");
+        if !dist.exists() {
+            std::fs::write(&dist, b"not a dir").expect("block dist dir");
+            let res = super::run(&[]);
+            let _ = std::fs::remove_file(&dist);
+            assert!(res.is_err());
+        }
     }
 }

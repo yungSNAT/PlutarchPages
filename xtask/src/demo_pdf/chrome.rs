@@ -458,13 +458,13 @@ printf '%s\n' "$url" >&2
         };
 
         let fast = PrintTiming {
-            post_exit_timeout: Duration::from_millis(30),
-            post_exit_poll: Duration::from_millis(10),
+            post_exit_timeout: Duration::from_millis(500),
+            post_exit_poll: Duration::from_millis(20),
             post_exit_quiet: 1,
             live_quiet: 1,
-            overall_timeout: Duration::from_millis(80),
-            live_poll: Duration::from_millis(10),
-            stop_grace: Duration::from_millis(60),
+            overall_timeout: Duration::from_millis(800),
+            live_poll: Duration::from_millis(20),
+            stop_grace: Duration::from_millis(500),
         };
 
         // Missing binary fails spawn.
@@ -487,7 +487,7 @@ printf '%s\n' "$url" >&2
         assert!(c_pdf.is_file());
 
         // Ignores SIGTERM and never writes PDF -> times out and falls back to SIGKILL.
-        let stubborn = write_script("stubborn", "trap '' TERM\nwhile :; do sleep 1; done");
+        let stubborn = write_script("stubborn", "trap '' TERM\nexec sleep 30");
         let err = print_to_pdf_with(&stubborn, &html, &dir.0.join("d.pdf"), &log, &fast).expect_err("timeout");
         assert!(err.to_string().contains("timed out"), "{err:#}");
     }

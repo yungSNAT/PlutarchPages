@@ -367,9 +367,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let locked = dir.path().join("locked");
         std::fs::create_dir(&locked).unwrap();
+        let hidden = locked.join("hidden.pdf");
+        std::fs::write(&hidden, b"%PDF-1.7\n").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let read_err = std::fs::read_dir(&locked).expect_err("unreadable directory must fail read_dir");
+        assert_eq!(read_err.kind(), std::io::ErrorKind::PermissionDenied);
         let found = collect(&[locked.to_string_lossy().as_ref()]);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(found.is_empty());
+        assert_eq!(collect(&[locked.to_string_lossy().as_ref()]), [hidden]);
     }
 }

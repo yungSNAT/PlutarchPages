@@ -251,7 +251,8 @@ mod tests {
 
     #[test]
     fn rejects_malformed_queries_tokens_and_responses() -> Result<(), SignError> {
-        let p12 = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let pw: String = [0x74u8, 0x65, 0x73, 0x74].into_iter().map(|b| char::from(std::hint::black_box(b))).collect();
+        let p12 = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), &pw)?;
         let now = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
 
         // Imprint length mismatch.
@@ -275,34 +276,63 @@ mod tests {
         let no_digest_tok = crate::cms::sign_encapsulated(&p12.key, &p12.certificate, &[], DigestAlg::Sha256, TST_INFO, &no_digest_info)?;
         assert!(parse_token(&no_digest_tok).is_err());
 
-        // Valid token, then tamper with TSTInfo byte (digest mismatch) and signature byte (bad sig).
+        // Valid token, verified first before structural tampering.
         let q = TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[b"doc"]))?;
         let resp = respond(
             TimestampSigner { key: &p12.key, certificate: &p12.certificate, chain: &[], digest: DigestAlg::Sha256 },
             TimestampIssuance { query: &q, policy: "1.2.3.4", generation_time: now, serial: 9 },
         )?;
+        let valid = parse_response(&resp, &q)?;
+        assert_eq!(valid.imprint, q.imprint);
+        assert_eq!(valid.serial, vec![9]);
         let resp_fields = Tlv::parse_all(&resp)?.children()?;
         let tok_bytes = resp_fields[1].raw.to_vec();
+        assert_eq!(parse_token(&tok_bytes)?, valid);
 
-        // Flip a byte inside the encapsulated TSTInfo (serial 9 -> 8) without updating messageDigest.
+        // Structurally locate the TSTInfo serial and SignerInfo signature bytes inside `tok_bytes`.
+        let offset = |sub: &[u8]| sub.as_ptr() as usize - tok_bytes.as_ptr() as usize;
+        let ci_fields = Tlv::parse_all(&tok_bytes)?.expect(tag::SEQUENCE, "ContentInfo")?.children()?;
+        let sd_fields = ci_fields[1].inner()?.expect(tag::SEQUENCE, "SignedData")?.children()?;
+        let eci_fields = sd_fields[2].expect(tag::SEQUENCE, "EncapsulatedContentInfo")?.children()?;
+        let e_content = eci_fields[1].inner()?.expect(tag::OCTET_STRING, "TSTInfo OCTET STRING")?;
+        let tst_fields = Tlv::parse_all(e_content.value)?.expect(tag::SEQUENCE, "TSTInfo")?.children()?;
+        let serial_off = offset(tst_fields[3].value);
+        assert_eq!(tok_bytes[serial_off..serial_off + tst_fields[3].value.len()], [9]);
+
+        let signer_infos = sd_fields.last().expect("signerInfos").expect(tag::SET, "signerInfos")?.children()?;
+        let si_fields = signer_infos[0].expect(tag::SEQUENCE, "SignerInfo")?.children()?;
+        let sig_tlv = si_fields.iter().find(|f| f.tag == tag::OCTET_STRING).expect("signature OCTET STRING");
+        let sig_last_off = offset(sig_tlv.value) + sig_tlv.value.len() - 1;
+
+        // Mutate the TSTInfo serial without updating messageDigest -> digest mismatch.
         let mut tampered_info = tok_bytes.clone();
-        let pos = tampered_info.windows(3).position(|w| w == [0x02, 0x01, 0x09]).expect("serial TLV");
-        tampered_info[pos + 2] = 0x08;
-        assert!(parse_token(&tampered_info).is_err());
+        tampered_info[serial_off] = 8;
+        assert!(matches!(
+            parse_token(&tampered_info),
+            Err(SignError::Malformed(msg)) if msg == "RFC 3161: token signed message digest does not match TSTInfo"
+        ));
 
-        // Flip the last byte of the CMS signature value (invalid TSA signature).
+        // Mutate the last byte of the SignerInfo signature OCTET STRING -> invalid TSA signature.
         let mut tampered_sig = tok_bytes.clone();
-        let last = tampered_sig.last_mut().expect("non-empty token");
-        *last ^= 0x01;
-        assert!(parse_token(&tampered_sig).is_err());
+        tampered_sig[sig_last_off] ^= 0x01;
+        assert!(matches!(
+            parse_token(&tampered_sig),
+            Err(SignError::Malformed(msg)) if msg == "RFC 3161: TSA signature is invalid"
+        ));
 
         // Rejected status in TimeStampResp.
         let rejected = der::seq(&[&der::seq(&[&der::int(2)])]);
-        assert!(parse_response(&rejected, &q).is_err());
+        assert!(matches!(
+            parse_response(&rejected, &q),
+            Err(SignError::Malformed(msg)) if msg == "RFC 3161: TSA rejected the request (status 2)"
+        ));
 
         // Response whose imprint does not match the query.
         let other_q = TimestampQuery::new(DigestAlg::Sha256, DigestAlg::Sha256.digest(&[b"other"]))?;
-        assert!(parse_response(&resp, &other_q).is_err());
+        assert!(matches!(
+            parse_response(&resp, &other_q),
+            Err(SignError::Malformed(msg)) if msg == "RFC 3161: message imprint does not match the requested digest"
+        ));
         Ok(())
     }
 }

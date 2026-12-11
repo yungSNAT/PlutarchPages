@@ -1486,27 +1486,53 @@ mod tests {
         let free_doc = Document::open(Arc::new(free_bytes)).expect("open");
         assert_eq!(unlisted_bodies(&free_doc, &old_hdr), Some(vec![3]));
 
-        // signed_page_resources: depth cap, cyclic /Parent with no /Resources, non-dict category.
+        // signed_page_resources: excessive nesting stops at MAX_DEPTH; shallow leaf and containers are tracked.
         let mut res_doc = Document::new_empty();
-        let mut deep_res = Object::Int(1);
-        for _ in 0..40 {
-            deep_res = Object::Array(vec![deep_res]);
+        let shallow_ref = res_doc.add(Object::Int(1));
+        let deep_ref = res_doc.add(Object::Int(2));
+        let mut deep_arr = Object::Ref(deep_ref);
+        for _ in 0..35 {
+            deep_arr = Object::Array(vec![deep_arr]);
         }
         let mut font_cat = Dict::new();
-        font_cat.set(b"F1".to_vec(), deep_res);
+        font_cat.set(b"F1".to_vec(), Object::Ref(shallow_ref));
+        font_cat.set(b"F2".to_vec(), deep_arr);
+        let font_cat_ref = res_doc.add(Object::Dict(font_cat));
         let mut res_dict = Dict::new();
-        res_dict.set(b"Font".to_vec(), Object::Dict(font_cat));
-        res_dict.set(b"XObject".to_vec(), Object::Int(1));
+        res_dict.set(b"Font".to_vec(), Object::Ref(font_cat_ref));
+        let res_dict_ref = res_doc.add(Object::Dict(res_dict));
         let mut pg_deep = Dict::new();
         pg_deep.set(b"Type".to_vec(), Object::name("Page"));
-        pg_deep.set(b"Resources".to_vec(), Object::Dict(res_dict));
+        pg_deep.set(b"Resources".to_vec(), Object::Ref(res_dict_ref));
         let pg_deep_ref = res_doc.add(Object::Dict(pg_deep));
+        let deep_roles = signed_page_resources(&res_doc, &[pg_deep_ref]);
+        assert_eq!(deep_roles.get(&res_dict_ref.num), Some(&true));
+        assert_eq!(deep_roles.get(&font_cat_ref.num), Some(&true));
+        assert_eq!(deep_roles.get(&shallow_ref.num), Some(&false));
+        assert_eq!(deep_roles.get(&deep_ref.num), None);
+
+        // Verify modification classification consequences of signed_page_resources roles.
+        let res_classifier = ChangedObjectClassifier { doc: &res_doc, old: &res_doc, signed_resources: &deep_roles, ..classifier };
+        assert_eq!(res_classifier.resource_kind(shallow_ref, &Object::Int(99), None), Some(kind::PAGE_CONTENT));
+        assert_eq!(res_classifier.resource_kind(font_cat_ref, &Object::Int(99), None), Some(kind::PAGE_CONTENT));
+        assert_eq!(res_classifier.resource_kind(deep_ref, &Object::Int(99), None), None);
+
+        // signed_page_resources: cyclic /Parent with no /Resources terminates and yields no entries.
         let pg_cyc_ref = res_doc.add(Object::Null);
         let mut pg_cyc = Dict::new();
         pg_cyc.set(b"Type".to_vec(), Object::name("Page"));
         pg_cyc.set(b"Parent".to_vec(), Object::Ref(pg_cyc_ref));
         res_doc.set(pg_cyc_ref, Object::Dict(pg_cyc));
-        let _ = signed_page_resources(&res_doc, &[pg_deep_ref, pg_cyc_ref]);
+        assert!(signed_page_resources(&res_doc, &[pg_cyc_ref]).is_empty());
+
+        // signed_page_resources: malformed (non-dict) resource category is ignored without recording leaves.
+        let mut bad_cat_res = Dict::new();
+        bad_cat_res.set(b"XObject".to_vec(), Object::Int(1));
+        let mut pg_bad_cat = Dict::new();
+        pg_bad_cat.set(b"Type".to_vec(), Object::name("Page"));
+        pg_bad_cat.set(b"Resources".to_vec(), Object::Dict(bad_cat_res));
+        let pg_bad_cat_ref = res_doc.add(Object::Dict(pg_bad_cat));
+        assert!(signed_page_resources(&res_doc, &[pg_bad_cat_ref]).is_empty());
 
         // extensions_kept: Some -> None returns false.
         let mut ext_cat = Dict::new();

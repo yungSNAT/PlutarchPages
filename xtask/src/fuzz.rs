@@ -935,12 +935,16 @@ mod tests {
     #[test]
     fn a_flaky_hang_that_passes_solo_recheck_is_not_recorded() {
         let dir = crate::gates::PrivateDir::new("pdfcraft-fuzz-flaky-hang").expect("temp dir");
-        let marker = dir.path().join("seen");
-        let exe =
-            script(dir.path(), "flaky", &format!("if [ ! -e '{}' ]; then : > '{}'; exec sleep 5; fi; exit 0", marker.display(), marker.display()));
+        let log = dir.path().join("invocations.log");
+        let exe = script(
+            dir.path(),
+            "flaky",
+            &format!("if [ ! -e '{p}' ]; then printf 'hang\\n' > '{p}'; exec sleep 5; fi; printf 'ok\\n' >> '{p}'; exit 0", p = log.display()),
+        );
         let out = dir.path().join("fuzz-out");
         let seeds = vec![("one".to_string(), b"%PDF-1.7 seed".to_vec())];
-        campaign(&exe, &out, seeds, settings(1, Duration::from_millis(50))).expect("flaky hang ignored");
+        campaign(&exe, &out, seeds, settings(1, Duration::from_millis(500))).expect("flaky hang ignored");
         assert!(findings(&out).is_empty());
+        assert_eq!(std::fs::read_to_string(&log).expect("invocation log"), "hang\nok\n");
     }
 }

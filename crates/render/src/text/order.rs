@@ -897,7 +897,9 @@ mod cov_tests {
         let mut placed: Vec<usize> = (0..sp_idx).collect();
         placed.push(neu_idx);
         placed.push(sp_idx);
+        let expected_placed = placed.clone();
         keep_taken_back_blanks(&tb_refs, &mut placed);
+        assert_eq!(placed, expected_placed);
 
         // W5 terminators before and after a number in an RTL line.
         let w5_owned =
@@ -906,6 +908,8 @@ mod cov_tests {
         let mut idx = [0, 1, 2, 3];
         let mut spaces = [false; 4];
         reverse_rtl(&w5_refs, &[0, 1, 2, 3], &mut idx, &mut spaces);
+        assert_eq!(idx, [3, 0, 1, 2]);
+        assert_eq!(spaces, [false; 4]);
 
         // Dense riding marks exhaust collide()'s budget inside `if rides(j)`.
         let mut dense_owned: Vec<TextGlyph> = (0..17).map(|_| g("A", [0.0, 0.0, 100.0, 10.0])).collect();

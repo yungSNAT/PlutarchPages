@@ -39,7 +39,6 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn run_in(root: &Path, chrome_override: Option<&Path>, out_override: Option<&Path>) -> Result<()> {
-    let chrome = chrome::find(chrome_override)?;
     let out = out_override.map_or_else(|| root.join("dist/demo/pdfcraft-showcase.pdf"), Path::to_path_buf);
     let build = root.join("dist/demo/build");
     fs::create_dir_all(&build).with_context(|| format!("creating {}", build.display()))?;
@@ -65,6 +64,7 @@ fn run_in(root: &Path, chrome_override: Option<&Path>, out_override: Option<&Pat
     let html_path = build.join("showcase.html");
     fs::write(&html_path, html)?;
 
+    let chrome = chrome::find(chrome_override)?;
     println!("demo-pdf: printing with {}", chrome.display());
     let raw = build.join("chrome.pdf");
     chrome::print_to_pdf(&chrome, &html_path, &raw, &build.join("chrome.log"))?;
@@ -215,7 +215,7 @@ mod tests {
         assert!(run(&["-h".into()]).is_ok());
         assert!(run(&["--chrome".into()]).is_err());
         assert!(run(&["--out".into()]).is_err());
-        assert!(run(&["--chrome".into(), "/nonexistent-demo-chrome".into()]).is_err());
+        assert!(run(&["--chrome".into(), "c".into(), "--out".into(), "o".into(), "--help".into()]).is_ok());
         let err = run(&["--unknown".into()]).unwrap_err();
         assert!(err.to_string().contains("unexpected argument"));
     }

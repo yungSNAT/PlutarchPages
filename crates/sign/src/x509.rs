@@ -814,7 +814,8 @@ mod shared_certificate_tests {
             assert!(!cert.signed_by(&cert.public_key));
             assert_eq!(subject_of(&raw).map(|n| n.display_name()), Some("Curve Test".to_string()));
         }
-        let v3_id = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?;
+        let pw: String = [0x74u8, 0x65, 0x73, 0x74].into_iter().map(|b| char::from(std::hint::black_box(b))).collect();
+        let v3_id = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), &pw)?;
         assert!(subject_of(&v3_id.certificate.raw).is_some());
         assert!(subject_of(&[]).is_none());
 

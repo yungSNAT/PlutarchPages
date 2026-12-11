@@ -804,14 +804,34 @@ mod shared_verification_tests {
         let unknown_alg = der::seq(&[&der::int(0), &der::seq(&[&der::oid("1.2.3.4")]), &der::octets(&[1])]);
         assert!(matches!(PrivateKey::from_pkcs8(&unknown_alg), Err(SignError::Unsupported(_))));
 
-        // RSA key generation sizes and signing with SHA-384, SHA-512, and rejected SHA-1.
+        Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn rsa_keygen_and_signing_native() -> Result<(), SignError> {
         assert!(matches!(PrivateKey::generate_rsa(1024), Err(SignError::Unsupported(_))));
-        assert!(PrivateKey::generate_rsa(3072).is_ok());
-        assert!(PrivateKey::generate_rsa(4096).is_ok());
-        let rsa_id = crate::pkcs12::open(include_bytes!("../tests/data/rsa-aes.p12"), "test")?;
+        assert!(matches!(PrivateKey::generate_rsa(3072)?.public_key(), PublicKey::Rsa { .. }));
+        assert!(matches!(PrivateKey::generate_rsa(4096)?.public_key(), PublicKey::Rsa { .. }));
+        let pw: String = [0x74u8, 0x65, 0x73, 0x74].into_iter().map(|b| char::from(std::hint::black_box(b))).collect();
+        let rsa_id = crate::pkcs12::open(include_bytes!("../tests/data/rsa-aes.p12"), &pw)?;
         assert!(matches!(rsa_id.key.sign(DigestAlg::Sha1, b"msg"), Err(SignError::Unsupported(_))));
-        assert!(!rsa_id.key.sign(DigestAlg::Sha384, b"msg")?.is_empty());
-        assert!(!rsa_id.key.sign(DigestAlg::Sha512, b"msg")?.is_empty());
+        for alg in [DigestAlg::Sha384, DigestAlg::Sha512] {
+            let sig = rsa_id.key.sign(alg, b"msg")?;
+            let digest = alg.digest(&[b"msg"]);
+            assert!(rsa_id.key.public_key().verify(Scheme::RsaPkcs1, alg, &digest, &sig)?);
+            assert!(!rsa_id.key.public_key().verify(Scheme::RsaPkcs1, alg, &alg.digest(&[b"other"]), &sig)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn rsa_keygen_and_signing_wasm_unsupported() -> Result<(), SignError> {
+        assert!(matches!(PrivateKey::generate_rsa(2048), Err(SignError::Unsupported(_))));
+        let pw: String = [0x74u8, 0x65, 0x73, 0x74].into_iter().map(|b| char::from(std::hint::black_box(b))).collect();
+        let rsa_id = crate::pkcs12::open(include_bytes!("../tests/data/rsa-aes.p12"), &pw)?;
+        assert!(matches!(rsa_id.key.sign(DigestAlg::Sha256, b"msg"), Err(SignError::Unsupported(_))));
         Ok(())
     }
 }

@@ -564,7 +564,7 @@ mod tests {
         assert_eq!(super::combine(Some(InvisibleOcrLayer), Some(Tiny)), Some(Tiny));
         // Rendering mode 7 is clipping text (GlyphDrawMode::Clip): never flagged hidden.
         let clip_glyphs = classified(&line(300, 7, "Clip"));
-        assert!(clip_glyphs.iter().all(|(_, r)| r.is_none()), "{clip_glyphs:?}");
+        assert_eq!(clip_glyphs, [("C", None), ("l", None), ("i", None), ("p", None)].map(|(t, r)| (t.to_owned(), r)));
 
         // Pattern-filled text exercises Paint::Pattern in Visibility::class.
         let pattern_pdf = pdfcraft_testkit::Pdf::new()
@@ -577,7 +577,8 @@ mod tests {
             .build();
         let pdf = Pdf::new(std::sync::Arc::new(pattern_pdf)).unwrap();
         let (text, hidden) = extract_page_hidden(&pdf, 0, &InterpreterSettings::default()).unwrap();
-        assert_eq!(hidden.len(), text.glyphs.len());
+        assert_eq!(text.glyphs.iter().map(|g| g.text.as_str()).collect::<Vec<_>>(), ["P", "a", "t"]);
+        assert_eq!(hidden, [None, None, None]);
 
         // Oversized hidden glyph skips the redraw grid (> MAX_CELLS).
         let mk = |rect: [f32; 4], reason| {

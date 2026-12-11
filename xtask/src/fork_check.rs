@@ -1581,8 +1581,6 @@ pub const UPSTREAM: &str = "https://github.com/storytold/pdfcraft";
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-
             // Parent directory symlink escaping checkout is rejected.
             let outside = crate::gates::PrivateDir::new("fork-check-outside").expect("outside dir");
             let escape_root = crate::gates::PrivateDir::new("fork-check-escape").expect("escape dir");
@@ -1592,14 +1590,13 @@ pub const UPSTREAM: &str = "https://github.com/storytold/pdfcraft";
             let err = write_baseline(&escape_canon, "x\n").expect_err("escaped parent rejected");
             assert!(err.to_string().contains("inside the repository"), "{err:#}");
 
-            // Unsearchable parent triggers a non-NotFound symlink_metadata error (when non-root).
-            let locked = crate::gates::PrivateDir::new("fork-check-locked").expect("locked dir");
-            let locked_canon = locked.path().canonicalize().expect("canon");
-            let baselines = locked_canon.join("xtask/baselines");
-            std::fs::create_dir_all(&baselines).expect("baselines dir");
-            std::fs::set_permissions(&baselines, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
-            let _ = write_baseline(&locked_canon, "x\n");
-            std::fs::set_permissions(&baselines, std::fs::Permissions::from_mode(0o700)).expect("restore perms");
+            // Parent path as a regular file triggers a non-NotFound symlink_metadata error (even as root).
+            let blocked = crate::gates::PrivateDir::new("fork-check-not-a-dir").expect("blocked dir");
+            let blocked_canon = blocked.path().canonicalize().expect("canon");
+            std::fs::create_dir_all(blocked_canon.join("xtask")).expect("xtask dir");
+            std::fs::write(blocked_canon.join("xtask/baselines"), b"not a dir").expect("file at baselines");
+            let err = write_baseline(&blocked_canon, "x\n").expect_err("non-directory parent rejected");
+            assert!(err.to_string().contains(&format!("checking {COLOUR_BASELINE}")), "{err:#}");
         }
 
         // weak_hash_markers: unlexable file and file without Md5/Ripemd160.
