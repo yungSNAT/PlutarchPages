@@ -485,29 +485,32 @@ jobs:
         env:
           NFPM_SHA256: 787af76e172dd5fc7cedf4d7c5a090a2f62be9001557a4db1103e270f90ddefd
         run: |
-          . /etc/os-release
-          sudo dpkg --add-architecture riscv64
-          # Pin the existing sources to amd64; riscv64 comes from ports.
-          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-            sudo sed -i '/^Types: deb/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
-          fi
-          if [ -f /etc/apt/sources.list ]; then
-            sudo sed -i 's/^deb /deb [arch=amd64] /g' /etc/apt/sources.list
-            sudo sed -i 's/^deb-src /deb-src [arch=amd64] /g' /etc/apt/sources.list
-          fi
-          for suite in "$VERSION_CODENAME" "$VERSION_CODENAME-updates" "$VERSION_CODENAME-security"; do
-            echo "deb [arch=riscv64] https://ports.ubuntu.com/ubuntu-ports $suite main universe restricted multiverse"
-          done | sudo tee /etc/apt/sources.list.d/riscv64.list
-          # Multi-Arch: same packages must match across amd64 and riscv64. Ports publishes security
-          # updates at once but the runner's amd64 mirror lags, so read amd64's from the primary too.
-          echo "deb [arch=amd64] https://security.ubuntu.com/ubuntu $VERSION_CODENAME-security main universe restricted multiverse" \
-            | sudo tee /etc/apt/sources.list.d/amd64-security.list
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu libc6-dev-riscv64-cross libc6-dev:riscv64 qemu-user \
-            libxkbcommon-dev:riscv64 libwayland-dev:riscv64 libx11-dev:riscv64 libxrandr-dev:riscv64 \
-            libxi-dev:riscv64 libgl1-mesa-dev:riscv64 libasound2-dev:riscv64 pkg-config \
-            desktop-file-utils appstream
+            gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu libc6-dev-riscv64-cross \
+            qemu-user pkg-config desktop-file-utils appstream
+          # Resolve target packages separately. Multi-Arch: same requires identical versions,
+          # but the amd64 and riscv64 archives can publish GCC updates at different times.
+          aptroot="$RUNNER_TEMP/riscv64-apt"
+          sysroot="$RUNNER_TEMP/riscv64-root"
+          mkdir -p "$aptroot"/{lists,archives}/partial "$sysroot"
+          touch "$aptroot/status"
+          for suite in noble noble-updates noble-security; do
+            echo "deb [arch=riscv64] https://ports.ubuntu.com/ubuntu-ports $suite main universe"
+          done > "$aptroot/target.list"
+          target_apt=(apt-get -o APT::Architecture=riscv64
+            -o Dir::Etc::sourcelist="$aptroot/target.list" -o Dir::Etc::sourceparts=-
+            -o Dir::State="$aptroot" -o Dir::State::status="$aptroot/status"
+            -o Dir::Cache="$aptroot" -o Dir::Log="$aptroot")
+          "${target_apt[@]}" update --error-on=any
+          "${target_apt[@]}" install -y --download-only --no-install-recommends \
+            libc6-dev libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev \
+            libxi-dev libgl1-mesa-dev libasound2-dev
+          for package in "$aptroot"/archives/*.deb; do
+            dpkg-deb -x "$package" "$sysroot"
+          done
+          ln -sT usr/lib "$sysroot/lib"
+          [[ $(realpath -e "$sysroot/lib/ld-linux-riscv64-lp64d.so.1") == "$sysroot/"* ]]
           curl --proto '=https' --proto-redir =https -fsSL -o "$RUNNER_TEMP/nfpm.deb" \
             "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_amd64.deb"
           echo "$NFPM_SHA256  $RUNNER_TEMP/nfpm.deb" | sha256sum -c -
@@ -515,14 +518,15 @@ jobs:
       - name: Build and package (deb, rpm, tar.gz), and run the CLI under QEMU
         env:
           CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
-          PKG_CONFIG_SYSROOT_DIR: /
-          PKG_CONFIG_PATH: /usr/lib/riscv64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+          PKG_CONFIG_SYSROOT_DIR: ${{ runner.temp }}/riscv64-root
+          PKG_CONFIG_LIBDIR: ${{ runner.temp }}/riscv64-root/usr/lib/riscv64-linux-gnu/pkgconfig:${{ runner.temp }}/riscv64-root/usr/share/pkgconfig
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUSTFLAGS: -Clink-arg=--sysroot=${{ runner.temp }}/riscv64-root
           PKG_CONFIG_ALLOW_CROSS: "1"
           CROSS_ARCH: riscv64
           CROSS_TARGET: riscv64gc-unknown-linux-gnu
           CROSS_COMPILE: riscv64-linux-gnu-
           EMULATOR: qemu-riscv64
-          QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
+          QEMU_LD_PREFIX: ${{ runner.temp }}/riscv64-root
         run: packaging/linux/package.sh --formats "deb rpm tar"
       - name: Check the packages
         shell: bash
@@ -859,10 +863,27 @@ jobs:
           sha256sum -- * | tee SHA256SUMS.txt
           # Keyless Sigstore bundles cover SHA256SUMS.txt and every release package; they do not
           # replace native Windows Authenticode or macOS Developer ID signing/notarisation.
-          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          # Bounded per-blob retries absorb transient Rekor HTTP 5xx errors without ever skipping signing.
+          sign_blob_retry() {
+            local target="$1"
+            local attempt
+            for attempt in 1 2 3 4; do
+              rm -f "${target}.sigstore.json"
+              if cosign sign-blob --yes --bundle "${target}.sigstore.json" "${target}"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                echo "cosign sign-blob failed for ${target} (attempt ${attempt}/4); retrying in $((attempt * 5))s" >&2
+                sleep "$((attempt * 5))"
+              fi
+            done
+            echo "::error::cosign sign-blob failed for ${target} after 4 attempts" >&2
+            return 1
+          }
+          sign_blob_retry SHA256SUMS.txt
           for artifact in pdfcraft-*; do
             [ -f "$artifact" ] || continue
-            cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
+            sign_blob_retry "${artifact}"
           done
           pre=()
           if [ "$PRERELEASE" = "true" ]; then pre=(--prerelease); fi
