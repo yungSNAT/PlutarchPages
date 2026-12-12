@@ -859,10 +859,27 @@ jobs:
           sha256sum -- * | tee SHA256SUMS.txt
           # Keyless Sigstore bundles cover SHA256SUMS.txt and every release package; they do not
           # replace native Windows Authenticode or macOS Developer ID signing/notarisation.
-          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          # Bounded per-blob retries absorb transient Rekor HTTP 5xx errors without ever skipping signing.
+          sign_blob_retry() {
+            local target="$1"
+            local attempt
+            for attempt in 1 2 3 4; do
+              rm -f "${target}.sigstore.json"
+              if cosign sign-blob --yes --bundle "${target}.sigstore.json" "${target}"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 4 ]; then
+                echo "cosign sign-blob failed for ${target} (attempt ${attempt}/4); retrying in $((attempt * 5))s" >&2
+                sleep "$((attempt * 5))"
+              fi
+            done
+            echo "::error::cosign sign-blob failed for ${target} after 4 attempts" >&2
+            return 1
+          }
+          sign_blob_retry SHA256SUMS.txt
           for artifact in pdfcraft-*; do
             [ -f "$artifact" ] || continue
-            cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
+            sign_blob_retry "${artifact}"
           done
           pre=()
           if [ "$PRERELEASE" = "true" ]; then pre=(--prerelease); fi
