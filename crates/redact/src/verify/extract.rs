@@ -806,8 +806,16 @@ mod tests {
         ]);
         let font =
             Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]))]);
-        if let Ok(f) = Font::new(&Document::new_empty(), &font, &Ctx::new(HashSet::new())) {
-            assert_eq!(f.width(3), 0.75);
+        for spent in [0, crate::verify::limits::MAX_WORK] {
+            let ctx = Ctx::new(HashSet::new());
+            ctx.work.set(spent);
+            let result = Font::new(&Document::new_empty(), &font, &ctx);
+            if spent != 0 {
+                assert!(result.is_err(), "a spent work budget must stop width decoding");
+            }
+            if let Ok(f) = result {
+                assert_eq!(f.width(3), 0.75);
+            }
         }
     }
 
