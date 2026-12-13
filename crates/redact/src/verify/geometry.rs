@@ -584,6 +584,68 @@ mod tests {
     }
 
     #[test]
+    fn transformed_forms_are_decoded_only_where_they_touch_the_region() {
+        let mut doc = Document::new_empty();
+        let form = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
+                (b"Filter".to_vec(), Object::name("FlateDecode")),
+            ]),
+            b"bad flate".to_vec(),
+        )));
+        let xobjects = Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(form))]));
+        let resources = Object::Dict(Dict::from_iter([(b"XObject".to_vec(), xobjects)]));
+        let mut check = |data: &[u8]| {
+            let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), data.to_vec())));
+            let page = Dict::from_iter([(b"Resources".to_vec(), resources.clone()), (b"Contents".to_vec(), Object::Ref(content))]);
+            check_geometry(&doc, &page, &[[1.0, 1.0, 4.0, 4.0]], &Ctx::new(HashSet::new()))
+        };
+        assert!(check(b"q 1 0 0 1 100 0 cm /F Do Q").is_empty());
+        assert!(matches!(check(b"q 1 0 0 1 100 0 cm /F Do Q /F Do").as_slice(), [(0, Finding::Unverifiable(_))]));
+        // A single clip rectangle has no hole. The triangular stroke still reaches the region.
+        assert_eq!(check(b"0 0 10 10 re W* n 0 0 m 5 5 l 7 0 l h S"), vec![(0, Finding::Path)]);
+    }
+
+    #[test]
+    fn hidden_images_are_checked_through_shared_forms_masks_and_glyphs() {
+        use crate::tests_verify::{open, pdf_bytes, stream};
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>";
+        let objects = "/XObject << /Empty 5 0 R /Nested 6 0 R >>";
+        let resources = format!("/Resources << {objects} >>");
+        let pattern = format!("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 {resources}");
+        let mask = format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /CS /DeviceGray >> {resources}");
+        let font = format!(
+            "/Font << /F << /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.001 0 0 0.001 0 0] \
+            /CharProcs << /A 4 0 R >> /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [600] {resources} >> >>"
+        );
+        for (entry, program) in [
+            ("/Pattern << /P 4 0 R >>", stream(&pattern, b"/Empty Do /Empty Do /Nested Do")),
+            ("/ExtGState << /S << /SMask << /S /Alpha /G 4 0 R >> >> >>", stream(&mask, b"/Nested Do")),
+            (font.as_str(), stream("", b"600 0 d0 /Nested Do")),
+        ] {
+            let check = |nested: &[u8]| {
+                let doc = open(pdf_bytes(
+                    vec![
+                        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Resources << {entry} {objects} >> >>").into_bytes(),
+                        program.clone(),
+                        stream(form, b"q Q"),
+                        stream(form, nested),
+                    ],
+                    "",
+                ));
+                let page = pdfcraft_model::pages(&doc).swap_remove(0);
+                check_geometry(&doc, &page.dict, &[[1.0, 1.0, 4.0, 4.0]], &Ctx::new(HashSet::new()))
+            };
+            assert!(check(b"q Q").is_empty(), "{entry}");
+            let findings = check(b"BI /W 1 /H 1 /CS /G /BPC 8 ID x EI");
+            assert!(matches!(findings.as_slice(), [(0, Finding::Unverifiable(why))] if why.contains("image")), "{entry}: {findings:?}");
+        }
+    }
+
+    #[test]
     fn check_geometry_covers_inline_image_clip_and_ap_substates() {
         let mut doc = Document::new_empty();
         let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q 0 0 10 10 re W n BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q".to_vec())));

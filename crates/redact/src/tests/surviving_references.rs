@@ -660,6 +660,12 @@ fn a_type3_glyph_only_an_undrawn_appearance_entry_shows_is_unlinked() {
 /// rewritten page still lists that font and B's program stays.
 #[test]
 fn a_type3_font_only_an_appearance_without_resources_selects_stays_on_the_page() {
+    check_appearance_font("/AP << /N 9 0 R >>");
+    // Named and rollover appearances can share the very same stream.
+    check_appearance_font("/AS /On /AP << /N << /On 9 0 R /Alias 9 0 R >> /R 9 0 R >>");
+}
+
+fn check_appearance_font(appearance: &str) {
     let mut doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
@@ -668,7 +674,7 @@ fn a_type3_font_only_an_appearance_without_resources_selects_stays_on_the_page()
         b"<< /Font << /T3 6 0 R /T4 7 0 R >> >>".to_vec(),
         type3_abc(10),
         type3_abc(13),
-        b"<< /Type /Annot /Subtype /FreeText /Rect [150 200 250 220] /P 3 0 R /DA (/T4 10 Tf 0 g) /AP << /N 9 0 R >> >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /FreeText /Rect [150 200 250 220] /P 3 0 R /DA (/T4 10 Tf 0 g) {appearance} >>").into_bytes(),
         stream("/Type /XObject /Subtype /Form /BBox [0 0 100 20]", b"BT /T4 10 Tf 2 5 Td (B) Tj ET"),
         stream("", b"% REDACTED_GLYPH_A"),
         stream("", b"% UNUSED_GLYPH_B"),
@@ -813,18 +819,24 @@ fn saved_first_page_lists_font(doc: &Document, name: &[u8]) -> bool {
 /// rewritten page still lists that font and B's program stays.
 #[test]
 fn a_type3_font_only_a_soft_mask_without_resources_selects_stays_on_the_page() {
+    check_mask_font(false);
+    check_mask_font(true);
+}
+
+fn check_mask_font(nested: bool) {
+    let text: &[u8] = b"1 g BT /T4 40 Tf 160 180 Td (B) Tj ET";
+    let forms = if nested { "/XObject << /Fm 15 0 R >>" } else { "" };
     let mut doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
         stream("", b"BT /T3 10 Tf 10 100 Td (AC) Tj ET /GS1 gs 150 150 100 100 re f"),
-        b"<< /Font << /T3 6 0 R /T4 7 0 R >> /ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >> >> >>"
-            .to_vec(),
+        format!("<< /Font << /T3 6 0 R /T4 7 0 R >> {forms} /ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >> >> >>").into_bytes(),
         type3_abc(9),
         type3_abc(12),
         stream(
             "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>",
-            b"1 g BT /T4 40 Tf 160 180 Td (B) Tj ET",
+            if nested { b"/Fm Do /Fm Do" } else { text },
         ),
         stream("", b"% REDACTED_GLYPH_A"),
         stream("", b"% UNUSED_GLYPH_B"),
@@ -832,6 +844,7 @@ fn a_type3_font_only_a_soft_mask_without_resources_selects_stays_on_the_page() {
         stream("", b"% UNUSED_T4_GLYPH_A"),
         stream("", b"% MASK_GLYPH_B"),
         stream("", b"% UNUSED_T4_GLYPH_C"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", text),
     ]);
     mark(&mut doc, 0, &[[9.0, 95.0, 14.9, 110.0]], "");
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);

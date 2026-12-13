@@ -766,6 +766,80 @@ mod tests {
     use crate::verify::limits::MAX_WORK;
 
     #[test]
+    fn overlapping_hits_count_once_per_span_and_keep_distinct_owners() {
+        let ctx = Ctx::new(HashSet::new());
+        let pats = [(0, b"".as_slice()), (1, b"AAA"), (1, b"AAA"), (2, b"AAA")];
+        let mut hits = Vec::new();
+        pattern_matches(pats, b"AAAA", &ctx, |owner, start, end| {
+            hits.push((owner, start, end));
+            true
+        })
+        .unwrap();
+        assert_eq!(hits, [(1, 0, 3), (2, 0, 3), (1, 1, 4), (2, 1, 4)]);
+
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "AAA".into(), None);
+        assert_eq!(key_counts(&needles, "AAAA", false, &ctx).unwrap(), [(0, 1)]);
+        ctx.work.set(MAX_WORK - 4);
+        assert!(key_counts(&needles, "AAAA", false, &ctx).is_none());
+    }
+
+    #[test]
+    fn short_keys_match_whole_tokens_and_refuse_incomplete_counts() {
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "A".into(), None);
+        let ctx = Ctx::new(HashSet::new());
+        let word = PdfString::literal(b"A!".to_vec());
+        assert_eq!(string_hits(&needles, &word, &ctx).unwrap(), [0]);
+        assert!(string_hits(&needles, &PdfString::literal(b"AA".to_vec()), &ctx).unwrap().is_empty());
+        assert!(key_counts(&needles, &"A".repeat(MAX_COUNTED + 1), false, &ctx).is_none());
+        // The raw and normalised scans fit, but there is no budget left for the token lookup.
+        ctx.work.set(MAX_WORK - 8);
+        assert!(string_hits(&needles, &word, &ctx).is_none());
+    }
+
+    #[test]
+    fn masking_preserves_offsets_and_never_returns_a_partial_second_pass() {
+        let ctx = Ctx::new(HashSet::new());
+        let data = b"aXXbXXcYYd";
+        let patterns = [b"XX".to_vec(), Vec::new(), b"YY".to_vec()];
+        assert_eq!(mask_all(data, &patterns, &ctx).unwrap(), b"a\0\0b\0\0c\0\0d");
+        ctx.work.set(MAX_WORK - data.len() as u64);
+        assert!(mask_all(data, &patterns, &ctx).is_none());
+    }
+
+    #[test]
+    fn attachment_sweeps_distinguish_raw_images_text_and_incomplete_results() {
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "ORANGE".into(), None);
+        let mut acc = Acc::new(Ctx::new(HashSet::new()));
+        sweep_payload(&needles, b"GIF89aORANGE", 0, "image", &mut acc);
+        assert_eq!(acc.reps[&Surface::EmbeddedFiles].raw_only, 1);
+        assert_eq!(acc.reps[&Surface::EmbeddedFiles].survivors, 1);
+        sweep_payload(&needles, b"OR A NGE", 0, "text", &mut acc);
+        assert_eq!(acc.reps[&Surface::EmbeddedFiles].survivors, 2);
+        assert!(acc.reps[&Surface::EmbeddedFiles].problems.is_empty());
+        acc.ctx.work.set(MAX_WORK);
+        sweep_payload(&needles, b"ORANGE", 0, "attachment", &mut acc);
+        assert!(acc.reps[&Surface::EmbeddedFiles].problems.iter().any(|s| s.contains("attachment could not be searched in full")));
+    }
+
+    #[test]
+    fn a_spent_sweep_names_the_unverified_info_field() {
+        let mut doc = Document::new_empty();
+        let title = Object::String(PdfString::literal(b"ORANGE".to_vec()));
+        doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(Dict::from_iter([(b"Title".to_vec(), title)])));
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "ORANGE".into(), None);
+        let mut acc = Acc::new(Ctx::new(HashSet::new()));
+        sweep_info(&needles, &doc, "", &mut acc);
+        assert_eq!(acc.reps[&Surface::Info].survivors, 1);
+        acc.ctx.work.set(MAX_WORK);
+        sweep_info(&needles, &doc, "", &mut acc);
+        assert_eq!(acc.reps[&Surface::Info].problems, ["Info /Title can't be swept in full"]);
+    }
+
+    #[test]
     fn sweep_edge_cases_cover_empty_needles_limits_and_malformed_objects() {
         let mut needles = Vec::new();
         add_needle(&mut needles, false, String::new(), None);
