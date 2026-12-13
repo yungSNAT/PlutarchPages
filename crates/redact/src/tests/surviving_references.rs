@@ -606,6 +606,38 @@ fn type3_abc(a: u32) -> Vec<u8> {
     .into_bytes()
 }
 
+#[test]
+fn type3_text_is_reported_as_a_survivor_until_the_redaction_is_applied() {
+    use crate::tests_verify::{prove_unapplied, run, surface};
+    use crate::verify::{Status, Surface, Verdict};
+
+    let marked = || {
+        let mut doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /T3 5 0 R >> >> >>".to_vec(),
+            stream("", b"BT /T3 10 Tf 10 100 Td (ABBA) Tj 0 70 Td (C) Tj ET"),
+            type3_abc(6),
+            stream("", b"500 0 d0 10 0 400 700 re f % GLYPH_A"),
+            stream("", b"500 0 d0 20 0 300 600 re f % GLYPH_B"),
+            stream("", b"500 0 d0 30 0 200 500 re f % GLYPH_C"),
+        ]);
+        mark(&mut doc, 0, &[[8.0, 90.0, 32.0, 110.0]], "");
+        doc
+    };
+    let before = prove_unapplied(&mut marked());
+    assert_eq!(surface(&before, Surface::ExtractedText).verdict, Verdict::Survivor, "{}", before.to_text());
+
+    let mut doc = marked();
+    let (applied, after) = run(&mut doc);
+    applied.unwrap();
+    assert_eq!(after.entries[0].status, Status::Verified, "{}", after.to_text());
+    assert_eq!(surface(&after, Surface::ExtractedText).verdict, Verdict::Clean);
+    assert!(!full_save_holds(&doc, b"GLYPH_A"));
+    assert!(!full_save_holds(&doc, b"GLYPH_B"));
+    assert!(full_save_holds(&doc, b"GLYPH_C"));
+}
+
 /// An annotation's appearance shows glyph B of a Type 3 font the page lists too. The appearance
 /// still draws it, so its program is kept; the redacted glyph A goes.
 #[test]

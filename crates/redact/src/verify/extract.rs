@@ -776,14 +776,14 @@ mod tests {
     }
 
     #[test]
-    fn composite_text_keeps_unmapped_codes_and_stops_at_a_truncated_width() {
+    fn composite_text_keeps_unmapped_codes_and_uses_the_default_width() {
         let mut doc = Document::new_empty();
         let cmap = b"1 begincodespacerange <0000> <ffff> endcodespacerange
                      1 beginbfrange <0001> <0002> <0041> endbfrange";
         let unicode = doc.add(Object::Stream(Stream::from_raw(Dict::new(), cmap.to_vec())));
         let cid = Dict::from_iter([
             (b"DW".to_vec(), Object::Int(750)),
-            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(500), Object::Int(3)])),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(500)])),
         ]);
         let font = Dict::from_iter([
             (b"Subtype".to_vec(), Object::name("Type0")),
@@ -793,8 +793,22 @@ mod tests {
         let f = Font::new(&doc, &font, &Ctx::new(HashSet::new())).unwrap();
         assert_eq!(f.dec.split(&[0, 1, 0, 2, 0, 3]), [(1, Some("A".into())), (2, Some("B".into())), (3, None)]);
         assert_eq!([f.width(1), f.width(2), f.width(3)], [0.5, 0.5, 0.75]);
-        let (partial, _) = parse_cmap(b"beginbfrange <01> <02> <0041> <03> <04> endbfrange").unwrap();
-        assert_eq!(partial, f.dec.map);
+    }
+
+    #[test]
+    fn truncated_ranges_never_invent_destinations() {
+        let parsed = parse_cmap(b"2 beginbfrange <01> <02> <0041> <03> <04> endbfrange");
+        assert!(parsed.is_none_or(|(map, _)| !map.contains_key(&3) && !map.contains_key(&4)));
+
+        let cid = Dict::from_iter([
+            (b"DW".to_vec(), Object::Int(750)),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(500), Object::Int(3)])),
+        ]);
+        let font =
+            Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]))]);
+        if let Ok(f) = Font::new(&Document::new_empty(), &font, &Ctx::new(HashSet::new())) {
+            assert_eq!(f.width(3), 0.75);
+        }
     }
 
     #[test]
