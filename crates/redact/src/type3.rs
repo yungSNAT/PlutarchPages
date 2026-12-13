@@ -965,6 +965,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn differences_outside_the_byte_range_do_not_wrap_into_another_glyph() {
+        let doc = Document::new_empty();
+        let decode = |enc| type3_code_to_glyph(&doc, &Dict::from_iter([(b"Encoding".to_vec(), Object::Dict(enc))])).unwrap();
+        let base = decode(Dict::new());
+        let differences = vec![
+            Object::Int(-1),
+            Object::name("negative"),
+            Object::Int(255),
+            Object::name("last"),
+            Object::name("overflow"),
+            Object::Int(66),
+            Object::name("replacement"),
+        ];
+        let map = decode(Dict::from_iter([(b"Differences".to_vec(), Object::Array(differences))]));
+        assert_eq!(map[0], base[0]);
+        assert_eq!(map[65].as_deref(), Some(b"A".as_slice()));
+        assert_eq!(map[66].as_deref(), Some(b"replacement".as_slice()));
+        assert_eq!(map[255].as_deref(), Some(b"last".as_slice()));
+    }
+
+    #[test]
+    fn glyph_scan_restores_the_font_and_only_counts_shown_strings() {
+        let mut doc = Document::new_empty();
+        let font = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3")), (b"Encoding".to_vec(), Object::name("StandardEncoding"))]);
+        let first = doc.add(Object::Dict(font.clone()));
+        let second = doc.add(Object::Dict(font.clone()));
+        let fonts = Dict::from_iter([(b"F1".to_vec(), Object::Ref(first)), (b"F2".to_vec(), Object::Ref(second))]);
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))]);
+        let map = type3_code_to_glyph(&doc, &font).unwrap();
+        let font_maps = HashMap::from([(FontKey::Ref(first), map.clone()), (FontKey::Ref(second), map)]);
+        let mut shown = HashMap::new();
+        let mut ctx = ScanContext { doc: &doc, font_maps: &font_maps, used_glyphs: &mut shown, seen_forms: &mut HashSet::new() };
+        let page = doc.root().unwrap();
+        let content = [b"Q /F1 12 Tf q /F2 9 Tf (B) Tj Q 1 Do 2 gs 0.5 scn 2 10 Tf 3 Tj 4 TJ [(A) -50 <0043>] TJ".to_vec()];
+        scan_content_stream(&mut ctx, &content, page, &res, None, MAX_DEPTH).unwrap();
+        let err = scan_content_stream(&mut ctx, &content, page, &res, None, MAX_DEPTH + 1).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(reason) if reason.contains("deeper")));
+        assert_eq!(shown[&FontKey::Ref(first)], HashSet::from([b"A".to_vec(), b"C".to_vec()]));
+        assert_eq!(shown[&FontKey::Ref(second)], HashSet::from([b"B".to_vec()]));
+    }
+
+    #[test]
+    fn an_unnamed_font_operand_does_not_keep_the_last_unused_font() {
+        let mut doc = Document::new_empty();
+        let font = doc.add(Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))])));
+        let fonts = Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))]);
+        let mut res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))]);
+        prune_type3_from_resources(&doc, &mut DecodeBudget::page(), &mut res, &[b"BT 1 12 Tf ET".to_vec()], None).unwrap();
+        assert!(res.get(b"Font").is_none());
+    }
+
+    #[test]
     fn type3_encoding_variants_and_resource_usage() {
         let mut doc = Document::new_empty();
         // Missing /Encoding and non-name/dict /Encoding refuse.
@@ -987,15 +1039,22 @@ mod tests {
         // collect_used_resources_in_stream records all resource categories.
         let mut used = UsedInGlyphs::default();
         collect_used_resources_in_stream(b"/Im0 Do /CS0 cs /P0 scn /Sh0 sh /GS0 gs /F1 10 Tf /Span /MC0 BDC EMC", &mut used).unwrap();
-        assert!(used.xobjects.contains(b"Im0".as_slice()));
-        assert!(used.colorspaces.contains(b"CS0".as_slice()));
-        assert!(used.patterns.contains(b"P0".as_slice()));
-        assert!(used.shadings.contains(b"Sh0".as_slice()));
-        assert!(used.extgstates.contains(b"GS0".as_slice()));
-        assert!(used.fonts.contains(b"F1".as_slice()));
-        assert!(used.properties.contains(b"MC0".as_slice()));
+        // Numeric colours and non-name operands must not introduce spurious references.
+        collect_used_resources_in_stream(b"1 Do 1 CS 0.5 SCN 1 sh 1 gs 1 10 Tf /Span <<>> DP", &mut used).unwrap();
+        assert_eq!(used.xobjects, HashSet::from([b"Im0".to_vec()]));
+        assert_eq!(used.colorspaces, HashSet::from([b"CS0".to_vec()]));
+        assert_eq!(used.patterns, HashSet::from([b"P0".to_vec()]));
+        assert_eq!(used.shadings, HashSet::from([b"Sh0".to_vec()]));
+        assert_eq!(used.extgstates, HashSet::from([b"GS0".to_vec()]));
+        assert_eq!(used.fonts, HashSet::from([b"F1".to_vec()]));
+        assert_eq!(used.properties, HashSet::from([b"MC0".to_vec()]));
 
-        // unlink_type3 on empty doc (no /Pages) succeeds.
+        // An empty page tree and an absent page tree both have nothing to unlink.
+        assert!(unlink_type3(&mut doc).is_ok());
+        doc.update_dict(doc.root().unwrap(), |catalog| {
+            catalog.remove(b"Pages");
+        })
+        .unwrap();
         assert!(unlink_type3(&mut doc).is_ok());
 
         // collect_type3_fonts refuses direct Type 3 font and Type 3 font missing /CharProcs.

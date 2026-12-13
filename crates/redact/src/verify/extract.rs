@@ -776,6 +776,74 @@ mod tests {
     }
 
     #[test]
+    fn composite_text_keeps_unmapped_codes_and_uses_the_default_width() {
+        let mut doc = Document::new_empty();
+        let cmap = b"1 begincodespacerange <0000> <ffff> endcodespacerange
+                     1 beginbfrange <0001> <0002> <0041> endbfrange";
+        let unicode = doc.add(Object::Stream(Stream::from_raw(Dict::new(), cmap.to_vec())));
+        let cid = Dict::from_iter([
+            (b"DW".to_vec(), Object::Int(750)),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(500)])),
+        ]);
+        let font = Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"ToUnicode".to_vec(), Object::Ref(unicode)),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)])),
+        ]);
+        let f = Font::new(&doc, &font, &Ctx::new(HashSet::new())).unwrap();
+        assert_eq!(f.dec.split(&[0, 1, 0, 2, 0, 3]), [(1, Some("A".into())), (2, Some("B".into())), (3, None)]);
+        assert_eq!([f.width(1), f.width(2), f.width(3)], [0.5, 0.5, 0.75]);
+    }
+
+    #[test]
+    fn truncated_ranges_never_invent_destinations() {
+        let parsed = parse_cmap(b"2 beginbfrange <01> <02> <0041> <03> <04> endbfrange");
+        assert!(parsed.is_none_or(|(map, _)| !map.contains_key(&3) && !map.contains_key(&4)));
+
+        let cid = Dict::from_iter([
+            (b"DW".to_vec(), Object::Int(750)),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(2), Object::Int(500), Object::Int(3)])),
+        ]);
+        let font =
+            Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]))]);
+        for spent in [0, crate::verify::limits::MAX_WORK] {
+            let ctx = Ctx::new(HashSet::new());
+            ctx.work.set(spent);
+            let result = Font::new(&Document::new_empty(), &font, &ctx);
+            if spent != 0 {
+                assert!(result.is_err(), "a spent work budget must stop width decoding");
+            }
+            if let Ok(f) = result {
+                assert_eq!(f.width(3), 0.75);
+            }
+        }
+    }
+
+    #[test]
+    fn simple_encoding_and_missing_width_place_each_glyph_in_its_own_region() {
+        let mut doc = Document::new_empty();
+        let differences = Object::Array(vec![Object::Int(65), Object::name("X"), Object::Null, Object::name("Y")]);
+        let font = Object::Dict(Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"Encoding".to_vec(), Object::Dict(Dict::from_iter([(b"Differences".to_vec(), differences)]))),
+            (b"FirstChar".to_vec(), Object::Int(65)),
+            (b"Widths".to_vec(), Object::Array(vec![Object::Int(500)])),
+            (b"FontDescriptor".to_vec(), Object::Dict(Dict::from_iter([(b"MissingWidth".to_vec(), Object::Int(800))]))),
+        ]));
+        let fonts = Object::Dict(Dict::from_iter([(b"F".to_vec(), font)]));
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F 10 Tf 1 0 0 1 20 30 Tm (AB) Tj ET".to_vec())));
+        let page = Dict::from_iter([
+            (b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), fonts)]))),
+            (b"Contents".to_vec(), Object::Ref(content)),
+        ]);
+        let regions = [[22.0, 32.0, 23.0, 34.0], [28.5, 32.0, 29.5, 34.0], [24.0, 32.0, 26.0, 34.0]];
+        let out = extract_page(&doc, &page, &Ctx::new(HashSet::new()), &regions).unwrap();
+        assert_eq!(out.raw, "AB");
+        assert_eq!(out.text, "XY");
+        assert_eq!(out.shown_in, [1, 1, 0]);
+    }
+
+    #[test]
     fn extract_page_covers_missing_and_bad_contents_vertical_font_w_array_and_patterns() {
         let mut doc = Document::new_empty();
         let ctx = Ctx::new(HashSet::new());
