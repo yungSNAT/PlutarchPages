@@ -8,7 +8,7 @@ use pdfcraft_engine::{NewField, Session};
 use super::*;
 
 /// A blank one-page document with `fields` added down page 1, saved.
-fn form(fields: Vec<(&'static str, NewField)>) -> Vec<u8> {
+fn form(fields: Vec<(&'static str, NewField)>) -> std::sync::Arc<Vec<u8>> {
     let mut s = Session::new();
     let bytes = s.create_blank(300.0, 400.0, 1).unwrap();
     let id = s.open("form.pdf", None, bytes, None).unwrap();
@@ -16,7 +16,7 @@ fn form(fields: Vec<(&'static str, NewField)>) -> Vec<u8> {
         let top = 380.0 - 40.0 * k as f64;
         s.apply(id, Edit::AddField { name: Some(name.into()), page: 0, rect: [40.0, top - 24.0, 230.0, top], kind }).unwrap();
     }
-    s.save_bytes(id).unwrap().as_ref().clone()
+    s.save_bytes(id).unwrap()
 }
 
 /// The shared draft for every field of `fields`.

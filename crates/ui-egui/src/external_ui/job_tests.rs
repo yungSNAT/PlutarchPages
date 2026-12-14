@@ -37,9 +37,7 @@ fn converters_on(app: &mut PdfCraftApp) {
 fn show_dialog(app: &mut PdfCraftApp) -> (bool, bool) {
     let ctx = egui::Context::default();
     let mut answer = (false, false);
-    let _ = ctx.run(egui::RawInput::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| answer = web_page_body(ui, app));
-    });
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| answer = web_page_body(ui, app));
     answer
 }
 

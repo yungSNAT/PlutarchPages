@@ -593,8 +593,8 @@ mod tests {
     #[test]
     fn an_empty_rectangle_gets_no_grid() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            let painter = ctx.layer_painter(egui::LayerId::background());
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
             draw_rule_of_thirds(&painter, Rect::from_min_size(Pos2::ZERO, egui::Vec2::ZERO), Stroke::new(1.0, Color32::WHITE));
         });
     }

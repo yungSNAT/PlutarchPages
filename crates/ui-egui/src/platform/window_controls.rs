@@ -491,9 +491,9 @@ mod tests {
     fn a_maximized_window_shows_restore_and_no_edges() {
         let ctx = egui::Context::default();
         for _ in 0..2 {
-            let _ = ctx.run(input(true, egui::vec2(400.0, 300.0)), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| super::buttons(ui, &[Button::Maximize]));
-                super::resize_edges(ctx);
+            let _ = ctx.run_ui(input(true, egui::vec2(400.0, 300.0)), |ui| {
+                super::buttons(ui, &[Button::Maximize]);
+                super::resize_edges(ui.ctx());
             });
         }
     }
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn edges_skip_empty_zones_and_start_a_resize() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(input(false, egui::vec2(20.0, 20.0)), super::resize_edges);
+        let _ = ctx.run_ui(input(false, egui::vec2(20.0, 20.0)), |ui| super::resize_edges(ui.ctx()));
         let at = Pos2::new(1.0, 150.0);
         let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         let mut started = false;
@@ -511,7 +511,7 @@ mod tests {
             [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![egui::Event::PointerMoved(at + egui::vec2(4.0, 0.0))], vec![press(false)]]
         {
             let raw = egui::RawInput { events, ..input(false, egui::vec2(400.0, 300.0)) };
-            let out = ctx.run(raw, super::resize_edges);
+            let out = ctx.run_ui(raw, |ui| super::resize_edges(ui.ctx()));
             started |= out
                 .viewport_output
                 .values()
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn a_grab_release_passes_over_other_input() {
         let ctx = egui::Context::default();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| super::desktop_grab(ctx, egui::ViewportCommand::StartDrag));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| super::desktop_grab(ui.ctx(), egui::ViewportCommand::StartDrag));
         let mut raw = egui::RawInput { events: vec![egui::Event::Text("a".into())], ..Default::default() };
         super::release_after_desktop_grab(&ctx, &mut raw);
         assert_eq!(raw.events.len(), 2);

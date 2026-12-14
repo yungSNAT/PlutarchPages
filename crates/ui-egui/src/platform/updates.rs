@@ -438,7 +438,7 @@ mod tests {
 
     /// One frame of the Updates dialog with `events` as its input.
     fn dialog_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) {
-        let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| dialog(app, ctx));
+        let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| dialog(app, ui.ctx()));
     }
 
     /// A check that has not started yet says it is checking; Escape closes the dialog.

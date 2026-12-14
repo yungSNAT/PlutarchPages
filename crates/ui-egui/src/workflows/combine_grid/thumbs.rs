@@ -398,9 +398,9 @@ mod texture_tests {
     fn rasters_that_do_not_add_up_are_never_uploaded() {
         let ctx = egui::Context::default();
         let words = |n: usize| pdfcraft_render::Pixels::from(vec![0u32; n]);
-        assert_eq!(texture(&ctx, (1, 0), [0, 4], words(0), 64).unwrap_err(), "the thumbnail came back 0×4 pixels");
-        assert_eq!(texture(&ctx, (1, 0), [65, 1], words(65), 64).unwrap_err(), "the thumbnail came back 65×1 pixels");
-        assert_eq!(texture(&ctx, (1, 0), [2, 2], words(3), 64).unwrap_err(), "the thumbnail came back incomplete");
+        assert_eq!(texture(&ctx, (1, 0), [0, 4], words(0), 64).err().as_deref(), Some("the thumbnail came back 0×4 pixels"));
+        assert_eq!(texture(&ctx, (1, 0), [65, 1], words(65), 64).err().as_deref(), Some("the thumbnail came back 65×1 pixels"));
+        assert_eq!(texture(&ctx, (1, 0), [2, 2], words(3), 64).err().as_deref(), Some("the thumbnail came back incomplete"));
         let (_, bytes) = texture(&ctx, (1, 0), [2, 2], words(4), 64).unwrap();
         assert_eq!(bytes, 16);
     }

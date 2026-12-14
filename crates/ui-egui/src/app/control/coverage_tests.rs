@@ -58,7 +58,7 @@ fn quick_tools_round_trip_through_state() {
 #[test]
 fn deferred_opens_are_listed_in_state() {
     let mut app = PdfCraftApp::new();
-    app.deferred_opens.push(crate::DeferredOpen {
+    app.deferred_opens.push_back(crate::DeferredOpen {
         path: "/tmp/waiting/later.pdf".into(),
         after_open: None,
         then: None,

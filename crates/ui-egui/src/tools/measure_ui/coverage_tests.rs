@@ -303,13 +303,13 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> egui::Pos2 {
 }
 
 fn click(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2, modifiers: Modifiers) {
-    h.input_mut().modifiers = modifiers;
+    h.event(Event::ModifiersChanged(modifiers));
     h.event(Event::PointerMoved(pos));
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers });
     h.run_steps(1);
     h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(2);
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
 }
 
 fn hover(h: &mut Harness<'static, PdfCraftApp>, pos: egui::Pos2) {
@@ -322,7 +322,7 @@ fn saved(h: &Harness<'static, PdfCraftApp>) -> usize {
     app.session.get(app.views[0].id).expect("doc").measurements().expect("listing").measurements.len()
 }
 
-fn measure(h: &Harness<'static, PdfCraftApp>) -> &MeasureView {
+fn measure<'h>(h: &'h Harness<'static, PdfCraftApp>) -> &'h MeasureView {
     &h.state().views[0].measure
 }
 
