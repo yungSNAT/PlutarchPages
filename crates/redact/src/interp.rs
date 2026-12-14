@@ -32,7 +32,9 @@ mod prune;
 
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
-pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
+pub(crate) use prune::{
+    prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn,
+};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -126,6 +128,12 @@ pub(crate) struct Output {
     pub reencoded: Vec<bool>,
     /// New XObjects the rewritten content refers to: (resource name, object).
     pub xobjects: Vec<(Vec<u8>, ObjRef)>,
+    /// New ExtGState dictionaries the rewritten content refers to (e.g. a rewritten soft-mask
+    /// transparency group): (resource name, object).
+    pub ext_gstates: Vec<(Vec<u8>, ObjRef)>,
+    /// ExtGState resource names replaced by a rewritten copy so unreferenced originals can be
+    /// pruned from `/Resources /ExtGState`.
+    pub replaced_ext_gstates: Vec<Vec<u8>>,
     /// Resource names whose `Do` this scope dropped or pointed at a cleaned copy, so the caller
     /// can unlink the original from the resource dictionary (a full save keeps whatever is still
     /// referenced, which would otherwise retain the removed image or form bytes).
@@ -725,9 +733,17 @@ impl Walk {
             self.clip = false;
         }
         let kept = match o {
-            b"q" | b"Q" | b"cm" | b"Tf" | b"gs" | b"w" | b"M" | b"j" | b"J" => {
+            b"q" | b"Q" | b"cm" | b"Tf" | b"w" | b"M" | b"j" | b"J" => {
                 self.graphics_state(doc, scope, &op);
                 Some(op)
+            }
+            b"gs" => {
+                self.graphics_state(doc, scope, &op);
+                if !scope.everywhere() || !scope.hidden_layers.is_empty() {
+                    self.redact_soft_mask(doc, scope, resources, op, piece)
+                } else {
+                    Some(op)
+                }
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
@@ -1068,6 +1084,90 @@ impl Walk {
         piece.ops.extend(new);
         None
     }
+
+    /// An ExtGState's `/SMask /G` transparency group is evaluated in the coordinate space active
+    /// when `gs` sets the soft mask (ISO 32000-2 §11.6.5.2). Walk it in Apply, Verify and
+    /// hidden-layer sanitization so redacted or hidden-layer text inside a soft-mask group (or a
+    /// nested form it draws) cannot survive silently. Malformed `/SMask` entries (anything other
+    /// than absent or `/None` whose `/G` is not a Form XObject stream) fail closed.
+    fn redact_soft_mask(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, op: Op, piece: &mut Piece) -> Option<Op> {
+        let Some(name) = op.last_name().map(<[u8]>::to_vec) else { return Some(op) };
+        let Some(gs_dict) = self.ext_gstates.get(&name).and_then(|s| doc.resolve(s).as_dict().cloned()) else {
+            return Some(op);
+        };
+        let Some(smask_entry) = gs_dict.get(b"SMask") else {
+            return Some(op);
+        };
+        let smask_resolved = doc.resolve(smask_entry);
+        if smask_resolved.as_name() == Some(b"None") {
+            return Some(op);
+        }
+        let Some(mask_dict) = smask_resolved.as_dict().cloned() else {
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+        };
+        let Some(r) = mask_dict.get(b"G").and_then(Object::as_ref) else {
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+        };
+        match redact_form_stream(doc, scope, r, &self.gs, resources, &mut self.out) {
+            FormAction::Keep => Some(op),
+            FormAction::NotAForm => self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op),
+            FormAction::Rewritten(nr) => {
+                let mut new_mask = mask_dict;
+                new_mask.set(b"G".to_vec(), Object::Ref(nr));
+                let mut new_gs = gs_dict;
+                new_gs.set(b"SMask".to_vec(), Object::Dict(new_mask));
+                let new_gs_ref = doc.add(Object::Dict(new_gs));
+                let fresh = fresh_name(scope, &self.ext_gstates);
+                self.ext_gstates.set(fresh.clone(), Object::Ref(new_gs_ref));
+                self.out.ext_gstates.push((fresh.clone(), new_gs_ref));
+                self.out.replaced_ext_gstates.push(name);
+                self.out.doomed.push(r);
+                piece.changed = true;
+                Some(Op::new("gs", vec![Object::Name(fresh)]))
+            }
+            FormAction::Drop => {
+                let mut new_gs = gs_dict;
+                new_gs.set(b"SMask".to_vec(), Object::name("None"));
+                let new_gs_ref = doc.add(Object::Dict(new_gs));
+                let fresh = fresh_name(scope, &self.ext_gstates);
+                self.ext_gstates.set(fresh.clone(), Object::Ref(new_gs_ref));
+                self.out.ext_gstates.push((fresh.clone(), new_gs_ref));
+                self.out.replaced_ext_gstates.push(name);
+                self.out.doomed.push(r);
+                piece.changed = true;
+                Some(Op::new("gs", vec![Object::Name(fresh)]))
+            }
+        }
+    }
+
+    fn drop_malformed_soft_mask(
+        &mut self,
+        doc: &mut Document,
+        scope: &mut Scope<'_>,
+        piece: &mut Piece,
+        mut gs_dict: Dict,
+        name: Vec<u8>,
+        op: Op,
+    ) -> Option<Op> {
+        if scope.mode == Mode::Verify {
+            if scope.everywhere() {
+                scope.layer_blocks += 1;
+            } else {
+                self.out.residue += 1;
+            }
+            return Some(op);
+        }
+        scope.report.forms_removed += 1;
+        scope.removed_cut = true;
+        gs_dict.set(b"SMask".to_vec(), Object::name("None"));
+        let new_gs_ref = doc.add(Object::Dict(gs_dict));
+        let fresh = fresh_name(scope, &self.ext_gstates);
+        self.ext_gstates.set(fresh.clone(), Object::Ref(new_gs_ref));
+        self.out.ext_gstates.push((fresh.clone(), new_gs_ref));
+        self.out.replaced_ext_gstates.push(name);
+        piece.changed = true;
+        Some(Op::new("gs", vec![Object::Name(fresh)]))
+    }
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
@@ -1322,7 +1422,7 @@ fn record_form_draw(scope: &mut Scope<'_>, r: ObjRef, fctm: Matrix) {
 /// for a form it can't read: Apply refuses the page once the page's budget is spent and drops a
 /// form that won't decode; the scans count a form past the budget, and the hidden-information
 /// scans one that won't decode as well.
-fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: ObjRef, out: &mut Output) -> Result<Vec<u8>, Option<Option<Op>>> {
+fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, out: &mut Output) -> Result<Vec<u8>, Option<Option<Op>>> {
     // Strict, like page content: a Form read only in part counts as undecodable. With its
     // `/DecodeParms` given by reference too, as the cleanups after the walk read it: read
     // without them, it looks empty and is left as it was, drawing whatever lies under a mark.
@@ -1354,8 +1454,6 @@ fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: 
         Err(_) if scope.mode == Mode::Apply => {
             scope.report.forms_removed += 1;
             scope.removed_cut = true;
-            out.replaced.push(name.to_vec());
-            out.doomed.push(r);
             Err(Some(None))
         }
         Err(_) => {
@@ -1402,6 +1500,191 @@ fn marks_of_other_draws(scope: &mut Scope<'_>, r: ObjRef, fctm: Matrix) -> Vec<[
     others
 }
 
+enum FormAction {
+    Keep,
+    NotAForm,
+    Rewritten(ObjRef),
+    Drop,
+}
+
+fn prune_form_after_rewrite(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    cleaned_res: &mut Dict,
+    replaced_ext_gstates: &[Vec<u8>],
+    content: &[Vec<u8>],
+    retired_properties: &mut Vec<Object>,
+) -> Result<(), RedactError> {
+    prune_extgstates(doc, budget, cleaned_res, replaced_ext_gstates, content)?;
+    retired_properties.extend(prune_properties(doc, budget, cleaned_res, content)?);
+    prune_form_resources(doc, budget, cleaned_res, content)?;
+    // No page: annotation appearances draw through a page's resources, never through a
+    // form's. The form's own soft masks are still counted.
+    crate::type3::prune_type3_from_resources(doc, budget, cleaned_res, content, None)
+}
+
+/// Redact or verify a Form XObject stream (object `r`) at graphics state `gs`.
+fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: &Gs, resources: &Dict, out: &mut Output) -> FormAction {
+    // Read `/Matrix`, `/BBox`, stream bytes and `/Resources` while borrowing `doc.get(r)` so a
+    // form with a huge invalid `/Matrix` or an unchanged form never clones its dictionary.
+    let (fctm, data, own, mut dict) = {
+        let obj = doc.get(r);
+        let Object::Stream(s) = &*obj else {
+            return FormAction::NotAForm;
+        };
+        let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+        if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+            return FormAction::NotAForm;
+        }
+        drop(subtype);
+        // Read as the proof reads it, entries by reference included: read as the identity, a
+        // form moved onto a mark would be tested against the wrong place and never walked.
+        let m = match crate::verify::matrix_of(doc, &s.dict) {
+            Ok(m) => m,
+            // Not six numbers given directly or through one reference. Removing hidden layers alone never asks where content lands, so
+            // the form is walked as it stands.
+            Err(()) if scope.everywhere() && scope.hidden_text.is_none() => Matrix::IDENTITY,
+            // Otherwise where the form draws, and so whether it reaches a mark or leaves the
+            // page, can't be told. Apply refuses the page, and the scans count it, as
+            // `form_data` does for a form past the page's budget.
+            Err(()) => {
+                if scope.mode == Mode::Apply {
+                    out.error = Some(RedactError::Refused(
+                        "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told".into(),
+                    ));
+                } else if scope.everywhere() {
+                    scope.layer_blocks += 1;
+                } else {
+                    out.residue += 1;
+                }
+                return FormAction::Keep;
+            }
+        };
+        let fctm = m.then(&gs.ctm);
+        let bbox = s.dict.get(b"BBox").and_then(|b| {
+            let v: Vec<f64> = doc.resolve(b).as_array()?.iter().filter_map(Object::as_f64).collect();
+            (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+        });
+        if let Some(bb) = bbox
+            && !scope.everywhere()
+            && !scope.hits(fctm.bbox(bb))
+        {
+            return FormAction::Keep;
+        }
+        record_form_draw(scope, r, fctm);
+        // Too deep: this form cannot be read, so it goes (Apply) or the page is left alone
+        // (Verify), as a form that will not decode does. The page's decode budget, which
+        // `form_data` reads within, is what keeps a fan-out or a cycle from costing 2^50 walks.
+        if scope.depth >= MAX_DEPTH {
+            if scope.mode == Mode::Verify {
+                // Sanitization removes a Form it cannot enter, so the verification scan
+                // must count that conservative removal or it may decide to skip the pass.
+                if scope.everywhere() {
+                    scope.layer_blocks += 1;
+                }
+                return FormAction::Keep;
+            }
+            scope.report.forms_removed += 1;
+            // Its text was never read, so the metadata check can't know what went with it.
+            scope.removed_cut = true;
+            return FormAction::Drop;
+        }
+        let data = match form_data(doc, scope, s, out) {
+            Ok(d) => d,
+            Err(Some(None)) => return FormAction::Drop,
+            Err(_) => return FormAction::Keep,
+        };
+        let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
+        (fctm, data, own, s.dict.clone())
+    };
+    let res = own.clone().unwrap_or_else(|| resources.clone());
+    // Every draw of this form over the marks, on any page, redacts the same content: the
+    // marks of its other draws, mapped through the form into this draw's page space, are
+    // added here. No copy then keeps what another draw's marks removed.
+    let others = if scope.mode == Mode::Apply { marks_of_other_draws(scope, r, fctm) } else { Vec::new() };
+    let saved_rects = (!others.is_empty()).then(|| {
+        let all: Vec<[f64; 4]> = scope.rects.iter().copied().chain(others).collect();
+        std::mem::replace(&mut scope.rects, Cow::Owned(all))
+    });
+    let saved_fonts = std::mem::take(&mut scope.fonts);
+    scope.depth += 1;
+    let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
+    scope.depth -= 1;
+    scope.fonts = saved_fonts;
+    if let Some(rects) = saved_rects {
+        scope.rects = rects;
+    }
+    out.residue += inner.residue;
+    out.vertical |= inner.vertical;
+    out.dropped_codes |= inner.dropped_codes;
+    out.ambiguous |= inner.ambiguous;
+    out.unwritable |= inner.unwritable;
+    out.unparsed |= inner.unparsed;
+    out.doomed.extend_from_slice(&inner.doomed);
+    out.retired_properties.extend(inner.retired_properties);
+    // A Type 3 glyph without resources shown inside the form may paint with the page's
+    // patterns (the renderer resolves its names there), whether or not the form has
+    // /Resources of its own.
+    out.keeps_all_patterns |= inner.keeps_all_patterns;
+    out.tag_changes.extend(inner.tag_changes);
+    out.error = inner.error.or(out.error.take());
+    // A form without /Resources of its own paints with its caller's patterns, so what it
+    // still paints keeps the caller's entry. Only the painted side is passed up: a name
+    // the form selected but no longer paints with is left for the caller to keep.
+    if own.is_none() {
+        out.patterns_painted.extend(inner.patterns_painted);
+    }
+    if scope.mode == Mode::Verify {
+        return FormAction::Keep;
+    }
+    let Some(new_data) = inner.streams.into_iter().next().flatten() else {
+        return FormAction::Keep;
+    };
+    dict.remove(b"Length");
+    // As for page content streams: the source text of an added item (Edit ▸ Add
+    // content) would keep what the rewrite removed.
+    dict.remove(b"PCAdded");
+    let mut cleaned_res = res.clone();
+    // Install rewritten nested forms before finding live property names: a new form may
+    // still inherit its caller's resources, and its new Do name must resolve here.
+    // `prune_form_resources` below then drops the XObjects this form no longer draws, the
+    // ones it replaced among them, keeping those a form drawing through these resources
+    // still draws.
+    if !inner.xobjects.is_empty() {
+        let mut xo = res_dict(doc, &cleaned_res, b"XObject");
+        for (name, reference) in &inner.xobjects {
+            xo.set(name.clone(), Object::Ref(*reference));
+        }
+        cleaned_res.set(b"XObject".to_vec(), Object::Dict(xo));
+    }
+    if !inner.ext_gstates.is_empty() {
+        let mut gstates = res_dict(doc, &cleaned_res, b"ExtGState");
+        for (name, reference) in &inner.ext_gstates {
+            gstates.set(name.clone(), Object::Ref(*reference));
+        }
+        cleaned_res.set(b"ExtGState".to_vec(), Object::Dict(gstates));
+    }
+    if let Err(error) = prune_form_after_rewrite(
+        doc,
+        &mut scope.budget,
+        &mut cleaned_res,
+        &inner.replaced_ext_gstates,
+        std::slice::from_ref(&new_data),
+        &mut out.retired_properties,
+    ) {
+        out.error = Some(error);
+        return FormAction::Keep;
+    }
+    if cleaned_res != res {
+        dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
+    }
+    let (changed, empty) = tags::touched(doc, &res, &data, &new_data);
+    let nr = doc.add(Object::Stream(Stream::flate(dict, &new_data)));
+    out.tag_changes.push((r, nr, changed, empty));
+    scope.report.forms_rewritten += 1;
+    FormAction::Rewritten(nr)
+}
+
 /// `Do`: `None` = leave the operator alone; `Some(None)` = drop it; `Some(Some(op))` = replace it.
 fn xobject(
     doc: &mut Document,
@@ -1439,167 +1722,24 @@ fn xobject(
             redact_image(doc, scope, r, s, gs, xobjects, out)
         }
         Some(b"Form") => {
-            // Read as the proof reads it, entries by reference included: read as the identity, a
-            // form moved onto a mark would be tested against the wrong place and never walked.
-            let m = match crate::verify::matrix_of(doc, &s.dict) {
-                Ok(m) => m,
-                // Not six numbers given directly or through one reference. Removing hidden layers alone never asks where content lands, so
-                // the form is walked as it stands.
-                Err(()) if scope.everywhere() && scope.hidden_text.is_none() => Matrix::IDENTITY,
-                // Otherwise where the form draws, and so whether it reaches a mark or leaves the
-                // page, can't be told. Apply refuses the page, and the scans count it, as
-                // `form_data` does for a form past the page's budget.
-                Err(()) => {
-                    if scope.mode == Mode::Apply {
-                        out.error = Some(RedactError::Refused(
-                            "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told"
-                                .into(),
-                        ));
-                    } else if scope.everywhere() {
-                        scope.layer_blocks += 1;
-                    } else {
-                        out.residue += 1;
-                    }
-                    return None;
+            drop(subtype);
+            drop(obj);
+            match redact_form_stream(doc, scope, r, gs, resources, out) {
+                FormAction::Keep | FormAction::NotAForm => None,
+                FormAction::Drop => {
+                    out.replaced.push(name);
+                    out.doomed.push(r);
+                    Some(None)
                 }
-            };
-            let fctm = m.then(&gs.ctm);
-            let bbox = s.dict.get(b"BBox").and_then(|b| {
-                let v: Vec<f64> = doc.resolve(b).as_array()?.iter().filter_map(Object::as_f64).collect();
-                (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
-            });
-            if let Some(bb) = bbox
-                && !scope.everywhere()
-                && !scope.hits(fctm.bbox(bb))
-            {
-                return None;
-            }
-            record_form_draw(scope, r, fctm);
-            // Too deep: this form cannot be read, so it goes (Apply) or the page is left alone
-            // (Verify), as a form that will not decode does. The page's decode budget, which
-            // `form_data` reads within, is what keeps a fan-out or a cycle from costing 2^50 walks.
-            if scope.depth >= MAX_DEPTH {
-                if scope.mode == Mode::Verify {
-                    // Sanitization removes a Form it cannot enter, so the verification scan
-                    // must count that conservative removal or it may decide to skip the pass.
-                    if scope.everywhere() {
-                        scope.layer_blocks += 1;
-                    }
-                    return None;
-                }
-                scope.report.forms_removed += 1;
-                // Its text was never read, so the metadata check can't know what went with it.
-                scope.removed_cut = true;
-                out.replaced.push(name);
-                out.doomed.push(r);
-                return Some(None);
-            }
-            let data = match form_data(doc, scope, s, &name, r, out) {
-                Ok(d) => d,
-                Err(leave_or_drop) => return leave_or_drop,
-            };
-            let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
-            let res = own.clone().unwrap_or_else(|| resources.clone());
-            // Every draw of this form over the marks, on any page, redacts the same content: the
-            // marks of its other draws, mapped through the form into this draw's page space, are
-            // added here. No copy then keeps what another draw's marks removed.
-            let others = if scope.mode == Mode::Apply { marks_of_other_draws(scope, r, fctm) } else { Vec::new() };
-            let saved_rects = (!others.is_empty()).then(|| {
-                let all: Vec<[f64; 4]> = scope.rects.iter().copied().chain(others).collect();
-                std::mem::replace(&mut scope.rects, Cow::Owned(all))
-            });
-            let saved_fonts = std::mem::take(&mut scope.fonts);
-            scope.depth += 1;
-            let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
-            scope.depth -= 1;
-            scope.fonts = saved_fonts;
-            if let Some(rects) = saved_rects {
-                scope.rects = rects;
-            }
-            out.residue += inner.residue;
-            out.vertical |= inner.vertical;
-            out.dropped_codes |= inner.dropped_codes;
-            out.ambiguous |= inner.ambiguous;
-            out.unwritable |= inner.unwritable;
-            out.unparsed |= inner.unparsed;
-            out.doomed.extend_from_slice(&inner.doomed);
-            out.retired_properties.extend(inner.retired_properties);
-            // A Type 3 glyph without resources shown inside the form may paint with the page's
-            // patterns (the renderer resolves its names there), whether or not the form has
-            // /Resources of its own.
-            out.keeps_all_patterns |= inner.keeps_all_patterns;
-            out.tag_changes.extend(inner.tag_changes);
-            out.error = inner.error.or(out.error.take());
-            // A form without /Resources of its own paints with its caller's patterns, so what it
-            // still paints keeps the caller's entry. Only the painted side is passed up: a name
-            // the form selected but no longer paints with is left for the caller to keep.
-            if own.is_none() {
-                out.patterns_painted.extend(inner.patterns_painted);
-            }
-            if scope.mode == Mode::Verify {
-                return None;
-            }
-            let new_data = inner.streams.into_iter().next().flatten();
-            if new_data.is_none() && inner.xobjects.is_empty() && inner.replaced.is_empty() {
-                return None;
-            }
-            let mut dict = s.dict.clone();
-            dict.remove(b"Length");
-            if new_data.is_some() {
-                // As for page content streams: the source text of an added item (Edit ▸ Add
-                // content) would keep what the rewrite removed.
-                dict.remove(b"PCAdded");
-            }
-            let mut cleaned_res = res.clone();
-            // Install rewritten nested forms before finding live property names: a new form may
-            // still inherit its caller's resources, and its new Do name must resolve here.
-            // `prune_form_resources` below then drops the XObjects this form no longer draws, the
-            // ones it replaced among them, keeping those a form drawing through these resources
-            // still draws.
-            if !inner.xobjects.is_empty() {
-                let mut xo = res_dict(doc, &cleaned_res, b"XObject");
-                for (name, reference) in &inner.xobjects {
-                    xo.set(name.clone(), Object::Ref(*reference));
-                }
-                cleaned_res.set(b"XObject".to_vec(), Object::Dict(xo));
-            }
-            if let Some(data) = &new_data {
-                let content = std::slice::from_ref(data);
-                match prune_properties(doc, &mut scope.budget, &mut cleaned_res, content) {
-                    Ok(retired) => out.retired_properties.extend(retired),
-                    Err(error) => {
-                        out.error = Some(error);
-                        return None;
-                    }
-                }
-                if let Err(error) = prune_form_resources(doc, &mut scope.budget, &mut cleaned_res, content) {
-                    out.error = Some(error);
-                    return None;
-                }
-                // No page: annotation appearances draw through a page's resources, never through a
-                // form's. The form's own soft masks are still counted.
-                if let Err(error) = crate::type3::prune_type3_from_resources(doc, &mut scope.budget, &mut cleaned_res, content, None) {
-                    out.error = Some(error);
-                    return None;
+                FormAction::Rewritten(nr) => {
+                    let n = fresh_name(scope, xobjects);
+                    xobjects.set(n.clone(), Object::Ref(nr));
+                    out.xobjects.push((n.clone(), nr));
+                    out.replaced.push(name);
+                    out.doomed.push(r);
+                    Some(Some(Op::new("Do", vec![Object::Name(n)])))
                 }
             }
-            if cleaned_res != res {
-                dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
-            }
-            let (changed, empty) = tags::touched(doc, &res, &data, new_data.as_deref().unwrap_or(&data));
-            let stream = match new_data {
-                Some(d) => Stream::flate(dict, &d),
-                None => Stream { dict, raw: s.raw.clone() },
-            };
-            let nr = doc.add(Object::Stream(stream));
-            out.tag_changes.push((r, nr, changed, empty));
-            let n = fresh_name(scope, xobjects);
-            xobjects.set(n.clone(), Object::Ref(nr));
-            out.xobjects.push((n.clone(), nr));
-            out.replaced.push(name);
-            out.doomed.push(r);
-            scope.report.forms_rewritten += 1;
-            Some(Some(Op::new("Do", vec![Object::Name(n)])))
         }
         // No `/Subtype`, or one the redactor does not read: what it draws is unknown, so a
         // placement under a mark fails closed. Apply removes it, as it does a form it cannot read,

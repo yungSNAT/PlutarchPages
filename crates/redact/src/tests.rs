@@ -6404,6 +6404,7 @@ mod metadata_matching;
 mod operands_from_the_end;
 mod property_retirement;
 mod refusal_pages;
+mod soft_mask;
 mod surviving_references;
 mod text_state;
 mod unparsed;

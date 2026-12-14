@@ -1349,8 +1349,15 @@ fn redact_page_content(
         new_list[i] = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes))));
         changed = true;
     }
-    if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
+    if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() || !out.ext_gstates.is_empty() || !out.replaced_ext_gstates.is_empty() {
         let mut res = resources.clone();
+        if !out.ext_gstates.is_empty() {
+            let mut gs = res.get(b"ExtGState").and_then(|g| doc.resolve(g).as_dict().cloned()).unwrap_or_default();
+            for (n, r) in &out.ext_gstates {
+                gs.set(n.clone(), Object::Ref(*r));
+            }
+            res.set(b"ExtGState".to_vec(), Object::Dict(gs));
+        }
         if !out.xobjects.is_empty() || !out.replaced.is_empty() {
             let mut xo = res.get(b"XObject").and_then(|x| doc.resolve(x).as_dict().cloned()).unwrap_or_default();
             // The rewritten XObjects first, as for a rewritten form: one left without resources of
@@ -1384,6 +1391,7 @@ fn redact_page_content(
             },
             pi,
         )?;
+        interp::prune_extgstates(doc, &mut budget, &mut res, &out.replaced_ext_gstates, &cleaned_data)?;
         // A pattern this page selected but no surviving paint draws leaves its resources, so
         // its cell -- a content stream this pass does not enter -- cannot stay in the file.
         // A Type 3 glyph without resources paints with patterns nobody tracked: keep them all.

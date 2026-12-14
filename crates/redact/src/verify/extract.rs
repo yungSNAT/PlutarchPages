@@ -651,6 +651,7 @@ impl Extractor<'_> {
         let doc = self.doc;
         let fonts = res_dict(doc, res, b"Font");
         let xobjects = res_dict(doc, res, b"XObject");
+        let ext_gstates = res_dict(doc, res, b"ExtGState");
         let mut cache: HashMap<Vec<u8>, Font> = HashMap::new();
         let mut gs = TextGs { ctm, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0, size: 0.0, font: Vec::new() };
         let mut saved: Vec<TextGs> = Vec::new();
@@ -726,6 +727,29 @@ impl Extractor<'_> {
                     }
                     let Some(font) = cache.get(&gs.font) else { continue };
                     self.show_text(font, &op, &gs, &mut tm, placed);
+                }
+                b"gs" => {
+                    let Some(name) = op.last_name() else { continue };
+                    let Some(entry) = ext_gstates.get(name) else { continue };
+                    let gs_obj = doc.resolve(entry);
+                    let Some(smask_entry) = gs_obj.as_dict().and_then(|d| d.get(b"SMask")) else { continue };
+                    let mask_obj = doc.resolve(smask_entry);
+                    if mask_obj.as_name() == Some(b"None") {
+                        continue;
+                    }
+                    let Some(group_ref) = mask_obj.as_dict().and_then(|d| d.get(b"G")) else {
+                        return Err(());
+                    };
+                    let Object::Stream(s) = &*doc.resolve(group_ref) else {
+                        return Err(());
+                    };
+                    let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+                    if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+                        return Err(());
+                    }
+                    let m = matrix_of(doc, &s.dict)?;
+                    bbox_of(doc, &s.dict)?;
+                    self.stream(s, group_ref.as_ref(), res, m.then(&gs.ctm), depth + 1, placed)?;
                 }
                 b"Do" => {
                     let Some(name) = op.last_name() else { continue };
