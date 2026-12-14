@@ -69,8 +69,8 @@ fn fields_sharing_one_font_name_it() {
 fn edits_refuse_another_document_and_apply_reports_it() {
     let bytes = form(vec![("a", NewField::Text { multiline: false }), ("b", NewField::Text { multiline: false })]);
     let mut app = crate::PdfCraftApp::new();
-    app.open_bytes("first.pdf", None, bytes.clone()).unwrap();
-    app.open_bytes("second.pdf", None, bytes).unwrap();
+    app.open_bytes("first.pdf", None, bytes.to_vec()).unwrap();
+    app.open_bytes("second.pdf", None, bytes.to_vec()).unwrap();
     let (first, second) = (app.views[0].id, app.views[1].id);
     let d = Draft::new(app.session.get(first).unwrap(), vec!["a".into(), "b".into()]).unwrap();
     let err = d.edits(app.session.get(second).unwrap()).unwrap_err();

@@ -3,7 +3,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::{Pending, dialog_body, identification_note, still_holding_note};
 use crate::{Dialog, PdfCraftApp, PropsTab};
@@ -160,7 +160,7 @@ fn pin_tool_filters_pins_and_closes() {
     click(&mut h, "Clear search");
     assert!(h.state().pin_tool_search.is_empty());
 
-    let button = h.query_all_by_label_contains("Pin to Home:").next().unwrap().label().unwrap().to_string();
+    let button = h.query_all_by_label_contains("Pin to Home:").next().unwrap().accesskit_node().label().unwrap().to_string();
     h.query_all_by_label(&button).last().unwrap().hover();
     h.run_steps(2);
     let before = h.state().pinned_tools.len();
