@@ -13,6 +13,31 @@ use super::{
 /// fonts' cleanup, an allowance of its own when no Type 3 font is listed), the walk passes
 /// 2,000,000 operators, or the parser can't read all of such a form or of `content`.
 /// Corrupt data in such a form is read, tolerantly, up to the damage, which may be nothing.
+pub(crate) fn prune_extgstates(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    res: &mut Dict,
+    replaced: &[Vec<u8>],
+    content: &[Vec<u8>],
+) -> Result<(), RedactError> {
+    if replaced.is_empty() {
+        return Ok(());
+    }
+    let ops = resource_ops(doc, budget, res, content)?;
+    let used: HashSet<&[u8]> = ops.iter().filter(|op| op.is("gs")).filter_map(Op::last_name).collect();
+    let mut gs = res_dict(doc, res, b"ExtGState");
+    let mut changed = false;
+    for n in replaced {
+        if !used.contains(n.as_slice()) {
+            changed |= gs.remove(n).is_some();
+        }
+    }
+    if changed {
+        res.set(b"ExtGState".to_vec(), Object::Dict(gs));
+    }
+    Ok(())
+}
+
 pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, replaced: &[Vec<u8>], content: &[Vec<u8>]) -> Result<(), RedactError> {
     if replaced.is_empty() {
         return Ok(());
@@ -309,7 +334,9 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
         let properties = res_dict(doc, &res, b"Properties");
         let property_names: Vec<Vec<u8>> = properties.iter().filter(|(_, v)| retired_properties.contains(v)).map(|(n, _)| n.to_vec()).collect();
-        if names.is_empty() && property_names.is_empty() {
+        let gs_names: Vec<Vec<u8>> =
+            res_dict(doc, &res, b"ExtGState").iter().filter(|(_, v)| extgstate_targets_doomed(doc, v, &doomed)).map(|(n, _)| n.to_vec()).collect();
+        if names.is_empty() && property_names.is_empty() && gs_names.is_empty() {
             continue;
         }
         let mut contents = Vec::with_capacity(users.len());
@@ -348,6 +375,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
         pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents, &numbers)?;
+        pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &contents, &numbers)?;
         if pruned {
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
@@ -405,6 +433,58 @@ fn prune_retired_properties(
     Ok(pruned)
 }
 
+fn extgstate_smask_group(doc: &Document, value: &Object) -> Option<ObjRef> {
+    let gs = doc.resolve(value);
+    let smask_obj = gs.as_dict()?.get(b"SMask")?;
+    let smask = doc.resolve(smask_obj);
+    smask.as_dict()?.get(b"G").and_then(Object::as_ref)
+}
+
+fn extgstate_targets_doomed(doc: &Document, value: &Object, doomed: &HashSet<ObjRef>) -> bool {
+    extgstate_smask_group(doc, value).is_some_and(|r| doomed.contains(&r))
+}
+
+fn prune_retired_extgstates(
+    doc: &Document,
+    res: &mut Dict,
+    names: &[Vec<u8>],
+    contents: &[Vec<Vec<u8>>],
+    pages: &[Option<usize>],
+) -> Result<bool, RedactError> {
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let mut used = HashSet::new();
+    for (i, content) in contents.iter().enumerate() {
+        let ops = resource_ops(doc, &mut DecodeBudget::page(), res, content).map_err(|e| match pages.get(i).copied().flatten() {
+            Some(page) => e.on_page(page),
+            None => e,
+        })?;
+        for op in ops {
+            if op.op.as_slice() == b"gs"
+                && let Some(name) = op.last_name()
+            {
+                used.insert(name.to_vec());
+            }
+        }
+    }
+    let mut extgstates = res_dict(doc, res, b"ExtGState");
+    let mut pruned = false;
+    for name in names {
+        if !used.contains(name) {
+            pruned |= extgstates.remove(name).is_some();
+        }
+    }
+    if pruned {
+        if extgstates.is_empty() {
+            res.remove(b"ExtGState");
+        } else {
+            res.set(b"ExtGState".to_vec(), Object::Dict(extgstates));
+        }
+    }
+    Ok(pruned)
+}
+
 /// Unlink retired properties and `doomed` XObjects from the resources of the forms reachable from
 /// the page-tree `holders`, each unless the form's own content (or a form inheriting its
 /// resources) still uses the name. Fails closed when that cannot be determined.
@@ -418,8 +498,12 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
         .collect();
     let mut seen = HashSet::new();
     while let Some(resources) = pending.pop() {
-        for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
-            let Some(reference) = value.as_ref() else { continue };
+        let form_refs: Vec<ObjRef> = res_dict(doc, &resources, b"XObject")
+            .iter()
+            .filter_map(|(_, value)| value.as_ref())
+            .chain(res_dict(doc, &resources, b"ExtGState").iter().filter_map(|(_, value)| extgstate_smask_group(doc, value)))
+            .collect();
+        for reference in form_refs {
             if !seen.insert(reference) {
                 continue;
             }
@@ -437,7 +521,9 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             let mut xo = res_dict(doc, &res, b"XObject");
             let doomed_names: Vec<Vec<u8>> =
                 xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
-            if names.is_empty() && doomed_names.is_empty() {
+            let gs_names: Vec<Vec<u8>> =
+                res_dict(doc, &res, b"ExtGState").iter().filter(|(_, v)| extgstate_targets_doomed(doc, v, doomed)).map(|(n, _)| n.to_vec()).collect();
+            if names.is_empty() && doomed_names.is_empty() && gs_names.is_empty() {
                 pending.push(res);
                 continue;
             }
@@ -446,7 +532,9 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             if pruned {
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
             }
-            pruned |= prune_retired_properties(doc, &mut res, &names, &[vec![data]], &[])?;
+            let form_content = [vec![data]];
+            pruned |= prune_retired_properties(doc, &mut res, &names, &form_content, &[])?;
+            pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &form_content, &[])?;
             if pruned {
                 doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
             }
