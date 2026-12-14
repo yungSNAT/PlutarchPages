@@ -20,7 +20,7 @@ concurrency:
 jobs:
   lint:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@0530630e870efae8cd958ed8ed509ff353f9954d # main, 25 November 2026
+    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@58402f962727a199738cc04d2903f5ceeb03d1b0 # main, 25 November 2026
 
   windows-install-policy:
     timeout-minutes: 10
