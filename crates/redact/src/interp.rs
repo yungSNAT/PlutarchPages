@@ -1108,16 +1108,17 @@ impl Walk {
         let Some(r) = mask_dict.get(b"G").and_then(Object::as_ref) else {
             return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
         };
-        let obj = doc.get(r);
-        let Object::Stream(s) = &*obj else {
-            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
-        };
-        let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
-        if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
-            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+        {
+            let obj = doc.get(r);
+            let Object::Stream(s) = &*obj else {
+                return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+            };
+            let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+            if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+                return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+            }
         }
-        let s = s.clone();
-        match redact_form_stream(doc, scope, r, &s, &self.gs, resources, &mut self.out) {
+        match redact_form_stream(doc, scope, r, &self.gs, resources, &mut self.out) {
             FormAction::Keep => Some(op),
             FormAction::Rewritten(nr) => {
                 let mut new_mask = mask_dict;
@@ -1514,67 +1515,75 @@ enum FormAction {
     Drop,
 }
 
-/// Redact or verify a Form XObject stream `s` (object `r`) at graphics state `gs`.
-#[allow(clippy::too_many_arguments)]
-fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, s: &Stream, gs: &Gs, resources: &Dict, out: &mut Output) -> FormAction {
-    // Read as the proof reads it, entries by reference included: read as the identity, a
-    // form moved onto a mark would be tested against the wrong place and never walked.
-    let m = match crate::verify::matrix_of(doc, &s.dict) {
-        Ok(m) => m,
-        // Not six numbers given directly or through one reference. Removing hidden layers alone never asks where content lands, so
-        // the form is walked as it stands.
-        Err(()) if scope.everywhere() && scope.hidden_text.is_none() => Matrix::IDENTITY,
-        // Otherwise where the form draws, and so whether it reaches a mark or leaves the
-        // page, can't be told. Apply refuses the page, and the scans count it, as
-        // `form_data` does for a form past the page's budget.
-        Err(()) => {
-            if scope.mode == Mode::Apply {
-                out.error = Some(RedactError::Refused(
-                    "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told".into(),
-                ));
-            } else if scope.everywhere() {
-                scope.layer_blocks += 1;
-            } else {
-                out.residue += 1;
+/// Redact or verify a Form XObject stream (object `r`) at graphics state `gs`.
+fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: &Gs, resources: &Dict, out: &mut Output) -> FormAction {
+    // Read `/Matrix`, `/BBox`, stream bytes and `/Resources` while borrowing `doc.get(r)` so a
+    // form with a huge invalid `/Matrix` or an unchanged form never clones its dictionary.
+    let (fctm, data, own) = {
+        let obj = doc.get(r);
+        let Object::Stream(s) = &*obj else {
+            return FormAction::Keep;
+        };
+        // Read as the proof reads it, entries by reference included: read as the identity, a
+        // form moved onto a mark would be tested against the wrong place and never walked.
+        let m = match crate::verify::matrix_of(doc, &s.dict) {
+            Ok(m) => m,
+            // Not six numbers given directly or through one reference. Removing hidden layers alone never asks where content lands, so
+            // the form is walked as it stands.
+            Err(()) if scope.everywhere() && scope.hidden_text.is_none() => Matrix::IDENTITY,
+            // Otherwise where the form draws, and so whether it reaches a mark or leaves the
+            // page, can't be told. Apply refuses the page, and the scans count it, as
+            // `form_data` does for a form past the page's budget.
+            Err(()) => {
+                if scope.mode == Mode::Apply {
+                    out.error = Some(RedactError::Refused(
+                        "a form XObject's /Matrix isn't six numbers given directly or through one reference, so where it draws can't be told".into(),
+                    ));
+                } else if scope.everywhere() {
+                    scope.layer_blocks += 1;
+                } else {
+                    out.residue += 1;
+                }
+                return FormAction::Keep;
             }
+        };
+        let fctm = m.then(&gs.ctm);
+        let bbox = s.dict.get(b"BBox").and_then(|b| {
+            let v: Vec<f64> = doc.resolve(b).as_array()?.iter().filter_map(Object::as_f64).collect();
+            (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+        });
+        if let Some(bb) = bbox
+            && !scope.everywhere()
+            && !scope.hits(fctm.bbox(bb))
+        {
             return FormAction::Keep;
         }
-    };
-    let fctm = m.then(&gs.ctm);
-    let bbox = s.dict.get(b"BBox").and_then(|b| {
-        let v: Vec<f64> = doc.resolve(b).as_array()?.iter().filter_map(Object::as_f64).collect();
-        (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
-    });
-    if let Some(bb) = bbox
-        && !scope.everywhere()
-        && !scope.hits(fctm.bbox(bb))
-    {
-        return FormAction::Keep;
-    }
-    record_form_draw(scope, r, fctm);
-    // Too deep: this form cannot be read, so it goes (Apply) or the page is left alone
-    // (Verify), as a form that will not decode does. The page's decode budget, which
-    // `form_data` reads within, is what keeps a fan-out or a cycle from costing 2^50 walks.
-    if scope.depth >= MAX_DEPTH {
-        if scope.mode == Mode::Verify {
-            // Sanitization removes a Form it cannot enter, so the verification scan
-            // must count that conservative removal or it may decide to skip the pass.
-            if scope.everywhere() {
-                scope.layer_blocks += 1;
+        record_form_draw(scope, r, fctm);
+        // Too deep: this form cannot be read, so it goes (Apply) or the page is left alone
+        // (Verify), as a form that will not decode does. The page's decode budget, which
+        // `form_data` reads within, is what keeps a fan-out or a cycle from costing 2^50 walks.
+        if scope.depth >= MAX_DEPTH {
+            if scope.mode == Mode::Verify {
+                // Sanitization removes a Form it cannot enter, so the verification scan
+                // must count that conservative removal or it may decide to skip the pass.
+                if scope.everywhere() {
+                    scope.layer_blocks += 1;
+                }
+                return FormAction::Keep;
             }
-            return FormAction::Keep;
+            scope.report.forms_removed += 1;
+            // Its text was never read, so the metadata check can't know what went with it.
+            scope.removed_cut = true;
+            return FormAction::Drop;
         }
-        scope.report.forms_removed += 1;
-        // Its text was never read, so the metadata check can't know what went with it.
-        scope.removed_cut = true;
-        return FormAction::Drop;
-    }
-    let data = match form_data(doc, scope, s, out) {
-        Ok(d) => d,
-        Err(Some(None)) => return FormAction::Drop,
-        Err(_) => return FormAction::Keep,
+        let data = match form_data(doc, scope, s, out) {
+            Ok(d) => d,
+            Err(Some(None)) => return FormAction::Drop,
+            Err(_) => return FormAction::Keep,
+        };
+        let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
+        (fctm, data, own)
     };
-    let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
     let res = own.clone().unwrap_or_else(|| resources.clone());
     // Every draw of this form over the marks, on any page, redacts the same content: the
     // marks of its other draws, mapped through the form into this draw's page space, are
@@ -1624,7 +1633,13 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, s: &
     {
         return FormAction::Keep;
     }
-    let mut dict = s.dict.clone();
+    let (mut dict, orig_raw) = {
+        let obj = doc.get(r);
+        let Object::Stream(s) = &*obj else {
+            return FormAction::Keep;
+        };
+        (s.dict.clone(), new_data.is_none().then(|| s.raw.clone()))
+    };
     dict.remove(b"Length");
     if new_data.is_some() {
         // As for page content streams: the source text of an added item (Edit ▸ Add
@@ -1679,9 +1694,10 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, s: &
         dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
     }
     let (changed, empty) = tags::touched(doc, &res, &data, new_data.as_deref().unwrap_or(&data));
-    let stream = match new_data {
-        Some(d) => Stream::flate(dict, &d),
-        None => Stream { dict, raw: s.raw.clone() },
+    let stream = match (new_data, orig_raw) {
+        (Some(d), _) => Stream::flate(dict, &d),
+        (None, Some(raw)) => Stream { dict, raw },
+        (None, None) => return FormAction::Keep,
     };
     let nr = doc.add(Object::Stream(stream));
     out.tag_changes.push((r, nr, changed, empty));
@@ -1726,8 +1742,9 @@ fn xobject(
             redact_image(doc, scope, r, s, gs, xobjects, out)
         }
         Some(b"Form") => {
-            let s = s.clone();
-            match redact_form_stream(doc, scope, r, &s, gs, resources, out) {
+            drop(subtype);
+            drop(obj);
+            match redact_form_stream(doc, scope, r, gs, resources, out) {
                 FormAction::Keep => None,
                 FormAction::Drop => {
                     out.replaced.push(name);
