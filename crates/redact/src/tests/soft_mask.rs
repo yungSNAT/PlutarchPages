@@ -156,3 +156,80 @@ fn undecodable_soft_mask_does_not_drop_same_named_xobject() {
     assert!(!full_save_holds(&doc, b"OPAQUE"));
     assert!(full_save_holds(&doc, b"KEPTFORM"), "same-named XObject must survive when ExtGState is dropped");
 }
+
+/// Hidden-layer sanitization (`Hidden::HiddenLayers`) removes optional-content-marked text inside
+/// an ExtGState `/SMask /G` transparency group too.
+#[test]
+fn hidden_layer_text_inside_soft_mask_group_is_removed() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> /Properties << /OC1 7 0 R >> >>",
+        b"/OC /OC1 BDC BT /F1 10 Tf 20 200 Td (OCGMASKSECRET) Tj ET EMC",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /OFF [7 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >> >> >>".to_vec(),
+        stream("", b"/GS1 gs 0 0 10 10 re f"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        group,
+        b"<< /Type /OCG /Name (OffLayer) >>".to_vec(),
+    ]);
+    let removed = remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    assert!(removed.iter().any(|&(h, n)| h == Hidden::HiddenLayers && n > 0));
+    assert!(!full_save_holds(&doc, b"OCGMASKSECRET"), "hidden-layer text inside soft mask survived");
+}
+
+/// Malformed `/SMask` entries (missing `/G`, broken reference, wrong `/Subtype`, and cyclic
+/// soft-mask groups) fail closed in both `under`/`Snapshot::prove` and `apply`.
+#[test]
+fn malformed_and_cyclic_soft_mask_groups_fail_closed() {
+    let rect = [[15.0, 195.0, 120.0, 215.0]];
+    let opts = crate::verify::ProofOptions::default();
+
+    // 1. Missing /G, 2. Broken /G ref, 3. Wrong /Subtype (/Image), 4. Non-dict /SMask.
+    let wrong_subtype = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\x00");
+    let cases: [(&str, Vec<Vec<u8>>); 4] = [
+        ("/ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity >> >> >>", vec![]),
+        ("/ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 99 0 R >> >> >>", vec![]),
+        ("/ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> >>", vec![wrong_subtype]),
+        ("/ExtGState << /GS1 << /Type /ExtGState /SMask 42 >> >>", vec![]),
+    ];
+    for (res, extra) in cases {
+        let mut doc = one_page(b"/GS1 gs 0 0 10 10 re f", res, extra);
+        assert!(under(&mut doc, 0, &rect) > 0, "under() must fail closed for malformed SMask: {res}");
+        mark(&mut doc, 0, &rect, "");
+        let mut snap = crate::verify::Snapshot::capture(&doc, None).unwrap();
+        let before = snap.prove(&doc, None, &opts);
+        assert!(!before.passed(), "verify must fail closed before apply for malformed SMask: {res}");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!(report.forms_removed, 1);
+        assert_eq!(under(&mut doc, 0, &rect), 0, "under() should be 0 after dropping malformed SMask");
+        snap.set_overlay_streams(&doc, &report.overlays).unwrap();
+        let after = snap.prove(&doc, None, &opts);
+        assert_eq!(
+            after.entries[0].status,
+            crate::verify::Status::VerifiedNoTextInRegion,
+            "region should verify clean after dropping malformed SMask: {}",
+            after.to_text()
+        );
+    }
+
+    // 5. Cyclic soft-mask group referencing itself via /GS1 gs.
+    let cyclic = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> >> >>",
+        b"/GS1 gs",
+    );
+    let mut doc = one_page(
+        b"/GS1 gs 0 0 10 10 re f",
+        "/ExtGState << /GS1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> >>",
+        vec![cyclic],
+    );
+    mark(&mut doc, 0, &rect, "");
+    let snap = crate::verify::Snapshot::capture(&doc, None).unwrap();
+    let before = snap.prove(&doc, None, &opts);
+    assert!(!before.passed(), "cyclic soft mask must not verify clean");
+    let report = apply(&mut doc, None).unwrap();
+    assert!(report.forms_removed >= 1);
+}

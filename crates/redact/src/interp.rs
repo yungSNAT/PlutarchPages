@@ -739,7 +739,11 @@ impl Walk {
             }
             b"gs" => {
                 self.graphics_state(doc, scope, &op);
-                if !scope.everywhere() { self.redact_soft_mask(doc, scope, resources, op, piece) } else { Some(op) }
+                if !scope.everywhere() || !scope.hidden_layers.is_empty() {
+                    self.redact_soft_mask(doc, scope, resources, op, piece)
+                } else {
+                    Some(op)
+                }
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
@@ -1082,21 +1086,36 @@ impl Walk {
     }
 
     /// An ExtGState's `/SMask /G` transparency group is evaluated in the coordinate space active
-    /// when `gs` sets the soft mask (ISO 32000-2 §11.6.5.2). Walk it in both Apply and Verify so
-    /// redacted text inside a soft-mask group (or a nested form it draws) cannot survive silently.
+    /// when `gs` sets the soft mask (ISO 32000-2 §11.6.5.2). Walk it in Apply, Verify and
+    /// hidden-layer sanitization so redacted or hidden-layer text inside a soft-mask group (or a
+    /// nested form it draws) cannot survive silently. Malformed `/SMask` entries (anything other
+    /// than absent or `/None` whose `/G` is not a Form XObject stream) fail closed.
     fn redact_soft_mask(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, op: Op, piece: &mut Piece) -> Option<Op> {
         let Some(name) = op.last_name().map(<[u8]>::to_vec) else { return Some(op) };
         let Some(gs_dict) = self.ext_gstates.get(&name).and_then(|s| doc.resolve(s).as_dict().cloned()) else {
             return Some(op);
         };
-        let Some(mask_dict) = gs_dict.get(b"SMask").and_then(|m| doc.resolve(m).as_dict().cloned()) else {
+        let Some(smask_entry) = gs_dict.get(b"SMask") else {
             return Some(op);
+        };
+        let smask_resolved = doc.resolve(smask_entry);
+        if smask_resolved.as_name() == Some(b"None") {
+            return Some(op);
+        }
+        let Some(mask_dict) = smask_resolved.as_dict().cloned() else {
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
         };
         let Some(r) = mask_dict.get(b"G").and_then(Object::as_ref) else {
-            return Some(op);
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
         };
         let obj = doc.get(r);
-        let Object::Stream(s) = &*obj else { return Some(op) };
+        let Object::Stream(s) = &*obj else {
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+        };
+        let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+        if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+            return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
+        }
         let s = s.clone();
         match redact_form_stream(doc, scope, r, &s, &self.gs, resources, &mut self.out) {
             FormAction::Keep => Some(op),
@@ -1127,6 +1146,35 @@ impl Walk {
                 Some(Op::new("gs", vec![Object::Name(fresh)]))
             }
         }
+    }
+
+    fn drop_malformed_soft_mask(
+        &mut self,
+        doc: &mut Document,
+        scope: &mut Scope<'_>,
+        piece: &mut Piece,
+        mut gs_dict: Dict,
+        name: Vec<u8>,
+        op: Op,
+    ) -> Option<Op> {
+        if scope.mode == Mode::Verify {
+            if scope.everywhere() {
+                scope.layer_blocks += 1;
+            } else {
+                self.out.residue += 1;
+            }
+            return Some(op);
+        }
+        scope.report.forms_removed += 1;
+        scope.removed_cut = true;
+        gs_dict.set(b"SMask".to_vec(), Object::name("None"));
+        let new_gs_ref = doc.add(Object::Dict(gs_dict));
+        let fresh = fresh_name(scope, &self.ext_gstates);
+        self.ext_gstates.set(fresh.clone(), Object::Ref(new_gs_ref));
+        self.out.ext_gstates.push((fresh.clone(), new_gs_ref));
+        self.out.replaced_ext_gstates.push(name);
+        piece.changed = true;
+        Some(Op::new("gs", vec![Object::Name(fresh)]))
     }
 }
 

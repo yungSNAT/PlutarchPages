@@ -732,13 +732,24 @@ impl Extractor<'_> {
                     let Some(name) = op.last_name() else { continue };
                     let Some(entry) = ext_gstates.get(name) else { continue };
                     let gs_obj = doc.resolve(entry);
-                    let Some(mask_obj) = gs_obj.as_dict().and_then(|d| d.get(b"SMask")).map(|m| doc.resolve(m)) else { continue };
-                    let Some(group_ref) = mask_obj.as_dict().and_then(|d| d.get(b"G")) else { continue };
-                    if let Object::Stream(s) = &*doc.resolve(group_ref) {
-                        let m = matrix_of(doc, &s.dict)?;
-                        bbox_of(doc, &s.dict)?;
-                        self.stream(s, group_ref.as_ref(), res, m.then(&gs.ctm), depth + 1, placed)?;
+                    let Some(smask_entry) = gs_obj.as_dict().and_then(|d| d.get(b"SMask")) else { continue };
+                    let mask_obj = doc.resolve(smask_entry);
+                    if mask_obj.as_name() == Some(b"None") {
+                        continue;
                     }
+                    let Some(group_ref) = mask_obj.as_dict().and_then(|d| d.get(b"G")) else {
+                        return Err(());
+                    };
+                    let Object::Stream(s) = &*doc.resolve(group_ref) else {
+                        return Err(());
+                    };
+                    let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+                    if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+                        return Err(());
+                    }
+                    let m = matrix_of(doc, &s.dict)?;
+                    bbox_of(doc, &s.dict)?;
+                    self.stream(s, group_ref.as_ref(), res, m.then(&gs.ctm), depth + 1, placed)?;
                 }
                 b"Do" => {
                     let Some(name) = op.last_name() else { continue };
