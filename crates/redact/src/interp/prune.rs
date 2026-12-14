@@ -904,4 +904,43 @@ mod tests {
         let pats = p2_res.get(b"Pattern").unwrap().as_dict().unwrap();
         assert!(pats.get(b"P1").is_none() && pats.get(b"P2").is_some());
     }
+
+    #[test]
+    fn extgstate_pruning_keeps_used_and_handles_partial_and_errors() {
+        let mut doc = Document::new_empty();
+        let bad_form = doc.add(Object::Stream(pdfcraft_cos::Stream {
+            dict: Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"Filter".to_vec(), Object::name("UnknownFilter")),
+            ]),
+            raw: b"opaque".to_vec().into(),
+        }));
+        let gs1 = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("ExtGState"))])));
+        let gs2 = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("ExtGState"))])));
+
+        // prune_extgstates: GS1 still used -> unchanged (changed == false).
+        let mut res = Dict::from_iter([(
+            b"ExtGState".to_vec(),
+            Object::Dict(Dict::from_iter([(b"GS1".to_vec(), Object::Ref(gs1)), (b"GS2".to_vec(), Object::Ref(gs2))])),
+        )]);
+        let mut budget = DecodeBudget::page();
+        prune_extgstates(&doc, &mut budget, &mut res, &[b"GS1".to_vec()], &[b"/GS1 gs".to_vec()]).unwrap();
+        assert!(res.get(b"ExtGState").unwrap().as_dict().unwrap().get(b"GS1").is_some());
+
+        // prune_retired_extgstates: GS1 still used -> returns Ok(false).
+        let pruned = prune_retired_extgstates(&doc, &mut res, &[b"GS1".to_vec()], &[vec![b"/GS1 gs".to_vec()]], &[Some(0)]).unwrap();
+        assert!(!pruned);
+
+        // prune_retired_extgstates: GS1 pruned while GS2 remains -> updates ExtGState dict.
+        let pruned = prune_retired_extgstates(&doc, &mut res, &[b"GS1".to_vec()], &[vec![b"/GS2 gs".to_vec()]], &[Some(0)]).unwrap();
+        assert!(pruned);
+        let remaining = res.get(b"ExtGState").unwrap().as_dict().unwrap();
+        assert!(remaining.get(b"GS1").is_none() && remaining.get(b"GS2").is_some());
+
+        // prune_retired_extgstates: resource_ops error maps both Some(page) and None.
+        res.set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Bad".to_vec(), Object::Ref(bad_form))])));
+        assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[Some(0)]).is_err());
+        assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[None]).is_err());
+    }
 }

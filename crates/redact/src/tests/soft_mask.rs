@@ -233,3 +233,36 @@ fn malformed_and_cyclic_soft_mask_groups_fail_closed() {
     let report = apply(&mut doc, None).unwrap();
     assert!(report.forms_removed >= 1);
 }
+
+#[test]
+fn unknown_gs_name_and_hidden_layer_malformed_smask_and_prune_err() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // 1. Unknown ExtGState name on a page passes through untouched.
+    let mut unknown_gs = one_page(b"/NoSuchGS gs BT /F1 10 Tf 20 200 Td (KEEP) Tj ET", "", vec![]);
+    mark(&mut unknown_gs, 0, &[[15.0, 195.0, 120.0, 215.0]], "");
+    apply(&mut unknown_gs, None).unwrap();
+    assert!(!full_save_holds(&unknown_gs, b"KEEP"));
+
+    // 2. Hidden-layer sanitization with a malformed /SMask counts layer_blocks in Verify and drops it in Apply.
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /ExtGState << /GS1 << /Type /ExtGState /SMask /Bogus >> >> >> >>".to_vec(),
+        stream("", b"/GS1 gs 0 0 10 10 re f"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /OCG /Name (OffLayer) >>".to_vec(),
+    ]);
+    let removed = remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    assert!(removed.iter().any(|&(h, n)| h == Hidden::HiddenLayers && n > 0));
+
+    // 3. Rewritten form whose surviving content draws an undecodable nested form fails closed in prune_form_after_rewrite.
+    let bad_nested = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /UnknownCodec", b"opaque");
+    let outer = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> /XObject << /Bad 8 0 R >> >>",
+        b"BT /F1 10 Tf 20 200 Td (SECRET) Tj ET /Bad Do",
+    );
+    let mut doc = one_page(b"/Outer Do", "/XObject << /Outer 7 0 R >>", vec![outer, bad_nested]);
+    mark(&mut doc, 0, &[[15.0, 195.0, 120.0, 215.0]], "");
+    assert!(apply(&mut doc, None).is_err(), "undecodable nested form during form-resource prune must fail closed");
+}

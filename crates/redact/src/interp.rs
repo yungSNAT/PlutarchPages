@@ -1108,18 +1108,9 @@ impl Walk {
         let Some(r) = mask_dict.get(b"G").and_then(Object::as_ref) else {
             return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
         };
-        {
-            let obj = doc.get(r);
-            let Object::Stream(s) = &*obj else {
-                return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
-            };
-            let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
-            if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
-                return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
-            }
-        }
         match redact_form_stream(doc, scope, r, &self.gs, resources, &mut self.out) {
             FormAction::Keep => Some(op),
+            FormAction::NotAForm => self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op),
             FormAction::Rewritten(nr) => {
                 let mut new_mask = mask_dict;
                 new_mask.set(b"G".to_vec(), Object::Ref(nr));
@@ -1511,19 +1502,41 @@ fn marks_of_other_draws(scope: &mut Scope<'_>, r: ObjRef, fctm: Matrix) -> Vec<[
 
 enum FormAction {
     Keep,
+    NotAForm,
     Rewritten(ObjRef),
     Drop,
+}
+
+fn prune_form_after_rewrite(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    cleaned_res: &mut Dict,
+    replaced_ext_gstates: &[Vec<u8>],
+    content: &[Vec<u8>],
+    retired_properties: &mut Vec<Object>,
+) -> Result<(), RedactError> {
+    prune_extgstates(doc, budget, cleaned_res, replaced_ext_gstates, content)?;
+    retired_properties.extend(prune_properties(doc, budget, cleaned_res, content)?);
+    prune_form_resources(doc, budget, cleaned_res, content)?;
+    // No page: annotation appearances draw through a page's resources, never through a
+    // form's. The form's own soft masks are still counted.
+    crate::type3::prune_type3_from_resources(doc, budget, cleaned_res, content, None)
 }
 
 /// Redact or verify a Form XObject stream (object `r`) at graphics state `gs`.
 fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: &Gs, resources: &Dict, out: &mut Output) -> FormAction {
     // Read `/Matrix`, `/BBox`, stream bytes and `/Resources` while borrowing `doc.get(r)` so a
     // form with a huge invalid `/Matrix` or an unchanged form never clones its dictionary.
-    let (fctm, data, own) = {
+    let (fctm, data, own, mut dict) = {
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else {
-            return FormAction::Keep;
+            return FormAction::NotAForm;
         };
+        let subtype = s.dict.get(b"Subtype").map(|t| doc.resolve(t));
+        if subtype.as_deref().and_then(Object::as_name) != Some(b"Form") {
+            return FormAction::NotAForm;
+        }
+        drop(subtype);
         // Read as the proof reads it, entries by reference included: read as the identity, a
         // form moved onto a mark would be tested against the wrong place and never walked.
         let m = match crate::verify::matrix_of(doc, &s.dict) {
@@ -1582,7 +1595,7 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
             Err(_) => return FormAction::Keep,
         };
         let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
-        (fctm, data, own)
+        (fctm, data, own, s.dict.clone())
     };
     let res = own.clone().unwrap_or_else(|| resources.clone());
     // Every draw of this form over the marks, on any page, redacts the same content: the
@@ -1624,28 +1637,13 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
     if scope.mode == Mode::Verify {
         return FormAction::Keep;
     }
-    let new_data = inner.streams.into_iter().next().flatten();
-    if new_data.is_none()
-        && inner.xobjects.is_empty()
-        && inner.replaced.is_empty()
-        && inner.ext_gstates.is_empty()
-        && inner.replaced_ext_gstates.is_empty()
-    {
+    let Some(new_data) = inner.streams.into_iter().next().flatten() else {
         return FormAction::Keep;
-    }
-    let (mut dict, orig_raw) = {
-        let obj = doc.get(r);
-        let Object::Stream(s) = &*obj else {
-            return FormAction::Keep;
-        };
-        (s.dict.clone(), new_data.is_none().then(|| s.raw.clone()))
     };
     dict.remove(b"Length");
-    if new_data.is_some() {
-        // As for page content streams: the source text of an added item (Edit ▸ Add
-        // content) would keep what the rewrite removed.
-        dict.remove(b"PCAdded");
-    }
+    // As for page content streams: the source text of an added item (Edit ▸ Add
+    // content) would keep what the rewrite removed.
+    dict.remove(b"PCAdded");
     let mut cleaned_res = res.clone();
     // Install rewritten nested forms before finding live property names: a new form may
     // still inherit its caller's resources, and its new Do name must resolve here.
@@ -1666,40 +1664,22 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
         }
         cleaned_res.set(b"ExtGState".to_vec(), Object::Dict(gstates));
     }
-    if let Some(data) = &new_data {
-        let content = std::slice::from_ref(data);
-        if let Err(error) = prune_extgstates(doc, &mut scope.budget, &mut cleaned_res, &inner.replaced_ext_gstates, content) {
-            out.error = Some(error);
-            return FormAction::Keep;
-        }
-        match prune_properties(doc, &mut scope.budget, &mut cleaned_res, content) {
-            Ok(retired) => out.retired_properties.extend(retired),
-            Err(error) => {
-                out.error = Some(error);
-                return FormAction::Keep;
-            }
-        }
-        if let Err(error) = prune_form_resources(doc, &mut scope.budget, &mut cleaned_res, content) {
-            out.error = Some(error);
-            return FormAction::Keep;
-        }
-        // No page: annotation appearances draw through a page's resources, never through a
-        // form's. The form's own soft masks are still counted.
-        if let Err(error) = crate::type3::prune_type3_from_resources(doc, &mut scope.budget, &mut cleaned_res, content, None) {
-            out.error = Some(error);
-            return FormAction::Keep;
-        }
+    if let Err(error) = prune_form_after_rewrite(
+        doc,
+        &mut scope.budget,
+        &mut cleaned_res,
+        &inner.replaced_ext_gstates,
+        std::slice::from_ref(&new_data),
+        &mut out.retired_properties,
+    ) {
+        out.error = Some(error);
+        return FormAction::Keep;
     }
     if cleaned_res != res {
         dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
     }
-    let (changed, empty) = tags::touched(doc, &res, &data, new_data.as_deref().unwrap_or(&data));
-    let stream = match (new_data, orig_raw) {
-        (Some(d), _) => Stream::flate(dict, &d),
-        (None, Some(raw)) => Stream { dict, raw },
-        (None, None) => return FormAction::Keep,
-    };
-    let nr = doc.add(Object::Stream(stream));
+    let (changed, empty) = tags::touched(doc, &res, &data, &new_data);
+    let nr = doc.add(Object::Stream(Stream::flate(dict, &new_data)));
     out.tag_changes.push((r, nr, changed, empty));
     scope.report.forms_rewritten += 1;
     FormAction::Rewritten(nr)
@@ -1745,7 +1725,7 @@ fn xobject(
             drop(subtype);
             drop(obj);
             match redact_form_stream(doc, scope, r, gs, resources, out) {
-                FormAction::Keep => None,
+                FormAction::Keep | FormAction::NotAForm => None,
                 FormAction::Drop => {
                     out.replaced.push(name);
                     out.doomed.push(r);
