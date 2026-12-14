@@ -700,4 +700,77 @@ mod tests {
         assert_eq!(d.info.pages.len(), 2, "the old file's version was not applied to the new one");
         assert!(d.can_undo().is_some() && !d.dirty, "the saved document and its history stay");
     }
+
+    /// An app, not run inline, with `path` open from disk and reloading turned on.
+    fn app_with(path: &str, bytes: &[u8]) -> (PdfCraftApp, DocId) {
+        let mut app = PdfCraftApp::new();
+        app.run_inline = false;
+        app.reload_changed_files = true;
+        app.open_bytes("thesis.pdf", Some(path.to_owned()), bytes.to_vec()).unwrap();
+        let id = app.views[0].id;
+        (app, id)
+    }
+
+    /// A metadata-only candidate matches only the very bytes under the very stamp.
+    #[test]
+    fn contents_match_needs_the_same_stamp_and_bytes() {
+        let bytes = fixture(1);
+        let (dir, path) = TempDir::new("contents-match", &bytes);
+        let stamp = Stamp::at(&path).unwrap();
+        assert!(contents_match(&path, stamp, &bytes));
+        let other = dir.0.join("other.pdf");
+        rebuild(&other.to_string_lossy(), b"%PDF-1.7 other");
+        let moved = Stamp::at(&other.to_string_lossy()).unwrap();
+        assert!(!contents_match(&path, moved, &bytes), "another version's stamp");
+        assert!(matches!(read_whole_pdf(&path, moved), Version::Busy), "changed since it was stamped");
+    }
+
+    /// A version PdfCraft already knows, or one whose bytes are the saved ones, is not a change.
+    #[test]
+    fn known_or_identical_versions_are_not_changes() {
+        let bytes = fixture(1);
+        let (_dir, path) = TempDir::new("known-versions", &bytes);
+        let (mut app, doc) = app_with(&path, &bytes);
+        let stamp = Stamp::at(&path).unwrap();
+        let changed =
+            |app: &PdfCraftApp, bytes: Vec<u8>| Changed { doc, path: path.clone(), epoch: app.watch.epoch(doc), stamp, bytes: Arc::new(bytes) };
+        app.watch.known.insert(doc, stamp);
+        let c = changed(&app, fixture(2));
+        app.file_changed(c);
+        assert_eq!(app.session.get(doc).unwrap().info.pages.len(), 1, "a known version is not reloaded");
+        app.watch.known.clear();
+        let c = changed(&app, bytes.clone());
+        app.file_changed(c);
+        assert_eq!(app.watch.known.get(&doc), Some(&stamp), "identical bytes are recorded as known");
+    }
+
+    /// Reload reports a file that can no longer be read.
+    #[test]
+    fn reload_reports_a_file_that_is_gone() {
+        let bytes = fixture(1);
+        let (_dir, path) = TempDir::new("reload-gone", &bytes);
+        let (mut app, doc) = app_with(&path, &bytes);
+        std::fs::remove_file(&path).unwrap();
+        app.reload_from_disk(doc);
+        let toast = app.toast.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+        assert!(toast.starts_with("Couldn't read thesis.pdf: "), "{toast}");
+    }
+
+    /// Without a context the watcher can't start, so the list is offered again next frame; an
+    /// empty list needs no watcher; a watcher that ended is started again.
+    #[test]
+    fn the_watcher_is_started_only_when_it_can_be() {
+        let bytes = fixture(1);
+        let (_dir, path) = TempDir::new("watcher-start", &bytes);
+        let (mut app, doc) = app_with(&path, &bytes);
+        app.watch_files();
+        assert!(app.watch.sent.is_empty(), "not delivered without a context");
+        assert!(app.send_to_watcher(Vec::new()), "nothing to watch needs no watcher");
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        app.watch.inbox = Some(tx);
+        let list = vec![Watched { doc, path: path.clone(), known: None, epoch: 0 }];
+        assert!(!app.send_to_watcher(list));
+        assert!(app.watch.inbox.is_none(), "the ended worker is forgotten");
+    }
 }

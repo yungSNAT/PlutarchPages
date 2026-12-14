@@ -377,3 +377,6 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut Draft, t: &theme::Tokens) -> (bool
     });
     (apply, cancel)
 }
+
+#[cfg(test)]
+mod fork_tests;

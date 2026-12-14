@@ -3980,3 +3980,5 @@ enum FieldMenu {
 mod sign_tab_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod coverage_tests;

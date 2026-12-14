@@ -98,11 +98,11 @@ impl OcrImage {
         if pixels > MAX_PIXELS as usize {
             return Err(OcrError::ImageTooLarge);
         }
-        match pixels.checked_mul(4) {
-            Some(want) if rgba.len() == want => Ok(OcrImage { width, height, rgba }),
-            Some(want) => Err(OcrError::ImageSize { got: rgba.len(), want, width, height }),
-            None => Err(OcrError::ImageTooLarge),
+        let want = pixels.checked_mul(4).ok_or(OcrError::ImageTooLarge)?;
+        if rgba.len() != want {
+            return Err(OcrError::ImageSize { got: rgba.len(), want, width, height });
         }
+        Ok(OcrImage { width, height, rgba })
     }
 
     /// The image's width, in pixels.
@@ -732,6 +732,29 @@ mod tests {
         assert!(v.contains("(Ho) Tj"), "{v}");
     }
 
+    /// Consecutive Helvetica words of one size select it once.
+    #[test]
+    fn a_font_is_selected_once_for_consecutive_words() {
+        let word = |text: &str| PlacedWord {
+            text: text.into(),
+            origin: [10.0, 20.0],
+            across: [60.0, 0.0],
+            up: [0.0, 9.3],
+            confidence: None,
+            source: "ocrs".into(),
+        };
+        let latin = [word("Hi"), word("Ho")];
+        let v = String::from_utf8(visible_text_layer(&latin, &TextPlan::default())).unwrap();
+        assert_eq!(v.matches("/PCHelv ").count(), 2, "the header's and one for the size: {v}");
+    }
+
+    #[test]
+    fn a_byte_past_the_last_channel_reads_white() {
+        let img = OcrImage::new(1, 1, vec![0, 0, 0, 0]).unwrap();
+        assert_eq!(img.byte(0.0, 0.0, 3), 0);
+        assert_eq!(img.byte(0.0, 0.0, 4), 255);
+    }
+
     /// Words with characters beyond WinAnsi draw in the plan's Type3 font, one run, with the
     /// same exact box fit as the Helvetica words (the matrix x-axis spans across / advance).
     #[test]
@@ -760,6 +783,19 @@ mod tests {
         let size = 9.3 / BOX_EM;
         assert!(v.contains(&format!("/PCOcr0 {} Tf ", num(size))), "{v}");
         assert!(v.contains(&format!("{} Tz", num(60.0 / (total * size) * 100.0))), "{v}");
+
+        // Consecutive words in one Type3 font and size select it once, in both layers.
+        let again = PlacedWord { text: "本日".into(), ..w.clone() };
+        let mut plan = TextPlan::for_words(["日本", "本日"]);
+        for (i, font) in plan.fonts.iter_mut().enumerate() {
+            font.name = format!("PCOcr{i}");
+        }
+        assert_eq!(plan.fonts.len(), 1, "both words fit one Type3 font");
+        let pair = [w, again];
+        let s = String::from_utf8(text_layer(&pair, &plan)).unwrap();
+        assert_eq!(s.matches("/PCOcr0 1 Tf").count(), 1, "{s}");
+        let v = String::from_utf8(visible_text_layer(&pair, &plan)).unwrap();
+        assert_eq!(v.matches("/PCOcr0 ").count(), 1, "{v}");
     }
 
     /// Without planned characters (an empty plan: built without craft-fonts, or before the
@@ -1019,10 +1055,8 @@ mod tests {
     fn model_hashes_match_attribution() {
         let manifest = include_str!("../../../ATTRIBUTION.toml");
         for (file, sha256) in [(DETECTION_MODEL, DETECTION_MODEL_SHA256), (RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256)] {
-            let entry = manifest
-                .split("[[fetched]]")
-                .find(|e| e.contains(&format!("file = \"{file}\"")))
-                .unwrap_or_else(|| panic!("{file} is not in ATTRIBUTION.toml"));
+            let entry = manifest.split("[[fetched]]").find(|e| e.contains(&format!("file = \"{file}\""))).unwrap_or_default();
+            assert!(!entry.is_empty(), "{file} is not in ATTRIBUTION.toml");
             assert!(entry.lines().any(|l| l == format!("sha256 = \"{sha256}\"")), "{file}: SHA-256 differs from ATTRIBUTION.toml");
         }
     }

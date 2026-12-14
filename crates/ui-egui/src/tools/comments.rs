@@ -513,3 +513,6 @@ pub fn tool_for(a: &Annotation) -> Option<CommentTool> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fork_tests;

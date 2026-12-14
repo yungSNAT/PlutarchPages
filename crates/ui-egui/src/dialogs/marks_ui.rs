@@ -892,6 +892,9 @@ pub fn edit(d: &MarksDraft, kind: MarkKind, count: usize) -> Edit {
 }
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -903,16 +906,8 @@ mod tests {
         let mut c = [0.5, 0.5, 0.5];
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| color_button(ui, &mut c));
         out.textures_delta.clear();
-        fn fills(s: &egui::Shape, out: &mut Vec<Color32>) {
-            match s {
-                egui::Shape::Rect(r) => out.push(r.fill),
-                egui::Shape::Vec(v) => v.iter().for_each(|s| fills(s, out)),
-                _ => {}
-            }
-        }
-        let mut painted = Vec::new();
-        out.shapes.iter().for_each(|s| fills(&s.shape, &mut painted));
-        let fills = painted;
+        // The button paints its swatch as plain rectangles.
+        let fills: Vec<Color32> = out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect();
         let grey = Color32::from_rgb(188, 188, 188);
         assert!(!fills.contains(&grey), "swatch painted as if the colour were linear: {fills:?}");
         assert!(fills.contains(&rgb32(c)), "swatch {:?} not among {fills:?}", rgb32(c));
@@ -1033,9 +1028,7 @@ mod tests {
         let mut d = MarksDraft::default();
         d.wm.text = "DRAFT".into();
         d.wm.offset = [-72.0, 36.0];
-        match edit(&d, MarkKind::Watermark, 3) {
-            Edit::AddWatermark { settings, .. } => assert_eq!(settings.offset, [-72.0, 36.0]),
-            other => panic!("expected AddWatermark, got {other:?}"),
-        }
+        let made = edit(&d, MarkKind::Watermark, 3);
+        assert!(matches!(&made, Edit::AddWatermark { settings, .. } if settings.offset == [-72.0, 36.0]), "{made:?}");
     }
 }

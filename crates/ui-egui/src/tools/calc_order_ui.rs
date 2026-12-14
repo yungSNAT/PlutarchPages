@@ -1039,6 +1039,8 @@ pub(crate) fn paint_trace(ui: &egui::Ui, painter: &egui::Painter, viewport: Rect
 mod tests {
     use super::*;
 
+    mod fork_tests;
+
     fn field(name: &str, reads: &[&str], issues: Vec<CalculationIssue>) -> CalculatedField {
         let obj = ObjRef { num: 0, generation: 0 };
         CalculatedField { name: name.into(), obj, reads: reads.iter().map(|r| (*r).to_owned()).collect(), listed: true, issues }

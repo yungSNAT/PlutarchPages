@@ -458,6 +458,8 @@ mod tests {
 
     use super::*;
 
+    mod fork_tests;
+
     fn draft(columns: usize) -> FieldTableDraft {
         let mut d = FieldTableDraft::new(DocId(1), 0, [0.0, 0.0, 400.0, 200.0], &[], 0);
         d.table.set_columns(columns, &d.base);

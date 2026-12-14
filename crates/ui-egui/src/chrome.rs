@@ -1212,3 +1212,79 @@ mod tab_widths {
         assert!(MAC_CONTENT_LEFT <= f32::from(i8::MAX));
     }
 }
+
+#[cfg(test)]
+mod strip_and_rail_tests {
+    use crate::PdfCraftApp;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn pdf(text: &str) -> Vec<u8> {
+        pdfcraft_engine::Session::new().create_from_text("t", text).unwrap().to_vec()
+    }
+
+    /// The whole window with two tabs open, whose pickers answer at once with nothing.
+    fn harness() -> Harness<'static, PdfCraftApp> {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+            let mut app = PdfCraftApp::new();
+            app.set_option("language", "en").unwrap();
+            app.pick_override = Some(vec![]);
+            app.open_bytes("first.pdf", None, pdf("First")).unwrap();
+            app.open_bytes("second.pdf", None, pdf("Second")).unwrap();
+            app
+        });
+        h.run_steps(4);
+        h
+    }
+
+    /// Click the first widget outside the menus whose label starts with `prefix`, then close
+    /// whatever dialog it opened.
+    fn press(h: &mut Harness<'static, PdfCraftApp>, prefix: &str) {
+        let prefix = prefix.to_owned();
+        h.get_all_by(move |n| n.role() != Role::MenuItem && n.label().is_some_and(|l| l.starts_with(prefix.as_str())))
+            .next()
+            .expect("the widget is shown")
+            .click();
+        h.run_steps(3);
+        h.state_mut().dialog = None;
+        h.state_mut().palette_open = false;
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn the_rail_buttons_act_on_the_active_view() {
+        let mut h = harness();
+        press(&mut h, "Zoom in");
+        press(&mut h, "Zoom out");
+        let fit = h.state().views[1].fit;
+        press(&mut h, "Toggle fit page / fit width");
+        assert_ne!(h.state().views[1].fit, fit);
+        press(&mut h, "Rotate view clockwise");
+        press(&mut h, "Next page");
+        press(&mut h, "Previous page");
+    }
+
+    #[test]
+    fn the_strip_and_mode_bar_buttons_open_what_they_name() {
+        let mut h = harness();
+        for prefix in ["Keyboard shortcuts", "Document properties", "Find tools and commands", "Print (", "Save (", "Open"] {
+            press(&mut h, prefix);
+        }
+    }
+
+    /// Clicking a tab shows it; a middle click closes it.
+    #[test]
+    fn tabs_are_chosen_by_click_and_closed_by_middle_click() {
+        let mut h = harness();
+        assert_eq!(h.state().active, Some(1));
+        press(&mut h, "first.pdf");
+        assert_eq!(h.state().active, Some(0));
+        h.get_all_by(|n| n.role() != Role::MenuItem && n.label().is_some_and(|l| l.starts_with("second.pdf")))
+            .next()
+            .expect("the tab is shown")
+            .click_button(egui::PointerButton::Middle);
+        h.run_steps(8);
+        assert_eq!(h.state().views.len(), 1);
+    }
+}

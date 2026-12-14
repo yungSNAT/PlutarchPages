@@ -584,3 +584,6 @@ mod tests {
         assert!(offenders.is_empty(), "resolve the path with `self.resolve` first: {offenders:#?}");
     }
 }
+
+#[cfg(test)]
+mod coverage;

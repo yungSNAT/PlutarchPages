@@ -272,3 +272,138 @@ pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
         .map(|a| a.iter().filter_map(|x| serde_json::from_value::<CustomStamp>(x.clone()).ok()).filter(|s| s.data.len() <= MAX_STAMP_BYTES).collect())
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    /// A fresh folder per call: tests run in parallel.
+    fn scratch() -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("pdfcraft-stamps-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("scratch folder");
+        d
+    }
+
+    fn png() -> Vec<u8> {
+        let img = craft_image_codecs::Image::from_u8(4, 4, craft_image_codecs::ChannelLayout::Rgba, [20u8, 30, 40, 255].repeat(16)).expect("image");
+        craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).expect("png")
+    }
+
+    /// An app with a saved stamp "Approved" in category "Work".
+    fn app_with_stamp() -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").expect("language");
+        app.start_custom_stamp("approved.png".into(), png());
+        app.stamp_draft.category = "Work".into();
+        app.save_custom_stamp();
+        app.dialog = None;
+        app.quick_tool = QuickTool::Select;
+        app
+    }
+
+    #[test]
+    fn a_file_too_large_for_a_stamp_is_refused() {
+        let mut app = PdfCraftApp::new();
+        app.start_custom_stamp("big.png".into(), vec![0; MAX_STAMP_BYTES + 1]);
+        assert_ne!(app.dialog, Some(Dialog::CreateStamp));
+        assert!(app.toast.as_ref().is_some_and(|(m, _)| m.contains("too large")), "{:?}", app.toast);
+    }
+
+    #[test]
+    fn a_stamp_file_is_read_from_where_it_was_chosen() {
+        let dir = scratch();
+        let file = dir.join("seal.png");
+        std::fs::write(&file, png()).expect("png");
+
+        let mut app = PdfCraftApp::new();
+        app.save_override = Some(file.to_string_lossy().into_owned());
+        app.pick_stamp_file();
+        assert_eq!(app.dialog, Some(Dialog::CreateStamp));
+        assert_eq!(app.stamp_draft.name, "seal");
+
+        let mut app = PdfCraftApp::new();
+        app.save_override = Some(dir.join("missing.png").to_string_lossy().into_owned());
+        app.pick_stamp_file();
+        assert!(app.toast.as_ref().is_some_and(|(m, _)| m.starts_with("Couldn't read")), "{:?}", app.toast);
+
+        // Not a stamp file: nothing happens.
+        let mut app = PdfCraftApp::new();
+        app.save_override = Some(dir.join("notes.txt").to_string_lossy().into_owned());
+        app.pick_stamp_file();
+        assert_eq!(app.dialog, None);
+
+        let mut app = PdfCraftApp::new();
+        app.pick_override = Some(vec![file.to_string_lossy().into_owned()]);
+        app.pick_stamp_file();
+        app.process_picked();
+        assert_eq!(app.dialog, Some(Dialog::CreateStamp));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn harness(
+        app: PdfCraftApp,
+        draw: fn(&mut egui::Ui, &mut PdfCraftApp) -> bool,
+    ) -> (Harness<'static, PdfCraftApp>, std::rc::Rc<std::cell::Cell<bool>>) {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let said = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = said.clone();
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(egui::vec2(600.0, 700.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                if draw(ui, app) {
+                    flag.set(true);
+                }
+            },
+            app,
+        );
+        h.run_steps(3);
+        (h, said)
+    }
+
+    #[test]
+    fn creating_a_stamp_offers_the_categories_there_are() {
+        let mut app = app_with_stamp();
+        app.start_custom_stamp("next.png".into(), png());
+        app.stamp_draft.category = "Other".into();
+        let (mut h, cancelled) = harness(app, |ui, app| create_body(ui, app, &Tokens::get(ui.ctx())).1);
+        h.get_by_role(egui::accesskit::Role::ComboBox).click();
+        h.run_steps(2);
+        h.get_by_label("Work").click();
+        h.run_steps(2);
+        assert_eq!(h.state().stamp_draft.category, "Work");
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert!(cancelled.get());
+    }
+
+    #[test]
+    fn the_palette_picks_deletes_and_creates_stamps() {
+        let mut app = app_with_stamp();
+        app.save_override = Some("not-a-stamp.txt".into());
+        let (mut h, _) = harness(app, |ui, app| {
+            palette_section(app, ui, &Tokens::get(ui.ctx()));
+            false
+        });
+        h.get_by_label("approved").click();
+        h.run_steps(2);
+        assert!(h.state().quick_tool == QuickTool::CustomStamp(0));
+        h.get_by_label("Create custom stamp…").click();
+        h.run_steps(2);
+        assert_eq!(h.state().dialog, None, "the chosen file is no stamp");
+        h.get_by_label("approved").click_secondary();
+        h.run_steps(2);
+        h.get_by_label("Delete stamp").click();
+        h.run_steps(2);
+        assert!(h.state().custom_stamps.is_empty());
+        assert!(h.state().quick_tool == QuickTool::Select);
+    }
+}

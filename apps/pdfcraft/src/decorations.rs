@@ -68,3 +68,6 @@ impl wayland_client::Dispatch<wayland_client::protocol::wl_registry::WlRegistry,
     ) {
     }
 }
+
+#[cfg(test)]
+mod coverage;

@@ -496,6 +496,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+    mod cov_tests;
     mod fork_tests;
 
     #[test]

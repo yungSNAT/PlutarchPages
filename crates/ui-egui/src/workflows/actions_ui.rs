@@ -393,3 +393,6 @@ fn edit_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod cov_tests;

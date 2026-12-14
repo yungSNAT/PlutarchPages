@@ -475,3 +475,46 @@ pub(crate) fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
     let _ = web_sys::Url::revoke_object_url(&url);
     Ok(())
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn downloads_are_offered_with_their_type() {
+        for (name, mime) in [
+            ("a.svg", "image/svg+xml"),
+            ("a.txt", "text/plain"),
+            ("a.HTM", "text/html"),
+            ("a.html", "text/html"),
+            ("a.xml", "application/xml"),
+            ("a.json", "application/json"),
+            ("a.fdf", "application/vnd.fdf"),
+            ("a.rtf", "application/rtf"),
+            ("a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ("a.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("a", "application/octet-stream"),
+        ] {
+            assert_eq!(download_mime_type(name), mime, "{name}");
+        }
+    }
+
+    /// With Home showing there is nothing to save; a changed file whose tab has closed is not
+    /// saved elsewhere.
+    #[test]
+    fn nothing_is_saved_without_its_tab() {
+        let mut app = PdfCraftApp::new();
+        app.create_blank();
+        let id = app.views[0].id;
+        app.active = None;
+        assert!(!app.save_active(SaveTarget::As));
+        app.save_changed_file_elsewhere();
+        app.close_tab(0);
+        assert!(app.views.is_empty());
+        app.pending_overwrite =
+            Some(PendingOverwrite { id, dest: "/nowhere/a.pdf".into(), target: SaveTarget::As, after: Box::new(|_: &mut PdfCraftApp| {}) });
+        app.save_changed_file_elsewhere();
+        assert!(app.pending_overwrite.is_none());
+    }
+}

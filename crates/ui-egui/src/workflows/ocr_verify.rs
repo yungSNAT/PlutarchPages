@@ -2289,6 +2289,7 @@ fn refresh_view(app: &mut PdfCraftApp, doc: DocId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod cov_tests;
     mod fork_tests;
     use pdfcraft_engine::Session;
 

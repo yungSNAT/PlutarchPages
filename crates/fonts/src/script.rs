@@ -272,6 +272,28 @@ pub fn script_outline(text: &str) -> ScriptOutline {
 
 #[cfg(test)]
 mod tests {
+    use skrifa::outline::OutlinePen;
+
+    /// A cubic segment (CFF outlines draw with them) is flattened into eight points ending on
+    /// its end point, and a pen at its point limit marks the outline too complex.
+    #[test]
+    fn cubic_curves_flatten_and_the_point_limit_holds() {
+        let mut pen = super::Flatten::new(0.5);
+        pen.move_to(0.0, 0.0);
+        pen.curve_to(0.0, 10.0, 10.0, 10.0, 10.0, 0.0);
+        assert_eq!(pen.cur.len(), 1 + super::STEPS);
+        assert_eq!(pen.cur.last(), Some(&[5.0, 0.0]));
+        let mid = pen.cur[super::STEPS / 2];
+        assert!((mid[0] - 2.5).abs() < 1e-9 && (mid[1] - 3.75).abs() < 1e-9, "{mid:?}");
+        OutlinePen::close(&mut pen);
+        assert_eq!(pen.contours.len(), 1);
+        let mut full = super::Flatten { max_points: 1, ..super::Flatten::new(1.0) };
+        full.move_to(0.0, 0.0);
+        full.line_to(1.0, 1.0);
+        assert!(full.too_complex);
+        assert_eq!(full.cur.len(), 1);
+    }
+
     #[test]
     fn long_names_keep_every_glyph_with_bounded_outline_work() {
         let text = "Alexandria Catherine Elizabeth Montgomery-Wellington";

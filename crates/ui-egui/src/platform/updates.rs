@@ -435,4 +435,35 @@ mod tests {
         app.on_exit(None);
         assert_eq!(app.updates.exits, 1);
     }
+
+    /// One frame of the Updates dialog with `events` as its input.
+    fn dialog_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| dialog(app, ctx));
+    }
+
+    /// A check that has not started yet says it is checking; Escape closes the dialog.
+    #[test]
+    fn a_requested_check_shows_its_progress_and_escape_closes_it() {
+        let mut app = app(false);
+        let ctx = egui::Context::default();
+        app.updates.check_requested = true;
+        dialog_frame(&mut app, &ctx, Vec::new());
+        assert!(app.updates.open);
+        let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        dialog_frame(&mut app, &ctx, vec![escape]);
+        assert!(!app.updates.open, "Escape closes the dialog");
+    }
+
+    /// The check result answers: nothing, Close and Check Again.
+    #[test]
+    fn check_result_answers_close_or_check_again() {
+        let mut app = app(false);
+        let ctx = egui::Context::default();
+        answer_result(&mut app, &ctx, CheckResultResponse::None);
+        assert!(app.updates.open);
+        answer_result(&mut app, &ctx, CheckResultResponse::CheckAgain);
+        assert!(app.updates.check_requested);
+        answer_result(&mut app, &ctx, CheckResultResponse::Close);
+        assert!(!app.updates.open);
+    }
 }

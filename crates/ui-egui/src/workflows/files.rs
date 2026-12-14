@@ -1161,6 +1161,9 @@ impl PdfCraftApp {
 }
 
 #[cfg(test)]
+mod cov_tests;
+
+#[cfg(test)]
 mod stem_tests {
     use super::{attachment_file_name, file_stem_from_user, is_plain_file_name};
 

@@ -802,4 +802,34 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().0.to, 12);
     }
+
+    /// Saved settings that are malformed or missing keep the defaults.
+    #[test]
+    fn malformed_redaction_settings_keep_the_defaults() {
+        let defaults = RedactPrefs::default();
+        let read = RedactPrefs::from_json(&serde_json::json!({ "fill": [0.5, 0.5] })).expect("an object");
+        assert_eq!(read.fill, defaults.fill, "two numbers are no colour");
+        let read = RedactPrefs::from_json(&serde_json::json!({ "fill": "red", "use_overlay": "yes", "use_code": 1 })).expect("an object");
+        assert_eq!((read.fill, read.use_overlay, read.use_code), (defaults.fill, defaults.use_overlay, defaults.use_code));
+    }
+
+    fn app_with_text(text: &str) -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        let bytes = app.session.create_from_text("t", text).expect("pdf");
+        app.open_bytes("redact.pdf", None, bytes.as_ref().clone()).expect("open");
+        app
+    }
+
+    /// An empty phrase marks nothing; a pattern search reads every page's text.
+    #[test]
+    fn redaction_searches_need_something_to_find() {
+        let mut app = app_with_text("Call 555-123-4567 or write to ada@example.com.");
+        app.redact_search.mode = SearchMode::Phrase;
+        app.redact_search.text = "  ".into();
+        assert_eq!(app.redact_search(), 0);
+        app.redact_search.mode = SearchMode::Patterns;
+        let marked = app.redact_search();
+        let (_, id) = app.active_ids().expect("active");
+        assert_eq!(app.session.get(id).expect("doc").undo_depth(), usize::from(marked > 0), "one step, or none");
+    }
 }

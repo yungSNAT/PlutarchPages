@@ -551,3 +551,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    /// A picture picked before the document's last edit is no longer the selection.
+    #[test]
+    fn a_picture_picked_before_an_edit_is_dropped() {
+        let mut app = PdfCraftApp::new();
+        app.create_blank();
+        let generation = app.session.get(app.views[0].id).unwrap().edit_generation();
+        let picked = PickedImage { page: 0, index: 0, rect: [0.0, 0.0, 10.0, 10.0], generation };
+        app.views[0].picked_image = Some(picked);
+        drop_stale(app.session.get(app.views[0].id).unwrap(), &mut app.views[0]);
+        assert_eq!(app.views[0].picked_image, Some(picked), "still current");
+        app.views[0].picked_image = Some(PickedImage { generation: generation.wrapping_add(1), ..picked });
+        drop_stale(app.session.get(app.views[0].id).unwrap(), &mut app.views[0]);
+        assert_eq!(app.views[0].picked_image, None);
+    }
+
+    /// Copied files go to a folder of their own, named Clipboard, wherever the system keeps caches.
+    #[test]
+    fn copied_files_have_a_clipboard_folder() {
+        if let Some(dir) = clipboard_dir() {
+            assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some("Clipboard"));
+        }
+    }
+}

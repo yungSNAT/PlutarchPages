@@ -1436,10 +1436,8 @@ mod tests {
     #[test]
     fn an_invalid_configured_tesseract_path_is_unavailable_not_a_fallback() {
         let bogus = OcrSettings { engine: EngineChoice::Tesseract, tesseract_path: Some("not/a/program".into()), ..Default::default() };
-        match recognizers(&bogus) {
-            Ok(r) => panic!("a bogus configured path must not resolve: {:?}", r.primary.id()),
-            Err(e) => assert!(e.contains("tesseract"), "{e}"),
-        }
+        let e = recognizers(&bogus).map(|r| r.primary.id()).expect_err("a bogus configured path must not resolve");
+        assert!(e.contains("tesseract"), "{e}");
     }
 
     /// A failed engine probe is remembered only for the negative TTL — a program installed
@@ -1714,9 +1712,9 @@ mod tests {
     #[test]
     fn selector_names_the_missing_engine() {
         let tesseract = OcrSettings { engine: EngineChoice::Tesseract, ..Default::default() };
-        match recognizers(&tesseract) {
-            Ok(r) => assert_eq!(r.primary.id(), "tesseract"),
-            Err(e) => assert!(e.contains("tesseract"), "{e}"),
+        // Either outcome is right; the branch taken depends on whether Tesseract is installed.
+        if let Err(e) = recognizers(&tesseract).map(|r| assert_eq!(r.primary.id(), "tesseract")) {
+            assert!(e.contains("tesseract"), "{e}");
         }
         let ocrs = OcrSettings { engine: EngineChoice::Ocrs, ..Default::default() };
         match recognizers(&ocrs) {
@@ -2167,11 +2165,8 @@ mod tests {
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let text = crate::tests::page_texts(&out, oid)[0].clone();
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
-            assert!(text.contains("??????"), "{text}");
-        } else {
-            assert!(text.contains("Привет"), "{text}");
-        }
+        let want = if pdfcraft_fonts::CRAFT_FONTS.is_empty() { "??????" } else { "Привет" };
+        assert!(text.contains(want), "{text}");
     }
 
     /// The editable output's VISIBLE layer — a Type3 run for the Cyrillic word, Helvetica for
@@ -2180,10 +2175,7 @@ mod tests {
     /// the Latin word elsewhere on the page stays.
     #[test]
     fn the_editable_type3_layer_is_redacted_end_to_end() {
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
-            eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        }
+        let [_, ..] = pdfcraft_fonts::CRAFT_FONTS else { return eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)") };
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = |text: &str, y: f64, w: f64| PlacedWord {
@@ -2230,10 +2222,7 @@ mod tests {
     /// shows page 1's text.
     #[test]
     fn editable_output_keeps_each_pages_own_words() {
-        if pdfcraft_fonts::CRAFT_FONTS.is_empty() {
-            eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        }
+        let [_, ..] = pdfcraft_fonts::CRAFT_FONTS else { return eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)") };
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         let word = |text: &str| PlacedWord {
@@ -2420,5 +2409,58 @@ mod tests {
         }
         let errors = row[want.len()];
         assert!(errors * 100 <= want.len(), "{errors} word errors in {} words:\n{read}", want.len());
+    }
+
+    /// Every engine and output mode name reads back as itself.
+    #[test]
+    fn engine_and_output_mode_names_round_trip() {
+        for e in [EngineChoice::Ocrs, EngineChoice::Tesseract, EngineChoice::Auto] {
+            assert_eq!(EngineChoice::parse(e.name()), e);
+        }
+        for m in [OutputMode::Searchable, OutputMode::EditableText] {
+            assert_eq!(OutputMode::parse(m.name()), m);
+        }
+    }
+
+    /// Automatic takes whichever engine is installed and names the models when none is. The
+    /// coverage job runs this once without the models and once with them.
+    #[test]
+    fn automatic_selection_takes_an_installed_engine_or_names_the_models() {
+        let auto = OcrSettings { engine: EngineChoice::Auto, ..Default::default() };
+        if let Err(e) = recognizers(&auto).map(|r| assert!(["ocrs", "tesseract"].contains(&r.primary.id()))) {
+            assert!(e.contains("models"), "{e}");
+        }
+    }
+
+    /// The page-by-page reader reports its settings, and a region wholly off the page skips
+    /// the page with that reason before any engine runs.
+    #[test]
+    fn page_by_page_skips_a_region_outside_the_page() {
+        let mut s = Session::new();
+        let bytes = s.create_from_text("t", "One page").unwrap();
+        let id = s.open("t.pdf", None, bytes, None).unwrap();
+        let settings = OcrSettings { force_ocr: true, region: Some([5000.0, 5000.0, 6000.0, 6000.0]), ..Default::default() };
+        let mut steps = s.ocr_job(id, &[], settings.clone()).unwrap().steps();
+        assert_eq!(steps.settings(), &settings);
+        let Some(Err(page)) = steps.next_page() else { panic!("a region off the page skips it") };
+        assert_eq!(page.skipped.as_deref(), Some("the selected region is outside the page"));
+        let (_, fake) = fake_recognizers();
+        assert_eq!((fake.id(), fake.available(), fake.languages().len()), ("fake", true, 1));
+        assert_eq!(fake.calls(), 0);
+    }
+
+    /// Editable output notes the characters no bundled face can show (they appear as '?').
+    #[test]
+    fn editable_output_notes_characters_no_font_can_show() {
+        let mut s = Session::new();
+        let bytes = s.create_from_text("t", "One page").unwrap();
+        let id = s.open("t.pdf", None, bytes, None).unwrap();
+        let settings = OcrSettings { force_ocr: true, output_mode: OutputMode::EditableText, ..Default::default() };
+        let mut steps = s.ocr_job(id, &[0], settings).unwrap().steps();
+        let shot = steps.next_page().unwrap().unwrap();
+        let word = pdfcraft_ocr::Word::new("\u{1f600}", [1.0, 1.0, 9.0, 9.0], "fake").with_confidence(95.0);
+        let page = shot.place(Ok(StrategyOutcome { lines: vec![pdfcraft_ocr::Line { words: vec![word] }], ..Default::default() }));
+        assert_eq!(page.words.len(), 1, "{page:?}");
+        assert!(page.notes.iter().any(|n| n.contains("1 characters had no font")), "{:?}", page.notes);
     }
 }

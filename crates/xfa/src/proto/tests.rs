@@ -459,3 +459,18 @@ fn cached_layers_still_subtract_work_and_stop_at_the_budget() {
     writer.element(&[node], &super::Scope::new(), 0);
     assert!(writer.failed.as_ref().is_some_and(|why| why.contains("children, attributes and namespaces")));
 }
+
+#[test]
+fn attribute_tabs_and_carriage_returns_survive_expansion() {
+    // Character references put a tab and a carriage return in attribute values; writing the
+    // expanded template again must escape them so they read back as they were.
+    let styles = r##"<field id="A" w="40mm" h="8mm"/>"##;
+    let body = r##"<field name="f" usehref=".#A"><assist><toolTip>tip</toolTip></assist><desc><text name="note&#9;a&#13;b">x</text></desc></field>"##;
+    let (t, warnings) = parse(&form(styles, body)).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let f = field(&t, "f");
+    assert!(close(f.common.w, 40.0 * MM), "{:?}", f.common);
+    let desc = f.common.props.elements.iter().find(|p| p.tag == "desc").expect("the description is kept");
+    let note = desc.children.first().expect("the text is kept");
+    assert!(note.attrs.iter().any(|(k, v)| k == "name" && v == "note\ta\rb"), "{:?}", note.attrs);
+}

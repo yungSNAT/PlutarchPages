@@ -192,3 +192,6 @@ mod tests {
         assert_eq!(std::fs::metadata(selected).unwrap().permissions().mode() & 0o777, 0o750);
     }
 }
+
+#[cfg(test)]
+mod coverage;

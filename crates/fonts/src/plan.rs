@@ -255,10 +255,7 @@ mod tests {
     #[test]
     fn face_coverage_is_remembered_per_face_and_character() {
         let faces = document_faces();
-        let Some(face) = faces.first() else {
-            eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        };
+        let Some(face) = faces.first() else { return eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)") };
         let mut coverage = Coverage::default();
         let first = (0..50).map(|_| choose_face(&faces, "日本語", &mut coverage)).last().flatten();
         assert!(first.is_some());
@@ -280,6 +277,9 @@ mod tests {
         // JIS faces even cover the snowman): counted, shown as '?'.
         let emoji = TextPlan::for_words(["\u{1f600}!"]);
         assert_eq!(emoji.missing(), 1);
+        // A word no face covers at all takes the WinAnsi path, '?' for each character.
+        let bare = TextPlan::for_words(["\u{1f600}\u{1f601}"]);
+        assert_eq!((bare.missing(), bare.words.as_slice()), (2, [Vec::new()].as_slice()));
     }
 
     #[test]
@@ -296,11 +296,8 @@ mod tests {
 
     #[test]
     fn encodings_are_aligned_and_total_the_advances() {
-        if crate::CRAFT_FONTS.is_empty() {
-            eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            assert!(TextPlan::for_words(["日本"]).fonts.is_empty());
-            return;
-        }
+        // Built without craft-fonts (CRAFT_FONTS_DIR unset) nothing is planned.
+        let [_, ..] = crate::CRAFT_FONTS else { return assert!(TextPlan::for_words(["日本"]).fonts.is_empty()) };
         let plan = TextPlan::for_words(["日本語", "語"]);
         assert_eq!(plan.encoding(0).len(), 3);
         assert_eq!(plan.encoding(1).len(), 1);
@@ -326,13 +323,14 @@ mod tests {
 
     #[test]
     fn substitution_and_unknown_scripts_come_out_counted() {
-        if crate::CRAFT_FONTS.is_empty() {
-            eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
-            return;
-        }
+        let [_, ..] = crate::CRAFT_FONTS else { return eprintln!("skipping: built without craft-fonts (set CRAFT_FONTS_DIR to run it)") };
         let plan = TextPlan::for_words(["日本\u{1f4a9}語"]);
         // The emoji has no glyph in any bundled face; the kana/kanji do.
         assert_eq!(plan.missing(), 1);
         assert_eq!(plan.encoding(0).len(), 4, "the emoji still has an encoding: the font's ?");
+        // A word that starts with a character no face has reuses the '?' an earlier word added.
+        let plan = TextPlan::for_words(["日\u{1f4a9}", "\u{1f4a9}日"]);
+        assert_eq!(plan.missing(), 2);
+        assert_eq!(plan.encoding(0)[1], plan.encoding(1)[0]);
     }
 }

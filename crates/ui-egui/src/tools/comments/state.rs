@@ -781,3 +781,6 @@ impl PageCx<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod fork_tests;

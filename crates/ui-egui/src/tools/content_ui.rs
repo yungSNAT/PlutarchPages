@@ -1444,6 +1444,8 @@ mod tests {
 
     use super::*;
 
+    mod fork_tests;
+
     #[test]
     fn delivered_pixels_are_bounded_before_cache_or_document_changes() {
         let mut app = crate::PdfCraftApp::new();

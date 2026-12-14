@@ -1104,6 +1104,7 @@ fn recognize_guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod cov_tests;
     mod fork_tests;
     use crate::{Dialog, LeftPanel, Mode, QuickTool};
     use pdfcraft_engine::ocr::{Recognizer, Recognizers};
@@ -1388,6 +1389,15 @@ mod tests {
         }
     }
 
+    /// A batch write that only counts the files it was given.
+    fn counting(writes: &Arc<std::sync::atomic::AtomicUsize>) -> impl FnMut(&str, &pdfcraft_engine::ocr::FileResult) -> Result<(), String> + use<> {
+        let writes = writes.clone();
+        move |_, _| {
+            writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
     /// A batch over two text files (the engine never runs on them: they are skipped files):
     /// the summary counts them in their own bucket, nothing is written, and a cancel before
     /// the first file leaves the rest not run.
@@ -1399,21 +1409,15 @@ mod tests {
         let progress = Mutex::new(BatchProgress { total: files.len(), cancel: true, ..Default::default() });
         let recognizers = Recognizers { primary: Arc::new(Fake { confidence: 95.0 }), secondary: None };
         let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let w = writes.clone();
-        let msg = run_batch_files(files, OcrSettings { skip_text_files: true, ..Default::default() }, &recognizers, true, &progress, move |_, _| {
-            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        });
+        let msg =
+            run_batch_files(files, OcrSettings { skip_text_files: true, ..Default::default() }, &recognizers, true, &progress, counting(&writes));
         assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing is written for skipped files, and the cancel came first");
         assert!(msg.contains("cancelled — 2 files were not run"), "{msg}");
         // Without the cancel, the skipped bucket is named and still nothing is written.
         let files = vec![("a.pdf".into(), pdf.to_vec()), ("b.pdf".into(), pdf.to_vec())];
         let progress = Mutex::new(BatchProgress { total: files.len(), ..Default::default() });
-        let w = writes.clone();
-        let msg = run_batch_files(files, OcrSettings { skip_text_files: true, ..Default::default() }, &recognizers, true, &progress, move |_, _| {
-            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        });
+        let msg =
+            run_batch_files(files, OcrSettings { skip_text_files: true, ..Default::default() }, &recognizers, true, &progress, counting(&writes));
         assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(msg.contains("; 2 files already had text"), "{msg}");
         assert!(msg.contains("Recognized 0 words in 0 files"), "{msg}");

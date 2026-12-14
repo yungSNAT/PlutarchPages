@@ -269,9 +269,8 @@ fn lines_of(spans: &[Span], size: f64, width: f64) -> Vec<Vec<Piece>> {
                     let mut candidate = part.clone();
                     candidate.push(ch);
                     if x + s.face.width(&candidate, size) > width && !(part.is_empty() && line.is_empty()) {
-                        if !part.is_empty() {
-                            push_piece(&mut line, &part, s, size);
-                        }
+                        // The line was flushed before this word, so `part` holds what breaks here.
+                        push_piece(&mut line, &part, s, size);
                         trim_end(&mut line, size);
                         lines.push(std::mem::take(&mut line));
                         x = 0.0;

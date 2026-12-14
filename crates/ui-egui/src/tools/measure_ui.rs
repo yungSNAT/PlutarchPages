@@ -991,3 +991,6 @@ mod tests {
         assert_eq!((state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit), before);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

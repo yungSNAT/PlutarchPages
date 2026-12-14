@@ -152,3 +152,45 @@ impl PdfCraftApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::PdfCraftApp;
+
+    fn app() -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app
+    }
+
+    fn toast(app: &PdfCraftApp) -> String {
+        app.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn separate_pdfs_name_unreadable_files_and_need_a_folder() {
+        let mut app = app();
+        let files = vec![Err(("gone.png".to_string(), "no such file".to_string())), Ok(("note.txt".to_string(), b"hello".to_vec()))];
+        app.stage_create_separate(files, None);
+        let text = toast(&app);
+        assert!(text.contains("gone.png (no such file)"), "{text}");
+        assert!(text.contains("note.pdf (no output folder was chosen)"), "{text}");
+    }
+
+    #[test]
+    fn separate_pdfs_report_a_folder_that_cannot_be_written() {
+        let mut app = app();
+        let dir = std::env::temp_dir().join(format!("pdfcraft-cov-separate-missing-{}", std::process::id())).join("no").join("such");
+        app.stage_create_separate(vec![Ok(("note.txt".to_string(), b"hello".to_vec()))], Some(dir));
+        let text = toast(&app);
+        assert!(text.starts_with("Left out: note.pdf ("), "{text}");
+    }
+
+    #[test]
+    fn combined_pdf_stops_at_a_file_that_cannot_be_read() {
+        let mut app = app();
+        app.stage_create_multiple(vec![Err(("lost.pdf".to_string(), "permission denied".to_string()))]);
+        assert_eq!(toast(&app), "Couldn't read lost.pdf: permission denied");
+        assert!(app.views.is_empty());
+    }
+}

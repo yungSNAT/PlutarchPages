@@ -508,6 +508,26 @@ mod tests {
         assert_eq!(secondary.calls.load(Ordering::SeqCst), 1, "only the weak page ran the secondary");
     }
 
+    /// A weak primary with no secondary to ask stands alone.
+    #[test]
+    fn confidence_weighted_without_a_secondary_keeps_a_weak_primary() {
+        let weak = Fake::new("ocrs", &[("w", [0.0; 4], 40.0)]);
+        let outcome = recognize_with_strategy(&weak, None, MergeStrategy::ConfidenceWeighted, &image(), &RecognizeOptions::default()).unwrap();
+        assert!(!outcome.secondary_ran);
+        assert_eq!(words(&outcome.lines).len(), 1);
+        // The fake reports itself as an engine would.
+        assert!(weak.available());
+        assert!(weak.languages().is_empty());
+    }
+
+    /// An unclaimed secondary word that names no engine is credited to the secondary.
+    #[test]
+    fn rover_names_an_anonymous_secondary_word_after_its_engine() {
+        let secondary = vec![Line { words: vec![Word::new("anon", [0.0, 0.0, 9.0, 9.0], "")] }];
+        let merged = rover_merge(Vec::new(), secondary, "tesseract");
+        assert_eq!(merged[0].words[0].source, "tesseract");
+    }
+
     /// The ocrs engine reports no confidences: unknown is not 100, so the secondary runs —
     /// and its known reading wins the overlapping word (the ensemble's whole point).
     #[test]

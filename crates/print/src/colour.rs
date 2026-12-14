@@ -233,6 +233,24 @@ mod tests {
         assert_eq!(rest.len(), 89, "read the limit and one byte more");
     }
 
+    /// Without `HOME` only the system folders are looked in. Run in a child process, as changing
+    /// the environment of this one would race the other tests.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn profile_folders_without_home_lists_only_system_folders() {
+        if std::env::var_os("PDFCRAFT_TEST_PROFILES_NO_HOME").is_some() {
+            assert!(profile_folders().iter().all(|d| d.starts_with("/usr/")));
+            return;
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "colour::tests::profile_folders_without_home_lists_only_system_folders"])
+            .env("PDFCRAFT_TEST_PROFILES_NO_HOME", "1")
+            .env_remove("HOME")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+
     /// A FIFO named like a profile is neither listed nor opened: opening it for reading would wait
     /// for a writer that never comes.
     #[cfg(unix)]
@@ -242,11 +260,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("printer.icc");
         let _ = std::fs::remove_file(&fifo);
+        // POSIX requires `mkfifo`, so every Unix runner has it.
         let made = std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success());
-        if !made {
-            eprintln!("mkfifo is unavailable; skipped");
-            return;
-        }
+        assert!(made, "mkfifo failed");
         // On a thread, so that a read which blocks fails the test instead of hanging it.
         let (tx, rx) = std::sync::mpsc::channel();
         let (folders, path) = (vec![dir.clone()], fifo.clone());

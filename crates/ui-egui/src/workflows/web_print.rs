@@ -329,6 +329,12 @@ mod tests {
     const LETTER: (f64, f64) = (612.0, 792.0);
 
     #[test]
+    fn the_browser_printer_is_named_and_attributes_are_escaped() {
+        assert!(!browser_printer_label().is_empty());
+        assert_eq!(attr("a&b\"<c>"), "a&amp;b&quot;&lt;c&gt;");
+    }
+
+    #[test]
     fn resolution_falls_with_the_sheet_count_and_long_jobs_are_refused() {
         assert_eq!(plan_dpi(&[LETTER]).unwrap(), vec![300.0]);
         assert_eq!(plan_dpi(&vec![LETTER; 100]).unwrap()[99], 300.0);

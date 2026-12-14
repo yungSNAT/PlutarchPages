@@ -578,4 +578,6 @@ fn thumbnail_config(password: Option<Arc<str>>) -> RenderConfig {
 }
 
 #[cfg(test)]
+mod cov_tests;
+#[cfg(test)]
 mod tests;

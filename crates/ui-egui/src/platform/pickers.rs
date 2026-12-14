@@ -673,4 +673,42 @@ mod tests {
         assert!(toast.contains("internal error"), "the user is told: {toast:?}");
         assert!(!app.pickers.showing.load(Ordering::SeqCst));
     }
+
+    /// The debug forms of a queued pick and a waiting request name their target and leave the
+    /// closure out.
+    #[test]
+    fn queued_and_waiting_requests_debug_without_their_closures() {
+        let mut app = PdfCraftApp::new();
+        app.pick_override = Some(vec!["a.pdf".into()]);
+        let got = Arc::new(Mutex::new(Vec::new()));
+        app.pickers.deliver(None, vec![PathBuf::from("a.pdf")], record(&got));
+        app.pickers.showing.store(true, Ordering::SeqCst);
+        assert!(app.ask(Ask::File(rfd::AsyncFileDialog::new()), None, |_, _| {}));
+        let shown = format!("{:?}", app.pickers);
+        assert!(shown.contains("Picked") && shown.contains("a.pdf"), "{shown}");
+        assert!(shown.contains("Waiting"), "{shown}");
+    }
+
+    /// A worker that ends without a pick and without a context still releases the flag.
+    #[test]
+    fn an_abandoned_worker_without_a_context_releases_the_flag() {
+        let pickers = Pickers::default();
+        pickers.showing.store(true, Ordering::SeqCst);
+        drop(Showing { flag: Some(pickers.showing.clone()), ctx: None });
+        assert!(!pickers.showing.load(Ordering::SeqCst));
+    }
+
+    /// `ask_one` passes nothing on when its follow-up is handed no path.
+    #[test]
+    fn ask_one_ignores_an_empty_answer() {
+        let mut app = PdfCraftApp::new();
+        app.pick_override = Some(vec![]);
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = called.clone();
+        assert!(app.ask_one(Ask::File(rfd::AsyncFileDialog::new()), None, move |_, _| flag.store(true, Ordering::SeqCst)));
+        for Picked { then, .. } in app.pickers.take() {
+            then(&mut app, Vec::new());
+        }
+        assert!(!called.load(Ordering::SeqCst));
+    }
 }

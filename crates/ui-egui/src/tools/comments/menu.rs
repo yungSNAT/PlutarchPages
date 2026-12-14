@@ -467,3 +467,6 @@ pub fn status_badge(t: &theme::Tokens, state: &str) -> Option<(&'static str, &'s
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod fork_tests;

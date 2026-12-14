@@ -518,3 +518,6 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     });
     (apply, cancel)
 }
+
+#[cfg(test)]
+mod coverage_tests;

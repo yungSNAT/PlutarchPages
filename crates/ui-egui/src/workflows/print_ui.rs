@@ -999,6 +999,8 @@ pub(crate) fn preview_rasters(d: &PrintDraft, sizes: &[(f64, f64)], labels: &[St
 mod tests {
     use super::*;
     #[cfg(not(target_arch = "wasm32"))]
+    mod cov_tests;
+    #[cfg(not(target_arch = "wasm32"))]
     mod fork_tests;
 
     #[test]

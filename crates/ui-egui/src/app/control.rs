@@ -513,3 +513,6 @@ impl PdfCraftApp {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

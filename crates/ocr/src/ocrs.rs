@@ -445,6 +445,37 @@ mod tests {
     }
 
     /// Existing source builds and PDFCRAFT_MODELS overrides retain their complete RTEN pair.
+    /// `Ocr::find` loads exactly when `Models::find` finds; a loaded engine refuses an empty
+    /// image and reports pixels that fit no layout as a recognition error.
+    #[test]
+    fn ocr_find_loads_what_models_find_finds() {
+        let ocr = Ocr::find();
+        assert_eq!(ocr.is_ok(), Models::find().is_some());
+        let Ok(ocr) = ocr else { return };
+        assert!(matches!(ocr.recognize(&[], 4, 4), Err(OcrError::EmptyImage)));
+        assert!(matches!(ocr.recognize(&[255; 5], 4, 4), Err(OcrError::Recognize(_))));
+        // Grey pixels, one byte each, go to the engine as they are: a blank image reads nothing.
+        assert!(ocr.recognize(&[255; 64], 8, 8).map_or(true, |lines| lines.is_empty()));
+    }
+
+    /// `$PDFCRAFT_MODELS` is searched first. Run in a child process, as setting the variable in
+    /// this one would race the other tests.
+    #[test]
+    fn the_models_variable_is_searched_first() {
+        if let Some(dir) = std::env::var_os("PDFCRAFT_TEST_MODELS_VARIABLE") {
+            assert_eq!(Models::search_dirs().first(), Some(&PathBuf::from(dir)));
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ocrs::tests::the_models_variable_is_searched_first"])
+            .env("PDFCRAFT_TEST_MODELS_VARIABLE", dir.path())
+            .env("PDFCRAFT_MODELS", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+
     #[test]
     fn model_discovery_keeps_legacy_only_installations() {
         let dir = tempfile::tempdir().unwrap();

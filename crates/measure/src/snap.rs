@@ -107,11 +107,11 @@ fn nearest(p: Point, a: Point, b: Point) -> Point {
 }
 /// Save a subpath's implicit closing edge for fill operations. An unpainted or
 /// stroke-only open path must not gain that edge.
-fn remember_close(closures: &mut Vec<[Point; 2]>, current: Option<Point>, start: Option<Point>) -> bool {
+fn remember_close(closures: &mut Vec<[Point; 2]>, current: Option<Point>, start: Option<Point>, most: usize) -> bool {
     if let (Some(a), Some(b)) = (current, start)
         && distance(a, b) > 1e-9
     {
-        if closures.len() >= MAX_OPEN_SUBPATHS {
+        if closures.len() >= most {
             return false;
         }
         closures.push([a, b]);
@@ -277,6 +277,8 @@ struct Walker<'a> {
     budget: DecodeBudget,
     streams: usize,
     limits: Limits,
+    /// Open subpaths remembered for a fill: [`MAX_OPEN_SUBPATHS`], fewer in tests.
+    open_subpaths: usize,
 }
 impl Walker<'_> {
     fn walk(&mut self, object: &Object, resources: &Dict, initial: Matrix, depth: usize) -> Result<()> {
@@ -370,7 +372,7 @@ impl Walker<'_> {
                 }
                 "m" => {
                     if let Some([x, y]) = op.nums::<2>() {
-                        if !remember_close(&mut closures, current, start) {
+                        if !remember_close(&mut closures, current, start, self.open_subpaths) {
                             self.geometry.truncated = true;
                             break;
                         }
@@ -418,7 +420,7 @@ impl Walker<'_> {
                 }
                 "re" => {
                     if let Some([x, y, w, h]) = op.nums::<4>() {
-                        if !remember_close(&mut closures, current, start) {
+                        if !remember_close(&mut closures, current, start, self.open_subpaths) {
                             self.geometry.truncated = true;
                             break;
                         }
@@ -436,7 +438,7 @@ impl Walker<'_> {
                 "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
                     let paint = String::from_utf8_lossy(&op.op);
                     if matches!(paint.as_ref(), "f" | "F" | "f*" | "B" | "B*" | "b" | "b*") {
-                        if !remember_close(&mut closures, current, start) {
+                        if !remember_close(&mut closures, current, start, self.open_subpaths) {
                             self.geometry.truncated = true;
                             break;
                         }
@@ -542,6 +544,7 @@ pub fn geometry_with_limits(doc: &Document, page_index: usize, limits: Limits) -
         budget: DecodeBudget::new(limits.bytes, usize::MAX),
         streams: 0,
         limits,
+        open_subpaths: MAX_OPEN_SUBPATHS,
     };
     // Extraction is lenient: limits and unreadable streams are reported in the geometry.
     if let Some(contents) = p.dict.get(b"Contents") {
@@ -805,6 +808,47 @@ mod grid_tests {
         let options = SnapOptions { endpoints: true, midpoints: false, intersections: false, paths: false };
         let hit = g.snap([100_000_003.999_999_9, 0.0], 4.000_000_11, options).unwrap();
         assert_eq!(hit.map(|h| h.point), Some([100_000_008.0, 0.0]));
+    }
+
+    /// Past the open subpaths a fill could close, a moveto, a rectangle or a fill ends the walk.
+    #[test]
+    fn too_many_open_subpaths_truncate_the_walk() {
+        let doc = Document::new_empty();
+        for content in ["0 0 m 10 0 l 0 5 m 10 5 l 0 9 m 10 9 l", "0 0 m 10 0 l 0 5 m 10 5 l 0 0 4 4 re", "0 0 m 10 0 l 0 5 m 10 5 l f"] {
+            let mut walker = Walker {
+                doc: &doc,
+                geometry: Geometry::with_limits(Limits::DEFAULT),
+                seen: HashSet::new(),
+                budget: DecodeBudget::new(1 << 20, usize::MAX),
+                streams: 0,
+                limits: Limits::DEFAULT,
+                open_subpaths: 1,
+            };
+            walker.ops(content.as_bytes(), &Dict::new(), Matrix::IDENTITY, 0).unwrap();
+            assert!(walker.geometry.truncated, "{content}");
+        }
+    }
+
+    /// A pointer beyond `f32`, or a tolerance wider than a search may read, checks every segment.
+    #[test]
+    fn a_search_too_wide_for_the_grid_checks_everything() {
+        // About eight segments a cell, so 40,000 make a grid of more than 4096 cells.
+        let segs: Vec<[f32; 4]> =
+            (0..40_000u32).map(|i| ((i % 200) as f32 * 15.0, (i / 200) as f32 * 15.0)).map(|(x, y)| [x, y, x + 5.0, y]).collect();
+        let g = geometry(segs, Vec::new(), u64::MAX);
+        assert!(g.grid.cols * g.grid.rows > MAX_QUERY_CELLS, "{} x {}", g.grid.cols, g.grid.rows);
+        assert_eq!(g.grid.near(&g, [1e300, 0.0], 1.0).0.len(), 40_000);
+        assert_eq!(g.grid.near(&g, [400.0, 400.0], 1e9).0.len(), 40_000);
+        // Every segment is within reach, so the dense search is capped.
+        assert!(g.intersection_limited([400.0, 400.0], 1e9));
+    }
+
+    #[test]
+    fn constrain_turns_onto_the_nearest_45_degree_ray() {
+        let p = constrain([1.0, 1.0], [11.0, 2.0]);
+        assert!((p[1] - 1.0).abs() < 1e-9 && (p[0] - (1.0 + 101f64.sqrt())).abs() < 1e-9, "{p:?}");
+        let d = constrain([0.0, 0.0], [3.0, 2.8]);
+        assert!((d[0] - d[1]).abs() < 1e-9, "{d:?}");
     }
 
     /// A target is three points, and all three must fit.

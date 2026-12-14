@@ -1144,3 +1144,25 @@ mod review_state_tests {
         assert_eq!(state_or_default(Some("Accepted".into()), Some("Review")).as_deref(), Some("Accepted"));
     }
 }
+
+#[cfg(test)]
+mod name_tests {
+    use super::{PortfolioView, TransitionStyle};
+
+    /// Every transition style reads back from its own `/S` name.
+    #[test]
+    fn transition_styles_round_trip_through_their_names() {
+        use TransitionStyle::*;
+        for style in [Split, Blinds, Box, Wipe, Dissolve, Glitter, Replace, Fly, Push, Cover, Uncover, Fade] {
+            assert_eq!(TransitionStyle::from_name(style.name()), style, "{style:?}");
+        }
+    }
+
+    /// Each portfolio view has its own `doc_info` name.
+    #[test]
+    fn portfolio_view_names() {
+        let names: Vec<&str> =
+            [PortfolioView::Details, PortfolioView::Tile, PortfolioView::Hidden, PortfolioView::Custom].map(PortfolioView::name).to_vec();
+        assert_eq!(names, ["details", "tile", "hidden", "custom"]);
+    }
+}

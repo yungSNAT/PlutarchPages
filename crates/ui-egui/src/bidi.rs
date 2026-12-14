@@ -394,3 +394,24 @@ fn mirrored(c: char) -> char {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mirror_tests {
+    use super::{mirrored, next_atom};
+
+    #[test]
+    fn brackets_and_guillemets_mirror_and_other_characters_stay() {
+        for (a, b) in [('(', ')'), ('[', ']'), ('{', '}'), ('<', '>'), ('«', '»')] {
+            assert_eq!(mirrored(a), b);
+            assert_eq!(mirrored(b), a);
+        }
+        assert_eq!(mirrored('a'), 'a');
+    }
+
+    /// With both a placeholder and a shortcut, the first one in the text comes first.
+    #[test]
+    fn the_first_of_a_placeholder_and_a_shortcut_is_next() {
+        assert_eq!(next_atom("\u{2318}K {name}"), Some((0, 4)));
+        assert_eq!(next_atom("{name} \u{2318}K"), Some((0, 6)));
+    }
+}

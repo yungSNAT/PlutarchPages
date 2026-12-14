@@ -2,6 +2,8 @@ use super::draft::{ACTION_KINDS, ActionDraft, FieldDraft};
 use super::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value, theme, widgets};
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod fork_tests;
 
 /// The categories of the Format tab.
@@ -356,13 +358,9 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::th
     let mut m = mode;
     widgets::radio_value(ui, &mut m, Mode::None, tl!("Value is not calculated"));
     widgets::radio_value(ui, &mut m, Mode::Simple, tl!("Value is the"));
+    // Only the two radios above change `m`, so it is now None or Simple.
     if m != mode {
-        d.calculate = match m {
-            Mode::None => Calculate::None,
-            Mode::Simple => Calculate::Simple { op: CalcOp::Sum, fields: Vec::new() },
-            Mode::Notation => Calculate::Notation(String::new()),
-            Mode::Custom => custom(d),
-        };
+        d.calculate = if m == Mode::None { Calculate::None } else { Calculate::Simple { op: CalcOp::Sum, fields: Vec::new() } };
     }
     if let Calculate::Simple { op, fields } = &mut d.calculate {
         ui.horizontal(|ui| {

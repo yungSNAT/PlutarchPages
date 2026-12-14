@@ -497,3 +497,6 @@ mod tests {
         assert_eq!(zoom_label(LinkZoom::Percent(0.001)), "1.0e-3%");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

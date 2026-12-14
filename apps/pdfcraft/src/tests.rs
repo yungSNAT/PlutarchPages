@@ -770,3 +770,4 @@ fn start_up_and_the_panic_hook_never_use_eprintln() {
 }
 
 mod fork_tests;
+mod coverage;

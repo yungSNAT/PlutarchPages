@@ -134,4 +134,12 @@ mod tests {
         assert!(repaired(egui::vec2(820.0, 520.0), Some(false)).is_empty(), "a small window someone chose stays");
         assert!(repaired(egui::vec2(64.0, 64.0), Some(true)).is_empty(), "not while minimized");
     }
+
+    #[test]
+    fn the_test_store_flushes_nothing() {
+        let mut store = Store::default();
+        store.set_string(WINDOW_KEY, SHOWN.into());
+        store.flush();
+        assert_eq!(store.get_string(WINDOW_KEY).as_deref(), Some(SHOWN));
+    }
 }

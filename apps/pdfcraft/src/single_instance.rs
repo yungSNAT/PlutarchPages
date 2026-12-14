@@ -578,3 +578,6 @@ mod tests {
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
     }
 }
+
+#[cfg(test)]
+mod coverage;

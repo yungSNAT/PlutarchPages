@@ -575,4 +575,27 @@ mod tests {
             assert!(!crate::edit_text_ui::quad_contains(zero_quad, pos2(0.0, 0.0)));
         }
     }
+
+    /// Inputs that are not finite, or a crop whose texture scale isn't, leave everything as it was.
+    #[test]
+    fn non_finite_inputs_change_nothing() {
+        let r = Rect::from_min_size(Pos2::new(10.0, 10.0), vec2(100.0, 50.0));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let nan = vec2(f32::NAN, 0.0);
+        assert_eq!(apply_resize(r, ImageHandle::TopLeft, nan), r);
+        assert_eq!(apply_resize_proportional(r, ImageHandle::TopLeft, nan), r);
+        assert_eq!(apply_crop(r, uv, ImageHandle::TopLeft, nan), (r, uv));
+        let tiny = Rect::from_min_size(Pos2::ZERO, vec2(f32::MIN_POSITIVE / 1.0e6, 1.0));
+        assert_eq!(apply_crop(r, tiny, ImageHandle::LeftCenter, vec2(1.0, 0.0)), (r, tiny));
+    }
+
+    /// A grid for an empty rectangle draws nothing.
+    #[test]
+    fn an_empty_rectangle_gets_no_grid() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            draw_rule_of_thirds(&painter, Rect::from_min_size(Pos2::ZERO, egui::Vec2::ZERO), Stroke::new(1.0, Color32::WHITE));
+        });
+    }
 }

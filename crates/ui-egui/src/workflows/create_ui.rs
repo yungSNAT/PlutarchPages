@@ -403,3 +403,6 @@ impl PdfCraftApp {
 fn optimized_name(document: &str, kind: crate::optimize_ui::OptimizeKind) -> String {
     format!("{} ({}).pdf", stem(document), kind.suffix())
 }
+
+#[cfg(test)]
+mod cov_tests;

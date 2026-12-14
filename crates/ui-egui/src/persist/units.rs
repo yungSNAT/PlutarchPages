@@ -200,4 +200,13 @@ mod tests {
         }
         assert_eq!(serde_json::to_value(Unit::Millimetres).unwrap(), "millimetres");
     }
+
+    #[test]
+    fn each_unit_has_a_drag_speed_and_the_system_one_is_stable() {
+        assert_eq!(Unit::Millimetres.speed(), 0.5);
+        assert_eq!(Unit::Points.speed(), 0.5);
+        assert_eq!(Unit::Inches.speed(), 0.01);
+        // Read once from the platform's setting or the locale variables, then kept.
+        assert_eq!(Unit::system(), Unit::system());
+    }
 }

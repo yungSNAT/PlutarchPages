@@ -911,10 +911,9 @@ mod tests {
     }
 
     fn decoded(doc: &Document, r: ObjRef) -> Vec<u8> {
-        match &*doc.get(r) {
-            Object::Stream(s) => s.decoded().unwrap(),
-            _ => panic!("{r} is not a stream"),
-        }
+        let o = doc.get(r);
+        let Object::Stream(s) = &*o else { panic!("{r} is not a stream") };
+        s.decoded().unwrap()
     }
 
     fn drawn(doc: &Document, widget: u32, name: &[u8]) -> String {

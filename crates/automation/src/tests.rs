@@ -782,3 +782,5 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
     assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["refused"].clone()), (json!(0), json!(false), json!(1)), "{r}");
     assert!(r["refusals"][0].as_str().unwrap().starts_with("page 2:"), "{r}");
 }
+
+mod coverage;

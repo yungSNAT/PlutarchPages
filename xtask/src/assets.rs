@@ -903,3 +903,6 @@ mod tests {
         run(&[]).unwrap();
     }
 }
+
+#[cfg(test)]
+mod coverage;

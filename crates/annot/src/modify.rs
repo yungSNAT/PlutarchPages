@@ -396,10 +396,8 @@ fn reply(
     state: Option<ReviewState>,
 ) -> Result<usize, AnnotError> {
     let (p, parent) = annot_ref(doc, page, index)?;
+    // `annot_ref` finds comments only, so `parent` is never a pop-up.
     let pd = annot_dict(doc, parent);
-    if pd.name(b"Subtype") == Some(b"Popup") {
-        return Err(AnnotError::Invalid("pop-ups can't be replied to".into()));
-    }
     let rect = pd.get(b"Rect").cloned().unwrap_or_else(|| num_array(&[0.0, 0.0, 0.0, 0.0]));
     let mut d = base_dict("Text", [0.0; 4], p, text, author, meta);
     d.set(b"Rect".to_vec(), rect);
@@ -536,10 +534,8 @@ pub fn set_locked(doc: &mut Document, page: usize, index: usize, locked: bool) -
 /// wins. It's each reviewer's private bookkeeping, not a status.
 pub fn set_marked(doc: &mut Document, page: usize, index: usize, marked: bool, author: &str, meta: &Meta) -> Result<usize, AnnotError> {
     let (p, parent) = annot_ref(doc, page, index)?;
+    // `annot_ref` finds comments only, so `parent` is never a pop-up.
     let pd = annot_dict(doc, parent);
-    if pd.name(b"Subtype") == Some(b"Popup") {
-        return Err(AnnotError::Invalid("pop-ups can't be marked".into()));
-    }
     let state = if marked { "Marked" } else { "Unmarked" };
     let text = format!("{state} set by {}", if author.is_empty() { "unknown" } else { author });
     let mut d = base_dict("Text", [0.0; 4], p, &text, author, meta);

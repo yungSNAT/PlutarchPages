@@ -15814,3 +15814,105 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
+
+/// A signature timestamp and a standalone document timestamp come from the caller's authority
+/// and are checked like a save. The signer's own test identity stands in for the authority, and
+/// a set date and the session clock's date are both taken.
+#[test]
+fn signing_with_a_timestamp_and_stamping_the_document() {
+    struct LocalTsa<'a>(&'a sign::DigitalId);
+    impl sign::TimestampAuthority for LocalTsa<'_> {
+        fn timestamp(&self, request: &[u8]) -> Result<Vec<u8>, sign::SignError> {
+            let query = sign::timestamp::parse_request(request)?;
+            let generation_time = sign::Time { year: 2027, month: 1, day: 15, hour: 8, minute: 0, second: 0 };
+            sign::timestamp::respond(
+                sign::timestamp::TimestampSigner { key: &self.0.key, certificate: &self.0.certificate, chain: &[], digest: sign::DigestAlg::Sha256 },
+                sign::timestamp::TimestampIssuance { query: &query, policy: "1.2.3.4", generation_time, serial: 1 },
+            )
+        }
+    }
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    // After the test certificate's start date (2026-10-02).
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let tsa = LocalTsa(&digital_id);
+    let dated = SignOptions { rect: None, date: "D:20270115080000Z".into(), ..SignOptions::default() };
+    let undated = SignOptions { rect: None, ..SignOptions::default() };
+    for opts in [dated.clone(), undated] {
+        let signed = s.sign_with_timestamp(id, &digital_id, opts, &tsa).unwrap();
+        assert!(signed.windows(10).any(|w| w == b"/ByteRange"), "a signature was written");
+    }
+    let plain = s.sign(id, &digital_id, dated).unwrap();
+    assert!(plain.windows(16).any(|w| w == b"D:20270115080000"), "the set date is used");
+    for date in [String::new(), "D:20270115080000Z".to_string()] {
+        let stamped = s.timestamp_document(id, &tsa, date).unwrap();
+        assert!(stamped.windows(12).any(|w| w == b"ETSI.RFC3161"), "a document timestamp was written");
+    }
+}
+
+/// Saving checks the text held by every Apply Redactions since the last save, not just the
+/// latest one.
+#[test]
+fn two_redaction_passes_before_a_save_are_both_held() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let page = one_line_page("/Font << /F1 4 0 R >>", "BT /F1 10 Tf 20 150 Td (ALPHA and BRAVO) Tj ET");
+    let id = s.open("twice.pdf", None, Arc::new(page), None).unwrap();
+    for word in ["ALPHA", "BRAVO"] {
+        mark_shown_text(&mut s, id, word);
+        s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+    }
+    let saved = s.save_bytes(id).unwrap();
+    for word in [&b"ALPHA"[..], b"BRAVO"] {
+        assert!(!saved.windows(5).any(|w| w == word), "{}", String::from_utf8_lossy(word));
+    }
+}
+
+/// Autosave and recovery bookkeeping leave unknown documents and documents without an editor
+/// alone, and signing a document without an editor records the save.
+#[test]
+fn recovery_bookkeeping_tolerates_unknown_and_read_only_documents() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let gone = s.open("b.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    s.close(gone);
+    s.autosave_failed(gone);
+    s.mark_recovered(gone, Some("b.pdf".into()));
+    assert!(s.get(gone).is_none());
+    s.doc_mut(id).unwrap().editor = None;
+    s.mark_recovered(id, Some("a.pdf".into()));
+    assert!(s.get(id).unwrap().dirty);
+    let bytes = Arc::new(fixture(1));
+    s.mark_signed(id, bytes, Some("a.pdf".into())).unwrap();
+    assert_eq!(s.get(id).unwrap().path.as_deref(), Some("a.pdf"));
+}
+
+/// An XFA button's beep, save, link, recalculate and relayout requests all come back from a
+/// click, in order.
+#[test]
+fn xfa_button_host_requests_come_back_from_a_click() {
+    let template = pdfcraft_xfa::fixtures::scripted_template().replace(
+        r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+        r#"xfa.host.beep(1); app.execMenuItem("SaveAs"); app.launchURL("https://x.test"); xfa.form.recalculate(1); xfa.layout.relayout();"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.take_js_output(id);
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.requests, [js::Request::Beep, js::Request::SaveAs, js::Request::LaunchUrl("https://x.test".into())], "{out:?}");
+}
+
+/// A border style a script sets is written to the field and read back by the next script, for
+/// the beveled and inset styles as well as solid.
+#[test]
+fn scripts_read_back_each_border_style() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    for style in ["beveled", "inset", "solid"] {
+        let set = s.run_javascript(id, &format!("getField('price').borderStyle = '{style}';"), None).unwrap();
+        assert!(set.error.is_none(), "{set:?}");
+        let read = s.run_javascript(id, "console.println(getField('price').borderStyle);", None).unwrap();
+        assert_eq!(read.console, [style.to_string()], "{read:?}");
+    }
+}

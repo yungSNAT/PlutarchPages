@@ -1202,6 +1202,8 @@ fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
 mod screen_orientation_tests {
     use super::*;
 
+    mod fork_tests;
+
     #[test]
     fn affine_resize_rejects_degenerate_or_nonfinite_frames() {
         for frame in [[1.0, 1.0, 1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0 + 1e-13, 0.0, 0.0], [f64::INFINITY, 0.0, 0.0, 1.0, 0.0, 0.0]] {

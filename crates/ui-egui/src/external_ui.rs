@@ -17,6 +17,8 @@ use crate::{PdfCraftApp, theme};
 
 #[cfg(test)]
 mod fork_tests;
+#[cfg(test)]
+mod job_tests;
 
 /// A conversion running on its own thread.
 pub(crate) struct Job {

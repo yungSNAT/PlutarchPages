@@ -840,9 +840,7 @@ mod tests {
 
     #[test]
     fn a_language_change_leaves_documents_without_a_drawn_state_alone() {
-        if !crate::i18n::needs_catalogs() {
-            return;
-        }
+        let true = crate::i18n::needs_catalogs() else { return };
         let mut app = PdfCraftApp::new();
         let plain = app.session.create_from_text("t", "No signatures here.").unwrap();
         app.open_bytes("plain.pdf", None, plain.as_ref().clone()).unwrap();
@@ -869,9 +867,7 @@ mod tests {
     fn status_captions_reach_the_sign_crate_in_logical_order() {
         // The sign crate receives the catalogue's logical order and shapes the words itself, so
         // they are never reversed a second time.
-        if !crate::i18n::needs_catalogs() {
-            return;
-        }
+        let true = crate::i18n::needs_catalogs() else { return };
         let ar = status_captions(crate::i18n::Lang::from_code("ar").unwrap());
         assert_eq!([ar.valid.as_str(), ar.unknown.as_str(), ar.invalid.as_str()], ["التوقيع صالح", "الصلاحية غير معروفة", "التوقيع غير صالح"]);
     }
@@ -897,19 +893,19 @@ mod tests {
         // `fs::write` then created the private key wherever the link pointed.
         let dir = scratch();
         let (link, target) = (dir.join("Grace Hopper.p12"), dir.join("elsewhere.p12"));
+        // Unix always lets a link be made here.
         #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(&target, &link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
         #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_file(&target, &link);
-        #[cfg(not(any(unix, windows)))]
-        let made: std::io::Result<()> = {
-            let _ = (&target, &link);
-            Err(std::io::ErrorKind::Unsupported.into())
-        };
-        if let Err(e) = made {
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
             // Windows needs Developer Mode (or admin) for symlinks.
             eprintln!("skipped: can't create a symlink here: {e}");
             let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (&target, &link, &dir);
             return;
         }
         let saved = create_in(&dir).unwrap();
@@ -970,19 +966,15 @@ mod tests {
     /// left): never a mix, and never a label signing would refuse.
     #[test]
     fn appearance_labels_are_translated_or_all_english() {
-        if !crate::i18n::needs_catalogs() {
-            return;
-        }
+        let true = crate::i18n::needs_catalogs() else { return };
         use crate::i18n::{Lang, has, tr};
         let english = AppearanceLabels::default();
         assert_eq!(appearance_labels(Lang::EN), (english.clone(), false));
         // Latin-script catalogs the signature's font can draw: stamped in the language once every
         // label is translated there.
-        for code in ["de", "es", "fr", "it", "pt-br", "pl", "tr", "sl", "hu"] {
-            let lang = Lang::from_code(code).unwrap();
-            if !english.fields().into_iter().all(|(_, source)| has(lang, source)) {
-                continue;
-            }
+        let latin = ["de", "es", "fr", "it", "pt-br", "pl", "tr", "sl", "hu"].map(|code| Lang::from_code(code).unwrap());
+        for lang in latin.into_iter().filter(|&lang| english.fields().into_iter().all(|(_, source)| has(lang, source))) {
+            let code = lang.code();
             let (labels, in_english) = appearance_labels(lang);
             assert!(!in_english, "{code}: {labels:?}");
             for ((field, ours), (_, source)) in labels.fields().into_iter().zip(english.fields()) {
@@ -1003,9 +995,7 @@ mod tests {
     /// its label, in the words given, and only the values when the labels are off.
     #[test]
     fn preview_lines_use_the_labels_signing_stamps() {
-        if !crate::i18n::needs_catalogs() {
-            return;
-        }
+        let true = crate::i18n::needs_catalogs() else { return };
         let (de, _) = appearance_labels(crate::i18n::Lang::from_code("de").unwrap());
         let all = Appearance { reason: true, location: true, ..Appearance::default() };
         let lines = detail_lines(&all, &de, "Ada", " Genehmigt ", "Berlin", "2026.10.14 09:30:00 Z");
@@ -1135,3 +1125,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

@@ -8056,3 +8056,39 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
         lines[5]
     );
 }
+
+#[test]
+fn unknown_widgets_hidden_children_and_rich_captions_lay_out() {
+    // A field of a kind PdfCraft does not draw is left blank, with a warning.
+    let unknown = r##"<template><subform layout="tb"><field name="u" w="1in" h="0.3in"><ui><customWidget/></ui></field></subform></template>"##;
+    let f = layout_xml(unknown).unwrap();
+    assert!(f.warnings.iter().any(|w| w.contains("unknown kind")), "{:?}", f.warnings);
+    assert!(f.pages.iter().all(|p| widgets(p).is_empty()));
+
+    // Hidden children of a flowing subform and of subforms inside an area take no room and draw
+    // nothing.
+    let hidden = r##"<template><subform layout="tb">
+        <draw presence="hidden" w="1in" h="1in"><value><text>gone</text></value></draw>
+        <area><subform layout="tb" w="2in"><draw presence="hidden" w="1in" h="1in"><value><text>gone too</text></value></draw>
+            <draw w="1in" h="0.3in"><value><text>shown</text></value></draw></subform>
+          <subform w="2in" h="1in"><draw presence="hidden" x="0" y="0" w="1in" h="1in"><value><text>also gone</text></value></draw></subform></area>
+        </subform></template>"##;
+    let f = layout_xml(hidden).unwrap();
+    let all: Vec<String> = f.pages.iter().flat_map(texts).collect();
+    assert!(all.iter().any(|t| t == "shown"), "{all:?}");
+    assert!(all.iter().all(|t| !t.contains("gone")), "{all:?}");
+
+    // Width-to-content objects sized from rich text, a picture and check boxes with and without
+    // a caption above them; a text field captioned above in rich text.
+    let sized = r##"<template><subform layout="lr-tb" w="8in">
+        <draw h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>rich width</p></body></exData></value></draw>
+        <draw h="0.3in"><value><image contentType="image/png">AAAA</image></value></draw>
+        <field name="c1" h="0.3in"><ui><checkButton/></ui></field>
+        <field name="c2" h="0.5in"><ui><checkButton/></ui><caption placement="top"><value><text>Above</text></value></caption></field>
+        <field name="t" w="2in" minH="0.2in"><ui><textEdit/></ui><caption placement="top"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>Rich <b>caption</b></p></body></exData></value></caption></field>
+        </subform></template>"##;
+    let f = layout_xml(sized).unwrap();
+    let all: Vec<String> = f.pages.iter().flat_map(texts).collect();
+    assert!(all.iter().any(|t| t.contains("rich width")), "{all:?}");
+    assert_eq!(f.pages.iter().map(|p| widgets(p).len()).sum::<usize>(), 3);
+}

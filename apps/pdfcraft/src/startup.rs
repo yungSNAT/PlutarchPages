@@ -247,3 +247,6 @@ mod repeated_file_tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(test)]
+mod coverage;

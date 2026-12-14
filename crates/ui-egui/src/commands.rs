@@ -1020,4 +1020,132 @@ mod tests {
         assert_eq!(tab_after(None, 0, true), None);
         assert_eq!(tab_after(Some(0), 0, false), None);
     }
+
+    fn text_pdf() -> Vec<u8> {
+        pdfcraft_engine::Session::new().create_from_text("t", "Hello").unwrap().to_vec()
+    }
+
+    /// An app with one plain text document open, whose pickers answer at once with nothing.
+    fn app_with_doc() -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        app.pick_override = Some(vec![]);
+        app.open_bytes("a.pdf", None, text_pdf()).unwrap();
+        assert_eq!(app.active, Some(0));
+        app
+    }
+
+    fn toast(app: &PdfCraftApp) -> String {
+        app.toast.as_ref().map(|(m, _)| m.clone()).unwrap_or_default()
+    }
+
+    /// A command that stops on an internal error is reported, and the active tab is made valid
+    /// again (#3914).
+    #[test]
+    fn a_command_that_panics_is_reported_and_the_tab_index_repaired() {
+        let mut app = PdfCraftApp::new();
+        // A stale tab index: the command panics reading the view it names.
+        app.active = Some(7);
+        assert!(app.execute("view.select_tool"));
+        assert!(toast(&app).contains("internal error"), "{}", toast(&app));
+        assert!(app.active.is_none_or(|i| i < app.views.len()));
+    }
+
+    /// Every disabled command explains itself, with and without a document open.
+    #[test]
+    fn every_command_has_a_reason_when_disabled() {
+        let mut app = app_with_doc();
+        for spec in COMMANDS {
+            assert!(!app.disabled_reason(spec).is_empty(), "{}", spec.id);
+        }
+        app.active = None;
+        for spec in COMMANDS {
+            assert!(!app.disabled_reason(spec).is_empty(), "{}", spec.id);
+        }
+    }
+
+    /// Commands that act on the active document do nothing harmful without one.
+    #[test]
+    fn document_commands_without_a_document_do_nothing() {
+        let mut app = PdfCraftApp::new();
+        app.pick_override = Some(vec![]);
+        for id in ["file.close", "protect.remove", "create.file", "create.multiple", "create.images"] {
+            assert_eq!(app.run_file_command(id, None), Some(true), "{id}");
+        }
+        for id in [
+            "edit.replace",
+            "view.layout.single",
+            "view.continuous",
+            "view.page_gaps",
+            "view.layout.cover",
+            "view.fit_one_page",
+            "view.previous_view",
+        ] {
+            assert!(app.run_view_command(id, None).is_some(), "{id}");
+        }
+        for id in ["page.number", "page.properties", "page.organize", "page.insert_blank", "page.replace", "page.crop", "page.rotate_dialog"] {
+            assert_eq!(app.run_page_command(id, None, Vec::new()), Some(true), "{id}");
+        }
+        for id in ["edit.find", "ocr.recognize_batch", "edit.advanced_search", "comment.hide_all", "export.xlsx"] {
+            assert_eq!(app.run_edit_command(id, None), Some(true), "{id}");
+        }
+        assert_eq!(app.run_edit_command("edit.copy", None), Some(false));
+        for id in ["form.calculation_order", "form.clear", "form.add.text"] {
+            assert!(app.run_form_command(id, None).is_some(), "{id}");
+        }
+        for id in ["a11y.report", "a11y.autotag", "redact.mark", "redact.pages", "redact.apply"] {
+            assert_eq!(app.run_secure_command(id, None), Some(true), "{id}");
+        }
+        assert_eq!(toast(&app), "There are no redaction marks to apply");
+        assert_eq!(app.run_secure_command("no.such.command", None), None);
+    }
+
+    /// Commands that act on the open document, including the paths where they find nothing to do.
+    #[test]
+    fn document_commands_with_a_document() {
+        let mut app = app_with_doc();
+        // With a context but no selection there is nothing to copy.
+        app.ctx = Some(egui::Context::default());
+        assert_eq!(app.run_edit_command("edit.copy", Some(0)), Some(false));
+        assert_eq!(app.run_edit_command("comment.hide_all", Some(0)), Some(true));
+        assert!(app.session.get(app.views[0].id).is_some_and(|d| d.comments_hidden()));
+        assert_eq!(app.run_edit_command("ocr.enhance_camera", Some(0)), Some(true));
+        assert_eq!(app.quick_tool, crate::QuickTool::EnhanceCamera);
+        // Bates numbering keeps a Bates number already in a box.
+        assert_eq!(app.run_edit_command("edit.bates", Some(0)), Some(true));
+        assert_eq!(app.run_edit_command("edit.bates", Some(0)), Some(true));
+        assert_eq!(app.marks_draft.hf.text.iter().filter(|t| t.contains("<<Bates")).count(), 1);
+    }
+
+    /// Convert to grayscale reports what it changed.
+    #[test]
+    fn convert_to_gray_reports_what_changed() {
+        let colour = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+            .stream("", "1 0 0 rg 0 0 50 50 re f")
+            .build();
+        let mut app = PdfCraftApp::new();
+        app.open_bytes("colour.pdf", None, colour).unwrap();
+        assert_eq!(app.run_secure_command("edit.convert_gray", Some(0)), Some(true));
+        assert!(toast(&app).starts_with("Converted to grayscale"), "{}", toast(&app));
+    }
+
+    /// From the palette, Open Recent opens the most recent file; one already open is shown.
+    #[test]
+    fn open_recent_from_the_palette_shows_the_most_recent_file() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ui-commands-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.pdf");
+        std::fs::write(&path, text_pdf()).unwrap();
+        let path = path.to_string_lossy().into_owned();
+        let mut app = PdfCraftApp::new();
+        app.open_bytes("a.pdf", Some(path.clone()), text_pdf()).unwrap();
+        app.open_bytes("b.pdf", None, text_pdf()).unwrap();
+        assert_eq!(app.active, Some(1));
+        app.recent.insert(0, crate::RecentFile { name: "a.pdf".into(), path, pages: 1, size: 0 });
+        assert_eq!(app.run_file_command("file.open_recent", None), Some(true));
+        assert_eq!(app.active, Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

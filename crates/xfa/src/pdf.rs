@@ -1656,4 +1656,58 @@ mod tests {
         let written = write_form(&mut doc, &form).unwrap();
         assert_eq!(written.pages, 1);
     }
+
+    /// A JPEG header with a baseline frame of `comps` components, after an Adobe APP14 when `adobe`.
+    fn jpeg(comps: u8, adobe: bool) -> Vec<u8> {
+        let mut data = vec![0xFF, 0xD8];
+        if adobe {
+            data.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x07]);
+            data.extend_from_slice(b"Adobe");
+        }
+        data.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x02, 0x00, 0x03, comps, 0, 0, 0]);
+        data
+    }
+
+    #[test]
+    fn jpegs_are_embedded_as_they_are_and_unreadable_pictures_are_left_out() {
+        let mut doc = Document::new_empty();
+        let mut em = Emitter {
+            doc: &mut doc,
+            images: HashMap::new(),
+            fields: Vec::new(),
+            radio_groups: HashMap::new(),
+            radio_selected: HashMap::new(),
+            field_count: 0,
+            warnings: Vec::new(),
+            signed: Default::default(),
+            groups: [None; 2],
+            used: [false; 2],
+            taken: Default::default(),
+            nodes: HashMap::new(),
+        };
+        for (comps, adobe, space) in [(1, false, "DeviceGray"), (3, false, "DeviceRGB"), (4, true, "DeviceCMYK"), (4, false, "DeviceCMYK")] {
+            let data = jpeg(comps, adobe);
+            let r = em.image_xobject(&data, "image/jpeg").expect("a readable JPEG is embedded");
+            let Object::Stream(s) = &*em.doc.get(r) else { panic!("an image XObject is a stream") };
+            assert_eq!(s.dict.name(b"ColorSpace"), Some(space.as_bytes()));
+            assert_eq!(s.dict.name(b"Filter"), Some(b"DCTDecode".as_slice()));
+            assert_eq!(s.dict.get(b"Width"), Some(&Object::Int(3)));
+            assert_eq!(s.dict.get(b"Height"), Some(&Object::Int(2)));
+            // Only Adobe's CMYK is stored inverted.
+            assert_eq!(s.dict.contains(b"Decode"), comps == 4 && adobe);
+        }
+        assert!(em.warnings.is_empty());
+
+        // A JPEG with no frame header, and a PNG whose compressed data is damaged.
+        assert_eq!(em.image_xobject(&[0xFF, 0xD8, 0xFF, 0xD9, 0, 0], "image/jpeg"), None);
+        assert!(em.warnings.iter().any(|w| w.contains("image/jpeg") && w.contains("not a readable JPEG")));
+        let mut png = crate::fixtures::tiny_png();
+        let idat = png.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+        for b in &mut png[idat..idat + 8] {
+            *b = 0xFF;
+        }
+        let before = em.warnings.len();
+        assert_eq!(em.image_xobject(&png, "image/png"), None);
+        assert_eq!(em.warnings.len(), before + 1);
+    }
 }

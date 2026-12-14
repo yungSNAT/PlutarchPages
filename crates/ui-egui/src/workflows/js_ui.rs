@@ -548,4 +548,74 @@ mod tests {
             assert!(!date_language_picker_name(language, |_| false).is_empty(), "{}", language.code);
         }
     }
+
+    #[test]
+    fn a_question_has_its_own_icon() {
+        assert_eq!(message_icon(MessageIcon::Question), "circle-help");
+    }
+
+    /// A document open in the session but shown in no view (as while it opens).
+    fn app_with_hidden_document() -> (PdfCraftApp, DocId) {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let blank = pdfcraft_engine::Session::new().create_blank(612.0, 792.0, 2).unwrap();
+        let id = app.session.open("hidden.pdf", None, blank, None).unwrap();
+        (app, id)
+    }
+
+    #[test]
+    fn requests_for_a_document_no_view_shows_change_no_view() {
+        let (mut app, id) = app_with_hidden_document();
+        let requests = vec![
+            Request::Print,
+            Request::GoToPage(1),
+            Request::SaveAs,
+            Request::Zoom(150.0),
+            Request::Highlight(true),
+            Request::FocusField { name: "Name".into(), object_id: 7 },
+            Request::Beep,
+            Request::Reset(Vec::new()),
+        ];
+        app.handle_js(id, JsOutput { requests, ..Default::default() });
+        assert_ne!(app.dialog, Some(crate::Dialog::Print), "nothing to print from");
+        assert!(app.view_defaults.highlight_fields, "the next documents highlight their fields");
+    }
+
+    #[test]
+    fn script_requests_show_panels_and_zoom_the_view() {
+        let mut app = PdfCraftApp::new();
+        let blank = pdfcraft_engine::Session::new().create_blank(612.0, 792.0, 1).unwrap();
+        app.open_bytes("shown.pdf", None, blank.to_vec()).unwrap();
+        let (i, id) = app.active_ids().unwrap();
+        for (panel, shown) in
+            [(Panel::Pages, crate::RightPanel::Pages), (Panel::Signatures, crate::RightPanel::Signatures), (Panel::Layers, crate::RightPanel::Layers)]
+        {
+            app.right = None;
+            app.handle_js(id, JsOutput { requests: vec![Request::ShowPanel(panel)], ..Default::default() });
+            assert_eq!(app.right, Some(shown));
+        }
+        app.handle_js(id, JsOutput { requests: vec![Request::Zoom(150.0)], ..Default::default() });
+        assert!((app.views[i].zoom - 1.5).abs() < 1e-6);
+        assert!(matches!(app.views[i].fit, crate::canvas::Fit::None));
+    }
+
+    #[test]
+    fn the_console_ignores_blank_input_and_says_when_scripts_are_off() {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let blank = pdfcraft_engine::Session::new().create_blank(612.0, 792.0, 1).unwrap();
+        app.open_bytes("console.pdf", None, blank.to_vec()).unwrap();
+        app.js_console.input = "   ".into();
+        app.run_console();
+        assert!(app.js_console.log.is_empty(), "nothing ran");
+
+        app.session.set_javascript(false);
+        app.js_console.input = "1 + 1".into();
+        app.run_console();
+        assert_eq!(app.js_console.log.first().map(String::as_str), Some("> 1 + 1"));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            console_body(ui, &mut app, &Tokens::get(ui.ctx()));
+        });
+    }
 }

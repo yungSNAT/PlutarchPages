@@ -571,6 +571,19 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    /// The const builders behind the catalogue also work at run time: a menu entry's command
+    /// is its first action, and an empty menu has none.
+    #[test]
+    fn item_builders_work_at_run_time() {
+        let plain = item("Plain", "icon", "x.plain", Planned("later"));
+        assert_eq!((plain.command, plain.actions.len()), ("x.plain", 0));
+        assert!(matches!(plain.availability, Planned("later")));
+        let menu = menu_item("Menu", "icon", &["a.first", "a.second"]);
+        assert_eq!((menu.command, menu.actions.len()), ("a.first", 2));
+        assert!(matches!(menu.availability, Ready));
+        assert_eq!(menu_item("Empty", "icon", &[]).command, "");
+    }
+
     #[test]
     fn ids_are_unique_and_every_group_has_items() {
         let mut seen = HashSet::new();

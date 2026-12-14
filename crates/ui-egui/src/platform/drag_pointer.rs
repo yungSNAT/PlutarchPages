@@ -100,4 +100,11 @@ mod tests {
         assert_eq!(located(vec![wheel()], false, Some(egui::pos2(900.0, 200.0))), vec![wheel()]);
         assert_eq!(located(vec![wheel()], false, Some(egui::pos2(f32::NAN, 0.0))), vec![wheel()]);
     }
+
+    /// Where the desktop's pointer can't be asked, there is no position outside egui's own.
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn no_desktop_pointer_here() {
+        assert_eq!(in_window(&egui::Context::default()), None);
+    }
 }

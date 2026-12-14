@@ -588,3 +588,145 @@ impl PrintDraft {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A square paper no standard list has.
+    const ODD: (f64, f64) = (500.0, 500.0);
+
+    fn custom_paper() -> crate::print_paper::CustomPaper {
+        crate::print_paper::CustomPaper { name: "Card".into(), width: 300.0, height: 400.0 }
+    }
+
+    #[test]
+    fn a_custom_paper_kept_for_after_label_falls_back_to_the_first_preset() {
+        let mut d = PrintDraft::default();
+        d.papers.push(("Odd".into(), ODD));
+        d.paper_before_label = Some(d.papers.len() - 1);
+        d.reset_unoverridden_custom_paper();
+        assert_eq!(d.paper_before_label, Some(0));
+        d.paper_before_label = Some(d.papers.len() + 7);
+        d.reset_unoverridden_custom_paper();
+        assert_eq!(d.paper_before_label, Some(0), "a paper no longer listed falls back too");
+    }
+
+    #[test]
+    fn printer_papers_come_from_the_given_source_and_none_without_a_printer() {
+        let mut d = PrintDraft::default();
+        d.update_printer_papers();
+        assert_eq!(d.papers, default_papers(), "no printer: the standard list");
+        d.printer = Some("Studio".into());
+        let source: super::super::PrinterPapersSource = std::sync::Arc::new(|_: &str| vec![("Odd".to_string(), ODD)]);
+        d.update_printer_papers_with(Some(&source));
+        assert!(d.papers.contains(&("Odd".into(), ODD)));
+    }
+
+    #[test]
+    fn applying_printer_papers_keeps_the_selection_by_name_then_size_or_adds_it() {
+        // An unusable size is ignored.
+        let mut d = PrintDraft::default();
+        d.apply_printer_papers(vec![("Broken".into(), (1.0, 1.0))]);
+        assert!(!d.papers.iter().any(|(n, _)| n == "Broken"));
+
+        // The current paper is found again by its size under another name.
+        d.papers.push(("Mine".into(), ODD));
+        d.paper = d.papers.len() - 1;
+        d.apply_printer_papers(vec![("Theirs".into(), ODD)]);
+        assert_eq!(d.papers[d.paper], ("Theirs".to_string(), ODD));
+
+        // Not listed at all: it is added back.
+        d.papers.push(("Mine".into(), (510.0, 520.0)));
+        d.paper = d.papers.len() - 1;
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.papers[d.paper], ("Mine".to_string(), (510.0, 520.0)));
+
+        // A custom paper that is gone leaves the first preset.
+        d.paper = d.papers.len() + 3;
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.paper, 0);
+    }
+
+    #[test]
+    fn applying_printer_papers_keeps_the_paper_label_replaced() {
+        // A custom paper that is still there, and one that is gone.
+        let mut d = PrintDraft { custom_papers: vec![custom_paper()], ..Default::default() };
+        d.paper_before_label = Some(d.papers.len());
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.paper_before_label, Some(d.papers.len()));
+        d.paper_before_label = Some(d.papers.len() + 1);
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.paper_before_label, None);
+
+        // A listed paper: by name, then by size, then added back.
+        let mut d = PrintDraft { paper_before_label: Some(0), ..Default::default() };
+        let first = d.papers[0].clone();
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.papers[d.paper_before_label.expect("kept")], first);
+        d.papers.push(("Mine".into(), ODD));
+        d.paper_before_label = Some(d.papers.len() - 1);
+        d.apply_printer_papers(vec![("Theirs".into(), ODD)]);
+        assert_eq!(d.papers[d.paper_before_label.expect("kept")], ("Theirs".to_string(), ODD));
+        d.papers.push(("Mine".into(), (510.0, 520.0)));
+        d.paper_before_label = Some(d.papers.len() - 1);
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.papers[d.paper_before_label.expect("kept")], ("Mine".to_string(), (510.0, 520.0)));
+    }
+
+    #[test]
+    fn default_papers_are_found_or_added_and_wait_behind_label() {
+        let mut d = PrintDraft::default();
+        let paper = d.paper;
+        d.auto_select_default_paper();
+        assert_eq!(d.paper, paper, "no printer: nothing changes");
+
+        assert_eq!(d.find_or_add_paper("Tiny".into(), (10.0, 10.0)), None);
+        d.papers.push(("Wide".into(), (600.0, 500.0)));
+        let wide = d.papers.len() - 1;
+        assert_eq!(d.find_or_add_paper("Tall".into(), (500.0, 600.0)), Some(wide), "matched turned round");
+        assert_eq!(d.find_or_add_paper(String::new(), (500.0, 600.0)), Some(wide));
+        let added = d.find_or_add_paper(String::new(), (511.0, 522.0)).expect("added");
+        assert_eq!(d.papers[added].0, "511.0 x 522.0 pt");
+
+        d.apply_default_paper(None);
+        d.handling = Handling::Label;
+        d.paper_overridden = true;
+        let before = d.paper_before_label;
+        d.apply_default_paper(Some(("Wide".into(), (600.0, 500.0))));
+        assert_eq!(d.paper_before_label, before, "an overridden paper is kept");
+    }
+
+    #[test]
+    fn a_square_driver_paper_keeps_the_orientation_and_a_bad_one_changes_nothing() {
+        let mut d = PrintDraft { orientation: Orientation::Landscape, ..Default::default() };
+        d.apply_driver_paper("Square".into(), ODD);
+        assert!(d.paper_overridden);
+        assert_eq!(d.orientation, Orientation::Landscape);
+        let mut d = PrintDraft::default();
+        d.apply_driver_paper("Tiny".into(), (1.0, 1.0));
+        assert!(!d.paper_overridden);
+    }
+
+    #[test]
+    fn a_remembered_paper_waits_behind_label_stock() {
+        let mut d = PrintDraft { printer: Some("Studio".into()), ..Default::default() };
+        d.paper = 1;
+        d.remember_setup();
+        d.set_handling(Handling::Label);
+        d.paper_before_label = None;
+        d.apply_setup();
+        assert_eq!(d.paper_before_label, Some(1));
+        assert_eq!(d.paper, print::LABEL_PAPER);
+    }
+
+    #[test]
+    fn custom_scale_and_a_lost_area_reach_the_settings() {
+        let labels = vec!["1".to_string()];
+        let d = PrintDraft { size: SizeMode::Custom(0.0), custom_scale: 150.0, ..Default::default() };
+        let s = d.settings(1, &labels).expect("settings");
+        assert!(matches!(s.layout, Layout::Size(SizeMode::Custom(scale)) if scale == 150.0));
+        let d = PrintDraft { which: Which::Area, area: Some((3, [0.0, 0.0, 10.0, 10.0])), ..Default::default() };
+        assert_eq!(d.settings(1, &labels).map(|_| ()), Err("The selected area is no longer on a page of this document.".to_string()));
+    }
+}

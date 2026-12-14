@@ -479,6 +479,9 @@ impl Control {
 mod lifecycle_tests;
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod pointer_tests {
     use super::*;
     use egui_kittest::Harness;

@@ -1057,3 +1057,6 @@ mod tests {
         assert_eq!(fit_line("ééé", 2.0, width), "é\u{2026}");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

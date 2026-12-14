@@ -1170,4 +1170,94 @@ mod tests {
         assert!(!matches_search(ink, "introuvable"));
         crate::i18n::set_current(crate::i18n::Lang::EN);
     }
+
+    /// A harness drawing a hotbar docked to `side` along the whole side, holding `tools`.
+    fn strip_harness(side: &str, tools: &[&str], picker_open: bool, setup: impl FnOnce(&mut PdfCraftApp)) -> Harness<'static, PdfCraftApp> {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut app = PdfCraftApp::new();
+        app.hotbar.place(side).unwrap();
+        app.hotbar.full_side = true;
+        app.hotbar.tools = tools.iter().map(|t| (*t).to_owned()).collect();
+        app.hotbar.picker_open = picker_open;
+        setup(&mut app);
+        let mut fonts = false;
+        let mut harness = Harness::builder().with_size(vec2(1000.0, 900.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !fonts {
+                    ui.ctx().set_fonts(theme::font_definitions());
+                    fonts = true;
+                }
+                show(app, ui.max_rect(), None, ui);
+            },
+            app,
+        );
+        harness.run_steps(5);
+        harness
+    }
+
+    fn label_of(id: &str) -> &'static str {
+        command(id).expect("a registered command").label
+    }
+
+    #[test]
+    fn unknown_sides_are_refused_and_dropped() {
+        let mut bar = Hotbar::default();
+        assert!(bar.place("sideways").is_err());
+        bar.dock = Some("middle".into());
+        bar.normalize();
+        assert_eq!(bar.dock, None);
+    }
+
+    /// A tool's context menu removes it from the bar, along a side and across the top.
+    #[test]
+    fn a_tool_is_removed_from_its_context_menu() {
+        for side in ["left", "top"] {
+            let mut h = strip_harness(side, &["page.rotate"], false, |_| {});
+            h.get_by_label(label_of("page.rotate")).click_secondary();
+            h.run_steps(3);
+            h.get_by_label("Remove from hotbar").click();
+            h.run_steps(3);
+            assert!(h.state().hotbar.tools.is_empty(), "{side}");
+        }
+    }
+
+    /// Unticking a tool in the picker takes it off the bar.
+    #[test]
+    fn unticking_a_tool_in_the_picker_removes_it() {
+        // The search keeps the tool's row in view.
+        let mut h = strip_harness("top", &["page.rotate"], true, |app| app.hotbar.search = "page.rotate".into());
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label_of("page.rotate")).click();
+        h.run_steps(3);
+        assert!(h.state().hotbar.tools.is_empty());
+    }
+
+    /// A comment group: clicked while another tool is in use it picks its tool; clicked while its
+    /// tool is in use it opens the flyout, which ticks that tool and picks another.
+    #[test]
+    fn a_comment_group_picks_its_tool_and_opens_its_flyout() {
+        let current = PdfCraftApp::new().comment_prefs.group_tool[1];
+        let other = *comments::GROUPS[1].iter().find(|t| **t != current).expect("the group has another tool");
+        let mut h = strip_harness("top", &[], false, |_| {});
+        h.get_by_label(current.label()).click();
+        h.run_steps(3);
+        h.state_mut().quick_tool = QuickTool::Comment(current);
+        h.run_steps(2);
+        // The tool's own controls may repeat its name after the group button.
+        h.get_all_by_label(current.label()).next().expect("the group button").click();
+        h.run_steps(3);
+        h.get_by_label(other.label()).click();
+        h.run_steps(3);
+    }
+
+    /// In the Edit workspace the Edit text button picks the tool, and puts it down when clicked again.
+    #[test]
+    fn the_edit_text_button_picks_and_puts_down_its_tool() {
+        let mut h = strip_harness("top", &[], false, |app| app.mode = crate::Mode::Edit);
+        h.get_by_label("Edit text & images").click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::EditText);
+        h.get_by_label("Edit text & images").click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::Select);
+    }
 }

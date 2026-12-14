@@ -89,3 +89,27 @@ fn outcome(plan: &Replacement, all: bool) -> Option<String> {
     }
     Some(message)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_engine::find_replace::Skip;
+
+    fn plan(replaced: usize, pages: Vec<usize>, skipped: &[(Skip, usize)]) -> Replacement {
+        Replacement { edit: None, replaced, pages, skipped: skipped.iter().copied().collect(), refusals: Vec::new() }
+    }
+
+    #[test]
+    fn the_outcome_says_what_was_replaced_and_what_was_left() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(outcome(&plan(0, Vec::new(), &[]), true).as_deref(), Some("No matches to replace"));
+        assert_eq!(outcome(&plan(1, vec![0], &[]), false), None, "one match replaced shows on the page");
+        let left = [(Skip::ScannedText, 2)];
+        let all = outcome(&plan(0, Vec::new(), &left), true).expect("said");
+        assert!(all.starts_with("Nothing replaced. 2 skipped: "), "{all}");
+        let some = outcome(&plan(3, vec![0, 1], &left), true).expect("said");
+        assert!(some.starts_with("Replaced 3 on 2 pages. 2 skipped: "), "{some}");
+        let one = outcome(&plan(0, Vec::new(), &left), false).expect("said");
+        assert!(one.starts_with("Not replaced: "), "{one}");
+    }
+}

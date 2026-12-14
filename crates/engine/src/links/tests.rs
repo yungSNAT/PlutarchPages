@@ -326,3 +326,28 @@ fn hosts_are_shown_as_the_browser_receives_them() {
         assert_eq!(document_url(bad), Err(B::Malformed), "{bad}");
     }
 }
+
+/// Every refusal reads as a sentence, for links and for document paths alike.
+#[test]
+fn every_refusal_has_its_own_wording() {
+    use super::{BlockedLink as B, RemoteDocumentPathError as E};
+    assert_eq!(B::Empty.to_string(), "the address is empty");
+    assert_eq!(B::TooLong(9000).to_string(), "the address is 9000 characters long");
+    assert_eq!(B::MailEncodedWord.to_string(), "it contains encoded text that some email apps turn into other instructions");
+    assert_eq!(E::Empty.to_string(), "the file specification is empty");
+    assert_eq!(E::TooLong.to_string(), "the file specification is too long");
+    assert_eq!(E::Hidden.to_string(), "the file specification contains hidden or control characters");
+}
+
+/// Han is shared by Japanese, Korean and Chinese; Hangul is Korean and Bopomofo Chinese; a digit
+/// belongs to every writing system.
+#[test]
+fn writing_systems_of_east_asian_characters() {
+    use super::{Writing, writing_systems};
+    let of = |c| writing_systems(c).unwrap_or_default();
+    for (c, w) in [('日', Writing::Japanese), ('日', Writing::Korean), ('日', Writing::Chinese), ('한', Writing::Korean), ('ㄅ', Writing::Chinese)]
+    {
+        assert!(of(c).contains(&w), "{c}");
+    }
+    assert!(writing_systems('1').is_none());
+}

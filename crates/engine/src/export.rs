@@ -521,3 +521,16 @@ mod raster_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod format_tests {
+    use super::ImageFormat;
+
+    /// Each image format has its own label and extension.
+    #[test]
+    fn image_formats_name_themselves() {
+        let all = [ImageFormat::Png, ImageFormat::Jpeg { quality: 80 }, ImageFormat::Tiff];
+        assert_eq!(all.map(ImageFormat::label), ["PNG", "JPEG", "TIFF"]);
+        assert_eq!(all.map(ImageFormat::extension), ["png", "jpg", "tif"]);
+    }
+}

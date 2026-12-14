@@ -366,3 +366,6 @@ pub(super) fn scan_tab(
     }
     browse
 }
+
+#[cfg(test)]
+mod fork_tests;

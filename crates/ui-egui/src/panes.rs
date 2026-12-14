@@ -643,3 +643,6 @@ mod tests {
         assert_eq!(a.width(), 500.0, "a fraction that isn't a number shares evenly");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

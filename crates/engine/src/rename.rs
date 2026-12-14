@@ -390,6 +390,21 @@ impl Session {
 mod tests {
     use super::*;
 
+    /// A taken name is refused even when the open file is gone (it can't be the same file), and
+    /// moving a file onto itself is a plain rename that keeps it.
+    #[test]
+    fn a_missing_source_is_never_the_taken_file_and_a_self_move_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-rename-self-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let taken = dir.join("taken.pdf");
+        std::fs::write(&taken, b"theirs").unwrap();
+        assert!(matches!(rename_target(&dir.join("gone.pdf"), "taken"), Err(RenameError::Exists(n)) if n == "taken.pdf"));
+        move_no_replace(&taken, &taken).unwrap();
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn name(typed: &str) -> Result<String, RenameError> {
         // This helper checks the file-name component; a parent would also spend Windows' path budget.
         new_file_name(Path::new("report.pdf"), typed)

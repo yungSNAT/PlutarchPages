@@ -66,3 +66,6 @@ mod tests {
         assert!(f.is_finite() && (pdfcraft_ui_egui::ui_scale::MIN..=pdfcraft_ui_egui::ui_scale::MAX).contains(&f), "{f}");
     }
 }
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+mod coverage;

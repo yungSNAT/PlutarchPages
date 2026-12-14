@@ -555,5 +555,8 @@ mod tests {
         // 5279 ft + 11.9 in rounds to 12 in -> carries to 5280 ft -> carries to 1 mi 0 ft 0 in
         let val = (5279.0 + 11.9 / 12.0) / 5280.0;
         assert_eq!(format(val, &mi_ft_in), "1 mi 0 ft 0 in");
+        // 100 ft + 11.9 in carries to 101 ft, which stays short of a mile.
+        let val = (5280.0 + 100.0 + 11.9 / 12.0) / 5280.0;
+        assert_eq!(format(val, &mi_ft_in), "1 mi 101 ft 0 in");
     }
 }

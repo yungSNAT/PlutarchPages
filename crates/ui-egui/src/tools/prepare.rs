@@ -958,3 +958,6 @@ mod tests {
         assert!(page.contains_rect(first) && page.contains_rect(second));
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

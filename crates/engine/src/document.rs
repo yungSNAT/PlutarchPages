@@ -1173,3 +1173,60 @@ pub(crate) fn shown_under_redactions(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod notice_text_tests {
+    use super::*;
+    use pdfcraft_redact::{Claim, Elsewhere, Identification, Place, Survivor, Survivors};
+
+    /// A kept and a lost claim are both named, and an unsearched document says its places may
+    /// still hold the text, with plural counts.
+    #[test]
+    fn redaction_notices_name_kept_and_lost_claims_and_unsearched_places() {
+        let text = EditNotice::RedactionIdentification(Identification { pdfa: Claim::Kept, pdfua: Claim::Lost }).to_string();
+        assert!(text.contains("its PDF/A identification was written back on its own"), "{text}");
+        assert!(text.contains("no longer says it conforms to PDF/UA"), "{text}");
+        let text = EditNotice::RedactionElsewhere(Elsewhere { bookmarks: 2, unsearched: true, ..Default::default() }).to_string();
+        assert!(text.starts_with("the redacted text couldn't be searched for, so 2 bookmark titles may still hold it"), "{text}");
+        assert_eq!(and_list(&[]), "no place counted");
+    }
+
+    /// A refusal names places without a page or object, counts the ones left out, and only
+    /// points at Remove hidden information for the kinds it removes.
+    #[test]
+    fn refusals_name_places_without_a_category() {
+        let at = |place| Survivor { place, object: None, page: None, nth: None };
+        let s = Survivors { items: vec![at(Place::Other), at(Place::Unread)], more: 3, unsearched: true };
+        let text = refusal_text(&s);
+        assert_eq!(
+            text,
+            "not saved: the redacted text couldn't be searched for in full, so these places, which hold text, may still hold it: an object; \
+             an object that couldn't be read or searched in full; 3 more. Remove or change each one"
+        );
+        let s = Survivors { items: vec![at(Place::Xmp), at(Place::PrivateData)], more: 0, unsearched: false };
+        let text = refusal_text(&s);
+        assert!(text.contains("an object's XMP metadata; another application's private data"), "{text}");
+        assert!(text.contains("Metadata and Private data removes all of them)"), "{text}");
+    }
+
+    /// A field's character that PDF/A keeps other viewers from redrawing shows `?` everywhere.
+    #[test]
+    fn an_undrawn_pdfa_field_character_shows_everywhere() {
+        let n = TextNotice { field: Some("name".into()), page: 0, ch: 'Ж', redrawn_elsewhere: false };
+        let text = n.to_string();
+        assert!(text.starts_with("form field \"name\" (page 1) holds"), "{text}");
+        assert!(text.ends_with("so ? shows in its place everywhere"), "{text}");
+    }
+
+    /// A document without an editor has no backdrops to report and can't be audited.
+    #[test]
+    fn a_document_without_an_editor_has_no_backdrops_or_audit() {
+        let mut s = crate::Session::new();
+        let id = s.open("a.pdf", None, std::sync::Arc::new(crate::tests::fixture(1)), None).unwrap();
+        assert!(s.get(id).unwrap().audit_redactions().is_ok());
+        s.doc_mut(id).unwrap().editor = None;
+        let d = s.get(id).unwrap();
+        assert_eq!(d.page_backdrops(&[0, 1]), vec![None, None]);
+        assert_eq!(d.audit_redactions().unwrap_err(), "the document can't be read");
+    }
+}

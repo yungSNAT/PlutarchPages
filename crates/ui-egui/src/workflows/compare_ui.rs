@@ -442,3 +442,6 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
         c.prev_scroll = offsets;
     }
 }
+
+#[cfg(test)]
+mod cov_tests;

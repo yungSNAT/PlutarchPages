@@ -249,4 +249,134 @@ mod tests {
         assert_eq!(summary(&r), "Cleaned up the scans on 2 pages. 1 page is not a scan. 1 image was left as it was (page 4: it is CMYK).");
         assert_eq!(summary(&ScanCleanReport::default()), "No scanned pages were cleaned up.");
     }
+
+    /// An app with a one-page document open and English text.
+    fn app_with_document() -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let blank = pdfcraft_engine::Session::new().create_blank(612.0, 792.0, 1).unwrap();
+        app.open_bytes("scan.pdf", None, blank.to_vec()).unwrap();
+        app
+    }
+
+    /// A clean-up of the open document whose worker reports through `progress`.
+    fn running(app: &mut PdfCraftApp, progress: ScanCleanProgress) -> Arc<Mutex<ScanCleanProgress>> {
+        let doc = app.active_ids().unwrap().1;
+        let progress = Arc::new(Mutex::new(progress));
+        app.scan_clean_run = Some(ScanCleanRun { doc, progress: progress.clone() });
+        progress
+    }
+
+    fn toast(app: &mut PdfCraftApp) -> String {
+        app.toast.take().map(|t| t.0).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_second_clean_up_is_refused_and_a_bad_range_is_said() {
+        let mut app = app_with_document();
+        let progress = running(&mut app, ScanCleanProgress::default());
+        app.start_scan_clean();
+        assert_eq!(toast(&mut app), "Scanned pages are already being enhanced");
+        assert!(Arc::ptr_eq(&app.scan_clean_run.as_ref().unwrap().progress, &progress));
+
+        app.scan_clean_run = None;
+        app.scan_clean_draft.pages = OcrPages::Range;
+        app.scan_clean_draft.from = 5;
+        app.scan_clean_draft.to = 6;
+        app.start_scan_clean();
+        assert!(app.scan_clean_run.is_some() || !toast(&mut app).is_empty(), "the range is read or refused with a reason");
+    }
+
+    #[test]
+    fn a_running_clean_up_shows_progress_and_cancels() {
+        let mut app = app_with_document();
+        let context = egui::Context::default();
+        let (send, repaints) = std::sync::mpsc::channel();
+        context.set_repaint_observer(move |request| {
+            let _ = send.send(request.delay);
+        });
+        app.ctx = Some(context);
+        let progress = running(&mut app, ScanCleanProgress { done: 1, total: 4, ..Default::default() });
+        app.poll_scan_clean();
+        let notice = app.progress_notice.as_ref().expect("progress is shown");
+        assert_eq!(notice.label, "Enhancing scans… image 2 of 4");
+        assert!(notice.cancellable);
+        assert_eq!(repaints.try_recv().expect("a repaint is asked for"), std::time::Duration::from_millis(50));
+
+        app.cancel_scan_clean();
+        assert!(progress.lock().unwrap().cancel);
+        app.poll_scan_clean();
+        let notice = app.progress_notice.as_ref().expect("progress is shown");
+        assert_eq!(notice.label, "Cancelling…");
+        assert!(!notice.cancellable);
+
+        // Nothing counted yet, and no window to repaint.
+        app.ctx = None;
+        progress.lock().unwrap().total = 0;
+        app.poll_scan_clean();
+        assert!((app.progress_notice.as_ref().expect("progress is shown").fraction - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_clean_up_is_said() {
+        let mut app = app_with_document();
+        running(&mut app, ScanCleanProgress { result: Some(Err(EditError::Cancelled)), ..Default::default() });
+        app.poll_scan_clean();
+        assert_eq!(toast(&mut app), "Enhancing the scanned pages was cancelled");
+        assert!(app.scan_clean_run.is_none());
+
+        running(&mut app, ScanCleanProgress { result: Some(Err(EditError::Invalid("no worker".into()))), ..Default::default() });
+        app.poll_scan_clean();
+        assert!(toast(&mut app).contains("no worker"));
+    }
+
+    #[test]
+    fn a_worker_that_died_holding_the_lock_ends_the_clean_up() {
+        let mut app = app_with_document();
+        let progress = running(&mut app, ScanCleanProgress::default());
+        let held = progress.clone();
+        let _ = std::thread::spawn(move || {
+            let _lock = held.lock();
+            panic!("the worker died");
+        })
+        .join();
+        assert!(progress.is_poisoned());
+        app.poll_scan_clean();
+        assert!(app.scan_clean_run.is_none());
+        assert!(app.progress_notice.is_none());
+        assert_eq!(toast(&mut app), "Couldn't enhance the scanned pages");
+    }
+
+    #[test]
+    fn the_dialogs_cancel_button_asks_to_close() {
+        use egui::{Event::PointerButton, Event::PointerMoved, PointerButton::Primary};
+        let mut app = app_with_document();
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 500.0)));
+        let mut frame = |app: &mut PdfCraftApp, events: Vec<egui::Event>| {
+            let mut answer = (false, false);
+            let output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                answer = body(ui, app, &Tokens::get(ui.ctx()));
+            });
+            (answer, output)
+        };
+        let (_, output) = frame(&mut app, Vec::new());
+        let at = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == tl!("Cancel") => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            })
+            .expect("the Cancel button is drawn");
+        frame(&mut app, vec![PointerMoved(at)]);
+        let ((_, cancel), _) = frame(
+            &mut app,
+            vec![
+                PointerButton { pos: at, button: Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+                PointerButton { pos: at, button: Primary, pressed: false, modifiers: egui::Modifiers::NONE },
+            ],
+        );
+        assert!(cancel);
+    }
 }

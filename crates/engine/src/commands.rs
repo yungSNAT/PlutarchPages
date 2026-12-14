@@ -506,6 +506,21 @@ pub fn current_label(spec: &CommandSpec, session: &Session, active: Option<DocId
 mod tests {
     use super::*;
 
+    /// The const builders behind the table also work at run time, and a menu lists exactly
+    /// its own commands, in table order.
+    #[test]
+    fn builders_and_menus_match_the_table() {
+        let plain = c("x.plain", "Plain", Some("File"), None, Nothing, "");
+        let typed = ct("x.typed", "Typed", None, None, Document, "");
+        assert!(plain.in_text && plain.shortcut_on_mac && plain.menu == Some("File"));
+        assert!(!typed.in_text && typed.shortcut_on_mac && typed.menu.is_none());
+        let file: Vec<&str> = menu("File").map(|c| c.id).collect();
+        let want: Vec<&str> = COMMANDS.iter().filter(|c| c.menu == Some("File")).map(|c| c.id).collect();
+        assert!(!file.is_empty());
+        assert_eq!(file, want);
+        assert_eq!(menu("No such menu").count(), 0);
+    }
+
     #[test]
     fn ids_and_shortcuts_are_unique() {
         let mut ids = std::collections::HashSet::new();

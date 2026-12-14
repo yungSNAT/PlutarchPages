@@ -3287,6 +3287,15 @@ fn pages_from_contents_icc_bilevel_png_pcx_and_tiff_edge_paths() {
     empty_ifd.extend_from_slice(&0u16.to_le_bytes()); // 0 entries
     empty_ifd.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
     assert!(!tiff_page_is_bilevel(&empty_ifd, 8));
+    // A directory with an entry, but none for BitsPerSample.
+    let mut no_bits = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+    no_bits.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+    no_bits.extend_from_slice(&256u16.to_le_bytes()); // ImageWidth
+    no_bits.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    no_bits.extend_from_slice(&1u32.to_le_bytes());
+    no_bits.extend_from_slice(&[1, 0, 0, 0]);
+    no_bits.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    assert!(!tiff_page_is_bilevel(&no_bits, 8));
 
     // tiff_samples & tiff_page_to_embedded (16-bit, unsupported sample, CMYK, RGBA, GrayA, CmykA).
     assert_eq!(tiff_samples(None, Some(vec![0x1234, 0xABCD])).unwrap().as_ref(), &[0x12, 0xAB]);

@@ -361,15 +361,25 @@ mod tests {
         assert_eq!(ui.len(), CRAFT_FONTS.iter().filter(|f| f.covers("Jpan")).count());
         let ui_zh = ui_chinese_fonts();
         assert_eq!(ui_zh.len(), CRAFT_FONTS.iter().filter(|f| f.covers("Hans")).count());
-        if CRAFT_FONTS.is_empty() {
-            eprintln!("built without craft-fonts (CRAFT_FONTS_DIR unset): no Japanese faces, as expected");
-            assert!(SHIPPORI_MINCHO.is_none() && ui.is_empty() && ui_zh.is_empty());
-            return;
-        }
+        // Built without craft-fonts (CRAFT_FONTS_DIR unset) there are no Japanese faces, as expected.
+        let [_, ..] = CRAFT_FONTS else { return assert!(SHIPPORI_MINCHO.is_none() && ui.is_empty() && ui_zh.is_empty()) };
         assert!(CRAFT_FONTS.iter().all(|f| !f.bytes.is_empty()));
-        if CRAFT_FONTS.iter().any(|f| f.family == "BIZ UDPGothic") {
-            assert_eq!(ui.first().map(|f| f.family), Some("BIZ UDPGothic"));
-        }
+        let has_ui_gothic = CRAFT_FONTS.iter().any(|f| f.family == "BIZ UDPGothic");
+        assert!(!has_ui_gothic || ui.first().map(|f| f.family) == Some("BIZ UDPGothic"), "{:?}", ui.first().map(|f| f.family));
         assert_eq!(document_japanese_font().map(|f| f.family), Some("Shippori Mincho"));
+    }
+
+    /// The const lookups behind the named faces also work at run time: an exact family and
+    /// style match, and nothing for a name that differs only in length or in one letter.
+    #[test]
+    fn named_face_lookup_matches_family_and_style_exactly() {
+        assert!(str_eq("Regular", "Regular"));
+        assert!(!str_eq("Regular", "Regula"));
+        assert!(!str_eq("Regular", "Regulax"));
+        assert_eq!(find("Shippori Mincho", "Regular"), SHIPPORI_MINCHO);
+        assert_eq!(find("No Such Family", "Regular"), None);
+        if let Some(f) = CRAFT_FONTS.first() {
+            assert_eq!(find(f.family, f.style).map(<[u8]>::len), Some(f.bytes.len()));
+        }
     }
 }

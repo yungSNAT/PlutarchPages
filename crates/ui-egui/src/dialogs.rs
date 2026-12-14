@@ -25,6 +25,8 @@ pub(super) mod standards_ui;
 pub(super) mod word_count_ui;
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use prompts::{PromptButton, save_prompt_key, shorten_middle};
@@ -191,21 +193,9 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = go || cancel;
             return false;
         }
-        Dialog::Properties(tab) => {
-            if !dialog_properties(ui, app, req, tab) {
-                return false;
-            }
-        }
-        Dialog::Split => {
-            if !dialog_split(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::ReplacePages => {
-            if !dialog_replace_pages(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::Properties(tab) => return dialog_properties(ui, app, req, tab),
+        Dialog::Split => return dialog_split(ui, app, req),
+        Dialog::ReplacePages => return dialog_replace_pages(ui, app, req),
         Dialog::RedactPages => {
             let n = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(1, |d| d.info.pages.len());
             let (ok, cancel) = crate::redact_ui::pages_body(ui, &mut app.redact_pages_draft, n, &t);
@@ -224,11 +214,7 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = cancel;
             return false;
         }
-        Dialog::RedactProps => {
-            if !dialog_redact_props(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::RedactProps => return dialog_redact_props(ui, app, req),
         Dialog::RedactApply => {
             let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
             let (ok, cancel) = crate::redact_ui::apply_body(ui, marks, &t);
@@ -251,16 +237,8 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = ok || cancel;
             return false;
         }
-        Dialog::Extract => {
-            if !dialog_extract(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::RotatePages => {
-            if !dialog_rotate_pages(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::Extract => return dialog_extract(ui, app, req),
+        Dialog::RotatePages => return dialog_rotate_pages(ui, app, req),
         Dialog::PageProps => {
             let Some(d) = app.page_props_draft.as_mut() else {
                 req.close = true;
@@ -274,11 +252,7 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = ok || cancel;
             return false;
         }
-        Dialog::DuplicateField => {
-            if !dialog_duplicate_field(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::DuplicateField => return dialog_duplicate_field(ui, app, req),
         // Never reached: `dialogs` shows this movable window above and returns before the modal.
         // The arm keeps the match exhaustive.
         Dialog::FieldTable => req.close = true,
@@ -292,11 +266,7 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             }
             return false;
         }
-        Dialog::CertificateViewer => {
-            if !dialog_certificate_viewer(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::CertificateViewer => return dialog_certificate_viewer(ui, app, req),
         Dialog::AuditSpace => {
             if crate::optimize_ui::audit_body(ui, &app.space_audit, &t) {
                 req.next = Some(Dialog::Optimize);
@@ -310,37 +280,17 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             }
             return false;
         }
-        Dialog::SummarizeComments => {
-            if !dialog_summarize_comments(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::SummarizeComments => return dialog_summarize_comments(ui, app, req),
         Dialog::RenameFile => {
             let (shut, go) = crate::rename_ui::body(app, ui);
             req.close |= shut;
             req.rename_now = go;
             return false;
         }
-        Dialog::LockSignatures => {
-            if !dialog_lock_signatures(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::Revert => {
-            if !dialog_revert(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::OverwriteChanged => {
-            if !dialog_overwrite_changed(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::Print => {
-            if !dialog_print(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::LockSignatures => return dialog_lock_signatures(ui, app, req),
+        Dialog::Revert => return dialog_revert(ui, app, req),
+        Dialog::OverwriteChanged => return dialog_overwrite_changed(ui, app, req),
+        Dialog::Print => return dialog_print(ui, app, req),
         Dialog::RemoveHidden => {
             let (ok, cancel) = crate::redact_ui::hidden_body(ui, &mut app.hidden_draft, &t);
             if ok {
@@ -398,20 +348,15 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
                 req.close = true;
                 return false;
             }
-            let Some((_, _, _, display_name, description, _)) = app.attachment_description_draft.as_mut() else {
-                req.close = true;
-                return false;
-            };
-            ui.heading(tl!("Edit attachment description"));
-            ui.label(display_name.as_str());
-            let label = ui.label(tl!("Description"));
-            ui.add(widgets::line(description)).labelled_by(label.id);
-        }
-        Dialog::Signature => {
-            if !dialog_signature(ui, app, req) {
-                return false;
+            // Checked above: the draft is still there.
+            if let Some((_, _, _, display_name, description, _)) = app.attachment_description_draft.as_mut() {
+                ui.heading(tl!("Edit attachment description"));
+                ui.label(display_name.as_str());
+                let label = ui.label(tl!("Description"));
+                ui.add(widgets::line(description)).labelled_by(label.id);
             }
         }
+        Dialog::Signature => return dialog_signature(ui, app, req),
         Dialog::AltText => {
             let (save, cancel) = crate::a11y_ui::alt_body(ui, app, &t);
             req.alt_now = save;
@@ -449,11 +394,7 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = crate::js_ui::document_js_body(ui, app, &t);
             return false;
         }
-        Dialog::Preferences => {
-            if !dialog_preferences(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::Preferences => return dialog_preferences(ui, app, req),
         Dialog::RecognizeText => {
             let (go, cancel) = crate::ocr_ui::body(ui, app, &t);
             req.ocr_now = go;
@@ -523,31 +464,11 @@ fn dialog_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, dialog: Dialog, req: &m
             req.close = crate::bookmark_styles_ui::body(ui, app, &t);
             return false;
         }
-        Dialog::NumberPages => {
-            if !dialog_number_pages(ui, app, req) {
-                return false;
-            }
-        }
-        Dialog::Recovery => {
-            if !dialog_recovery(ui, app) {
-                return false;
-            }
-        }
-        Dialog::Shortcuts => {
-            if !dialog_shortcuts(ui) {
-                return false;
-            }
-        }
-        Dialog::About => {
-            if !dialog_about(ui, req) {
-                return false;
-            }
-        }
-        Dialog::PinTool => {
-            if !dialog_pin_tool(ui, app, req) {
-                return false;
-            }
-        }
+        Dialog::NumberPages => return dialog_number_pages(ui, app, req),
+        Dialog::Recovery => return dialog_recovery(ui, app),
+        Dialog::Shortcuts => return dialog_shortcuts(ui),
+        Dialog::About => return dialog_about(ui, req),
+        Dialog::PinTool => return dialog_pin_tool(ui, app, req),
     }
     true
 }

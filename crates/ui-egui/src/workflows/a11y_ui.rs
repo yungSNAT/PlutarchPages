@@ -669,3 +669,6 @@ impl PdfCraftApp {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_tests;

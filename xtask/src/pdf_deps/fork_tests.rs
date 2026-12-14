@@ -59,3 +59,44 @@ fn a_vendored_copy_at_another_base_fails() {
     assert!(stale.starts_with("vendor/x/PATCHES.md: expected base"), "{stale}");
     assert!(vendored_base("vendor/x/PATCHES.md", "no base line\n").is_err());
 }
+
+#[test]
+fn a_package_resolved_twice_fails() {
+    let root = root();
+    let mut metadata = metadata(&root, VENDORED);
+    let first = metadata["packages"][0].clone();
+    metadata["packages"].as_array_mut().unwrap().push(first.clone());
+    let err = validate(&root, &metadata).unwrap_err();
+    assert_eq!(err, format!("{}: expected one resolved package, found 2", first["name"].as_str().unwrap()));
+}
+
+#[test]
+fn another_lopdf_or_a_craft_pdf_without_the_reader_features_fails() {
+    let root = root();
+    let mut metadata = metadata(&root, VENDORED);
+    let lopdf = metadata["packages"].as_array_mut().unwrap().iter_mut().find(|p| p["name"] == "lopdf").unwrap();
+    lopdf["version"] = json!("0.46.0");
+    let err = validate(&root, &metadata).unwrap_err();
+    assert!(err.starts_with("lopdf: expected the existing local vendor/lopdf inspector"), "{err}");
+
+    let mut metadata = self::metadata(&root, VENDORED);
+    metadata["resolve"]["nodes"][0]["features"] = json!(["read", "interpret"]);
+    let err = validate(&root, &metadata).unwrap_err();
+    assert!(err.starts_with("craft-pdf: expected reader features"), "{err}");
+    metadata["resolve"]["nodes"][0]["features"] = json!(["read", "interpret", "raster"]);
+    assert_eq!(validate(&root, &metadata), Ok(()));
+}
+
+#[test]
+fn cargo_metadata_that_cannot_start_or_fails_is_reported() {
+    let missing = std::env::temp_dir().join(format!("plutarch-pdf-deps-missing-{}", std::process::id()));
+    let err = super::run(&missing).unwrap_err();
+    assert!(err.starts_with("cargo metadata: "), "{err}");
+
+    // A folder without a Cargo.toml: cargo starts and refuses.
+    let empty = std::env::temp_dir().join(format!("plutarch-pdf-deps-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let err = super::run(&empty).unwrap_err();
+    assert!(err.starts_with("cargo metadata: "), "{err}");
+    let _ = std::fs::remove_dir_all(empty);
+}

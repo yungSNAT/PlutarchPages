@@ -235,9 +235,7 @@ mod tests {
 
     #[test]
     fn letters_take_their_joining_forms() {
-        if !face_or_skip() {
-            return;
-        }
+        let true = face_or_skip() else { return };
         let ids =
             |s: &str| shape_arabic(s, true).unwrap().iter().flat_map(|c| c.glyphs.iter().map(|g| g.0)).collect::<std::collections::BTreeSet<_>>();
         let (isolated, joined) = (ids("ب"), ids("ببب"));
@@ -251,9 +249,7 @@ mod tests {
 
     #[test]
     fn right_to_left_runs_are_drawn_from_their_last_letter() {
-        if !face_or_skip() {
-            return;
-        }
+        let true = face_or_skip() else { return };
         let g = shape_arabic("سلام", true).unwrap();
         let drawn: String = g.iter().map(|g| g.text.as_str()).collect();
         assert_eq!(drawn.chars().rev().collect::<String>(), "سلام");
@@ -262,9 +258,7 @@ mod tests {
 
     #[test]
     fn marks_keep_their_own_text_and_no_advance() {
-        if !face_or_skip() {
-            return;
-        }
+        let true = face_or_skip() else { return };
         let c = shape_arabic("بَ", true).unwrap();
         assert_eq!(c.len(), 2, "{c:?}");
         let mark = c.iter().find(|c| c.text == "\u{064E}").unwrap();
@@ -275,9 +269,7 @@ mod tests {
 
     #[test]
     fn spaces_and_missing_characters() {
-        if !face_or_skip() {
-            return;
-        }
+        let true = face_or_skip() else { return };
         let space = shape_arabic(" ", true).unwrap();
         assert!(space[0].advance > 0.0);
         assert!(arabic_glyph(space[0].glyphs[0].0).unwrap().contours.is_empty());

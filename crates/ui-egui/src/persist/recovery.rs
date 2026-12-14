@@ -761,3 +761,109 @@ mod sidecar_tests {
         assert_eq!(store.list()[0].path, meta.path);
     }
 }
+
+#[cfg(test)]
+mod edge_tests {
+    use super::idle_tests::TestDir;
+    use super::*;
+
+    fn meta(key: &str) -> RecoveryMeta {
+        RecoveryMeta { key: key.into(), name: format!("{key}.pdf"), path: None, saved_at: 1, encrypted: false, instance: None }
+    }
+
+    fn toast(app: &PdfCraftApp) -> String {
+        app.toast.as_ref().map(|(m, _)| m.clone()).unwrap_or_default()
+    }
+
+    /// The per-user folders are named after the app, whichever platform's rule found them.
+    #[test]
+    fn default_folders_are_the_apps_own() {
+        if let Some(dir) = RecoveryStore::default_dir() {
+            assert!(dir.ends_with("Recovery") || dir.ends_with("recovery"), "{}", dir.display());
+        }
+        if let Some(dir) = default_dictionary_dir() {
+            assert!(dir.ends_with("Dictionary") || dir.ends_with("dictionary"), "{}", dir.display());
+        }
+    }
+
+    /// A lock file nobody holds is a crash's leftover: its snapshot is offered and the file goes.
+    #[test]
+    fn a_lock_file_nobody_holds_is_removed() {
+        let dir = TestDir::new();
+        let store = RecoveryStore::new(dir.path());
+        let name = "instance-1-999999.lock";
+        std::fs::write(dir.path().join(name), b"").unwrap();
+        let mut m = meta("left");
+        m.instance = Some(name.into());
+        assert!(!store.written_by_a_live_instance(&m));
+        assert!(!dir.path().join(name).exists());
+    }
+
+    /// A folder this instance can't write a lock file in leaves it unclaimed: snapshots are
+    /// written and offered as before.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_hold_a_lock_file_is_left_unclaimed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let store = RecoveryStore::new(dir.path());
+        store.claim();
+        // Root can write anywhere, so only an ordinary account is refused.
+        let refused = store.instance().is_none();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        if refused {
+            assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "no lock file is left behind");
+        }
+    }
+
+    /// Metadata that can't be rewritten is logged and left; nothing fails.
+    #[test]
+    fn metadata_that_cannot_be_rewritten_is_left() {
+        let dir = TestDir::new();
+        let store = RecoveryStore::new(dir.path().join("missing"));
+        store.repair_meta(&meta("gone"));
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    /// A snapshot that is gone or isn't a PDF is reported and dropped from the list.
+    #[test]
+    fn snapshots_that_cannot_be_recovered_are_reported() {
+        let dir = TestDir::new();
+        let store = RecoveryStore::new(dir.path());
+        store.write(&meta("broken"), b"not a pdf").unwrap();
+        let mut app = PdfCraftApp::new();
+        app.recovery = Some(store);
+        app.recoverable = vec![meta("missing"), meta("broken")];
+        app.recover(&["missing".into()]);
+        assert!(toast(&app).starts_with("Couldn't recover missing.pdf: "), "{}", toast(&app));
+        app.recover(&["broken".into()]);
+        assert!(toast(&app).starts_with("Couldn't recover broken.pdf: "), "{}", toast(&app));
+        assert!(app.recoverable.is_empty());
+        assert!(app.views.is_empty());
+    }
+
+    /// Without a recovery folder, finishing, discarding and shutting down keep only the app's
+    /// own bookkeeping; with one, a clean shutdown removes the snapshots it kept.
+    #[test]
+    fn bookkeeping_with_and_without_a_recovery_folder() {
+        let mut app = PdfCraftApp::new();
+        app.open_bytes("a.pdf", None, pdfcraft_engine::Session::new().create_from_text("t", "Hello").unwrap().to_vec()).unwrap();
+        app.finish_recovery(&meta("kept"));
+        assert_eq!(app.recovery_keys.values().next().map(String::as_str), Some("kept"));
+        app.recoverable = vec![meta("other")];
+        app.discard_recovered(&["other".into()]);
+        assert!(app.recoverable.is_empty());
+
+        // A recovered document is an unsaved change, so a fresh app with nothing open shuts down.
+        let dir = TestDir::new();
+        let store = RecoveryStore::new(dir.path());
+        store.write(&meta("kept"), b"%PDF-1.7").unwrap();
+        let mut app = PdfCraftApp::new();
+        app.recovery = Some(store.clone());
+        app.recovery_keys.insert(pdfcraft_engine::DocId(u64::MAX), "kept".into());
+        app.shutdown_recovery();
+        assert!(app.recovery_keys.is_empty());
+        assert!(store.list().is_empty());
+    }
+}

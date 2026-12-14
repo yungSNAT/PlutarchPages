@@ -389,3 +389,19 @@ fn texture(
     let image = crate::canvas::texture_image([w, h], pixels);
     Ok((ctx.load_texture(format!("combine-thumb-{}-{}", slot.0, slot.1), image, egui::TextureOptions::LINEAR), bytes))
 }
+
+#[cfg(test)]
+mod texture_tests {
+    use super::texture;
+
+    #[test]
+    fn rasters_that_do_not_add_up_are_never_uploaded() {
+        let ctx = egui::Context::default();
+        let words = |n: usize| pdfcraft_render::Pixels::from(vec![0u32; n]);
+        assert_eq!(texture(&ctx, (1, 0), [0, 4], words(0), 64).unwrap_err(), "the thumbnail came back 0×4 pixels");
+        assert_eq!(texture(&ctx, (1, 0), [65, 1], words(65), 64).unwrap_err(), "the thumbnail came back 65×1 pixels");
+        assert_eq!(texture(&ctx, (1, 0), [2, 2], words(3), 64).unwrap_err(), "the thumbnail came back incomplete");
+        let (_, bytes) = texture(&ctx, (1, 0), [2, 2], words(4), 64).unwrap();
+        assert_eq!(bytes, 16);
+    }
+}

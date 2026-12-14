@@ -130,6 +130,69 @@ const SCALE_RANGE: std::ops::RangeInclusive<f64> = 10.0..=400.0;
 const CHAR_SPACING_RANGE: std::ops::RangeInclusive<f64> = -5.0..=50.0;
 const PARAGRAPH_SPACING_RANGE: std::ops::RangeInclusive<f64> = 0.0..=72.0;
 
+/// The Installed fonts… menu for the scan's `list`: `None` while it runs, then each family as a
+/// button, or a submenu when it has several faces.
+fn installed_fonts(ui: &mut egui::Ui, list: Option<Vec<pdfcraft_engine::text_fonts::FontFile>>, out: &mut Outcome) {
+    match list {
+        Some(list) if list.is_empty() => {
+            ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+        }
+        Some(list) => {
+            let search_id = ui.scope_id().with("installed-font-search");
+            let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
+                let resp = ui.add(egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0));
+                if resp.changed() {
+                    ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
+                }
+            });
+            ui.separator();
+
+            let query_lower = query.trim().to_lowercase();
+            let mut families: std::collections::BTreeMap<&str, Vec<&pdfcraft_engine::text_fonts::FontFile>> = std::collections::BTreeMap::new();
+            for font in &list {
+                if query_lower.is_empty() || font.family.to_lowercase().contains(&query_lower) || font.face.to_lowercase().contains(&query_lower) {
+                    families.entry(&font.family).or_default().push(font);
+                }
+            }
+
+            if families.is_empty() {
+                ui.label(tl!("No openly licensed document fonts found. Load a font file."));
+            } else {
+                egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
+                    for (family, faces) in families {
+                        if faces.len() == 1 {
+                            if let Some(&font) = faces.first() {
+                                let label = if font.face != font.family && !font.face.is_empty() { font.face.as_str() } else { family };
+                                if ui.button(label).clicked() {
+                                    out.font = Some(FontChoice::Installed(font.path.clone()));
+                                    ui.close();
+                                }
+                            }
+                        } else {
+                            ui.menu_button(family, |ui| {
+                                ui.set_min_width(180.0);
+                                for font in faces {
+                                    let label = font.face.strip_prefix(family).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&font.face);
+                                    if ui.button(label).clicked() {
+                                        out.font = Some(FontChoice::Installed(font.path.clone()));
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        }
+        None => {
+            ui.label(tl!("Finding document fonts…"));
+        }
+    }
+}
+
 /// A number as the lists show it: no trailing zeros ("1.2", "100", "-0.5").
 fn number(v: f64) -> String {
     let s = format!("{v:.2}");
@@ -181,76 +244,7 @@ pub(crate) fn panel(
                     ui.menu_button(tl!("Installed fonts…"), |ui| {
                         ui.set_min_width(260.0);
                         let reload = ui.button(tl!("Reload")).clicked();
-                        match crate::files::installed_font_files(ui.ctx(), reload) {
-                            Some(list) if list.is_empty() => {
-                                ui.label(tl!("No openly licensed document fonts found. Load a font file."));
-                            }
-                            Some(list) => {
-                                let search_id = ui.scope_id().with("installed-font-search");
-                                let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
-                                ui.horizontal(|ui| {
-                                    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0),
-                                    );
-                                    if resp.changed() {
-                                        ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
-                                    }
-                                });
-                                ui.separator();
-
-                                let query_lower = query.trim().to_lowercase();
-                                let mut families: std::collections::BTreeMap<&str, Vec<&pdfcraft_engine::text_fonts::FontFile>> =
-                                    std::collections::BTreeMap::new();
-                                for font in &list {
-                                    if query_lower.is_empty()
-                                        || font.family.to_lowercase().contains(&query_lower)
-                                        || font.face.to_lowercase().contains(&query_lower)
-                                    {
-                                        families.entry(&font.family).or_default().push(font);
-                                    }
-                                }
-
-                                if families.is_empty() {
-                                    ui.label(tl!("No openly licensed document fonts found. Load a font file."));
-                                } else {
-                                    egui::ScrollArea::vertical().max_height(350.0).show(ui, |ui| {
-                                        for (family, faces) in families {
-                                            if faces.len() == 1 {
-                                                if let Some(&font) = faces.first() {
-                                                    let label =
-                                                        if font.face != font.family && !font.face.is_empty() { font.face.as_str() } else { family };
-                                                    if ui.button(label).clicked() {
-                                                        out.font = Some(FontChoice::Installed(font.path.clone()));
-                                                        ui.close();
-                                                    }
-                                                }
-                                            } else {
-                                                ui.menu_button(family, |ui| {
-                                                    ui.set_min_width(180.0);
-                                                    for font in faces {
-                                                        let label = font
-                                                            .face
-                                                            .strip_prefix(family)
-                                                            .map(str::trim)
-                                                            .filter(|s| !s.is_empty())
-                                                            .unwrap_or(&font.face);
-                                                        if ui.button(label).clicked() {
-                                                            out.font = Some(FontChoice::Installed(font.path.clone()));
-                                                            ui.close();
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                            None => {
-                                ui.label(tl!("Finding document fonts…"));
-                            }
-                        }
+                        installed_fonts(ui, crate::files::installed_font_files(ui.ctx(), reload), &mut out);
                     });
                     ui.add_space(4.0);
                 }
@@ -629,6 +623,9 @@ mod tests {
 }
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod typed_size_tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
@@ -669,9 +666,6 @@ mod typed_size_tests {
         let padding = 2.0 * style.spacing.button_padding.x;
         assert!(field.rect().width() - padding >= width, "Mixed must fit inside the input margins");
         assert!(h.get_by_label("Alignment").rect().right() <= 272.0, "the wider size field must leave room for the rest of the format row");
-        if let Ok(path) = std::env::var("PDFCRAFT_MIXED_PANEL_SHOT") {
-            h.render().unwrap().save(path).unwrap();
-        }
     }
 
     #[test]
@@ -695,9 +689,6 @@ mod typed_size_tests {
         h.state_mut().1 = true;
         h.run_steps(2);
         assert_eq!(field(&h).as_deref(), Some("Mixed"), "collapsing to a mixed block must refresh even when its representative size stays 24");
-        if let Ok(path) = std::env::var("PDFCRAFT_MIXED_SIZE_SHOT") {
-            h.render().unwrap().save(path).unwrap();
-        }
         h.state_mut().1 = false;
         h.run_steps(2);
         assert_eq!(field(&h).as_deref(), Some("24"), "selecting the heading again clears Mixed without a numeric change");

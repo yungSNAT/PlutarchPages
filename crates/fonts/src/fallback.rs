@@ -213,6 +213,23 @@ fn style_matched(flags: u32) -> Std14 {
 mod tests {
     use super::*;
 
+    /// Faces compare by identity and print their names, never their bytes.
+    #[test]
+    fn faces_compare_by_identity_and_print_names() {
+        let (helvetica, _) = Std14::recognise("Helvetica").unwrap();
+        assert_eq!(format!("{:?}", Face::Embedded), "Embedded");
+        assert_eq!(format!("{:?}", Face::None), "None");
+        assert_eq!(format!("{:?}", Face::Standard14(helvetica)), format!("Standard14({})", helvetica.base_font()));
+        assert!(Face::Embedded != Face::None);
+        for f in crate::CRAFT_FONTS {
+            assert!(Face::Craft(f) == Face::Craft(f));
+            assert_eq!(format!("{:?}", Face::Craft(f)), format!("Craft({})", f.name()));
+        }
+        if let [a, b, ..] = crate::CRAFT_FONTS {
+            assert!(Face::Craft(a) != Face::Craft(b), "two entries are two faces");
+        }
+    }
+
     fn req<'a>(base: &'a str, embedded: bool, flags: u32, ordering: Option<&'a str>) -> Request<'a> {
         Request { base_font: base, embedded, flags, ordering }
     }

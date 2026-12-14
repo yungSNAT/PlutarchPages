@@ -907,3 +907,6 @@ mod filter {
         assert!(!any_contains(["Ayşe Yılmaz"], "mehmet"));
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

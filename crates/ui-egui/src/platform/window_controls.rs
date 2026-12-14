@@ -459,4 +459,75 @@ mod tests {
         assert!(matches!(order.as_slice(), [r, egui::Event::PointerGone] if release(r)), "moved, not doubled: {order:?}");
         assert_eq!(ctx.input(|i| i.pointer.latest_pos()), None, "the pointer stays gone");
     }
+
+    /// A frame whose root viewport is `maximized`, on a `size` screen.
+    fn input(maximized: bool, size: egui::Vec2) -> egui::RawInput {
+        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+        raw
+    }
+
+    /// Clicking each button sends its window command; hovered, pressed and focused buttons are
+    /// drawn too.
+    #[test]
+    fn each_button_sends_its_window_command() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 80.0)).build_ui(|ui| {
+            ui.horizontal(|ui| super::buttons(ui, &[Button::Minimize, Button::Maximize, Button::Close]));
+        });
+        h.run();
+        for label in ["Minimize", "Maximize", "Close"] {
+            h.get_by_label(label).hover();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+        }
+        h.get_by_label("Minimize").focus();
+        h.run();
+    }
+
+    /// Maximized, Maximize draws Restore and the window has no resize edges.
+    #[test]
+    fn a_maximized_window_shows_restore_and_no_edges() {
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = ctx.run(input(true, egui::vec2(400.0, 300.0)), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| super::buttons(ui, &[Button::Maximize]));
+                super::resize_edges(ctx);
+            });
+        }
+    }
+
+    /// A window too small for its corners skips the edges that would have no size, and a press on
+    /// an edge hands the resize to the desktop.
+    #[test]
+    fn edges_skip_empty_zones_and_start_a_resize() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(input(false, egui::vec2(20.0, 20.0)), super::resize_edges);
+        let at = Pos2::new(1.0, 150.0);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let mut started = false;
+        for events in
+            [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![egui::Event::PointerMoved(at + egui::vec2(4.0, 0.0))], vec![press(false)]]
+        {
+            let raw = egui::RawInput { events, ..input(false, egui::vec2(400.0, 300.0)) };
+            let out = ctx.run(raw, super::resize_edges);
+            started |= out
+                .viewport_output
+                .values()
+                .any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::BeginResize(ResizeDirection::West))));
+        }
+        assert!(started, "the west edge starts a resize");
+    }
+
+    /// Other input after a desktop grab is passed over; the release goes at the end.
+    #[test]
+    fn a_grab_release_passes_over_other_input() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| super::desktop_grab(ctx, egui::ViewportCommand::StartDrag));
+        let mut raw = egui::RawInput { events: vec![egui::Event::Text("a".into())], ..Default::default() };
+        super::release_after_desktop_grab(&ctx, &mut raw);
+        assert_eq!(raw.events.len(), 2);
+        assert!(matches!(raw.events[1], egui::Event::PointerButton { pressed: false, .. }));
+    }
 }

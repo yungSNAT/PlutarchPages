@@ -1241,6 +1241,8 @@ pub(crate) fn lost_focus_once(r: &egui::Response, had: &mut bool) -> bool {
 mod tests {
     use super::*;
 
+    mod fork_tests;
+
     #[test]
     fn a_double_click_at_a_word_edge_means_that_word() {
         let text = "Take a calm walk.";

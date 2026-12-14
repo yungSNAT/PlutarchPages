@@ -1479,6 +1479,9 @@ fn typing_step(ctx: &egui::Context, id: egui::Id, text: &str, undo: bool) -> Opt
 mod tests;
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod revert_draft_tests {
     use super::*;
     use crate::forms_ui::Focus;

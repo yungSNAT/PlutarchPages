@@ -254,3 +254,16 @@ fn charge_xfdf_text(bytes: &mut usize, amount: usize) -> Result<(), DataError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn a_value_holding_an_element_reads_only_its_text() {
+        let root = parse_form_xml(r#"<fields><field name="a"><value>hi<b>x</b>!</value></field></fields>"#).unwrap();
+        let mut out = Vec::new();
+        walk_xfdf(&root, "", &mut out, 0, &mut 0).unwrap();
+        assert_eq!(out, vec![("a".to_string(), vec!["hi!".to_string()])]);
+    }
+}

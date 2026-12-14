@@ -136,4 +136,16 @@ mod tests {
         assert_eq!(inbox.take(), vec![(id, "page")]);
         assert!(inbox.take().is_empty());
     }
+
+    /// An answer that arrives while its run is reading its inbox is let go, not a panic.
+    #[test]
+    fn an_answer_for_a_busy_inbox_is_dropped() {
+        let mut r: Router<&str> = Router::default();
+        let inbox = Inbox::default();
+        let id = r.send(&inbox, |_| true).expect("sent");
+        let reading = inbox.0.borrow();
+        r.deliver(id, "page");
+        drop(reading);
+        assert!(inbox.take().is_empty());
+    }
 }

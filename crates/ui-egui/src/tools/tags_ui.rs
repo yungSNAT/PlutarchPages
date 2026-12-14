@@ -291,3 +291,98 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, multiline: bool) {
         ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY)).labelled_by(l.id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn tag(num: u32, parent: Option<u32>, depth: usize, page: Option<usize>) -> TagInfo {
+        TagInfo {
+            object: ObjRef::new(num, 0),
+            parent: parent.map(|p| ObjRef::new(p, 0)),
+            depth,
+            kind: if parent.is_some() { "P".into() } else { "Document".into() },
+            title: None,
+            actual_text: None,
+            alt: None,
+            language: None,
+            summary: None,
+            scope: None,
+            page,
+        }
+    }
+
+    #[test]
+    fn several_changed_properties_are_one_edit() {
+        let t = tag(5, None, 0, None);
+        let draft = Draft { title: "Intro".into(), language: "en".into(), ..Draft::from_tag(&t) };
+        assert!(matches!(draft.edit(&t), Some(Edit::Batch { edits, .. }) if edits.len() == 2));
+    }
+
+    #[test]
+    fn selecting_again_in_the_same_document_keeps_it_expanded() {
+        let tags = [tag(5, None, 0, None), tag(6, Some(5), 1, None)];
+        let mut state = State::default();
+        assert!(state.select(DocId(1), &tags, tags[0].object));
+        state.collapsed.insert(tags[0].object);
+        assert!(state.select(DocId(1), &tags, tags[1].object));
+        assert_eq!(state.selected, Some(tags[1].object));
+    }
+
+    type PanelState = (State, Vec<TagInfo>, Vec<TagContentItem>, Option<usize>, Option<Edit>);
+
+    fn harness(tags: Vec<TagInfo>, content: Vec<TagContentItem>) -> Harness<'static, PanelState> {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(egui::vec2(500.0, 900.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, s: &mut PanelState| {
+                if !ready {
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let (page, edit) = panel(ui, &Tokens::get(ui.ctx()), DocId(1), &s.1, &s.2, &mut s.0, true);
+                s.3 = page.or(s.3);
+                s.4 = edit.or(s.4.take());
+            },
+            (State::default(), tags, content, None, None),
+        );
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn a_document_without_tags_says_so() {
+        let h = harness(Vec::new(), Vec::new());
+        h.get_by_label("This document has no editable structure tags.");
+    }
+
+    #[test]
+    fn the_panel_goes_to_pages_reverts_and_moves_tags() {
+        let tags = vec![tag(5, None, 0, Some(1)), tag(6, Some(5), 1, Some(0)), tag(7, Some(5), 1, Some(0))];
+        let content =
+            vec![TagContentItem { page: None, mcid: 1, text: "Hello".into() }, TagContentItem { page: Some(2), mcid: 2, text: String::new() }];
+        let mut h = harness(tags.clone(), content);
+        h.get_by_label("Go to page 2").click();
+        h.run_steps(2);
+        assert_eq!(h.state().3, Some(1));
+        h.get_by_label("MCID 1 · Hello");
+        h.get_by_label("MCID 2 · Go to page 3").click();
+        h.run_steps(2);
+        assert_eq!(h.state().3, Some(2));
+
+        h.state_mut().0.draft.title = "Changed".into();
+        h.run_steps(2);
+        h.get_by_label("Revert changes").click();
+        h.run_steps(2);
+        assert_eq!(h.state().0.draft.title, "");
+
+        h.state_mut().0.selected = Some(tags[1].object);
+        h.state_mut().0.draft = Draft::from_tag(&tags[1]);
+        h.run_steps(2);
+        h.get_by_label("Move tag later").click();
+        h.run_steps(2);
+        assert_eq!(h.state().4, Some(Edit::MoveTag { object: tags[1].object, anchor: tags[2].object, placement: TagPlacement::After }));
+    }
+}

@@ -371,6 +371,31 @@ fn a_replaced_file_keeps_its_group() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A saver outside the replaced file's group can't join it, so the staging file shuts group and
+/// others out rather than handing the group's bits to a group that couldn't read the file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_group_the_saver_is_not_in_leaves_the_staging_file_private() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    // The root folder belongs to root's group; a saver in it, or root itself, could join.
+    let keep = std::fs::metadata("/").unwrap();
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_default().to_owned();
+    let uid_root = field("Uid:").split_whitespace().nth(1) == Some("0");
+    let in_group = field("Groups:").split_whitespace().chain(field("Gid:").split_whitespace()).any(|g| g == keep.gid().to_string());
+    if uid_root || in_group {
+        eprintln!("skipped: the saver can join the root folder's group");
+        return;
+    }
+    let dir = test_dir("foreign-group");
+    let file = std::fs::File::create(dir.join("staged")).unwrap();
+    let mode = kept_permissions(&file, &keep).mode();
+    assert_eq!(mode & 0o077, 0, "group and others get nothing: {mode:o}");
+    assert_eq!(mode & 0o700, keep.permissions().mode() & 0o700);
+    drop(file);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #2658: a save replaces the file, but the document is the same one: it keeps its creation
 /// date where the system lets a program set it.
 #[cfg(any(windows, target_os = "macos"))]

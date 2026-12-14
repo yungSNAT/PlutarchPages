@@ -206,4 +206,17 @@ mod cov_tests {
         // 2026-01-01 is a Thursday, not a Monday.
         assert_eq!(pattern_to_iso("Monday 2026-01-01", "EEEE YYYY-MM-DD"), None);
     }
+
+    #[test]
+    fn a_weekday_name_must_match_the_date() {
+        // 1 January 2026 is a Thursday.
+        assert_eq!(pattern_to_iso("Monday 2026-01-01", "dddd yyyy-mm-dd"), None);
+        assert_eq!(pattern_to_iso("Thursday 2026-01-01", "dddd yyyy-mm-dd").as_deref(), Some("2026-01-01"));
+    }
+
+    #[test]
+    fn the_sibling_date_fixture_carries_its_data() {
+        let xdp = crate::fixtures::sibling_date_template("<form><due>20260101</due></form>");
+        assert!(xdp.contains("<xfa:data><form><due>20260101</due></form></xfa:data>"));
+    }
 }

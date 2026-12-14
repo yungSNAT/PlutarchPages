@@ -642,3 +642,6 @@ mod review_tests {
         assert!(app.comment_clipboard.is_none(), "the comment was not copied");
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

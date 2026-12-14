@@ -670,4 +670,29 @@ mod tests {
             "pressing Delete with one object selected must queue that object's deletion as one edit"
         );
     }
+
+    /// A move refused for vertical or clipping text says which; anything else says to try again.
+    #[test]
+    fn a_refused_move_says_why_in_the_interface_language() {
+        use pdfcraft_engine::EditError;
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let said = |m: &str| move_error(&EditError::Print(m.into()));
+        assert_eq!(said("vertical text cannot be moved in a group"), "Vertical text cannot be moved with this selection.");
+        assert_eq!(
+            said("text used as a clipping path cannot be moved in a group"),
+            "Text used as a clipping path cannot be moved with this selection."
+        );
+        assert_eq!(said("anything else"), "These objects could not be moved. Select them again and try a smaller move.");
+    }
+
+    /// An object added in PdfCraft and selected on its own is the page's one object.
+    #[test]
+    fn an_added_object_selected_alone_is_the_single_target() {
+        let page = pdfcraft_render::PageInfo { width: 300.0, height: 400.0, label: String::new(), crop: [0.0, 0.0, 300.0, 400.0], rotation: 0 };
+        let info = pdfcraft_render::DocInfo { pages: vec![page], ..Default::default() };
+        let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default());
+        view.content.selected = Some((0, 3));
+        assert_eq!(single(&view, 0), Some(t(ObjectKind::Added, 3)));
+        assert_eq!(single(&view, 1), None);
+    }
 }
