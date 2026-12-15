@@ -43,17 +43,21 @@ fn thumbnail_scan_handles_cycles_and_ignores_non_page_fields() {
     use crate::sanitize::{Hidden, remove_hidden, scan_only};
     let mut doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>".to_vec(),
-        b"<< /Kids [2 0 R 3 0 R 4 0 R 5 0 R] /Count 1 >>".to_vec(),
+        b"<< /Kids [2 0 R 3 0 R 4 0 R 5 0 R 8 0 R 9 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Thumb 7 0 R >>".to_vec(),
         b"<< /Subtype /Widget /Thumb (KEEP) >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /FT /Tx /T (field) /Kids [4 0 R] >>".to_vec(),
         stream("/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"x"),
+        b"<< /Type /Pages /Count 0 >>".to_vec(),
+        b"<< /Type /XObject /Thumb (KEEP) >>".to_vec(),
     ]);
     let private = [Hidden::PrivateData];
     assert_eq!(scan_only(&doc, &private), [(Hidden::PrivateData, 1)]);
     assert_eq!(remove_hidden(&mut doc, &private).unwrap(), [(Hidden::PrivateData, 1)]);
-    assert!(doc.get(ObjRef::new(4, 0)).as_dict().unwrap().contains(b"Thumb"));
+    for non_page in [4, 9] {
+        assert!(doc.get(ObjRef::new(non_page, 0)).as_dict().unwrap().contains(b"Thumb"));
+    }
 }
 
 /// Upstream keeps an image removed under a mark that another of the page's content streams, with
