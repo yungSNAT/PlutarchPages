@@ -1,71 +1,8 @@
 use super::commands::{parse_dpi, read};
-use super::options::{AUDIT_OPTIONS, CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, positional, validate_options};
+use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
 };
-
-/// Print redaction audit findings as JSON. Fail on covered text, unapplied marks, text in unreferenced
-/// streams or audit errors.
-pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
-    validate_options("audit", args, AUDIT_OPTIONS)?;
-    let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
-    let bytes = read(path)?;
-    let password = flag(args, "--password");
-    let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
-    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{path}: {e}"))?;
-    // The same count for the file before it was redacted, to show what the redaction took out.
-    let before = match flag(args, "--before") {
-        Some(original) => {
-            let doc = pdfcraft_cos::Document::open_with_password(read(original)?, flag(args, "--before-password"))
-                .map_err(|e| format!("{original}: {e}"))?;
-            let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{original}: {e}"))?;
-            Some((original, leaks(&report)))
-        }
-        None => None,
-    };
-    // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
-    // reports them; the page geometry is read only when there is something to place.
-    let info = if report.page_findings.is_empty() {
-        None
-    } else {
-        let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
-        Some(inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?)
-    };
-    let failures = leaks(&report);
-    let items: Vec<serde_json::Value> = report
-        .page_findings
-        .into_iter()
-        .map(|f| {
-            let rect = f.rect.map(|v| v as f32);
-            serde_json::json!({
-                "page": f.page + 1,
-                "kind": f.kind.id(),
-                "rect": info.as_ref().map_or(rect, |i| pdfcraft_automation::view_rect(i, f.page, rect)),
-                "covered_text": f.covered_text,
-            })
-        })
-        .collect();
-    let document: Vec<_> = report.document_findings.iter().map(|f| serde_json::json!({ "kind": f.kind, "count": f.count })).collect();
-    let mut line =
-        serde_json::json!({ "file": path, "findings": items, "count": items.len(), "document_findings": document, "document_count": document.len() });
-    if let Some((original, before)) = before {
-        line["leaks"] = failures.into();
-        line["before"] = serde_json::json!({ "file": original, "leaks": before });
-    }
-    println!("{line}");
-    if let Some((_, before)) = before {
-        eprintln!("leaks: {before} before -> {failures} after");
-    }
-    if failures == 0 { Ok(()) } else { Err(format!("audit: {failures} potential redaction leak finding(s)").into()) }
-}
-
-/// The findings that fail the audit: covered text, text hidden under white, unapplied marks, and
-/// text in a stream nothing refers to, which is still in the file as covered text is.
-fn leaks(report: &pdfcraft_audit::AuditReport) -> usize {
-    use pdfcraft_audit::FindingKind::{CoveredText, HiddenUnderWhite, UnappliedMark};
-    let unreferenced = report.document_findings.iter().filter(|f| f.kind == "unreferenced-text").map(|f| f.count).sum::<usize>();
-    report.page_findings.iter().filter(|f| matches!(f.kind, CoveredText | HiddenUnderWhite | UnappliedMark)).count() + unreferenced
-}
 
 /// Child-process body for `check`: prints one JSON line.
 pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {

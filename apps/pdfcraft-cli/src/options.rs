@@ -4,6 +4,26 @@ pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// Collect every value supplied for `name`, walking option specs so another option's value is
+/// never mistaken for `name`. Fails when `name` is given without a following value.
+pub(crate) fn option_values<'a>(command: &str, args: &'a [String], specs: &[OptionSpec], name: &str) -> Result<Vec<&'a str>, CliError> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => {
+                if spec.name == name {
+                    let val = args.get(i + 1).map(String::as_str).ok_or_else(|| format!("{command}: {name} needs a value"))?;
+                    out.push(val);
+                }
+                i += 2;
+            }
+            Some(_) | None => i += 1,
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OptionSpec {
     pub(crate) name: &'static str,
@@ -80,6 +100,8 @@ pub(crate) const AUDIT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--before", takes_value: true },
     OptionSpec { name: "--before-password", takes_value: true },
+    OptionSpec { name: "--report", takes_value: true },
+    OptionSpec { name: "--forbid", takes_value: true },
 ];
 
 pub(crate) const TEXT_OPTIONS: &[OptionSpec] =
@@ -149,4 +171,25 @@ pub(crate) fn positional<'a>(args: &'a [String], specs: &[OptionSpec]) -> Vec<&'
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn option_values_skips_flag_specs_and_other_option_values() {
+        let specs = &[
+            OptionSpec { name: "--edit", takes_value: false },
+            OptionSpec { name: "--password", takes_value: true },
+            OptionSpec { name: "--forbid", takes_value: true },
+        ];
+        let args: Vec<String> =
+            ["--edit", "file.pdf", "--password", "--forbid", "--forbid", "--password", "--forbid", "secret"].into_iter().map(String::from).collect();
+        assert_eq!(option_values("audit", &args, specs, "--forbid").unwrap(), vec!["--password", "secret"]);
+        assert_eq!(option_values("audit", &args, specs, "--password").unwrap(), vec!["--forbid"]);
+        let missing: Vec<String> = ["--edit", "--forbid"].into_iter().map(String::from).collect();
+        let err = option_values("audit", &missing, specs, "--forbid").unwrap_err().to_string();
+        assert_eq!(err, "audit: --forbid needs a value");
+    }
 }
