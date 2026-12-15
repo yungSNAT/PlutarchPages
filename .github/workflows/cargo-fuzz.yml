@@ -79,7 +79,8 @@ jobs:
             # Odd first byte: a container of five empty sections and an empty model file.
             model) printf '\001\0\0\0\0\0\0\0\0\0\0' > "$corpus/seed" ;;
           esac
-          cargo +nightly fuzz run "$TARGET" "$corpus" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=4096 -timeout=10
+          # The Linux binary defaults to musl. Ubuntu's nightly uses GNU.
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$TARGET" "$corpus" -- -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=4096 -timeout=10
       - name: Keep the crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
