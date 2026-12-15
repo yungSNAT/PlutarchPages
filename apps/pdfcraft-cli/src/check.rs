@@ -45,23 +45,33 @@ fn first_option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, C
     Ok(option_values("audit", args, AUDIT_OPTIONS, name)?.into_iter().next())
 }
 
+fn collect_page_texts<F>(path: &str, expected_pages: usize, renderer_pages: usize, mut extract_page: F) -> Result<Vec<String>, CliError>
+where
+    F: FnMut(usize) -> (Option<String>, Option<String>),
+{
+    if renderer_pages != expected_pages {
+        return Err(format!("{path}: renderer opened {renderer_pages} of {expected_pages} pages").into());
+    }
+    let mut pages = Vec::with_capacity(renderer_pages);
+    for page in 0..renderer_pages {
+        match extract_page(page) {
+            (_, Some(e)) => return Err(format!("{path}: page {} text failed: {e}", page + 1).into()),
+            (Some(text), None) => pages.push(text),
+            (None, None) => return Err(format!("{path}: page {} returned no text payload", page + 1).into()),
+        }
+    }
+    Ok(pages)
+}
+
 fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &str) -> Result<Vec<String>, CliError> {
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
     let info = inspect(bytes.clone(), render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?;
     let mut renderer = PageRenderer::new(bytes, RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() });
-    if renderer.page_count() != info.pages.len() {
-        return Err(format!("{path}: renderer opened {} of {} pages", renderer.page_count(), info.pages.len()).into());
-    }
-    let mut pages = Vec::with_capacity(renderer.page_count());
-    for page in 0..renderer.page_count() {
+    let renderer_pages = renderer.page_count();
+    collect_page_texts(path, info.pages.len(), renderer_pages, |page| {
         let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false });
-        if let Some(e) = out.error {
-            return Err(format!("{path}: page {} text failed: {e}", page + 1).into());
-        }
-        let text = out.text.ok_or_else(|| format!("{path}: page {} returned no text payload", page + 1))?;
-        pages.push(text.plain_text());
-    }
-    Ok(pages)
+        (out.text.map(|t| t.plain_text()), out.error)
+    })
 }
 
 /// Checks each forbidden substring against extracted page text and covered-text findings without
@@ -511,5 +521,32 @@ mod tests {
         let found = collect_with(&[locked.to_string_lossy().as_ref()], |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
         assert!(found.is_empty());
         assert_eq!(collect(&[locked.to_string_lossy().as_ref()]), [hidden]);
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vectors() {
+        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn collect_page_texts_fails_closed_on_incomplete_pages_errors_or_missing_payload() {
+        let page_ok = |p| (Some(format!("page {}", p + 1)), None);
+        let ok = collect_page_texts("doc.pdf", 2, 2, page_ok).unwrap();
+        assert_eq!(ok, vec!["page 1", "page 2"]);
+
+        let partial = collect_page_texts("doc.pdf", 2, 1, page_ok).unwrap_err().to_string();
+        assert_eq!(partial, "doc.pdf: renderer opened 1 of 2 pages");
+
+        let zero = collect_page_texts("doc.pdf", 2, 0, page_ok).unwrap_err().to_string();
+        assert_eq!(zero, "doc.pdf: renderer opened 0 of 2 pages");
+
+        let failed = collect_page_texts("doc.pdf", 2, 2, |p| if p == 1 { (None, Some("corrupt stream".into())) } else { (Some("ok".into()), None) })
+            .unwrap_err()
+            .to_string();
+        assert_eq!(failed, "doc.pdf: page 2 text failed: corrupt stream");
+
+        let missing = collect_page_texts("doc.pdf", 1, 1, |_| (None, None)).unwrap_err().to_string();
+        assert_eq!(missing, "doc.pdf: page 1 returned no text payload");
     }
 }

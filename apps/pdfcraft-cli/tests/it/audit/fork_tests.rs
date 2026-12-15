@@ -4,7 +4,19 @@
 //! PlutarchPages' own tests of the parent module, kept apart from upstream's so upstream merges
 //! leave its file alone (PATCHES.md, 'Merging upstream').
 
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
+
 use super::*;
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
 
 /// Text whited out under an opaque white box is still in the file: `hidden-under-white` fails
 /// the audit as covered text does.
@@ -113,6 +125,9 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     std::fs::write(&original, &orig_bytes).unwrap();
     std::fs::write(&redacted, &red_bytes).unwrap();
 
+    let orig_sha = sha256_hex(&orig_bytes);
+    let red_sha = sha256_hex(&red_bytes);
+
     let out = Command::new(BIN).arg("audit").arg(&original).args(["--report", "json"]).output().unwrap();
     assert!(!out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -122,7 +137,7 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["clean"], false);
     assert_eq!(report["page_finding_count"], 2);
-    assert_eq!(report["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["sha256"], orig_sha);
     assert_eq!(report["page_findings"][0]["covered_text_chars"], 10);
     assert!(report["page_findings"][0].get("covered_text").is_none());
 
@@ -131,8 +146,9 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
     assert_eq!(report["clean"], true);
     assert_eq!(report["leaks"], 0);
+    assert_eq!(report["sha256"], red_sha);
     assert_eq!(report["before"]["leaks"], 2);
-    assert_eq!(report["before"]["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["before"]["sha256"], orig_sha);
     assert_ne!(report["sha256"], report["before"]["sha256"]);
 }
 
@@ -194,4 +210,69 @@ fn audit_forbid_enforces_no_text_check_without_leaking_patterns() {
     let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
     assert!(report.get("before").is_none(), "{report}");
     assert_eq!(report["forbid_passed"], true);
+}
+
+/// `--forbid` verifies encrypted PDFs when unlocked, refuses locked or malformed PDFs without
+/// printing JSON or echoing forbidden patterns, and parses option-shaped forbidden values before
+/// `--password`.
+#[test]
+fn audit_forbid_handles_encrypted_and_malformed_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let encrypted = dir.path().join("encrypted.pdf");
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture("BT /F1 24 Tf 100 700 Td (TFN-998877) Tj ET", "", ""))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "user",
+        owner_password: "owner",
+        permissions: 0,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let enc_bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let enc_sha = sha256_hex(&enc_bytes);
+    std::fs::write(&encrypted, &enc_bytes).unwrap();
+
+    for bad_pw in [&[][..], &["--password", "wrong"][..], &["--password"][..]] {
+        let out = Command::new(BIN).arg("audit").arg(&encrypted).args(["--forbid", "TFN-998877"]).args(bad_pw).output().unwrap();
+        assert!(!out.status.success(), "{bad_pw:?}");
+        assert!(out.stdout.is_empty(), "{bad_pw:?}: {}", String::from_utf8_lossy(&out.stdout));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("TFN-998877"));
+    }
+
+    let out = Command::new(BIN).arg("audit").arg(&encrypted).args(["--password", "user", "--forbid", "TFN-998877"]).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("TFN-998877") && !stderr.contains("TFN-998877"), "pattern leaked: {stdout} | {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["sha256"], enc_sha);
+    assert_eq!(report["forbid_passed"], false);
+    assert_eq!(report["forbidden_hits"][0]["pages"], serde_json::json!([1, 2]));
+
+    let out = Command::new(BIN).arg("audit").arg(&encrypted).args(["--forbid", "--password", "--password", "user"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(report["sha256"], enc_sha);
+    assert_eq!(report["forbid_passed"], true);
+    assert_eq!(report["clean"], true);
+
+    let junk = dir.path().join("junk.pdf");
+    std::fs::write(&junk, b"not a pdf").unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&junk).args(["--forbid", "SECRET-VAL"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("junk.pdf") && !stderr.contains("SECRET-VAL"), "{stderr}");
+
+    // COS opens a 0-page PDF cleanly, so `--forbid` must still fail closed when page inspection rejects it.
+    let zero_pages = dir.path().join("zero_pages.pdf");
+    let zero_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000066 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n126\n%%EOF\n";
+    std::fs::write(&zero_pages, zero_pdf).unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&zero_pages).args(["--forbid", "SECRET-VAL"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no pages") && !stderr.contains("SECRET-VAL"), "{stderr}");
 }
