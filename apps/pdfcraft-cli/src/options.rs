@@ -4,6 +4,27 @@ pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// Collect every value supplied for `name`, walking option specs so another option's value is
+/// never mistaken for `name`. Fails when `name` is given without a following value.
+pub(crate) fn option_values<'a>(command: &str, args: &'a [String], specs: &[OptionSpec], name: &str) -> Result<Vec<&'a str>, CliError> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => {
+                if spec.name == name {
+                    let val = args.get(i + 1).map(String::as_str).ok_or_else(|| format!("{command}: {name} needs a value"))?;
+                    out.push(val);
+                }
+                i += 2;
+            }
+            Some(_) => i += 1,
+            None => i += 1,
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OptionSpec {
     pub(crate) name: &'static str,
@@ -80,6 +101,8 @@ pub(crate) const AUDIT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--password", takes_value: true },
     OptionSpec { name: "--before", takes_value: true },
     OptionSpec { name: "--before-password", takes_value: true },
+    OptionSpec { name: "--report", takes_value: true },
+    OptionSpec { name: "--forbid", takes_value: true },
 ];
 
 pub(crate) const TEXT_OPTIONS: &[OptionSpec] =

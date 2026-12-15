@@ -101,3 +101,77 @@ fn audit_before_fails_on_an_unreadable_original() {
     assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
     assert!(String::from_utf8_lossy(&out.stderr).contains("missing.pdf"), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// `--report json` emits content-free schema v1 JSON with SHA-256 hashes and never prints
+/// covered text, whilst `--before` records both hashes and leak counts.
+#[test]
+fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (original, redacted) = (dir.path().join("orig.pdf"), dir.path().join("red.pdf"));
+    let orig_bytes = fixture(COVERED, "", "");
+    let red_bytes = fixture(REDACTED, "", "");
+    std::fs::write(&original, &orig_bytes).unwrap();
+    std::fs::write(&redacted, &red_bytes).unwrap();
+
+    let out = Command::new(BIN).arg("audit").arg(&original).args(["--report", "json"]).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("TOP SECRET") && !stderr.contains("TOP SECRET"), "secret leaked: {stdout} | {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["clean"], false);
+    assert_eq!(report["page_finding_count"], 2);
+    assert_eq!(report["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["page_findings"][0]["covered_text_chars"], 10);
+    assert!(report["page_findings"][0].get("covered_text").is_none());
+
+    let out = Command::new(BIN).arg("audit").arg(&redacted).arg("--before").arg(&original).args(["--report", "json"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(report["clean"], true);
+    assert_eq!(report["leaks"], 0);
+    assert_eq!(report["before"]["leaks"], 2);
+    assert_eq!(report["before"]["sha256"].as_str().unwrap().len(), 64);
+    assert_ne!(report["sha256"], report["before"]["sha256"]);
+}
+
+/// `--forbid` fails when any forbidden substring remains on any page without echoing the secret,
+/// passes on redacted output, and rejects invalid/empty options cleanly.
+#[test]
+fn audit_forbid_enforces_no_text_check_without_leaking_patterns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plain, redacted) = (dir.path().join("plain.pdf"), dir.path().join("red.pdf"));
+    std::fs::write(&plain, fixture("BT /F1 24 Tf 100 700 Td (TFN-998877) Tj ET", "", "")).unwrap();
+    std::fs::write(&redacted, fixture(REDACTED, "", "")).unwrap();
+
+    let out = Command::new(BIN).arg("audit").arg(&plain).args(["--report", "json", "--forbid", "TFN-998877", "--forbid", "ABSENT"]).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("TFN-998877") && !stderr.contains("TFN-998877"), "pattern leaked: {stdout} | {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["clean"], false);
+    assert_eq!(report["forbid_passed"], false);
+    assert_eq!(report["forbidden_hits"][0]["pattern_index"], 0);
+    assert_eq!(report["forbidden_hits"][0]["pages"], serde_json::json!([1, 2]));
+
+    let out = Command::new(BIN)
+        .arg("audit")
+        .arg(&redacted)
+        .args(["--report", "json", "--forbid", "TFN-998877", "--password", "--forbid"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(report["clean"], true);
+    assert_eq!(report["forbid_passed"], true);
+    assert_eq!(report["forbidden_hits"], serde_json::json!([]));
+
+    for bad in [&["--report", "yaml"][..], &["--report", "json", "--report", "json"][..], &["--report"][..], &["--forbid", ""][..], &["--forbid"][..]]
+    {
+        let out = Command::new(BIN).arg("audit").arg(&redacted).args(bad).output().unwrap();
+        assert!(!out.status.success(), "{bad:?}");
+        assert!(out.stdout.is_empty(), "{bad:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}

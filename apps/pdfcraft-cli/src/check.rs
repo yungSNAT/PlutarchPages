@@ -1,37 +1,137 @@
+use std::fmt::Write as _;
+
+use sha2::{Digest, Sha256};
+
 use super::commands::{parse_dpi, read};
-use super::options::{AUDIT_OPTIONS, CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, positional, validate_options};
+use super::options::{AUDIT_OPTIONS, CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, option_values, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
 };
 
-/// Print redaction audit findings as JSON. Fail on covered text, unapplied marks, text in unreferenced
-/// streams or audit errors.
-pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
-    validate_options("audit", args, AUDIT_OPTIONS)?;
-    let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
-    let bytes = read(path)?;
-    let password = flag(args, "--password");
-    let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
-    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{path}: {e}"))?;
-    // The same count for the file before it was redacted, to show what the redaction took out.
-    let before = match flag(args, "--before") {
-        Some(original) => {
-            let doc = pdfcraft_cos::Document::open_with_password(read(original)?, flag(args, "--before-password"))
-                .map_err(|e| format!("{original}: {e}"))?;
-            let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{original}: {e}"))?;
-            Some((original, leaks(&report)))
+struct BeforeAudit<'a> {
+    file: &'a str,
+    sha256: String,
+    leaks: usize,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn parse_audit_report(args: &[String]) -> Result<bool, CliError> {
+    let values = option_values("audit", args, AUDIT_OPTIONS, "--report")?;
+    match values.as_slice() {
+        [] => Ok(false),
+        ["json"] => Ok(true),
+        [other] => Err(format!("audit: unsupported --report value {other:?}; expected json").into()),
+        _ => Err("audit: --report may only be supplied once".into()),
+    }
+}
+
+fn parse_forbid_patterns(args: &[String]) -> Result<Vec<&str>, CliError> {
+    let values = option_values("audit", args, AUDIT_OPTIONS, "--forbid")?;
+    if values.iter().any(|v| v.is_empty()) {
+        return Err("audit: --forbid requires a non-empty substring".into());
+    }
+    Ok(values)
+}
+
+fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &str) -> Result<Vec<String>, CliError> {
+    let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
+    let mut renderer = PageRenderer::new(bytes.clone(), RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() });
+    if renderer.page_count() == 0 {
+        let info = inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?;
+        if !info.pages.is_empty() {
+            return Err(format!("{path}: document text could not be parsed").into());
         }
-        None => None,
+    }
+    let mut pages = Vec::with_capacity(renderer.page_count());
+    for page in 0..renderer.page_count() {
+        let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false });
+        if let Some(e) = out.error {
+            return Err(format!("{path}: page {} text failed: {e}", page + 1).into());
+        }
+        pages.push(out.text.map(|t| t.plain_text()).unwrap_or_default());
+    }
+    Ok(pages)
+}
+
+/// Checks each forbidden substring against extracted page text and covered-text findings without
+/// ever echoing the substring itself in the returned JSON values.
+fn check_forbidden(
+    bytes: Arc<Vec<u8>>,
+    password: Option<&str>,
+    path: &str,
+    report: &pdfcraft_audit::AuditReport,
+    patterns: &[&str],
+) -> Result<Vec<serde_json::Value>, CliError> {
+    let page_texts = extract_all_pages_text(bytes, password, path)?;
+    let mut hits = Vec::new();
+    for (idx, pat) in patterns.iter().enumerate() {
+        let pages: Vec<usize> = page_texts.iter().enumerate().filter_map(|(p, t)| t.contains(pat).then_some(p + 1)).collect();
+        let covered = report.page_findings.iter().filter(|f| f.covered_text.contains(pat)).count();
+        if !pages.is_empty() || covered > 0 {
+            hits.push(serde_json::json!({ "pattern_index": idx, "pages": pages, "covered_findings": covered }));
+        }
+    }
+    Ok(hits)
+}
+
+fn audit_before<'a>(args: &'a [String]) -> Result<Option<BeforeAudit<'a>>, CliError> {
+    let Some(original) = flag(args, "--before") else {
+        return Ok(None);
     };
-    // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
-    // reports them; the page geometry is read only when there is something to place.
+    let bytes = read(original)?;
+    let sha256 = sha256_hex(&bytes);
+    let doc = pdfcraft_cos::Document::open_with_password(bytes, flag(args, "--before-password")).map_err(|e| format!("{original}: {e}"))?;
+    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{original}: {e}"))?;
+    Ok(Some(BeforeAudit { file: original, sha256, leaks: leaks(&report) }))
+}
+
+fn build_content_free_report(
+    path: &str,
+    sha256: &str,
+    report: &pdfcraft_audit::AuditReport,
+    failures: usize,
+    before: Option<&BeforeAudit<'_>>,
+    forbid_hits: Option<&[serde_json::Value]>,
+) -> Result<serde_json::Value, CliError> {
+    let mut line: serde_json::Value = serde_json::from_str(&report.to_content_free_json()).map_err(|e| format!("audit: internal JSON error: {e}"))?;
+    let forbid_passed = forbid_hits.is_none_or(<[serde_json::Value]>::is_empty);
+    line["file"] = path.into();
+    line["sha256"] = sha256.into();
+    line["leaks"] = failures.into();
+    line["clean"] = (report.is_clean() && forbid_passed).into();
+    if let Some(b) = before {
+        line["before"] = serde_json::json!({ "file": b.file, "sha256": b.sha256, "leaks": b.leaks });
+    }
+    if let Some(hits) = forbid_hits {
+        line["forbid_passed"] = forbid_passed.into();
+        line["forbidden_hits"] = serde_json::Value::Array(hits.to_vec());
+    }
+    Ok(line)
+}
+
+fn build_legacy_report(
+    path: &str,
+    bytes: Arc<Vec<u8>>,
+    password: Option<&str>,
+    report: pdfcraft_audit::AuditReport,
+    failures: usize,
+    before: Option<&BeforeAudit<'_>>,
+    forbid_hits: Option<&[serde_json::Value]>,
+) -> Result<serde_json::Value, CliError> {
     let info = if report.page_findings.is_empty() {
         None
     } else {
         let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
         Some(inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?)
     };
-    let failures = leaks(&report);
     let items: Vec<serde_json::Value> = report
         .page_findings
         .into_iter()
@@ -48,15 +148,50 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     let document: Vec<_> = report.document_findings.iter().map(|f| serde_json::json!({ "kind": f.kind, "count": f.count })).collect();
     let mut line =
         serde_json::json!({ "file": path, "findings": items, "count": items.len(), "document_findings": document, "document_count": document.len() });
-    if let Some((original, before)) = before {
+    if let Some(b) = before {
         line["leaks"] = failures.into();
-        line["before"] = serde_json::json!({ "file": original, "leaks": before });
+        line["before"] = serde_json::json!({ "file": b.file, "leaks": b.leaks });
     }
+    if let Some(hits) = forbid_hits {
+        line["forbid_passed"] = hits.is_empty().into();
+        line["forbidden_hits"] = serde_json::Value::Array(hits.to_vec());
+    }
+    Ok(line)
+}
+
+/// Print redaction audit findings as JSON. Fail on covered text, unapplied marks, text in unreferenced
+/// streams, forbidden substrings, or audit errors.
+pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
+    validate_options("audit", args, AUDIT_OPTIONS)?;
+    let content_free = parse_audit_report(args)?;
+    let forbid_patterns = parse_forbid_patterns(args)?;
+    let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
+    let bytes = read(path)?;
+    let sha256 = sha256_hex(&bytes);
+    let password = flag(args, "--password");
+    let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
+    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{path}: {e}"))?;
+    let before = audit_before(args)?;
+    let failures = leaks(&report);
+    let forbid_hits =
+        if forbid_patterns.is_empty() { None } else { Some(check_forbidden(bytes.clone(), password, path, &report, &forbid_patterns)?) };
+    let line = if content_free {
+        build_content_free_report(path, &sha256, &report, failures, before.as_ref(), forbid_hits.as_deref())?
+    } else {
+        build_legacy_report(path, bytes, password, report, failures, before.as_ref(), forbid_hits.as_deref())?
+    };
     println!("{line}");
-    if let Some((_, before)) = before {
-        eprintln!("leaks: {before} before -> {failures} after");
+    if let Some(b) = before {
+        eprintln!("leaks: {} before -> {failures} after", b.leaks);
     }
-    if failures == 0 { Ok(()) } else { Err(format!("audit: {failures} potential redaction leak finding(s)").into()) }
+    let forbid_count = forbid_hits.as_ref().map_or(0, Vec::len);
+    if failures > 0 {
+        return Err(format!("audit: {failures} potential redaction leak finding(s)").into());
+    }
+    if forbid_count > 0 {
+        return Err(format!("audit: {forbid_count} forbidden text pattern(s) matched").into());
+    }
+    Ok(())
 }
 
 /// The findings that fail the audit: covered text, text hidden under white, unapplied marks, and
