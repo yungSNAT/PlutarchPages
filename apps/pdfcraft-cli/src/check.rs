@@ -41,14 +41,16 @@ fn parse_forbid_patterns(args: &[String]) -> Result<Vec<&str>, CliError> {
     Ok(values)
 }
 
+fn first_option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, CliError> {
+    Ok(option_values("audit", args, AUDIT_OPTIONS, name)?.into_iter().next())
+}
+
 fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &str) -> Result<Vec<String>, CliError> {
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
-    let mut renderer = PageRenderer::new(bytes.clone(), RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() });
-    if renderer.page_count() == 0 {
-        let info = inspect(bytes, render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?;
-        if !info.pages.is_empty() {
-            return Err(format!("{path}: document text could not be parsed").into());
-        }
+    let info = inspect(bytes.clone(), render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?;
+    let mut renderer = PageRenderer::new(bytes, RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() });
+    if renderer.page_count() != info.pages.len() {
+        return Err(format!("{path}: renderer opened {} of {} pages", renderer.page_count(), info.pages.len()).into());
     }
     let mut pages = Vec::with_capacity(renderer.page_count());
     for page in 0..renderer.page_count() {
@@ -56,7 +58,8 @@ fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &st
         if let Some(e) = out.error {
             return Err(format!("{path}: page {} text failed: {e}", page + 1).into());
         }
-        pages.push(out.text.map(|t| t.plain_text()).unwrap_or_default());
+        let text = out.text.ok_or_else(|| format!("{path}: page {} returned no text payload", page + 1))?;
+        pages.push(text.plain_text());
     }
     Ok(pages)
 }
@@ -83,12 +86,13 @@ fn check_forbidden(
 }
 
 fn audit_before<'a>(args: &'a [String]) -> Result<Option<BeforeAudit<'a>>, CliError> {
-    let Some(original) = flag(args, "--before") else {
+    let Some(original) = first_option(args, "--before")? else {
         return Ok(None);
     };
     let bytes = read(original)?;
     let sha256 = sha256_hex(&bytes);
-    let doc = pdfcraft_cos::Document::open_with_password(bytes, flag(args, "--before-password")).map_err(|e| format!("{original}: {e}"))?;
+    let before_pw = first_option(args, "--before-password")?;
+    let doc = pdfcraft_cos::Document::open_with_password(bytes, before_pw).map_err(|e| format!("{original}: {e}"))?;
     let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{original}: {e}"))?;
     Ok(Some(BeforeAudit { file: original, sha256, leaks: leaks(&report) }))
 }
@@ -124,7 +128,6 @@ fn build_legacy_report(
     report: pdfcraft_audit::AuditReport,
     failures: usize,
     before: Option<&BeforeAudit<'_>>,
-    forbid_hits: Option<&[serde_json::Value]>,
 ) -> Result<serde_json::Value, CliError> {
     let info = if report.page_findings.is_empty() {
         None
@@ -152,10 +155,6 @@ fn build_legacy_report(
         line["leaks"] = failures.into();
         line["before"] = serde_json::json!({ "file": b.file, "leaks": b.leaks });
     }
-    if let Some(hits) = forbid_hits {
-        line["forbid_passed"] = hits.is_empty().into();
-        line["forbidden_hits"] = serde_json::Value::Array(hits.to_vec());
-    }
     Ok(line)
 }
 
@@ -163,22 +162,22 @@ fn build_legacy_report(
 /// streams, forbidden substrings, or audit errors.
 pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     validate_options("audit", args, AUDIT_OPTIONS)?;
-    let content_free = parse_audit_report(args)?;
+    let report_json = parse_audit_report(args)?;
     let forbid_patterns = parse_forbid_patterns(args)?;
     let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
     let bytes = read(path)?;
     let sha256 = sha256_hex(&bytes);
-    let password = flag(args, "--password");
+    let password = first_option(args, "--password")?;
     let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
     let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{path}: {e}"))?;
     let before = audit_before(args)?;
     let failures = leaks(&report);
     let forbid_hits =
         if forbid_patterns.is_empty() { None } else { Some(check_forbidden(bytes.clone(), password, path, &report, &forbid_patterns)?) };
-    let line = if content_free {
+    let line = if report_json || !forbid_patterns.is_empty() {
         build_content_free_report(path, &sha256, &report, failures, before.as_ref(), forbid_hits.as_deref())?
     } else {
-        build_legacy_report(path, bytes, password, report, failures, before.as_ref(), forbid_hits.as_deref())?
+        build_legacy_report(path, bytes, password, report, failures, before.as_ref())?
     };
     println!("{line}");
     if let Some(b) = before {

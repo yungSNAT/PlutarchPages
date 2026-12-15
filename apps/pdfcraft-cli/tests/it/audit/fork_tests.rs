@@ -174,4 +174,24 @@ fn audit_forbid_enforces_no_text_check_without_leaking_patterns() {
         assert!(!out.status.success(), "{bad:?}");
         assert!(out.stdout.is_empty(), "{bad:?}: {}", String::from_utf8_lossy(&out.stdout));
     }
+
+    // `--forbid` without `--report json` forces content-free output so covered text never leaks,
+    // and option-shaped forbidden values like `--before` are never misinterpreted as options.
+    let covered = dir.path().join("covered.pdf");
+    std::fs::write(&covered, fixture(COVERED, "", "")).unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&covered).args(["--forbid", "TOP SECRET"]).output().unwrap();
+    assert!(!out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("TOP SECRET") && !stderr.contains("TOP SECRET"), "secret leaked: {stdout} | {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert!(report["page_findings"][0].get("covered_text").is_none());
+    assert_eq!(report["forbidden_hits"][0]["covered_findings"], 2);
+
+    let out = Command::new(BIN).arg("audit").arg(&redacted).args(["--forbid", "--before", "--report", "json"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert!(report.get("before").is_none(), "{report}");
+    assert_eq!(report["forbid_passed"], true);
 }
