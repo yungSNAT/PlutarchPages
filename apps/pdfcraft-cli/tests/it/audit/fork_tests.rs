@@ -135,6 +135,7 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     assert!(!stdout.contains("TOP SECRET") && !stderr.contains("TOP SECRET"), "secret leaked: {stdout} | {stderr}");
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["schema_version"], 1);
+    assert!(report.get("file").is_none(), "{report}");
     assert_eq!(report["clean"], false);
     assert_eq!(report["page_finding_count"], 2);
     assert_eq!(report["sha256"], orig_sha);
@@ -144,6 +145,8 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     let out = Command::new(BIN).arg("audit").arg(&redacted).arg("--before").arg(&original).args(["--report", "json"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let report: serde_json::Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert!(report.get("file").is_none(), "{report}");
+    assert!(report["before"].get("file").is_none(), "{report}");
     assert_eq!(report["clean"], true);
     assert_eq!(report["leaks"], 0);
     assert_eq!(report["sha256"], red_sha);
@@ -212,11 +215,10 @@ fn audit_forbid_enforces_no_text_check_without_leaking_patterns() {
     assert_eq!(report["forbid_passed"], true);
 }
 
-/// `--forbid` verifies encrypted PDFs when unlocked, refuses locked or malformed PDFs without
-/// printing JSON or echoing forbidden patterns, and parses option-shaped forbidden values before
-/// `--password`.
+/// `--forbid` verifies encrypted PDFs when unlocked, refuses locked PDFs without printing JSON
+/// or echoing forbidden patterns, and parses option-shaped forbidden values before `--password`.
 #[test]
-fn audit_forbid_handles_encrypted_and_malformed_documents() {
+fn audit_forbid_handles_encrypted_documents() {
     let dir = tempfile::tempdir().unwrap();
     let encrypted = dir.path().join("encrypted.pdf");
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture("BT /F1 24 Tf 100 700 Td (TFN-998877) Tj ET", "", ""))).unwrap();
@@ -257,22 +259,65 @@ fn audit_forbid_handles_encrypted_and_malformed_documents() {
     assert_eq!(report["sha256"], enc_sha);
     assert_eq!(report["forbid_passed"], true);
     assert_eq!(report["clean"], true);
+}
 
-    let junk = dir.path().join("junk.pdf");
+/// Protected modes (`--report json` and `--forbid`) never disclose filenames, `--before` paths,
+/// invalid `--report` values, or raw underlying errors on stdout or stderr.
+#[test]
+fn audit_protected_mode_redacts_paths_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let junk = dir.path().join("TOP SECRET junk.pdf");
     std::fs::write(&junk, b"not a pdf").unwrap();
-    let out = Command::new(BIN).arg("audit").arg(&junk).args(["--forbid", "SECRET-VAL"]).output().unwrap();
-    assert!(!out.status.success());
-    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("junk.pdf") && !stderr.contains("SECRET-VAL"), "{stderr}");
-
-    // COS opens a 0-page PDF cleanly, so `--forbid` must still fail closed when page inspection rejects it.
-    let zero_pages = dir.path().join("zero_pages.pdf");
+    let zero_pages = dir.path().join("TOP SECRET zero.pdf");
     let zero_pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\nxref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000066 00000 n \ntrailer\n<< /Size 3 /Root 1 0 R >>\nstartxref\n126\n%%EOF\n";
     std::fs::write(&zero_pages, zero_pdf).unwrap();
-    let out = Command::new(BIN).arg("audit").arg(&zero_pages).args(["--forbid", "SECRET-VAL"]).output().unwrap();
+    let named = dir.path().join("TOP SECRET.pdf");
+    let named_before = dir.path().join("TOP SECRET before.pdf");
+    let missing = dir.path().join("TOP SECRET missing.pdf");
+    let unreadable = dir.path().join("TOP SECRET unreadable.pdf");
+    std::fs::write(&named, fixture(COVERED, "", "")).unwrap();
+    std::fs::write(&named_before, fixture(REDACTED, "", "")).unwrap();
+    std::fs::write(&unreadable, fixture("/PCSoft << /N 20000000 >> BDC EMC", "", "")).unwrap();
+
+    let out = Command::new(BIN).arg("audit").arg(&named).arg("--before").arg(&named_before).args(["--forbid", "TOP SECRET"]).output().unwrap();
     assert!(!out.status.success());
-    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("no pages") && !stderr.contains("SECRET-VAL"), "{stderr}");
+    assert!(!stdout.contains("TOP SECRET") && !stderr.contains("TOP SECRET"), "path or secret leaked: {stdout} | {stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(report.get("file").is_none() && report["before"].get("file").is_none(), "{report}");
+
+    let error_cases: &[(&[&str], &str, &str)] = &[
+        (&[junk.to_str().unwrap(), "--forbid", "TOP SECRET"], "audit input: could not open PDF", "TOP SECRET"),
+        (&[zero_pages.to_str().unwrap(), "--forbid", "TOP SECRET"], "audit input: document inspection failed", "TOP SECRET"),
+        (&[missing.to_str().unwrap(), "--forbid", "TOP SECRET"], "audit input: could not read file", "TOP SECRET"),
+        (&[unreadable.to_str().unwrap(), "--forbid", "TOP SECRET"], "audit input: redaction audit failed", "TOP SECRET"),
+        (
+            &[named_before.to_str().unwrap(), "--before", missing.to_str().unwrap(), "--report", "json"],
+            "audit --before: could not read file",
+            "TOP SECRET",
+        ),
+        (
+            &[named_before.to_str().unwrap(), "--before", junk.to_str().unwrap(), "--report", "json"],
+            "audit --before: could not open PDF",
+            "TOP SECRET",
+        ),
+        (
+            &[named_before.to_str().unwrap(), "--before", unreadable.to_str().unwrap(), "--report", "json"],
+            "audit --before: redaction audit failed",
+            "TOP SECRET",
+        ),
+        (
+            &[named_before.to_str().unwrap(), "--forbid", "SECRET-VAL", "--report", "SECRET-VAL"],
+            "unsupported --report value; expected json",
+            "SECRET-VAL",
+        ),
+    ];
+    for &(args, expected_err, secret) in error_cases {
+        let out = Command::new(BIN).arg("audit").args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(expected_err) && !stderr.contains(secret), "{args:?}: {stderr}");
+    }
 }

@@ -28,7 +28,7 @@ fn parse_audit_report(args: &[String]) -> Result<bool, CliError> {
     match values.as_slice() {
         [] => Ok(false),
         ["json"] => Ok(true),
-        [other] => Err(format!("audit: unsupported --report value {other:?}; expected json").into()),
+        [_] => Err("audit: unsupported --report value; expected json".into()),
         _ => Err("audit: --report may only be supplied once".into()),
     }
 }
@@ -45,32 +45,38 @@ fn first_option<'a>(args: &'a [String], name: &str) -> Result<Option<&'a str>, C
     Ok(option_values("audit", args, AUDIT_OPTIONS, name)?.into_iter().next())
 }
 
-fn collect_page_texts<F>(path: &str, expected_pages: usize, renderer_pages: usize, mut extract_page: F) -> Result<Vec<String>, CliError>
+fn redact_err(content_free: bool, raw: impl Into<String>, safe: &str) -> CliError {
+    if content_free { safe.into() } else { raw.into().into() }
+}
+
+fn collect_page_texts<F>(expected_pages: usize, renderer_pages: usize, mut extract_page: F) -> Result<Vec<String>, CliError>
 where
-    F: FnMut(usize) -> (Option<String>, Option<String>),
+    F: FnMut(usize) -> (Option<(String, bool)>, Option<String>),
 {
     if renderer_pages != expected_pages {
-        return Err(format!("{path}: renderer opened {renderer_pages} of {expected_pages} pages").into());
+        return Err(format!("audit input: renderer opened {renderer_pages} of {expected_pages} pages").into());
     }
     let mut pages = Vec::with_capacity(renderer_pages);
     for page in 0..renderer_pages {
         match extract_page(page) {
-            (_, Some(e)) => return Err(format!("{path}: page {} text failed: {e}", page + 1).into()),
-            (Some(text), None) => pages.push(text),
-            (None, None) => return Err(format!("{path}: page {} returned no text payload", page + 1).into()),
+            (_, Some(_)) => return Err(format!("audit input: page {} text extraction failed", page + 1).into()),
+            (Some((_, true)), None) => return Err(format!("audit input: page {} text extraction was truncated", page + 1).into()),
+            (Some((text, false)), None) => pages.push(text),
+            (None, None) => return Err(format!("audit input: page {} returned no text payload", page + 1).into()),
         }
     }
     Ok(pages)
 }
 
-fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &str) -> Result<Vec<String>, CliError> {
+fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<Vec<String>, CliError> {
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
-    let info = inspect(bytes.clone(), render_password.as_deref()).map_err(|e| format!("{path}: {e}"))?;
+    let info = inspect(bytes.clone(), render_password.as_deref()).map_err(|_| CliError::from("audit input: document inspection failed"))?;
     let mut renderer = PageRenderer::new(bytes, RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() });
     let renderer_pages = renderer.page_count();
-    collect_page_texts(path, info.pages.len(), renderer_pages, |page| {
+    collect_page_texts(info.pages.len(), renderer_pages, |page| {
         let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false });
-        (out.text.map(|t| t.plain_text()), out.error)
+        let truncated = out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated);
+        (out.text.map(|t| (t.plain_text(), t.truncated || truncated)), out.error)
     })
 }
 
@@ -79,11 +85,10 @@ fn extract_all_pages_text(bytes: Arc<Vec<u8>>, password: Option<&str>, path: &st
 fn check_forbidden(
     bytes: Arc<Vec<u8>>,
     password: Option<&str>,
-    path: &str,
     report: &pdfcraft_audit::AuditReport,
     patterns: &[&str],
 ) -> Result<Vec<serde_json::Value>, CliError> {
-    let page_texts = extract_all_pages_text(bytes, password, path)?;
+    let page_texts = extract_all_pages_text(bytes, password)?;
     let mut hits = Vec::new();
     for (idx, pat) in patterns.iter().enumerate() {
         let pages: Vec<usize> = page_texts.iter().enumerate().filter_map(|(p, t)| t.contains(pat).then_some(p + 1)).collect();
@@ -95,34 +100,34 @@ fn check_forbidden(
     Ok(hits)
 }
 
-fn audit_before<'a>(args: &'a [String]) -> Result<Option<BeforeAudit<'a>>, CliError> {
+fn audit_before<'a>(args: &'a [String], content_free: bool) -> Result<Option<BeforeAudit<'a>>, CliError> {
     let Some(original) = first_option(args, "--before")? else {
         return Ok(None);
     };
-    let bytes = read(original)?;
+    let bytes = read(original).map_err(|e| redact_err(content_free, e, "audit --before: could not read file"))?;
     let sha256 = sha256_hex(&bytes);
     let before_pw = first_option(args, "--before-password")?;
-    let doc = pdfcraft_cos::Document::open_with_password(bytes, before_pw).map_err(|e| format!("{original}: {e}"))?;
-    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{original}: {e}"))?;
+    let doc = pdfcraft_cos::Document::open_with_password(bytes, before_pw)
+        .map_err(|e| redact_err(content_free, format!("{original}: {e}"), "audit --before: could not open PDF"))?;
+    let report = pdfcraft_audit::audit_document(&doc)
+        .map_err(|e| redact_err(content_free, format!("{original}: {e}"), "audit --before: redaction audit failed"))?;
     Ok(Some(BeforeAudit { file: original, sha256, leaks: leaks(&report) }))
 }
 
 fn build_content_free_report(
-    path: &str,
     sha256: &str,
     report: &pdfcraft_audit::AuditReport,
     failures: usize,
     before: Option<&BeforeAudit<'_>>,
     forbid_hits: Option<&[serde_json::Value]>,
 ) -> Result<serde_json::Value, CliError> {
-    let mut line: serde_json::Value = serde_json::from_str(&report.to_content_free_json()).map_err(|e| format!("audit: internal JSON error: {e}"))?;
+    let mut line: serde_json::Value = serde_json::from_str(&report.to_content_free_json()).map_err(|_| "audit: internal JSON error")?;
     let forbid_passed = forbid_hits.is_none_or(<[serde_json::Value]>::is_empty);
-    line["file"] = path.into();
     line["sha256"] = sha256.into();
     line["leaks"] = failures.into();
     line["clean"] = (report.is_clean() && forbid_passed).into();
     if let Some(b) = before {
-        line["before"] = serde_json::json!({ "file": b.file, "sha256": b.sha256, "leaks": b.leaks });
+        line["before"] = serde_json::json!({ "sha256": b.sha256, "leaks": b.leaks });
     }
     if let Some(hits) = forbid_hits {
         line["forbid_passed"] = forbid_passed.into();
@@ -174,18 +179,20 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     validate_options("audit", args, AUDIT_OPTIONS)?;
     let report_json = parse_audit_report(args)?;
     let forbid_patterns = parse_forbid_patterns(args)?;
+    let content_free = report_json || !forbid_patterns.is_empty();
     let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
-    let bytes = read(path)?;
+    let bytes = read(path).map_err(|e| redact_err(content_free, e, "audit input: could not read file"))?;
     let sha256 = sha256_hex(&bytes);
     let password = first_option(args, "--password")?;
-    let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
-    let report = pdfcraft_audit::audit_document(&doc).map_err(|e| format!("{path}: {e}"))?;
-    let before = audit_before(args)?;
+    let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password)
+        .map_err(|e| redact_err(content_free, format!("{path}: {e}"), "audit input: could not open PDF"))?;
+    let report =
+        pdfcraft_audit::audit_document(&doc).map_err(|e| redact_err(content_free, format!("{path}: {e}"), "audit input: redaction audit failed"))?;
+    let before = audit_before(args, content_free)?;
     let failures = leaks(&report);
-    let forbid_hits =
-        if forbid_patterns.is_empty() { None } else { Some(check_forbidden(bytes.clone(), password, path, &report, &forbid_patterns)?) };
-    let line = if report_json || !forbid_patterns.is_empty() {
-        build_content_free_report(path, &sha256, &report, failures, before.as_ref(), forbid_hits.as_deref())?
+    let forbid_hits = if forbid_patterns.is_empty() { None } else { Some(check_forbidden(bytes.clone(), password, &report, &forbid_patterns)?) };
+    let line = if content_free {
+        build_content_free_report(&sha256, &report, failures, before.as_ref(), forbid_hits.as_deref())?
     } else {
         build_legacy_report(path, bytes, password, report, failures, before.as_ref())?
     };
@@ -531,22 +538,27 @@ mod tests {
 
     #[test]
     fn collect_page_texts_fails_closed_on_incomplete_pages_errors_or_missing_payload() {
-        let page_ok = |p| (Some(format!("page {}", p + 1)), None);
-        let ok = collect_page_texts("doc.pdf", 2, 2, page_ok).unwrap();
+        let page_ok = |p| (Some((format!("page {}", p + 1), false)), None);
+        let ok = collect_page_texts(2, 2, page_ok).unwrap();
         assert_eq!(ok, vec!["page 1", "page 2"]);
 
-        let partial = collect_page_texts("doc.pdf", 2, 1, page_ok).unwrap_err().to_string();
-        assert_eq!(partial, "doc.pdf: renderer opened 1 of 2 pages");
+        let partial = collect_page_texts(2, 1, page_ok).unwrap_err().to_string();
+        assert_eq!(partial, "audit input: renderer opened 1 of 2 pages");
 
-        let zero = collect_page_texts("doc.pdf", 2, 0, page_ok).unwrap_err().to_string();
-        assert_eq!(zero, "doc.pdf: renderer opened 0 of 2 pages");
+        let zero = collect_page_texts(2, 0, page_ok).unwrap_err().to_string();
+        assert_eq!(zero, "audit input: renderer opened 0 of 2 pages");
 
-        let failed = collect_page_texts("doc.pdf", 2, 2, |p| if p == 1 { (None, Some("corrupt stream".into())) } else { (Some("ok".into()), None) })
-            .unwrap_err()
-            .to_string();
-        assert_eq!(failed, "doc.pdf: page 2 text failed: corrupt stream");
+        let failed = collect_page_texts(2, 2, |p| {
+            if p == 1 { (Some(("partial".into(), false)), Some("corrupt stream".into())) } else { (Some(("ok".into(), false)), None) }
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(failed, "audit input: page 2 text extraction failed");
 
-        let missing = collect_page_texts("doc.pdf", 1, 1, |_| (None, None)).unwrap_err().to_string();
-        assert_eq!(missing, "doc.pdf: page 1 returned no text payload");
+        let truncated = collect_page_texts(1, 1, |_| (Some(("cut".into(), true)), None)).unwrap_err().to_string();
+        assert_eq!(truncated, "audit input: page 1 text extraction was truncated");
+
+        let missing = collect_page_texts(1, 1, |_| (None, None)).unwrap_err().to_string();
+        assert_eq!(missing, "audit input: page 1 returned no text payload");
     }
 }
