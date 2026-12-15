@@ -18,15 +18,17 @@ pub struct Page {
     pub dict: Dict,
 }
 
-/// The side, in points, at or below which a `/MediaBox` has no area and the page falls back to
-/// US Letter (the renderer's `is_nearly_zero`, 1/4096).
+/// The renderer treats a side at or below 1/4096 point as zero.
 const MIN_BOX_SIDE: f64 = 1.0 / 4096.0;
+
+fn usable_box(r: &[f64; 4]) -> bool {
+    [r[2] - r[0], r[3] - r[1]].into_iter().all(|side| side > MIN_BOX_SIDE && (side * MAX_USER_UNIT).is_finite())
+}
 
 fn rect(doc: &Document, o: Option<&Object>) -> Option<[f64; 4]> {
     let o = doc.resolve(o?);
-    // Four entries, or not a rectangle: a longer array (one shared by many pages, say) is not
-    // resolved entry by entry only to be discarded.
-    let [a, b, c, d] = o.as_array()?.as_slice() else { return None };
+    // As in the renderer, read only the first four entries, even in a large shared array.
+    let [a, b, c, d, ..] = o.as_array()?.as_slice() else { return None };
     let v = [a, b, c, d].map(|x| doc.resolve(x).as_f64());
     let [Some(x0), Some(y0), Some(x1), Some(y1)] = v else { return None };
     [x0, y0, x1, y1].iter().all(|x| x.is_finite()).then(|| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
@@ -37,13 +39,11 @@ impl Page {
     /// `/MediaBox`, or one without area (a side of at most 1/4096 pt, as the renderer measures
     /// it), is US Letter, as the renderer and inspector size it.
     pub fn crop(&self, doc: &Document) -> [f64; 4] {
-        let media = rect(doc, self.dict.get(b"MediaBox"))
-            .filter(|m| m[2] - m[0] > MIN_BOX_SIDE && m[3] - m[1] > MIN_BOX_SIDE)
-            .unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let media = rect(doc, self.dict.get(b"MediaBox")).filter(usable_box).unwrap_or([0.0, 0.0, 612.0, 792.0]);
         match rect(doc, self.dict.get(b"CropBox")) {
             Some(c) => {
                 let r = [c[0].max(media[0]), c[1].max(media[1]), c[2].min(media[2]), c[3].min(media[3])];
-                if r[2] > r[0] && r[3] > r[1] { r } else { media }
+                if usable_box(&r) { r } else { media }
             }
             None => media,
         }
@@ -236,6 +236,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    mod fork_tests;
 
     fn doc(rotate: i64) -> Document {
         doc_with(rotate, "", "")
