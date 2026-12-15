@@ -54,6 +54,7 @@ macro_rules! mcp_usage {
     };
 }
 
+mod audit;
 mod check;
 mod commands;
 mod completions;
@@ -61,7 +62,8 @@ mod options;
 mod run;
 mod ui;
 
-use check::{audit, check, check_one};
+use audit::audit;
+use check::{check, check_one};
 use commands::{combine, edit, extract, info, render, split, text};
 use options::{OptionSpec, flag, validate_options};
 #[cfg(feature = "mcp")]

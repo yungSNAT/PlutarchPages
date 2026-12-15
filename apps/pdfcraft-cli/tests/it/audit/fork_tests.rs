@@ -321,4 +321,10 @@ fn audit_protected_mode_redacts_paths_and_errors() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(expected_err) && !stderr.contains(secret), "{args:?}: {stderr}");
     }
+
+    // Legacy mode with an option-shaped password (`--password --forbid`) keeps the legacy unknown-option diagnostic.
+    let out = Command::new(BIN).arg("audit").arg(&named_before).args(["--password", "--forbid", "--bogus"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("audit: unknown option --bogus"), "{}", String::from_utf8_lossy(&out.stderr));
 }
