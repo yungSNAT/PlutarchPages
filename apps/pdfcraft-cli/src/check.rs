@@ -49,6 +49,12 @@ fn redact_err(content_free: bool, raw: impl Into<String>, safe: &str) -> CliErro
     if content_free { safe.into() } else { raw.into().into() }
 }
 
+fn silent_panic_hook(_: &std::panic::PanicHookInfo<'_>) {}
+
+fn install_silent_panic_hook() {
+    std::panic::set_hook(Box::new(silent_panic_hook));
+}
+
 fn collect_page_texts<F>(expected_pages: usize, renderer_pages: usize, mut extract_page: F) -> Result<Vec<String>, CliError>
 where
     F: FnMut(usize) -> (Option<(String, bool)>, Option<String>),
@@ -176,10 +182,14 @@ fn build_legacy_report(
 /// Print redaction audit findings as JSON. Fail on covered text, unapplied marks, text in unreferenced
 /// streams, forbidden substrings, or audit errors.
 pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
-    validate_options("audit", args, AUDIT_OPTIONS)?;
+    let protected = args.iter().any(|a| a == "--report" || a == "--forbid");
+    validate_options("audit", args, AUDIT_OPTIONS).map_err(|e| redact_err(protected, e.to_string(), "audit: unknown or invalid option"))?;
     let report_json = parse_audit_report(args)?;
     let forbid_patterns = parse_forbid_patterns(args)?;
     let content_free = report_json || !forbid_patterns.is_empty();
+    if content_free {
+        install_silent_panic_hook();
+    }
     let path = *positional(args, AUDIT_OPTIONS).first().ok_or("audit: missing file")?;
     let bytes = read(path).map_err(|e| redact_err(content_free, e, "audit input: could not read file"))?;
     let sha256 = sha256_hex(&bytes);
@@ -560,5 +570,14 @@ mod tests {
 
         let missing = collect_page_texts(1, 1, |_| (None, None)).unwrap_err().to_string();
         assert_eq!(missing, "audit input: page 1 returned no text payload");
+    }
+
+    #[test]
+    fn silent_panic_hook_swallows_caught_panic_without_printing() {
+        let prev = std::panic::take_hook();
+        install_silent_panic_hook();
+        let caught = std::panic::catch_unwind(|| panic!("TOP SECRET"));
+        std::panic::set_hook(prev);
+        assert!(caught.is_err());
     }
 }

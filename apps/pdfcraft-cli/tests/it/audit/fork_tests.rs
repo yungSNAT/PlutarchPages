@@ -312,6 +312,7 @@ fn audit_protected_mode_redacts_paths_and_errors() {
             "unsupported --report value; expected json",
             "SECRET-VAL",
         ),
+        (&[named_before.to_str().unwrap(), "--forbid", "SECRET-VAL", "--SECRET-VAL"], "audit: unknown or invalid option", "SECRET-VAL"),
     ];
     for &(args, expected_err, secret) in error_cases {
         let out = Command::new(BIN).arg("audit").args(args).output().unwrap();
