@@ -439,3 +439,35 @@ fn text_edit_keep_font_refuses_a_stand_in_font() {
     assert_eq!(page_text(&mut a, doc), ["cab"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn measurement_page_filter_rejects_invalid_pages_without_changing_the_document() {
+    let dir = workdir("measurement-pages");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "doc_list", json!({}));
+    for page in [-1, 0, 4, 4_294_967_297_i64] {
+        let refused = err(&mut a, "measure_list", json!({"doc":doc,"page":page}));
+        assert!(matches!(refused, ToolError::InvalidArgs(m) if m.contains("page")));
+    }
+    assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc,"page":1}))["count"], 0);
+    assert_eq!(ok(&mut a, "doc_list", json!({})), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn measurement_snap_enforces_the_advertised_tolerance() {
+    let dir = workdir("measurement-tolerance");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let snap = tools().into_iter().find(|t| t.name == "measure_snap").unwrap();
+    assert_eq!(snap.input_schema["properties"]["tolerance"]["maximum"], 10_000);
+    let args = |tolerance| json!({"doc":doc,"page":1,"at":[1,1],"tolerance":tolerance});
+    for value in [-1, 10_001] {
+        assert!(matches!(err(&mut a, "measure_snap", args(value)), ToolError::InvalidArgs(m) if m.contains("tolerance")));
+    }
+    for value in [0, 10_000] {
+        assert!(ok(&mut a, "measure_snap", args(value))["snap"].is_null());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
