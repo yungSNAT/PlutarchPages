@@ -6,6 +6,9 @@ use pdfcraft_testkit::{Pdf, stream_obj as stream};
 
 use super::*;
 
+mod coverage_interp_lib;
+mod coverage_sanitize_elsewhere;
+mod coverage_structure;
 mod fork_tests;
 
 fn pdf(objs: Vec<Vec<u8>>) -> Document {
