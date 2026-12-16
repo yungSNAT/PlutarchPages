@@ -1973,6 +1973,78 @@ mod snapshot_review_tests {
     use super::*;
 
     #[test]
+    fn scripted_borders_survive_saving_and_undo_as_one_edit() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("borders.pdf", None, bytes, None).unwrap();
+        for (name, y) in [("price", 20.0), ("tax", 60.0)] {
+            session
+                .apply(
+                    id,
+                    Edit::AddField {
+                        page: 0,
+                        rect: [20.0, y, 100.0, y + 20.0],
+                        kind: crate::NewField::Text { multiline: false },
+                        name: Some(name.into()),
+                    },
+                )
+                .unwrap();
+        }
+        let read = "[getField('price').borderStyle, getField('tax').borderStyle].join('/');";
+        let before = session.run_javascript(id, read, None).unwrap().result.unwrap();
+        let out = session.run_javascript(id, "getField('price').borderStyle = 'beveled'; getField('tax').borderStyle = 'inset';", None).unwrap();
+        assert_eq!(out.error, None);
+        let saved = session.save_bytes(id).unwrap();
+        let reopened = session.open("saved.pdf", None, saved, None).unwrap();
+        assert_eq!(session.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("beveled/inset"));
+        session.undo(id).unwrap();
+        assert_eq!(session.run_javascript(id, read, None).unwrap().result, Some(before));
+        session.redo(id).unwrap();
+        assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("beveled/inset"));
+    }
+
+    #[test]
+    fn taking_the_last_highlight_keeps_other_viewer_requests_in_order() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 2).unwrap();
+        let id = session.open("highlight.pdf", None, bytes, None).unwrap();
+        session.doc_mut(id).unwrap().js_output.requests =
+            vec![Request::Highlight(true), Request::GoToPage(1), Request::Highlight(false), Request::Print];
+        assert_eq!(session.take_js_highlight(id), Some(false));
+        assert_eq!(session.take_js_highlight(id), None);
+        assert_eq!(session.take_js_output(id).requests, [Request::GoToPage(1), Request::Print]);
+    }
+
+    #[test]
+    fn callback_snapshots_keep_fields_beyond_the_cache_limit() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("large.pdf", None, bytes, None).unwrap();
+        session
+            .apply(id, Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind: crate::NewField::Text { multiline: false }, name: None })
+            .unwrap();
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let template = pdfcraft_forms::fields(cos).pop().unwrap();
+        let mut fields = vec![template; 4097];
+        for (i, field) in fields.iter_mut().enumerate() {
+            field.obj.num += i as u32;
+            field.name = format!("item.{i}");
+        }
+        fields[4096].value = vec!["first".into()];
+        let mut runner = JsRunner::new(cos, "large.pdf", false);
+        let first = runner.callback_fields(cos, &fields);
+        assert_eq!(runner.snapshot_fields.len(), 4096);
+        assert!(!runner.snapshot_fields.contains_key(&fields[4096].obj));
+        assert_eq!(first[4096].name, "item.4096");
+        assert_eq!(first[4096].object_id, Some(field_object_id(fields[4096].obj)));
+        fields[4096].value = vec!["next".into()];
+        let next = runner.callback_fields(cos, &fields);
+        assert_eq!(first[4096].value, ["first"]);
+        assert_eq!(next[4096].value, ["next"]);
+        assert_eq!(next[4096].instance_id, first[4096].instance_id);
+    }
+
+    #[test]
     fn document_actions_use_the_document_realm_and_obey_javascript_setting() {
         let mut session = Session::new();
         let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
