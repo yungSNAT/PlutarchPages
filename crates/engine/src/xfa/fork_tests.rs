@@ -24,3 +24,160 @@ fn a_pending_focus_follows_the_rows_a_move_shifts() {
     assert_eq!(shifted(elsewhere.clone(), 0, 2), elsewhere);
     assert_eq!(shifted(None, 0, 2), None);
 }
+
+#[test]
+fn a_script_can_clear_a_check_box_and_select_then_clear_a_radio_button() {
+    let template = pdfcraft_xfa::fixtures::template_with_data(1, "<form><head><agree>1</agree><answer>Y</answer></head></form>")
+        .replace("xfa.host.resetData();", "answer.rawValue = agree.rawValue == 1 ? ' N ' : '  '; agree.rawValue = 0;");
+    let mut session = crate::Session::new();
+    let id = session.open("radio.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let check = |s: &crate::Session, id, agree: &[&str], answer: &[&str]| {
+        let form = &s.get(id).unwrap().form;
+        assert_eq!(form.iter().find(|f| f.name == "agree").unwrap().value, agree);
+        assert_eq!(form.iter().find(|f| f.name == "answer").unwrap().value, answer);
+    };
+    check(&session, id, &["1"], &["Y"]);
+    let mut current = id;
+    for selection in [&["N"][..], &[]] {
+        let out = session.run_javascript(current, "", Some("go")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        check(&session, current, &[], selection);
+        let saved = session.save_bytes(current).unwrap();
+        current = session.open("saved.pdf", None, saved, None).unwrap();
+        check(&session, current, &[], selection);
+    }
+}
+
+#[test]
+fn a_save_button_trims_multiple_selections_and_keeps_their_order() {
+    let template = pdfcraft_xfa::fixtures::fields_template("").replace(
+        r#"<field name="langs""#,
+        r#"<field name="save" w="1in" h="0.3in"><ui><button/></ui>
+           <event activity="click"><script contentType="application/x-javascript">
+            langs.rawValue = ' Spanish \r\n  \n French  \n';
+            xfa.form.recalculate(true);
+            app.execMenuItem('SaveAs');
+           </script></event></field>
+           <field name="langs""#,
+    );
+    let mut session = crate::Session::new();
+    let id = session.open("choices.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let out = session.run_javascript(id, "", Some("save")).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.requests, [Request::SaveAs]);
+    let bytes = session.save_bytes(id).unwrap();
+    let doc = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+    let data = pdfcraft_xfa::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].langs[0]")), Some("Spanish\nFrench"));
+    let reopened = session.open("saved.pdf", None, bytes, None).unwrap();
+    for page in [id, reopened] {
+        let form = &session.get(page).unwrap().form;
+        assert_eq!(form.iter().find(|f| f.name == "langs").unwrap().value, ["Spanish", "French"]);
+    }
+}
+
+fn scripted_form(test: impl FnOnce(&mut pdfcraft_cos::Document, &Template, &mut XfaRun<'_>)) -> JsOutput {
+    let xml = pdfcraft_xfa::fixtures::scripted_template();
+    let (tpl, _) = pdfcraft_xfa::parse(&xml).unwrap();
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&xml))).unwrap();
+    let mut out = JsOutput::default();
+    let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, highlight: false, time_scale: 1 };
+    test(&mut doc, &tpl, &mut run);
+    out
+}
+
+#[test]
+fn a_missing_click_is_an_error_but_an_unscripted_focus_change_is_harmless() {
+    let out = scripted_form(|doc, tpl, run| {
+        let qty = "form[0].page1[0].qty[0]";
+        assert!(has_event(doc, tpl, qty, "validate"));
+        assert!(on_focus(doc, tpl, qty, "enter", run).unwrap().is_empty());
+        assert_eq!(on_event(doc, tpl, qty, "click", run).unwrap_err(), format!("{qty} has no click script"));
+    });
+    assert!(out.errors.is_empty() && out.requests.is_empty());
+}
+
+#[test]
+fn repeated_requests_at_the_layout_limit_warn_once_and_still_finish_the_form() {
+    let out = scripted_form(|doc, tpl, run| {
+        let mut runner = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+        runner.relayouts = MAX_RELAYOUTS_PER_EVENT;
+        runner.relayout().unwrap();
+        runner.relayout().unwrap();
+        assert!(runner.fields().is_empty());
+        runner.finish().unwrap();
+        assert!(field_infos(doc).contains_key("qty"));
+    });
+    assert_eq!(out.errors.len(), 1);
+    assert!(out.errors[0].contains(&format!("more than {MAX_RELAYOUTS_PER_EVENT} times")));
+}
+
+#[test]
+fn a_removed_target_does_not_consume_the_last_script_in_the_budget() {
+    let out = scripted_form(|doc, tpl, run| {
+        let mut runner = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+        let mut event = runner.events_of("form[0].page1[0].hello[0]", "click").pop().unwrap();
+        runner.runs = MAX_SCRIPTS_PER_EVENT - 1;
+        let target = std::mem::replace(&mut event.som, "form[0].page1[0].table[0].row[1].item[0]".into());
+        assert!(runner.run(&event, "").unwrap().is_none());
+        event.som = target;
+        assert!(runner.run(&event, "").unwrap().is_some());
+        assert!(runner.run(&event, "").unwrap().is_none());
+        runner.finish().unwrap();
+    });
+    assert_eq!(out.alerts.len(), 1);
+    assert_eq!(out.errors.len(), 1);
+    assert!(out.errors[0].contains(&format!("more than {MAX_SCRIPTS_PER_EVENT} scripts ran")));
+    assert!(out.errors[0].ends_with("1 more were skipped"));
+}
+
+#[test]
+fn an_imported_windows_price_survives_saving_and_reopening() {
+    let mut session = crate::Session::new();
+    let original = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Original</name></page1></form1>");
+    let id = session.open("import.pdf", None, Arc::new(original), None).unwrap();
+    let xml = b"<?xml version='1.0' encoding='windows-1252'?><form1><page1><name>\x93Cost \x8010\x94</name></page1></form1>";
+    session.apply(id, crate::Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(xml.to_vec()) }).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    let reopened = session.open("saved.pdf", None, saved, None).unwrap();
+    for document in [id, reopened] {
+        let form = &session.get(document).unwrap().form;
+        assert_eq!(form.iter().find(|f| f.name.ends_with("name[0]")).unwrap().value, ["“Cost €10”"]);
+    }
+}
+
+#[test]
+fn the_xml_declaration_decides_how_ambiguous_data_bytes_are_read() {
+    use crate::xfa_form::decode_data_file;
+    // These bytes are also valid UTF-8. Keep each encoding's own interpretation.
+    for (label, expected) in [("cp1252", "Â€"), ("ISO-8859-1", "Â\u{80}"), ("utf-8", "\u{80}")] {
+        let xml = format!("<?xml version='1.0' encoding='{label}'?><data>\u{80}</data>");
+        let text = decode_data_file(xml.as_bytes()).unwrap().unwrap();
+        assert!(text.ends_with(&format!("<data>{expected}</data>")), "{label}: {text:?}");
+    }
+    // A character straddling the header limit must not hide an unsupported declaration.
+    let prefix = "<?xml version='1.0' encoding='unknown'?><data>";
+    let xml = format!("{prefix}{}é</data>", "a".repeat(255 - prefix.len()));
+    assert!(decode_data_file(xml.as_bytes()).unwrap().is_err());
+    // A processing instruction can describe an external stylesheet in a different encoding.
+    let sheet = r#"<?xml-stylesheet type="text/css" href="style.css" encoding = "windows-1252"?><data>€</data>"#;
+    assert_eq!(decode_data_file(sheet.as_bytes()).unwrap().unwrap(), sheet);
+}
+
+#[test]
+fn a_code_page_declaration_cannot_override_a_unicode_marker() {
+    use crate::xfa_form::decode_data_file;
+    let xml = "<?xml version='1.0' encoding = 'cp1252'?><data>€</data>";
+    let utf8 = format!("\u{feff}{xml}");
+    let utf16: Vec<_> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for data in [utf8.as_bytes(), &utf16] {
+        assert!(decode_data_file(data).unwrap().unwrap_err().contains("conflicts"));
+    }
+    assert!(decode_data_file(b"\xffnot a data file").unwrap().is_err());
+    let mut data = b"<?xml version='1.0' encoding = 'cp1252'?><data>".to_vec();
+    data.extend_from_slice(b"\x80\x81\xa0\xad</data>");
+    let decoded = decode_data_file(&data).unwrap().unwrap();
+    assert!(decoded.ends_with("<data>€\u{81}\u{a0}\u{ad}</data>"), "{decoded:?}");
+    let invalid_utf8 = [b"\xef\xbb\xbf".as_slice(), &data].concat();
+    assert!(decode_data_file(&invalid_utf8).unwrap().is_err());
+}

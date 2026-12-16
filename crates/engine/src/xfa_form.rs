@@ -83,38 +83,55 @@ pub(crate) fn note_warnings(list: &mut Vec<String>, new: &[String]) {
     }
 }
 
-/// A data file's text: UTF-8 or UTF-16 (by a byte order mark, or how `<` is written), or
-/// Latin-1 when its XML declaration says so. `None`: not text at all (FDF); `Err`: an
-/// encoding this can't read.
+/// A data file's text: UTF-8, UTF-16 or a declared Latin-1 or Windows-1252 encoding.
+/// `None`: not text at all (FDF); `Err`: an encoding this can't read.
 pub(crate) fn decode_data_file(bytes: &[u8]) -> Option<Result<String, String>> {
+    use pdfcraft_xfa::packets::Encoding;
     if bytes.starts_with(b"%FDF") {
         return None;
     }
     let declared = |text: &str| -> Option<String> {
-        let head = text.get(..text.len().min(256))?;
+        let head = text.get(..text.floor_char_boundary(256))?;
         let decl = head.strip_prefix('\u{feff}').unwrap_or(head).trim_start().strip_prefix("<?xml")?;
-        let decl = decl.split_once("?>")?.0;
-        let enc = decl.split_once("encoding=")?.1;
+        let decl = decl.strip_prefix([' ', '\t', '\r', '\n'])?.split_once("?>")?.0;
+        let enc = decl.split_once("encoding")?.1.trim_start().strip_prefix('=')?.trim_start();
         let quote = enc.chars().next()?;
         Some(enc.get(1..)?.split(quote).next()?.trim().to_ascii_lowercase())
     };
-    if let Some((text, _)) = pdfcraft_xfa::packets::decode(bytes) {
-        match declared(&text).as_deref() {
-            None | Some("utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" | "us-ascii" | "ascii") => return Some(Ok(text)),
-            Some("iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252") if !bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => {
-                // Each byte is the character it names (the 0x80–0x9F block of Windows-1252
-                // differs, and is rare in form data).
-                return Some(Ok(bytes.iter().map(|b| char::from(*b)).collect()));
-            }
-            Some(other) => return Some(Err(format!("the data file's encoding {other:?} is not supported (UTF-8, UTF-16 and ISO-8859-1 are)"))),
+    let decoded = pdfcraft_xfa::packets::decode(bytes);
+    let label = match &decoded {
+        Some((text, _)) => declared(text),
+        None if bytes.starts_with(b"\xef\xbb\xbf") => None,
+        None => declared(&String::from_utf8_lossy(bytes.get(..256).unwrap_or(bytes))),
+    };
+    // A single-byte declaration can override a coincidentally valid UTF-8 sequence, but
+    // never a byte order mark or UTF-16 text. Only 0x80..=0x9F differs from Latin-1.
+    let raw = matches!(decoded, None | Some((_, Encoding::Utf8 { bom: false })));
+    let windows = match (label.as_deref(), decoded) {
+        (Some("windows-1252" | "cp1252"), _) => true,
+        (Some("iso-8859-1" | "latin1" | "latin-1"), _) => false,
+        (_, None) => return Some(Err("the data file is not UTF-8, UTF-16, ISO-8859-1 or Windows-1252 text".into())),
+        (None | Some("utf-8" | "utf8" | "utf-16" | "utf-16le" | "utf-16be" | "us-ascii" | "ascii"), Some((text, _))) => return Some(Ok(text)),
+        (Some(other), _) => {
+            return Some(Err(format!("the data file's encoding {other:?} is not supported (UTF-8, UTF-16, ISO-8859-1 and Windows-1252 are)")));
         }
+    };
+    if !raw {
+        return Some(Err("the data file's single-byte encoding declaration conflicts with its Unicode encoding".into()));
     }
-    // Not valid UTF-8/UTF-16: Latin-1 by declaration, else refused.
-    let latin1: String = bytes.iter().map(|b| char::from(*b)).collect();
-    match declared(&latin1).as_deref() {
-        Some("iso-8859-1" | "latin1" | "latin-1" | "windows-1252" | "cp1252") => Some(Ok(latin1)),
-        _ => Some(Err("the data file is not UTF-8, UTF-16 or ISO-8859-1 text".into())),
-    }
+    let text = bytes.iter().map(|&byte| {
+        if windows && (0x80..=0x9f).contains(&byte) {
+            // WinAnsi uses zero for unassigned codes. Keep those bytes as control characters.
+            let code = pdfcraft_fonts::encodings::WIN_ANSI[usize::from(byte)];
+            if code != 0
+                && let Some(c) = char::from_u32(code)
+            {
+                return c;
+            }
+        }
+        char::from(byte)
+    });
+    Some(Ok(text.collect()))
 }
 
 /// The on state a radio group's XFA data `item` selects: the button saving writes `item` for
