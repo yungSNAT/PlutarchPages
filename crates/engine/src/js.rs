@@ -455,9 +455,8 @@ pub type Runtime = std::sync::Arc<std::sync::Mutex<pdfcraft_js::session::ScriptS
 
 /// Invalidate pending results while retaining the document's native worker reservation.
 pub(crate) fn replace_runtime(runtime: &mut Runtime) {
-    let Ok(mut old) = runtime.lock() else { return };
-    let next = old.fresh_realm();
-    drop(old);
+    // A failed callback can poison the lock. Only take the worker reservation into the fresh realm.
+    let next = runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fresh_realm();
     *runtime = std::sync::Arc::new(std::sync::Mutex::new(next));
 }
 
@@ -2217,6 +2216,48 @@ mod snapshot_review_tests {
         assert_eq!(copied[1].value, ["7"]);
         // Instance tokens are stamped before dispatch, so the worker does not copy it again.
         assert!(copied.iter().all(|f| f.instance_id != 0));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), panic = "unwind"))]
+    #[test]
+    fn invalidating_a_poisoned_runtime_restores_scripts_without_old_globals() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("reset.pdf", None, bytes, None).unwrap();
+        let field = Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind: crate::NewField::Text { multiline: false }, name: None };
+        session.apply(id, field).unwrap();
+        session.run_javascript(id, "var beforeReset = 41;", None).unwrap();
+        assert_eq!(session.run_javascript(id, "beforeReset", None).unwrap().result.as_deref(), Some("41"));
+        let runtime = session.get(id).unwrap().js_runtime.clone();
+        let failure = crate::guard(|| {
+            let _lock = runtime.lock().unwrap();
+            panic!("interrupted callback");
+        });
+        assert!(failure.is_err() && runtime.is_poisoned());
+
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let fields = pdfcraft_forms::fields(cos);
+        let script = "event.value = 'changed'";
+        for retry in [false, true] {
+            let mut runner = JsRunner::new(cos, "reset.pdf", false);
+            runner.runtime = runtime.clone();
+            if retry {
+                assert!(runner.rerun_with_english_dates(FieldEvent::Format, script, &fields[0], "old", &fields, cos).is_none());
+            } else {
+                let out = runner.run(FieldEvent::Calculate, script, &fields[0], "old", &fields, cos);
+                assert_eq!(out.value, "old");
+                assert!(!out.value_set && out.changes.is_empty());
+            }
+            assert_eq!(runner.refused.as_deref(), Some("document script runtime is unavailable"));
+        }
+        let actions = session.run_actions(id, DocumentScriptEvent::WillSave, &["beforeReset++".into()]);
+        assert_eq!(actions.errors.len(), 1);
+        assert!(actions.errors[0].contains("document script runtime is unavailable"));
+
+        session.invalidate_javascript(id);
+        assert!(runtime.is_poisoned());
+        let after = session.run_javascript(id, "typeof beforeReset", None).unwrap();
+        assert_eq!(after.result.as_deref(), Some("undefined"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
