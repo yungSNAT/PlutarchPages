@@ -84,6 +84,16 @@ pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_e
         .collect()
 }
 
+/// A point or rectangle must have exactly the expected number of numeric entries.
+pub(crate) fn numbers<const N: usize>(value: &Value) -> Option<[f64; N]> {
+    let values: &[Value; N] = value.as_array()?.as_slice().try_into().ok()?;
+    let mut result = [0.0; N];
+    for (n, v) in result.iter_mut().zip(values) {
+        *n = v.as_f64()?;
+    }
+    Some(result)
+}
+
 /// Typed access to validated arguments.
 pub(crate) struct Args<'a>(pub(crate) &'a Value);
 

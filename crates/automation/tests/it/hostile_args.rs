@@ -208,6 +208,36 @@ fn blank_doc(a: &mut Automation) -> u64 {
         .expect("the new document has an id")
 }
 
+#[test]
+fn malformed_coordinates_are_rejected_before_the_document_changes() {
+    let mut a = Automation::new().with_clock(|| 1_700_000_000);
+    let doc = blank_doc(&mut a);
+    a.call("form_add_field", &json!({"doc":doc,"page":1,"type":"text","name":"total","rect":[10.5,20,60,40]})).unwrap();
+    let saved = |a: &Automation| a.session().save_bytes(pdfcraft_engine::DocId(doc)).unwrap();
+    let before = saved(&a);
+    let rect = json!([20, null, 40, 80, 90]);
+    for (name, args) in [
+        ("form_add_field", json!({"doc":doc,"page":1,"type":"text","rect":rect})),
+        ("form_set_props", json!({"doc":doc,"field":"total","rect":rect})),
+        ("form_set_props", json!({"doc":doc,"field":"total","rect":[10,null,60,40]})),
+        ("form_set_props", json!({"doc":doc,"field":"total","rect":[10,20,60]})),
+        ("form_add_field_table", json!({"doc":doc,"page":1,"rect":rect,"rows":2})),
+        ("page_set_box", json!({"doc":doc,"pages":[1],"rect":rect})),
+        ("page_set_box", json!({"doc":doc,"margins":rect})),
+        ("doc_header_footer", json!({"doc":doc,"header_left":"test","margins":rect})),
+        ("doc_header_footer", json!({"doc":doc,"header_left":"test","margins":"20"})),
+        ("link_add", json!({"doc":doc,"page":1,"rect":rect,"url":"https://example.org"})),
+        ("redact_mark", json!({"doc":doc,"page":1,"rect":rect})),
+        ("page_add_text", json!({"doc":doc,"page":1,"text":"test","rect":rect})),
+        ("page_add_text", json!({"doc":doc,"page":1,"text":"test","at":[10,"x",20]})),
+        ("page_add_text", json!({"doc":doc,"page":1,"text":"test","at":[10,20,30]})),
+    ] {
+        let result = a.call(name, &args);
+        assert!(matches!(result, Err(ToolError::InvalidArgs(_))), "{name} accepted {args}: {result:?}");
+        assert_eq!(saved(&a), before, "{name} changed the document");
+    }
+}
+
 /// Delete everything inside `dir`, so one tool never sees files an earlier tool wrote: a digital ID
 /// that `sign_id_create` wrote to the `in.pdf` placeholder would stop every later `sign_document`
 /// call at its decrypt, before the argument under test.
