@@ -339,6 +339,9 @@ mod tests {
         assert!(decode_data_file(b"%FDF-1.2\n").is_none());
         let latin = decode_data_file(b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><data>caf\xe9</data>");
         assert!(matches!(latin, Some(Ok(ref s)) if s.contains("caf\u{e9}")));
+        // Declared Latin-1 but plain ASCII, so it also reads as UTF-8: still taken byte for byte.
+        let ascii = decode_data_file(b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><data>cafe</data>");
+        assert!(matches!(ascii, Some(Ok(ref s)) if s.ends_with("<data>cafe</data>")), "{ascii:?}");
         assert!(is_xfa_data_file("<!DOCTYPE xdp><xdp/>"));
         assert_eq!(image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
     }

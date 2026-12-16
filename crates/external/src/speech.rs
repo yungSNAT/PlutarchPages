@@ -304,23 +304,38 @@ mod tests {
     }
 
     #[test]
-    fn backend_names_and_zero_byte_write_stop_cleanly() {
+    fn backend_names() {
         let _ = SpeechBackend::detect();
         assert_eq!(SpeechBackend::WindowsPowerShell(PathBuf::from("ps")).name(), "Windows speech");
         assert_eq!(SpeechBackend::MacSay(PathBuf::from("say")).name(), "macOS speech");
         assert_eq!(SpeechBackend::EspeakNg(PathBuf::from("espeak-ng")).name(), "eSpeak NG");
+    }
 
-        struct ZeroWriter;
-        impl Write for ZeroWriter {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Ok(0)
+    #[test]
+    fn speech_retries_an_interruption_but_stops_on_zero_or_a_broken_pipe() {
+        use std::io::{BufWriter, ErrorKind, Result};
+
+        struct Writer {
+            first: Option<Result<usize>>,
+            output: BufWriter<Vec<u8>>,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+                self.first.take().unwrap_or_else(|| self.output.write(bytes))
             }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
+
+            fn flush(&mut self) -> Result<()> {
+                self.output.flush()
             }
         }
-        let mut zero = ZeroWriter;
-        assert!(zero.flush().is_ok());
-        write_all_until_stopped(zero, b"hello", &AtomicBool::new(false));
+
+        let text = b"Hello, friend.";
+        for (first, expected) in [(Err(ErrorKind::Interrupted.into()), text.as_slice()), (Ok(0), &[]), (Err(ErrorKind::BrokenPipe.into()), &[])] {
+            let mut pipe = Writer { first: Some(first), output: BufWriter::new(Vec::new()) };
+            write_all_until_stopped(&mut pipe, text, &AtomicBool::new(false));
+            assert!(pipe.first.is_none());
+            pipe.flush().unwrap();
+            assert_eq!(pipe.output.get_ref(), expected);
+        }
     }
 }

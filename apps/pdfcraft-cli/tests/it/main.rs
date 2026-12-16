@@ -6,6 +6,7 @@ mod batch;
 mod batch_exit;
 mod check;
 mod completions;
+mod coverage;
 mod cpu_override;
 mod edit;
 mod extract;

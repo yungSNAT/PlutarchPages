@@ -860,3 +860,25 @@ fn cov_snap_edge_cases() {
     let g_shallow = snap::geometry(&shallow_doc, 0).unwrap();
     assert!(!g_shallow.truncated && g_shallow.segment_count() == 1);
 }
+
+/// `Do` on an image draws no paths, and a form held directly in `/XObject` (no reference to
+/// guard against cycles) is still walked.
+#[test]
+fn do_skips_images_and_walks_a_direct_form() {
+    let image = fixture("0 0 m 10 0 l S /Nested Do", "", &["<< /Subtype /Image /Width 1 /Height 1 >>"]);
+    assert_eq!(snap::geometry(&image, 0).unwrap().segment_count(), 1);
+
+    let mut direct = fixture("/Direct Do", "", &[]);
+    let page = pdfcraft_model::pages(&direct)[0].obj;
+    let mut form = Dict::new();
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)]));
+    let mut xobjects = Dict::new();
+    xobjects.set(b"Direct".to_vec(), Object::Stream(pdfcraft_cos::Stream::from_raw(form, b"0 0 m 5 5 l S".to_vec())));
+    let mut resources = Dict::new();
+    resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+    direct.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+    let g = snap::geometry(&direct, 0).unwrap();
+    assert!(!g.truncated);
+    assert_eq!(g.segment_count(), 1);
+}

@@ -161,7 +161,25 @@ impl OptimizeJob {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, EditError, Session, optimize};
+    use super::{Arc, EditError, OptimizeStage, Session, optimize};
+
+    /// The stages run in order: the fraction only grows from discarding to writing.
+    #[test]
+    fn stage_fractions_grow_through_the_run() {
+        let order = [
+            OptimizeStage::Discarding,
+            OptimizeStage::Fragments,
+            OptimizeStage::Reading { done: 0, total: 0 },
+            OptimizeStage::Reading { done: 1, total: 2 },
+            OptimizeStage::Images { done: 0, total: 0 },
+            OptimizeStage::CleaningUp,
+            OptimizeStage::Merging,
+            OptimizeStage::Writing,
+        ];
+        let fractions = order.map(OptimizeStage::fraction);
+        assert_eq!(fractions[..3], [0.0; 3]);
+        assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{fractions:?}");
+    }
 
     #[test]
     fn optimize_job_returns_cancelled_when_progress_stops_mid_run() {
