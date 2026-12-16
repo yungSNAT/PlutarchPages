@@ -166,7 +166,7 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
-        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
+        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason.clone()))?;
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
         }
@@ -343,13 +343,12 @@ impl Session {
         Self::adopt_keys(doc);
         let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
             .unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
-            if let Some(editor) = doc.editor.as_mut() {
-                editor.cos = previous;
-                editor.keys = previous_keys;
-            }
+            editor.cos = previous;
+            editor.keys = previous_keys;
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
                 Self::show_released(doc);
@@ -357,19 +356,17 @@ impl Session {
             return Err(e);
         }
         // Only a successful refresh can discard redo history and the redactions it holds.
-        if let Some(editor) = doc.editor.as_mut() {
-            let depth = editor.undo.len();
-            editor.held.retain(|(at, _)| *at <= depth);
-            editor.undo.push((label, previous, previous_keys, scope));
-            if editor.undo.len() > MAX_UNDO {
-                editor.undo.remove(0);
-                // An apply past the oldest undo step can't be undone any more: it stays held.
-                editor.held.iter_mut().for_each(|(at, _)| *at = at.saturating_sub(1));
-            }
-            editor.redo.clear();
-            if let Some(removed) = cx.redaction.as_ref().map(|r| &r.removed).filter(|r| !r.is_empty()) {
-                editor.held.push((editor.undo.len(), removed.clone()));
-            }
+        let depth = editor.undo.len();
+        editor.held.retain(|(at, _)| *at <= depth);
+        editor.undo.push((label, previous, previous_keys, scope));
+        if editor.undo.len() > MAX_UNDO {
+            editor.undo.remove(0);
+            // An apply past the oldest undo step can't be undone any more: it stays held.
+            editor.held.iter_mut().for_each(|(at, _)| *at = at.saturating_sub(1));
+        }
+        editor.redo.clear();
+        if let Some(removed) = cx.redaction.as_ref().map(|r| &r.removed).filter(|r| !r.is_empty()) {
+            editor.held.push((editor.undo.len(), removed.clone()));
         }
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
