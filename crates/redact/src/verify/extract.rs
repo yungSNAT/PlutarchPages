@@ -820,6 +820,64 @@ mod tests {
     }
 
     #[test]
+    fn fonts_read_partial_maps_odd_names_and_missing_widths() {
+        let mut doc = Document::new_empty();
+        let ctx = Ctx::new(HashSet::new());
+        let stream = |doc: &mut Document, data: &[u8]| Object::Ref(doc.add(Object::Stream(Stream::from_raw(Dict::new(), data.to_vec()))));
+
+        // A ToUnicode map with no code space keeps the font's own code width.
+        let tu = stream(&mut doc, b"1 beginbfchar <41> <005A> endbfchar");
+        let simple = Dict::from_iter([(b"ToUnicode".to_vec(), tu)]);
+        let f = Font::new(&doc, &simple, &ctx).unwrap();
+        assert_eq!((f.dec.width, f.dec.map.get(&0x41).map(String::as_str)), (1, Some("Z")));
+
+        // An empty ToUnicode falls back to the encoding; a name that is no glyph maps nothing and a
+        // width that is no number is skipped.
+        let empty = stream(&mut doc, b"");
+        let enc = Dict::from_iter([(
+            b"Differences".to_vec(),
+            Object::Array(vec![Object::Int(65), Object::name("B"), Object::name("not-a-glyph-name"), Object::name("D")]),
+        )]);
+        let simple = Dict::from_iter([
+            (b"ToUnicode".to_vec(), empty),
+            (b"Encoding".to_vec(), Object::Dict(enc)),
+            (b"FirstChar".to_vec(), Object::Int(65)),
+            (b"Widths".to_vec(), Object::Array(vec![Object::Int(500), Object::name("x"), Object::Int(700)])),
+        ]);
+        let f = Font::new(&doc, &simple, &ctx).unwrap();
+        assert_eq!(f.dec.map.get(&65).map(String::as_str), Some("B"));
+        assert!(!f.dec.map.contains_key(&66));
+        assert_eq!(f.dec.map.get(&67).map(String::as_str), Some("D"));
+        for (code, want) in [(65, 0.5), (66, 0.0), (67, 0.7)] {
+            assert!((f.width(code) - want).abs() < 1e-9, "{code}: {}", f.width(code));
+        }
+
+        // No /Widths and no standard face: every width is the default.
+        let unknown = Dict::from_iter([(b"BaseFont".to_vec(), Object::name("NotAStandardFace"))]);
+        let f = Font::new(&doc, &unknown, &ctx).unwrap();
+        assert!(f.widths.is_empty());
+
+        // A composite font with no descendant keeps the flat width; one whose /W array holds a
+        // name skips it.
+        let bare = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0"))]);
+        let f = Font::new(&doc, &bare, &ctx).unwrap();
+        assert!(f.dec.opaque && f.widths.is_empty());
+        let cid = Dict::from_iter([(b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Int(400), Object::name("x")])]))]);
+        let composite =
+            Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type0")), (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid)]))]);
+        let f = Font::new(&doc, &composite, &ctx).unwrap();
+        assert_eq!(f.widths.len(), 1);
+        assert_eq!(f.width(1), 0.4);
+    }
+
+    #[test]
+    fn a_code_space_without_a_range_leaves_the_width_unset() {
+        let (map, width) = parse_cmap(b"1 begincodespacerange endcodespacerange 1 beginbfchar <01> <0041> endbfchar").unwrap();
+        assert_eq!(width, None);
+        assert_eq!(map.get(&1).map(String::as_str), Some("A"));
+    }
+
+    #[test]
     fn truncated_ranges_never_invent_destinations() {
         let parsed = parse_cmap(b"2 beginbfrange <01> <02> <0041> <03> <04> endbfrange");
         assert!(parsed.is_none_or(|(map, _)| !map.contains_key(&3) && !map.contains_key(&4)));

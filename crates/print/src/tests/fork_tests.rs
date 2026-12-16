@@ -6,6 +6,19 @@
 
 use super::*;
 
+#[test]
+fn the_driver_only_needs_grayscale_if_the_pages_are_not_already_grey() {
+    let mut raster = Raster::default();
+    assert_eq!(raster.dpi, 300.0);
+    assert!(raster.colour.is_none());
+    assert!(driver_needs_grayscale(true, None));
+    assert!(driver_needs_grayscale(true, Some(&raster)));
+
+    raster.grayscale = true;
+    assert!(!driver_needs_grayscale(true, Some(&raster)));
+    assert!(!driver_needs_grayscale(false, None));
+}
+
 /// A Type 3 font the way Chrome (Skia) writes one: a y-flipped font matrix, glyph boxes in `d1`,
 /// and an empty glyph (a space) whose box is all zeros; code 1 is a 600 × 700 box, code 15 the
 /// space. It is object 4, its glyph procedures objects 5 and 6.

@@ -315,4 +315,13 @@ mod tests {
         let with_child = crate::xmp::parse("<root><child/></root>").unwrap();
         assert!(!is_empty(&with_child, &NsScope::root()));
     }
+
+    #[test]
+    fn a_kept_comment_or_instruction_leaves_an_element_empty() {
+        // `xmp::parse` drops comments, so build the tree a reader that keeps them would give.
+        let mut e = El::new("root");
+        e.children.push(craft_xml::Node::Comment(" note ".into()));
+        e.children.push(craft_xml::Node::Pi { target: "x".into(), data: String::new() });
+        assert!(is_empty(&e, &NsScope::root()));
+    }
 }

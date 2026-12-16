@@ -6398,6 +6398,7 @@ mod form_matrix;
 mod hidden_scope;
 mod identification;
 mod inline_images;
+mod lib_edges;
 mod limits;
 mod metadata_fail_closed;
 mod metadata_matching;

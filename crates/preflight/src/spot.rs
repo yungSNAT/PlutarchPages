@@ -295,6 +295,15 @@ mod tests {
     }
 
     #[test]
+    fn tint_streams_that_cannot_be_decoded_are_not_called_different() {
+        // The unknown filter on object 9 prevents comparing the decoded tint streams.
+        let plain = "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1] /Length 9 >>\nstream\n{dup dup}\nendstream";
+        let broken = "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1] /Filter /UnknownFilter /Length 4 >>\nstream\nnope\nendstream";
+        let found = spot_findings("/A [/Separation /Gold /DeviceRGB 8 0 R] /B [/Separation /Gold /DeviceRGB 9 0 R]", &[plain, broken]);
+        assert!(found.differing.is_empty());
+    }
+
+    #[test]
     fn rejects_incomplete_or_null_operand_colorant_separations() {
         for bad in [
             "[/Separation /Spot]",
