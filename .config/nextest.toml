@@ -1,5 +1,5 @@
-# Minimum cargo-nextest for this repository: GHSA-vc25-qg58-w57c is fixed in 0.9.150 and CI
-# installs exactly that version, so an older nextest refuses to run (exit 92 REQUIRED_VERSION_NOT_MET).
+# Version 0.9.150 fixes GHSA-vc25-qg58-w57c. CI pins a newer release.
+# Older versions refuse to run (exit 92 REQUIRED_VERSION_NOT_MET).
 nextest-version = "0.9.150"
 
 # These measurements require a quiet runner. Their in-process SERIAL mutex only

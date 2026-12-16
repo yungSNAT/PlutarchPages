@@ -30,8 +30,8 @@ jobs:
       packages: ""
       # Same craft-fonts commit as ci.yml, release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Same nextest as ci.yml (.config/nextest.toml requires it).
-      tools: cargo-nextest@0.9.150
+      # Keep the Windows runner on the same nextest release as ci.yml.
+      tools: cargo-nextest@0.9.154
       # All 6 runs, then fail if any did.
       command: |
         cargo nextest run --locked -p pdfcraft-ui-egui --test it --no-run
