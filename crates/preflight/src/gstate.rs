@@ -26,7 +26,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 /// How deep a direct object is followed: as deep as the parser nests them.
 const MAX_DEPTH: u8 = 128;
 /// The rendering intents of ISO 32000-1 Table 70.
-const INTENTS: [&[u8]; 4] = [b"AbsoluteColorimetric", b"RelativeColorimetric", b"Saturation", b"Perceptual"];
+pub(crate) const INTENTS: [&[u8]; 4] = [b"AbsoluteColorimetric", b"RelativeColorimetric", b"Saturation", b"Perceptual"];
 /// The entries of a type 5 halftone that aren't colorant halftones.
 const HALFTONE_KEYS: [&[u8]; 4] = [b"Type", b"HalftoneType", b"HalftoneName", b"TransferFunction"];
 /// The primary colour components of DeviceGray, DeviceRGB and DeviceCMYK, whose halftones take

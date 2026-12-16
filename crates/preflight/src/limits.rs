@@ -69,8 +69,9 @@ impl Default for Table {
 }
 
 /// Which limits a value went past.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Exceeded {
+    pub(crate) intents: crate::intents::Findings,
     pub(crate) int: bool,
     pub(crate) real: bool,
     pub(crate) string: bool,
@@ -79,7 +80,7 @@ pub(crate) struct Exceeded {
 }
 
 impl Exceeded {
-    fn all(self) -> bool {
+    fn all(&self) -> bool {
         self.int && self.real && self.string && self.name
     }
 
@@ -114,13 +115,14 @@ impl Exceeded {
     /// The operands of one content stream, inline images' dictionaries included.
     fn content(&mut self, data: &[u8]) {
         for op in pdfcraft_content::ops(data) {
-            if self.all() {
-                return;
+            if op.is("ri") {
+                self.intents.operator(op.operands.last());
             }
             for v in &op.operands {
                 self.value(v, 0);
             }
             if let Some((image, _)) = &op.inline {
+                self.intents.image(image.get(b"Intent"));
                 self.dict(image, 0);
             }
         }
@@ -142,22 +144,25 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
     let mut found = Exceeded { table, ..Exceeded::default() };
     found.dict(doc.trailer(), 0);
     for (_, o) in objs {
-        if found.all() {
-            return found;
+        if let Object::Stream(s) = &**o
+            && let Some(intent) = s.dict.get(b"Intent")
+            && s.dict.get(b"Subtype").is_some_and(|name| doc.resolve(name).as_name() == Some(b"Image"))
+        {
+            found.intents.image(Some(&doc.resolve(intent)));
         }
         found.value(o, 0);
     }
     let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
     let mut read: HashSet<ObjRef> = HashSet::new();
     for page in pdfcraft_model::pages(doc) {
-        if found.all() || budget.remaining() == 0 {
+        if budget.remaining() == 0 {
             return found;
         }
         let refs = contents(doc, &page.dict);
         let mut joined = Vec::new();
         for r in &refs {
             if let Object::Stream(s) = &*doc.get(*r)
-                && let Ok(data) = budget.decode(s)
+                && let Ok((data, _)) = budget.decode_with_damage(doc, s, usize::MAX)
             {
                 joined.extend_from_slice(&data);
                 joined.push(b' ');
@@ -167,13 +172,13 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         found.content(&joined);
     }
     for (r, o) in objs {
-        if found.all() || budget.remaining() == 0 {
+        if budget.remaining() == 0 {
             break;
         }
         if let Object::Stream(s) = &**o
             && !read.contains(r)
             && (content.contains(r) || crate::is_content(&s.dict))
-            && let Ok(data) = budget.decode(s)
+            && let Ok((data, _)) = budget.decode_with_damage(doc, s, usize::MAX)
         {
             found.content(&data);
         }
@@ -288,19 +293,20 @@ mod tests {
 
     #[test]
     fn limits_short_circuits_and_cmap_edge_cases() {
-        // `Exceeded::content` early return once all four limits are exceeded.
+        // A later intent must still be checked after all four limits are exceeded.
         let mut ex = Exceeded { table: PDF_1_7, ..Exceeded::default() };
-        ex.content(&all_four_ops());
+        ex.content(&[all_four_ops(), b" /Later ri".to_vec()].concat());
+        assert!(ex.intents.content.contains("Later"));
         assert!(ex.all());
 
-        // `exceeded` early return in object scan when trailer already exceeds all four.
+        // The trailer alone can exceed all four limits.
         let long_str = "a".repeat(MAX_STRING + 1);
         let long_name = "n".repeat(MAX_NAME + 1);
         let trailer = format!("/I 9999999999 /R 1e39 /S ({long_str}) /{long_name} 1");
         let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], &trailer);
         assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
 
-        // `exceeded` early return on second page when page 1 content exceeds all four.
+        // The first page alone can exceed all four limits.
         let mut doc = build(
             &[
                 "<< /Type /Catalog /Pages 2 0 R >>",
@@ -313,7 +319,7 @@ mod tests {
         doc.add(Object::Stream(Stream::flate(Dict::new(), &all_four_ops())));
         assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
 
-        // `exceeded` early break in non-page content stream scan.
+        // Check non-page content streams too.
         let mut doc = build(
             &[
                 "<< /Type /Catalog /Pages 2 0 R >>",
