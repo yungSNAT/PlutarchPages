@@ -184,7 +184,7 @@ impl JsOutput {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {
-                    self.console.push("A field script asked to add or show a page from a template; only a button may change the pages".into())
+                    notes.push("A field script asked to add or show a page from a template; only a button may change the pages".into())
                 }
                 Request::OpenDoc(path) => notes.push(format!(
                     "A field script asked to open the document {path}; only a button, a link or the console may open another document"
@@ -1575,6 +1575,34 @@ mod review_tests {
         assert!(merged.console.len() <= MAX_CONSOLE_LINES + 1);
     }
 
+    #[test]
+    fn field_request_warnings_keep_their_order_and_cannot_reopen_the_console() {
+        let mut out = JsOutput::default();
+        let run = Outcome {
+            requests: vec![
+                Request::OpenAttachment { name: "guide.pdf".into(), open: true },
+                Request::SpawnTemplate { name: "More".into(), page: 0, rename: true, overlay: false },
+                Request::SetTemplateHidden { name: "More".into(), hidden: true },
+            ],
+            ..Default::default()
+        };
+        out.absorb(&run);
+        assert!(out.requests.is_empty());
+        assert_eq!(out.console.len(), 3);
+        assert!(out.console[0].contains("guide.pdf"));
+        assert!(out.console[1].contains("template"));
+        assert_eq!(out.console[1], out.console[2]);
+
+        out.console.resize(MAX_CONSOLE_LINES - 1, String::new());
+        out.absorb(&run);
+        assert_eq!(out.console.len(), MAX_CONSOLE_LINES + 1);
+        assert_eq!(out.console[MAX_CONSOLE_LINES - 1], out.console[0]);
+        assert!(out.console.last().unwrap().starts_with("more console lines were left out"));
+        out.absorb(&run);
+        assert_eq!(out.console.len(), MAX_CONSOLE_LINES + 1);
+        assert!(out.requests.is_empty());
+    }
+
     /// A long run of underscores (a form's blank) is read in one pass: each glyph is compared with
     /// the word so far without reading the word again.
     #[test]
@@ -2117,6 +2145,34 @@ mod snapshot_review_tests {
         assert_eq!(copied[1].value, ["7"]);
         // Instance tokens are stamped before dispatch, so the worker does not copy it again.
         assert!(copied.iter().all(|f| f.instance_id != 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn expired_callbacks_leave_values_alone_and_skip_format_retries() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("limit.pdf", None, bytes, None).unwrap();
+        let field = Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind: crate::NewField::Text { multiline: false }, name: None };
+        session.apply(id, field).unwrap();
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let fields = pdfcraft_forms::fields(cos);
+        let script = "event.value = 'changed'";
+        for retry_first in [false, true] {
+            let mut runner = JsRunner::new(cos, "limit.pdf", false);
+            runner.callback_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(11));
+            let retry = |r: &mut JsRunner| r.rerun_with_english_dates(FieldEvent::Format, script, &fields[0], "old", &fields, cos);
+            if retry_first {
+                assert!(retry(&mut runner).is_none());
+                assert!(runner.stopped());
+            }
+            let out = runner.run(FieldEvent::Calculate, script, &fields[0], "old", &fields, cos);
+            assert!(out.rc && !out.value_set && out.changes.is_empty());
+            assert_eq!(out.value, "old");
+            assert!(runner.stopped());
+            assert!(retry(&mut runner).is_none());
+            assert!(!runner.callbacks_touched_realm);
+        }
     }
 
     /// Operation counts, rather than wall time, pin the absence of per-field tree/plan walks.
