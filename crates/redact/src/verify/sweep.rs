@@ -211,7 +211,7 @@ fn pattern_matches<'a>(
     if !ctx.charge(hay.len()) {
         return None;
     }
-    let mut map: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+    let mut map: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
     let (mut bytes, mut links) = (0usize, 0usize);
     for (owner, pattern) in patterns {
         if pattern.is_empty() {
@@ -226,7 +226,7 @@ fn pattern_matches<'a>(
                 return None;
             }
         }
-        let owners = map.entry(pattern.to_vec()).or_default();
+        let owners = map.entry(pattern).or_default();
         if owners.last() != Some(&owner) {
             links = links.checked_add(1)?;
             if links > MAX_PATTERNS {
@@ -235,7 +235,19 @@ fn pattern_matches<'a>(
             owners.push(owner);
         }
     }
-    if map.is_empty() {
+    // A removed line is searched both alone and with a one-byte separator. Charge all
+    // patterns first, then avoid building an automaton when only three spans can match.
+    let Some(last) = hay.len().checked_sub(1) else { return Some(()) };
+    if map.keys().all(|pattern| pattern.len() >= last) {
+        // Same order as overlapping matches: earliest end first, longest first on ties.
+        // Each owner link can match at most twice, so 2 * MAX_PATTERNS < MAX_MATCHES.
+        for (start, end) in [(0, last), (0, hay.len()), (1, hay.len())] {
+            for &owner in map.get(hay.get(start..end)?).into_iter().flatten() {
+                if !ctx.charge(1) || !found(owner, start, end) {
+                    return None;
+                }
+            }
+        }
         return Some(());
     }
     let matcher = aho_corasick::AhoCorasick::new(map.keys()).ok()?;
@@ -782,6 +794,43 @@ mod tests {
         assert_eq!(key_counts(&needles, "AAAA", false, &ctx).unwrap(), [(0, 1)]);
         ctx.work.set(MAX_WORK - 4);
         assert!(key_counts(&needles, "AAAA", false, &ctx).is_none());
+    }
+
+    #[test]
+    fn whole_input_matches_preserve_owners_limits_and_early_stops() {
+        let ctx = Ctx::new(HashSet::new());
+        let patterns = [(0, b"longer".as_slice()), (1, b"abc"), (1, b"abc"), (2, b"abc"), (3, b"abd")];
+        let mut hits = Vec::new();
+        pattern_matches(patterns, b"abc", &ctx, |owner, start, end| {
+            hits.push((owner, start, end));
+            true
+        })
+        .unwrap();
+        assert_eq!(hits, [(1, 0, 3), (2, 0, 3)]);
+        for input in [b"".as_slice(), b"ab", b"abe"] {
+            assert_eq!(pattern_matches(patterns, input, &ctx, |_, _, _| false), Some(()));
+        }
+        assert_eq!(pattern_matches(patterns, b"abc", &ctx, |_, _, _| false), None);
+        // Charge 3 input bytes and all 23 pattern bytes and links before the 2 owner hits.
+        ctx.work.set(MAX_WORK - 27);
+        assert_eq!(pattern_matches(patterns, b"abc", &ctx, |_, _, _| true), None);
+        ctx.work.set(MAX_WORK - 28);
+        assert_eq!(pattern_matches(patterns, b"abc", &ctx, |_, _, _| true), Some(()));
+    }
+
+    #[test]
+    fn a_line_with_one_extra_byte_keeps_overlapping_hits_in_order() {
+        let ctx = Ctx::new(HashSet::new());
+        let patterns = [(0, b"aa".as_slice()), (1, b"aaa")];
+        for (input, expected) in [(b"aaa", vec![(0, 0, 2), (1, 0, 3), (0, 1, 3)]), (b"\x01aa", vec![(0, 1, 3)]), (b"aa\x01", vec![(0, 0, 2)])] {
+            let mut hits = Vec::new();
+            pattern_matches(patterns, input, &ctx, |owner, start, end| {
+                hits.push((owner, start, end));
+                true
+            })
+            .unwrap();
+            assert_eq!(hits, expected);
+        }
     }
 
     #[test]
