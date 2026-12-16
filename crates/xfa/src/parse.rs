@@ -1526,7 +1526,9 @@ mod cov_tests {
     fn rich_text_skips_empty_text_deep_nesting_and_a_trailing_break() {
         let deep = format!("{}deep{}", "<span>".repeat(70), "</span>".repeat(70));
         let xdp = template(&format!(
-            r#"<draw name="d" w="100pt" h="40pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><![CDATA[]]>kept</p><p>{deep}</p><br/></body></exData></value></draw>"#
+            r#"<field name="before"/>
+               <draw name="d" w="100pt" h="40pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><![CDATA[]]>kept</p><p>{deep}</p><br/></body></exData></value></draw>
+               <field name="after"><event activity="enter"><script>2</script></event></field>"#
         ));
         let (tpl, _) = parse(&xdp).unwrap();
         let draw = tpl
@@ -1540,6 +1542,7 @@ mod cov_tests {
             .unwrap();
         let text = draw.value.plain().unwrap();
         assert_eq!(text, "kept");
+        assert_eq!(field(&tpl, "after").scripts[0].text, "2");
     }
 
     #[test]
