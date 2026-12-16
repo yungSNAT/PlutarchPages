@@ -47,19 +47,19 @@ const MAX_FLATTENED_BYTES: usize = 512 << 20;
 /// and a grayscale job whose pages couldn't be made grey keeps asking the driver for grey,
 /// strictly, as before.
 pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
-    if !cfg!(windows) {
-        return bytes;
-    }
+    if cfg!(windows) { windows_copy(bytes, job, flatten_transparency) } else { bytes }
+}
+
+fn windows_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
     let mut bytes = Arc::new(bytes);
-    if job.grayscale {
-        match greyed(bytes.clone()) {
-            Some(Some(grey)) => {
-                bytes = Arc::new(grey);
-                job.grey_pages = true;
-            }
-            Some(None) => job.grey_pages = true,
-            None => {}
+    job.grey_pages = false;
+    if job.grayscale
+        && let Some(grey) = greyed(bytes.clone())
+    {
+        if let Some(converted) = grey {
+            bytes = Arc::new(converted);
         }
+        job.grey_pages = true;
     }
     if flatten_transparency && let Some(flat) = flattened(bytes.clone(), FLATTEN_DPI) {
         bytes = Arc::new(flat);
@@ -385,17 +385,35 @@ mod tests {
         assert!(!colour.grey_pages);
     }
 
+    #[test]
+    fn reusing_a_job_reports_grey_pages_only_for_the_current_copy() {
+        let mut job = Job { grayscale: true, ..Job::default() };
+        let grey = windows_copy(red_page(), &mut job, false);
+        assert!(job.grey_pages);
+        assert!(!first_page_content(grey.clone()).contains(" rg"));
+        assert_eq!(windows_copy(grey.clone(), &mut job, false), grey);
+        assert!(job.grey_pages);
+        let bad = b"not a PDF".to_vec();
+        assert_eq!(windows_copy(bad.clone(), &mut job, true), bad);
+        assert!(!job.grey_pages, "unreadable pages still need driver conversion");
+
+        windows_copy(red_page(), &mut job, false);
+        assert!(job.grey_pages);
+        job.grayscale = false;
+        let red = red_page();
+        assert_eq!(windows_copy(red.clone(), &mut job, false), red);
+        assert!(!job.grey_pages);
+    }
+
     /// On Windows the spooler gets the tiled copy ([`tiled`]); elsewhere the bytes as they are.
     #[test]
     fn the_spooler_gets_tiles_on_windows_only() {
         let large = page_with_image(2100, 2100);
         let sent = spooler_copy(large.clone(), &mut Job::default(), false);
-        if cfg!(windows) {
-            assert_eq!(Some(&sent), tiled(Arc::new(large.clone())).as_ref());
-            assert_ne!(sent, large);
-        } else {
-            assert_eq!(sent, large);
-        }
+        let windows = windows_copy(large.clone(), &mut Job::default(), false);
+        assert_eq!(Some(&windows), tiled(Arc::new(large.clone())).as_ref());
+        assert_ne!(windows, large);
+        assert_eq!(sent, if cfg!(windows) { windows } else { large });
     }
 
     /// A PDF with the pages `make` returns, each given its type, its parent and, when it has
@@ -626,11 +644,9 @@ mod tests {
         let source = pdf_of(|doc| vec![soft_masked_page(doc)]);
         assert_eq!(spooler_copy(source.clone(), &mut Job::default(), false), source);
         let sent = spooler_copy(source.clone(), &mut Job::default(), true);
-        if cfg!(windows) {
-            assert_eq!(Some(&sent), flattened(Arc::new(source), FLATTEN_DPI).as_ref());
-        } else {
-            assert_eq!(sent, source);
-        }
+        let windows = windows_copy(source.clone(), &mut Job::default(), true);
+        assert_eq!(Some(&windows), flattened(Arc::new(source.clone()), FLATTEN_DPI).as_ref());
+        assert_eq!(sent, if cfg!(windows) { windows } else { source });
     }
 
     #[test]
