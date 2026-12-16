@@ -1950,6 +1950,17 @@ fn object_stream_file(header: &str, members: &str, member: u8) -> Vec<u8> {
     object_stream_file_with(header, members, member, false)
 }
 
+#[test]
+fn an_integer_read_stops_at_the_compressed_members_end() {
+    let read = |header, body| {
+        let doc = Document::open(Arc::new(object_stream_file(header, body, 0))).unwrap();
+        doc.resolve_integer(&Object::Ref(ObjRef::new(3, 0)))
+    };
+    assert_eq!(read("3 0 ", "4"), Some(4));
+    assert_eq!(read("3 0 7 2 ", "4 0 R"), Some(4));
+    assert_eq!(read("3 0 ", &format!("4{}0 R", " ".repeat(300))), None);
+}
+
 /// [`object_stream_file`], with the stream's `/Length` in object 6 when `indirect_length`.
 fn object_stream_file_with(header: &str, members: &str, member: u8, indirect_length: bool) -> Vec<u8> {
     let mut out = b"%PDF-1.5\n".to_vec();

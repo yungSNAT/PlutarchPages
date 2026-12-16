@@ -29,6 +29,21 @@ fn image_lists_resolve_indirect_dimensions() {
 }
 
 #[test]
+fn an_array_is_not_an_image_dimension() {
+    let mut doc = image_page();
+    let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+    let Object::Stream(mut stream) = (*doc.get(image)).clone() else { panic!("expected an image stream") };
+    let array = doc.add(Object::Array(vec![Object::Int(7); 50_000]));
+    stream.dict.set(b"Width".to_vec(), Object::Ref(array));
+    doc.set(image, Object::Stream(stream));
+    let doc = reopen(&doc);
+    for list in [images::page_images(&doc, 0), images::reading_images(&doc, 0)] {
+        let sizes: Vec<_> = list.unwrap().into_iter().map(|i| (i.width, i.height)).collect();
+        assert_eq!(sizes, [(0, 2)]);
+    }
+}
+
+#[test]
 fn image_lists_clamp_dimensions_without_wrapping() {
     let mut doc = image_page();
     let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();

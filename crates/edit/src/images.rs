@@ -366,7 +366,8 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
 /// An image's `/Width` or `/Height` (`key`) in pixels, written directly or given by reference
 /// (ISO 32000-2 §7.3.10): 0 when it isn't a non-negative integer, `u32::MAX` past that.
 fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
-    u32::try_from(crate::ungroup::int_of(doc, d, key).unwrap_or(0).max(0)).unwrap_or(u32::MAX)
+    let size = d.get(key).and_then(|value| doc.resolve_integer(value)).unwrap_or(0);
+    u32::try_from(size.max(0)).unwrap_or(u32::MAX)
 }
 
 /// The images page `page` (0-based) shows, in drawing order, including those drawn inside form

@@ -13,6 +13,7 @@ use crate::cos::CosError;
 use crate::cos::object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream};
 use crate::cos::parser::{EndstreamIndex, Lexer, is_whitespace, parse_indirect, parse_indirect_shared};
 
+mod integer;
 mod objects;
 mod open;
 mod reader;
