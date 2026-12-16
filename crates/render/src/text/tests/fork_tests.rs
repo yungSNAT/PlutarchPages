@@ -7,6 +7,33 @@
 use super::*;
 
 #[test]
+fn a_single_raised_glyph_can_overlap_a_letter() {
+    // Draw through D before moving back to the raised text so it starts a separate run.
+    let glyphs = vec![
+        em_box("A", 0.0, 0.0, 6.0, 10.0),
+        em_box("B", 6.0, 0.0, 12.0, 10.0),
+        em_box("C", 12.0, 0.0, 18.0, 10.0),
+        em_box("D", 18.0, 0.0, 24.0, 10.0),
+        em_box("²", 4.0, -1.0, 6.0, 5.0),
+    ];
+    assert_eq!(layout(glyphs).plain_text(), "A²BCD");
+}
+
+#[test]
+fn a_two_digit_reference_can_overlap_punctuation() {
+    let glyphs = vec![
+        em_box("A", 0.0, 0.0, 6.0, 10.0),
+        em_box(".", 6.0, 0.0, 12.0, 10.0),
+        em_box("B", 12.0, 0.0, 18.0, 10.0),
+        em_box("C", 18.0, 0.0, 24.0, 10.0),
+        em_box("D", 24.0, 0.0, 30.0, 10.0),
+        em_box("1", 7.0, -1.0, 9.0, 5.0),
+        em_box("2", 9.0, -1.0, 11.0, 5.0),
+    ];
+    assert_eq!(layout(glyphs).plain_text(), "A.12BCD");
+}
+
+#[test]
 fn integrity_signals_distinguish_each_split_view_family() {
     let plain = "BT /F1 20 Tf 1 0 0 1 20 150 Tm (Approved) Tj ET";
     let near_white = "0.98 g BT /F1 20 Tf 1 0 0 1 20 150 Tm (Approved) Tj ET";

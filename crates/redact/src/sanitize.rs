@@ -28,8 +28,9 @@ pub enum Hidden {
     Bookmarks,
     /// Links, actions (open action, additional actions, what bookmarks run) and document JavaScript.
     LinksActionsScripts,
-    /// Private data of other applications (`/PieceInfo`), and prepress data on images and Forms
-    /// (`/OPI`, `/Alternates`).
+    /// Private data of other applications (`/PieceInfo`), prepress data on images and Forms
+    /// (`/OPI`, `/Alternates`), and page thumbnails (`/Thumb`), which a producer stores as a
+    /// picture of the page as it was.
     PrivateData,
 }
 
@@ -502,6 +503,52 @@ fn strip_owned(o: &mut Object, role: Held, keys: &[&[u8]]) {
             }
         }
     }
+}
+
+/// A full save can keep a page outside the page tree through a destination. Check explicit
+/// pages too, then follow page trees for untyped leaves, even past the normal walk's limits.
+/// A field or widget can also have a key named Thumb. Leave those entries alone.
+fn page_thumbnails(doc: &Document) -> Vec<ObjRef> {
+    let page_type = |d: &Dict| d.get(b"Type").map(|t| doc.resolve(t));
+    let mut pending: Vec<_> = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).into_iter().collect();
+    for num in doc.object_numbers() {
+        let r = ObjRef::new(num, doc.generation(num));
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        let ty = page_type(d);
+        let kind = ty.as_deref().and_then(Object::as_name);
+        if kind == Some(b"Pages") || (kind == Some(b"Page") && d.contains(b"Thumb")) {
+            pending.push(r);
+        }
+    }
+
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut arrays = std::collections::HashSet::new();
+    while let Some(page) = pending.pop() {
+        if !seen.insert(page) {
+            continue;
+        }
+        let obj = doc.get(page);
+        let Some(d) = obj.as_dict() else { continue };
+        let ty = page_type(d);
+        let kind = ty.as_deref().and_then(Object::as_name);
+        if kind.is_none() && (d.contains(b"FT") || super::subtype(doc, d).is_some_and(|s| super::ANNOTATION_SUBTYPES.contains(&s.as_slice()))) {
+            continue;
+        }
+        if kind == Some(b"Page") || (kind.is_none() && !d.contains(b"Kids")) {
+            if d.contains(b"Thumb") {
+                found.push(page);
+            }
+        } else if matches!(kind, None | Some(b"Pages"))
+            && let Some(kids) = d.get(b"Kids")
+            && kids.as_ref().is_none_or(|r| arrays.insert(r))
+        {
+            let kids = doc.resolve(kids);
+            pending.extend(kids.as_array().into_iter().flatten().filter_map(Object::as_ref));
+        }
+    }
+    found
 }
 
 /// Every value of `key` held outside a name map, as [`owners`] finds them: with the indirect
@@ -991,7 +1038,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                         + outline_action_count(doc, &cat)
                 }
-                Hidden::PrivateData => owned(Hidden::PrivateData),
+                Hidden::PrivateData => owned(Hidden::PrivateData) + page_thumbnails(doc).len(),
             };
             (h, n)
         })
@@ -1226,6 +1273,13 @@ pub(crate) fn remove_counted(
             }
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
+            }
+            Hidden::PrivateData => {
+                for page in page_thumbnails(doc) {
+                    doc.update_dict(page, |d| {
+                        d.remove(b"Thumb");
+                    })?;
+                }
             }
             _ => {}
         }

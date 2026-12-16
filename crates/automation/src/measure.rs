@@ -50,8 +50,8 @@ impl Automation {
     }
     pub(crate) fn measurement_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
+        let only = a.get("page").map(|_| self.page(a)).transpose()?;
         let all = doc.measurements().map_err(failed)?;
-        let only = a.opt_int("page")?.map(|n| usize::try_from(n.max(1).saturating_sub(1)).unwrap_or(usize::MAX));
         let measurements: Vec<Value> = all
             .measurements
             .iter()
@@ -128,6 +128,10 @@ impl Automation {
     pub(crate) fn measurement_snap(&self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let at = a.nums::<2>("at")?.ok_or_else(|| failed("snapping needs at"))?;
+        let tolerance = a.opt_num("tolerance")?.unwrap_or(6.0);
+        if !(0.0..=10_000.0).contains(&tolerance) {
+            return Err(ToolError::InvalidArgs("tolerance must be between 0 and 10000 points".into()));
+        }
         let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
         let geometry = self.doc(a)?.measurement_paths(page).map_err(failed)?;
         let options = measure::snap::SnapOptions {
@@ -136,7 +140,6 @@ impl Automation {
             intersections: a.opt_bool("intersections")?.unwrap_or(true),
             paths: a.opt_bool("paths")?.unwrap_or(true),
         };
-        let tolerance = a.opt_num("tolerance")?.unwrap_or(6.0);
         let adjacent = self.doc(a)?.measurement_to_user(page, [at[0] + tolerance, at[1]]).map_err(failed)?;
         let tolerance = measure::distance([x, y], adjacent);
         let intersection_limited = options.intersections && geometry.intersection_limited([x, y], tolerance);
