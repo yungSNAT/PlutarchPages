@@ -304,56 +304,38 @@ mod tests {
     }
 
     #[test]
-    fn backend_names_and_zero_byte_write_stop_cleanly() {
+    fn backend_names() {
         let _ = SpeechBackend::detect();
         assert_eq!(SpeechBackend::WindowsPowerShell(PathBuf::from("ps")).name(), "Windows speech");
         assert_eq!(SpeechBackend::MacSay(PathBuf::from("say")).name(), "macOS speech");
         assert_eq!(SpeechBackend::EspeakNg(PathBuf::from("espeak-ng")).name(), "eSpeak NG");
-
-        struct ZeroWriter;
-        impl Write for ZeroWriter {
-            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
-                Ok(0)
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut zero = ZeroWriter;
-        assert!(zero.flush().is_ok());
-        write_all_until_stopped(zero, b"hello", &AtomicBool::new(false));
     }
 
     #[test]
-    fn speech_retries_an_interrupted_write_and_stops_on_a_broken_pipe() {
-        use std::io::{ErrorKind, Result};
+    fn speech_retries_an_interruption_but_stops_on_zero_or_a_broken_pipe() {
+        use std::io::{BufWriter, ErrorKind, Result};
 
         struct Writer {
-            first_error: Option<ErrorKind>,
-            bytes: Vec<u8>,
+            first: Option<Result<usize>>,
+            output: BufWriter<Vec<u8>>,
         }
         impl Write for Writer {
             fn write(&mut self, bytes: &[u8]) -> Result<usize> {
-                if let Some(error) = self.first_error.take() {
-                    return Err(error.into());
-                }
-                self.bytes.write(bytes)
+                self.first.take().unwrap_or_else(|| self.output.write(bytes))
             }
 
             fn flush(&mut self) -> Result<()> {
-                Ok(())
+                self.output.flush()
             }
         }
 
-        let stop = AtomicBool::new(false);
         let text = b"Hello, friend.";
-        let mut interrupted = Writer { first_error: Some(ErrorKind::Interrupted), bytes: Vec::new() };
-        write_all_until_stopped(&mut interrupted, text, &stop);
-        assert_eq!(interrupted.bytes, text);
-
-        let mut broken = Writer { first_error: Some(ErrorKind::BrokenPipe), bytes: Vec::new() };
-        write_all_until_stopped(&mut broken, text, &stop);
-        assert!(broken.first_error.is_none());
-        assert!(broken.bytes.is_empty());
+        for (first, expected) in [(Err(ErrorKind::Interrupted.into()), text.as_slice()), (Ok(0), &[]), (Err(ErrorKind::BrokenPipe.into()), &[])] {
+            let mut pipe = Writer { first: Some(first), output: BufWriter::new(Vec::new()) };
+            write_all_until_stopped(&mut pipe, text, &AtomicBool::new(false));
+            assert!(pipe.first.is_none());
+            pipe.flush().unwrap();
+            assert_eq!(pipe.output.get_ref(), expected);
+        }
     }
 }
