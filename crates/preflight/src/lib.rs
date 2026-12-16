@@ -26,6 +26,7 @@
 mod gstate;
 mod header;
 pub mod icc;
+mod intents;
 mod limits;
 mod part1;
 mod spot;
@@ -222,6 +223,10 @@ pub const WORDINGS: &[&str] = &[
     "The halftone for the colorant {} has no transfer function",
     "A graphics state has the rendering intent {}, which isn't a standard one",
     "A graphics state has a rendering intent that isn't a name",
+    "An image has the rendering intent {}, which isn't a standard one",
+    "An image has a rendering intent that isn't a name",
+    "Content sets the rendering intent {}, which isn't a standard one",
+    "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
     "Some content could not be read for device colour",
     // Pages, actions, annotations and fields.
@@ -1044,6 +1049,7 @@ fn check_limits(
 ) {
     // 6.1.13: the implementation limits of ISO 32000-1 Annex C.
     let over = limits::exceeded(doc, objs, &referenced_content(doc, objs), limits::PDF_1_7);
+    over.intents.report("6.2.6", &mut |clause, pattern, value, page| issue(clause, pattern, value, page, false));
     if over.int {
         issue("6.1.13", "An integer is outside the 32-bit range", None, None, false);
     }
@@ -1108,11 +1114,12 @@ fn check_graphics_states(doc: &Document, issue: &mut impl FnMut(&'static str, &'
     for colorant in gs.missing_transfer {
         issue("6.2.5", "The halftone for the colorant {} has no transfer function", Some(colorant), None, false);
     }
+    // 6.2.6: rendering intents, in graphics states and everywhere else.
     for intent in gs.intents {
-        issue("6.2.5", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
+        issue("6.2.6", "A graphics state has the rendering intent {}, which isn't a standard one", Some(intent), None, false);
     }
     if gs.intent_not_name {
-        issue("6.2.5", "A graphics state has a rendering intent that isn't a name", None, None, false);
+        issue("6.2.6", "A graphics state has a rendering intent that isn't a name", None, None, false);
     }
 }
 
