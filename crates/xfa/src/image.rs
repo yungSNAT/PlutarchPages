@@ -258,4 +258,75 @@ mod cov_tests {
         bad_png[0] = 0;
         assert!(decode(&bad_png).is_err());
     }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    /// A one-row PNG of `width` pixels: `colour_type` and `depth` as the IHDR has them, `row` the
+    /// unfiltered samples, stored in an uncompressed deflate block.
+    fn png(width: u32, colour_type: u8, depth: u8, row: &[u8]) -> Vec<u8> {
+        let mut raw = vec![0u8];
+        raw.extend_from_slice(row);
+        let mut z = vec![0x78, 0x01, 0x01];
+        let len = u16::try_from(raw.len()).unwrap();
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(&raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in &raw {
+            a = (a + u32::from(x)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = width.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[depth, colour_type, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn pngs_of_every_layout_and_depth_decode_to_eight_bit_samples() {
+        let grey = decode(&png(2, 0, 8, &[10, 20])).unwrap();
+        assert_eq!((grey.color_space, grey.samples.as_slice(), grey.alpha.is_none()), ("DeviceGray", [10u8, 20].as_slice(), true));
+
+        let grey_alpha = decode(&png(2, 4, 8, &[10, 255, 20, 128])).unwrap();
+        assert_eq!(grey_alpha.color_space, "DeviceGray");
+        assert_eq!(grey_alpha.samples, [10, 20]);
+        assert_eq!(grey_alpha.alpha, Some(vec![255, 128]));
+
+        let rgb = decode(&png(1, 2, 8, &[1, 2, 3])).unwrap();
+        assert_eq!((rgb.color_space, rgb.samples.as_slice()), ("DeviceRGB", [1u8, 2, 3].as_slice()));
+
+        // 16-bit samples keep their high byte.
+        let deep = decode(&png(1, 2, 16, &[0xAB, 0xCD, 0x12, 0x34, 0xFE, 0xDC])).unwrap();
+        assert_eq!(deep.samples, [0xAB, 0x12, 0xFE]);
+    }
+
+    #[test]
+    fn a_jpeg_is_not_decoded_here() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0, 0, 0];
+        let err = decode(&jpeg).unwrap_err();
+        assert!(err.contains("not a PNG"), "{err}");
+    }
 }

@@ -1459,4 +1459,120 @@ mod cov_tests {
         let (tpl, _warnings) = parse(xdp).unwrap();
         assert_eq!(tpl.root.page_set.as_ref().map(|p| p.areas.len()), Some(1));
     }
+
+    #[test]
+    fn a_number_too_long_for_a_float_is_no_measure() {
+        // No letter, so the whole string is the number, which overflows to infinity.
+        assert_eq!(measure(&"9".repeat(400)), None);
+    }
+
+    fn template(body: &str) -> String {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f">{body}</subform></template></xdp:xdp>"#
+        )
+    }
+
+    fn field<'a>(tpl: &'a crate::model::Template, name: &str) -> &'a crate::model::Field {
+        tpl.root
+            .children
+            .iter()
+            .find_map(|n| match n {
+                crate::model::Node::Field(f) if f.common.name.as_deref() == Some(name) => Some(&**f),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn relevant_keeps_the_first_other_view_and_events_without_scripts_are_skipped() {
+        let xdp = template(
+            r#"<field name="r" relevant="-screen -other" w="20pt" h="10pt"><event activity="click"/><event activity="enter"><script>1</script></event></field>"#,
+        );
+        let (tpl, _) = parse(&xdp).unwrap();
+        let f = field(&tpl, "r");
+        assert_eq!(f.common.relevant_other.as_deref(), Some("-screen"));
+        assert_eq!(f.scripts.len(), 1);
+        assert_eq!(f.scripts[0].activity, "enter");
+        assert_eq!(f.scripts[0].text, "1");
+    }
+
+    #[test]
+    fn property_text_empty_or_too_long_is_left_out() {
+        let long = "x".repeat(super::MAX_OBJECT_PROP_BYTES + 1);
+        let xdp = template(&format!(
+            r#"<field name="p" w="20pt" h="10pt"><desc><exData name="e"/><text name="long">{long}</text></desc><validate><script/></validate></field>"#
+        ));
+        let (tpl, warnings) = parse(&xdp).unwrap();
+        let props = &field(&tpl, "p").common.props;
+        let validate = props.elements.iter().find(|p| p.tag == "validate").unwrap();
+        assert_eq!(validate.children.first().map(|s| s.text.is_none()), Some(true));
+        let desc = props.elements.iter().find(|p| p.tag == "desc").unwrap();
+        assert_eq!(desc.children.len(), 2);
+        assert!(desc.children.iter().all(|c| c.text.is_none()));
+        assert!(warnings.iter().any(|w| w == super::PROPS_CUT_WARNING));
+    }
+
+    #[test]
+    fn an_item_list_after_the_property_budget_is_cut() {
+        let assists = "<assist/>".repeat(super::MAX_OBJECT_PROPS);
+        let xdp = template(&format!(r#"<field name="i" w="20pt" h="10pt">{assists}<items><text>a</text></items></field>"#));
+        let (tpl, warnings) = parse(&xdp).unwrap();
+        let props = &field(&tpl, "i").common.props;
+        assert!(props.elements.iter().all(|p| p.tag != "items"));
+        assert!(warnings.iter().any(|w| w == super::PROPS_CUT_WARNING));
+    }
+
+    #[test]
+    fn rich_text_skips_empty_text_deep_nesting_and_a_trailing_break() {
+        let deep = format!("{}deep{}", "<span>".repeat(70), "</span>".repeat(70));
+        let xdp = template(&format!(
+            r#"<field name="before"/>
+               <draw name="d" w="100pt" h="40pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><![CDATA[]]>kept</p><p>{deep}</p><br/></body></exData></value></draw>
+               <field name="after"><event activity="enter"><script>2</script></event></field>"#
+        ));
+        let (tpl, _) = parse(&xdp).unwrap();
+        let draw = tpl
+            .root
+            .children
+            .iter()
+            .find_map(|n| match n {
+                crate::model::Node::Draw(d) => Some(d),
+                _ => None,
+            })
+            .unwrap();
+        let text = draw.value.plain().unwrap();
+        assert_eq!(text, "kept");
+        assert_eq!(field(&tpl, "after").scripts[0].text, "2");
+    }
+
+    #[test]
+    fn page_sets_nested_past_the_depth_limit_are_not_read() {
+        let inner = r#"<pageArea name="deep"><contentArea w="200pt" h="200pt"/></pageArea>"#;
+        let nested = format!("{}{inner}{}", "<pageSet>".repeat(70), "</pageSet>".repeat(70));
+        let body = format!(r#"<pageSet><pageArea name="front"/>{nested}</pageSet>"#);
+        let (tpl, _) = parse(&template(&body)).unwrap();
+        let areas = &tpl.root.page_set.as_ref().unwrap().areas;
+        assert_eq!(areas.len(), 1);
+        assert_eq!(areas[0].name.as_deref(), Some("front"));
+    }
+
+    #[test]
+    fn saved_state_without_presence_leaves_areas_draws_and_groups_as_they_are() {
+        let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+            <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="f">
+                    <area name="a" presence="hidden"/>
+                    <draw name="d" presence="hidden" w="10pt" h="10pt"/>
+                    <exclGroup name="eg" presence="hidden"><field name="o" w="12pt" h="12pt"><ui><checkButton/></ui></field></exclGroup>
+                </subform>
+            </template>
+            <form xmlns="http://www.xfa.org/schema/xfa-form/2.8/">
+                <subform name="f"><area name="a"/><draw name="d"/><exclGroup name="eg"/></subform>
+            </form>
+        </xdp:xdp>"#;
+        let (tpl, _) = parse(xdp).unwrap();
+        let names: Vec<_> = tpl.root.children.iter().map(|n| n.common().name.as_deref()).collect();
+        assert_eq!(names, [Some("a"), Some("d"), Some("eg")]);
+        assert!(tpl.root.children.iter().all(|n| n.common().presence == crate::model::Presence::Hidden));
+    }
 }

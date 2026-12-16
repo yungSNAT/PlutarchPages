@@ -432,6 +432,9 @@ mod cov_tests {
         let mut h = XHost::new(Arc::new(root.clone()), false, "form[0]", &doc);
         h.push(XfaEffect::SetValue { som: "form[0].a[0]".into(), value: "x".repeat(MAX_VALUE + 10) });
         assert_eq!(h.clipped_values, 1);
+        // A value within the limit is kept whole and not counted.
+        h.push(XfaEffect::SetValue { som: "form[0].a[0]".into(), value: "short".into() });
+        assert_eq!(h.clipped_values, 1);
 
         // nodes.rs:130 — resolve_som("parent") on root node 0 (parent is None)
         assert!(super::super::nodes::resolve_som(&h, 0, "parent").is_empty());
