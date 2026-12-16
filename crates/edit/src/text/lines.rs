@@ -816,8 +816,7 @@ impl FormBudget {
 }
 
 /// A form XObject a page draws: its object, content, resources, its matrix composed with the
-/// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
-/// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
+/// CTM at the point of use and its bounds in the form's own coordinate space.
 pub(crate) struct FormCall {
     pub(crate) obj: pdfcraft_cos::ObjRef,
     pub(crate) data: Vec<u8>,
@@ -826,7 +825,7 @@ pub(crate) struct FormCall {
     form: Arc<Object>,
     own: Option<Arc<Object>>,
     pub(crate) ctm: Matrix,
-    bbox: Option<Clip>,
+    pub(crate) bounds: Option<[f64; 4]>,
 }
 
 impl FormCall {
@@ -903,12 +902,7 @@ pub(crate) fn form_call(
         <[f64; 6]>::try_from(v).ok().filter(|v| v.iter().all(|x| x.is_finite()))
     });
     let own = s.dict.get(b"Resources").filter(|r| matches!(r, Object::Ref(_))).map(|r| doc.resolve(r));
-    // Four finite numbers, or no bound at all: a member that isn't one makes the box unknown, and
-    // reading the numbers around it would invent a clip.
-    let bbox = s.dict.get(b"BBox").map(|b| doc.resolve(b)).and_then(|b| {
-        let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
-        <[f64; 4]>::try_from(values).ok()
-    });
+    let bounds = crate::images::form_bounds(doc, &s.dict);
     let decoded = if budget.strict { budget.decode.decode_strict(doc, s) } else { budget.decode.decode(s) };
     let data = match decoded {
         Ok(data) => data,
@@ -923,7 +917,7 @@ pub(crate) fn form_call(
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
-    Some(FormCall { obj, data, form, own, ctm, bbox: bbox.and_then(|b| region(&ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] }) })
+    Some(FormCall { obj, data, form, own, ctm, bounds })
 }
 
 /// A walk through the form XObjects a page draws, collecting the lines of text they show. Lines
@@ -1028,7 +1022,8 @@ impl<'a> FormWalk<'a> {
         // The form starts with the graphics state at its `Do`, its own matrix applied.
         // Its content is clipped to its `/BBox` within whatever clips the page had in force at the
         // `Do`. It starts with a stack of its own, so no `Q` of its own can lift that clip.
-        let clip = match (&ts.clip, &form.bbox) {
+        let bbox: Option<Clip> = form.bounds.and_then(|b| region(&form.ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] });
+        let clip = match (&ts.clip, &bbox) {
             (Some(outer), Some(own)) => Some(clip_within(outer, own)),
             (outer, own) => outer.clone().or_else(|| own.clone()),
         };

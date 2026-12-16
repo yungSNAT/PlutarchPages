@@ -283,6 +283,16 @@ impl ImageState {
     }
 }
 
+/// A Form box can name either pair of opposite corners. Resolve exactly four finite
+/// coordinates before ordering them, so a malformed entry cannot become a valid clip.
+pub(crate) fn form_bounds(doc: &Document, dict: &Dict) -> Option<[f64; 4]> {
+    let bbox = doc.resolve(dict.get(b"BBox")?);
+    let [a, b, c, d] = bbox.as_array()?.as_slice() else { return None };
+    let [x0, y0, x1, y1] = [a, b, c, d].map(|v| doc.resolve(v).as_f64().filter(|n| n.is_finite()));
+    let (x0, y0, x1, y1) = (x0?, y0?, x1?, y1?);
+    Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
 /// The images and Form artwork page `page` (0-based) draws, in drawing order.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
@@ -302,20 +312,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Object::Stream(s) = &*obj else { continue };
             let is_form = s.dict.name(b"Subtype") == Some(b"Form");
             let (matrix, bounds) = if is_form {
-                let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
-                    v.as_array().and_then(|a| {
-                        if a.len() != 4 {
-                            return None;
-                        }
-                        let mut b = [0.0; 4];
-                        for (n, v) in b.iter_mut().zip(a) {
-                            *n = v.as_f64()?;
-                        }
-                        Some(b)
-                    })
-                }) else {
-                    continue;
-                };
+                let Some(bounds) = form_bounds(doc, &s.dict) else { continue };
                 let matrix = match s.dict.get(b"Matrix") {
                     Some(v) => {
                         let v = doc.resolve(v);
@@ -400,12 +397,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
                     forms.path.push(form.obj);
-                    let bounds =
-                        drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
-                            let a = b.as_array()?;
-                            let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
-                        });
+                    let bounds = form.bounds.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
                     let piece = stream(op);
@@ -2080,6 +2072,57 @@ mod cov_tests {
             assert_eq!(leaked, ops[5..8]);
             let (leaked, clipped) = scan_leaking_ops(&ops, 0, 5);
             assert!(!clipped && leaked.is_empty());
+        }
+    }
+
+    #[test]
+    fn artwork_and_export_agree_on_rotated_form_bounds() {
+        for corners in [[10, 20, 30, 50], [10, 50, 30, 20], [30, 20, 10, 50], [30, 50, 10, 20]] {
+            for indirect in [false, true] {
+                let mut doc = placed_image(b"1 0 0 1 7 3 cm /F Do");
+                let mut coords = corners.map(Object::Int);
+                if indirect {
+                    coords[0] = Object::Ref(doc.add(coords[0].clone()));
+                }
+                let mut bbox = Object::Array(coords.to_vec());
+                if indirect {
+                    bbox = Object::Ref(doc.add(bbox));
+                }
+                let page = &pdfcraft_model::pages(&doc)[0];
+                let dict = Dict::from_iter([
+                    (b"Subtype".to_vec(), Object::name("Form")),
+                    (b"BBox".to_vec(), bbox),
+                    (b"Matrix".to_vec(), Object::Array([0, 1, -1, 0, 100, 5].map(Object::Int).to_vec())),
+                    (b"Resources".to_vec(), page.dict.get(b"Resources").unwrap().clone()),
+                ]);
+                let form = doc.add(Object::Stream(Stream::from_raw(dict, b"100 0 0 100 0 0 cm /I Do".to_vec())));
+                let objects = Dict::from_iter([(b"F".to_vec(), Object::Ref(form))]);
+                let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(objects))]);
+                doc.update_dict(page.obj, |p| p.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+
+                let expected = [57.0, 18.0, 87.0, 38.0];
+                let artwork = page_images(&doc, 0).unwrap();
+                assert_eq!(artwork.len(), 1, "corners {corners:?}, indirect {indirect}");
+                assert!(artwork[0].is_form);
+                assert_eq!(artwork[0].rect, expected);
+                let images = super::reading_images(&doc, 0).unwrap();
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].visible_rect, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn form_bounds_reject_malformed_coordinates() {
+        let doc = Document::new_empty();
+        for coords in [
+            vec![Object::Int(1); 3],
+            vec![Object::Int(1); 5],
+            vec![Object::name("x"), Object::Int(0), Object::Int(10), Object::Int(20)],
+            vec![Object::Real(f64::NAN), Object::Int(0), Object::Int(10), Object::Int(20)],
+        ] {
+            let dict = Dict::from_iter([(b"BBox".to_vec(), Object::Array(coords))]);
+            assert_eq!(super::form_bounds(&doc, &dict), None);
         }
     }
 
