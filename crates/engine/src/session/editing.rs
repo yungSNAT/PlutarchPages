@@ -166,7 +166,7 @@ impl Session {
         cx.today = today;
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let signed = doc.is_signed();
-        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
+        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason.clone()))?;
         if let Some(p) = editor.cos.permissions() {
             check_permission(&edit, &p)?;
         }
@@ -340,7 +340,22 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        // What undone applies removed goes with the redo history this edit drops.
+        Self::adopt_keys(doc);
+        let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
+            .unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
+        if let Err(e) = refreshed {
+            discard_edit_callbacks(&cx);
+            // Roll back: the edit produced something we cannot display.
+            editor.cos = previous;
+            editor.keys = previous_keys;
+            Self::adopt_keys(doc);
+            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
+                Self::show_released(doc);
+            }
+            return Err(e);
+        }
+        // Only a successful refresh can discard redo history and the redactions it holds.
         let depth = editor.undo.len();
         editor.held.retain(|(at, _)| *at <= depth);
         editor.undo.push((label, previous, previous_keys, scope));
@@ -352,24 +367,6 @@ impl Session {
         editor.redo.clear();
         if let Some(removed) = cx.redaction.as_ref().map(|r| &r.removed).filter(|r| !r.is_empty()) {
             editor.held.push((editor.undo.len(), removed.clone()));
-        }
-        Self::adopt_keys(doc);
-        let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
-            .unwrap_or_else(|m| Err(EditError::Reopen(m)));
-        if let Err(e) = refreshed {
-            discard_edit_callbacks(&cx);
-            // Roll back: the edit produced something we cannot display.
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _)) = ed.undo.pop()
-            {
-                ed.cos = prev;
-                ed.keys = keys;
-            }
-            Self::adopt_keys(doc);
-            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
-                Self::show_released(doc);
-            }
-            return Err(e);
         }
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
@@ -841,9 +838,31 @@ fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos:
 
 #[cfg(test)]
 mod editing_coverage_tests {
-    use super::{Scope, Session, icon_changed};
+    use super::{Edit, EditError, Scope, Session, icon_changed};
     use pdfcraft_cos::{Document as Cos, Object};
     use std::sync::Arc;
+
+    #[test]
+    fn failed_refresh_preserves_the_undone_edit() {
+        let mut s = Session::new();
+        let id = s.open("rotate.pdf", None, Arc::new(crate::tests::fixture(1)), None).unwrap();
+        let rotate = |degrees| Edit::RotatePages { pages: vec![0], degrees };
+        s.apply(id, rotate(90)).unwrap();
+        s.undo(id).unwrap();
+        let original = s.get(id).unwrap().bytes.clone();
+
+        for failures in [1, 2] {
+            crate::panic_on_refresh(failures);
+            assert_eq!(s.apply(id, rotate(180)), Err(EditError::Reopen("injected refresh panic".into())));
+            let doc = s.get(id).unwrap();
+            assert_eq!(doc.bytes, original);
+            assert_eq!(doc.info.pages[0].rotation, 0);
+            assert!(!doc.dirty);
+            assert_eq!(s.undo(id), Err(EditError::NothingToUndo));
+        }
+        s.redo(id).unwrap();
+        assert_eq!(s.get(id).unwrap().info.pages[0].rotation, 90);
+    }
 
     #[test]
     fn icon_changed_handles_cycles_differences_and_budget() {

@@ -115,6 +115,25 @@ fn check_saved_images(bytes: Vec<u8>, merged: bool) {
     }
 }
 
+#[test]
+fn malformed_coordinates_cannot_move_or_crop_an_image() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.pdf"), fixture("", false)).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap().with_clock(|| 1_700_000_000);
+    let doc = call(&mut a, "doc_open", json!({"path":"input.pdf"}))["doc"].as_u64().unwrap();
+    let id = pdfcraft_engine::DocId(doc);
+    let before = a.session().save_bytes(id).unwrap();
+    for action in ["move", "crop"] {
+        let args = json!({"doc":doc,"page":1,"image":1,"action":action,"rect":[100,580,false,110,584]});
+        let error = a.call("image_edit", &args).unwrap_err();
+        assert!(
+            matches!(error, pdfcraft_automation::ToolError::InvalidArgs(ref text) if text.starts_with(&format!("{action} needs rect"))),
+            "{error}"
+        );
+        assert_eq!(a.session().save_bytes(id).unwrap(), before);
+    }
+}
+
 fn roundtrip(ending: &str, split_operands: bool, merge: bool) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("input.pdf"), fixture(ending, split_operands)).unwrap();
