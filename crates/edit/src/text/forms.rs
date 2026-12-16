@@ -304,6 +304,64 @@ mod cov_tests {
     }
 
     #[test]
+    fn a_waiting_group_needs_the_same_inherited_resource_before_it_can_open() {
+        for shared in [false, true] {
+            let mut doc = make_doc(Object::Null, None);
+            let font = doc.add(Object::Dict(Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Font")),
+                (b"Subtype".to_vec(), Object::name("Type1")),
+                (b"BaseFont".to_vec(), Object::name("Helvetica")),
+            ])));
+            let fonts = Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))]));
+            let form = |resources: Option<Dict>, body: &[u8]| {
+                let mut dict = Dict::from_iter([
+                    (b"Type".to_vec(), Object::name("XObject")),
+                    (b"Subtype".to_vec(), Object::name("Form")),
+                    (b"BBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+                ]);
+                if let Some(res) = resources {
+                    dict.set(b"Resources".to_vec(), Object::Dict(res));
+                }
+                Object::Stream(Stream::from_raw(dict, body.to_vec()))
+            };
+            // Selecting an inherited font makes the resource name matter, even though this child
+            // draws no text. A shape alone would let the first group open immediately.
+            let child = doc.add(form(None, b"BT /F1 8 Tf ET"));
+            let other = if shared { child } else { doc.add(form(None, b"0 0 10 10 re f")) };
+            let names = |key: &[u8], value| {
+                Dict::from_iter([
+                    (b"Font".to_vec(), fonts.clone()),
+                    (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(key.to_vec(), Object::Ref(value))]))),
+                ])
+            };
+            let first = doc.add(form(Some(names(b"PCUg1", child)), b"BT /F1 12 Tf 10 90 Td (first) Tj ET /PCUg1 Do"));
+            // Merging this form gives the page /PCUg1. The name alone is insufficient.
+            let second = doc.add(form(Some(names(b"Other", other)), b"BT /F1 12 Tf 10 50 Td (second) Tj ET"));
+            let mut resources = Dict::from_iter([(b"Font".to_vec(), fonts)]);
+            resources
+                .set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"A".to_vec(), Object::Ref(first)), (b"B".to_vec(), Object::Ref(second))])));
+            let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/A Do /B Do".to_vec())));
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            doc.update_dict(page, |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(resources));
+            })
+            .unwrap();
+            let result = prepare(&mut doc, 0).unwrap();
+            assert_eq!(result.expanded, if shared { 2 } else { 1 }, "{result:?}");
+            if shared {
+                assert!(result.refused.is_empty(), "{result:?}");
+            } else {
+                assert_eq!(result.refused.len(), 1, "{result:?}");
+                assert!(result.refused[0].starts_with("A:"), "{result:?}");
+            }
+            let blocks = crate::text::text_blocks(&doc, 0).unwrap();
+            assert!(blocks.iter().any(|b| b.text == "second"), "{blocks:?}");
+            assert_eq!(blocks.iter().any(|b| b.text == "first"), shared, "{blocks:?}");
+        }
+    }
+
+    #[test]
     fn prepare_and_grouped_text_at_cover_skipped_unreadable_visits_and_thai_cap() {
         // Unreadable content stream.
         let mut bad_d = Dict::new();
