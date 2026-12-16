@@ -247,6 +247,38 @@ fn results_queued_before_invalidation_are_retried_privately() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn retiring_a_cached_parser_before_busy_publication_retries_without_rendering_it() {
+    use std::{sync::mpsc, time::Duration};
+
+    let pool = RenderPool::new(Arc::new(ONE_PAGE_TWICE.to_vec()), 1, RenderConfig::default());
+    let first = RenderRequest { page: 0, scale: 1.0, tag: 79, ..Default::default() };
+    let next = RenderRequest { page: 1, tag: 80, ..first };
+    pool.set_queue(vec![first]);
+    let warm = receive_before_deadline(&pool);
+    assert_eq!(warm.request, first);
+    assert!(warm.error.is_none());
+
+    // The worker checked its cached parser before taking the next request.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    *lock(&pool.shared.busy_publish_gate) = Some(BusyPublishGate { request: next, entered: entered_tx, release: Arc::new(Mutex::new(release_rx)) });
+    pool.set_queue(vec![next]);
+    entered_rx.recv_timeout(Duration::from_secs(8)).expect("the worker took the second page");
+    pool.shared.parser.abandon();
+    release_tx.send(()).unwrap();
+    drop(release_tx); // The private retry must pass the same gate.
+
+    let page = receive_before_deadline(&pool);
+    assert_eq!(page.request, next);
+    assert_eq!((page.width, page.height), (100, 50));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert_eq!(pool.shared.parses.load(Ordering::Relaxed), 2);
+    assert_eq!(pool.shared.render_started.load(Ordering::Relaxed), 2, "one render per page");
+    assert!(pool.try_recv().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_shared_render_that_outlives_its_parser_is_retried_privately() {
     let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
     // Hold the shared render until the parser is abandoned under it, rather than racing the two.
