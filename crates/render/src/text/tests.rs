@@ -2271,6 +2271,32 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// Upstream #9983. A small stamp across the end of a word must leave both texts whole.
+#[test]
+fn partly_overlapping_small_stamp_does_not_interleave_words() {
+    for dx in [0.0f32, 0.5, 1.0, 1.5, 2.0] {
+        let ops = format!(
+            "BT /F1 10 Tf 1 0 0 1 72 300 Tm (epsilon) Tj 1 0 0 1 114 300 Tm (zeta) Tj 1 0 0 1 138 300 Tm (elm) Tj \
+             1 0 0 1 72 280 Tm (theta) Tj ET\n\
+             BT /F1 5 Tf 1 0 0 1 {} 304 Tm (APPROVED) Tj ET",
+            145.0 + dx
+        );
+        let text = page_text(&ops);
+        assert!(
+            text.contains("epsilon") && text.contains("zeta") && text.contains("elm") && text.contains("theta") && text.contains("APPROVED"),
+            "dx {dx}: words and stamp whole: {text:?}"
+        );
+    }
+}
+
+/// A two-digit reference drawn last, over the spaces after its word, belongs there and not
+/// after the rest of the line. It is not a stamp on top of the letters.
+#[test]
+fn a_two_digit_reference_over_spaces_stays_by_its_word() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word    follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (12) Tj ET");
+    assert_eq!(text.split_whitespace().collect::<String>(), "theword12followshere");
+}
+
 #[test]
 fn short_doubled_word_at_same_origin_does_not_interleave() {
     let ops = "BT /F1 12 Tf 50 Tz 1 0 0 1 100 200 Tm (world) Tj ET\n".repeat(2);
