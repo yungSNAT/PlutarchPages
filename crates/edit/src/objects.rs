@@ -389,6 +389,32 @@ mod cov_tests {
     }
 
     #[test]
+    fn object_kind_names_distinguish_added_items_from_source_text_and_images() {
+        assert_eq!([ObjectKind::Added, ObjectKind::Text, ObjectKind::Image].map(ObjectKind::as_str), ["added", "text", "image"]);
+    }
+
+    #[test]
+    fn repeated_moves_keep_the_added_items_original_coordinate_space() {
+        let mut doc = make_doc(None);
+        let placed = added_stream(b"q 2 0 0 3 10 20 cm Q", [1.0, 2.0, 11.0, 12.0], None);
+        let stream = doc.add(Object::Stream(placed));
+        doc.update_dict(pdfcraft_model::pages(&doc)[0].obj, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+        let target = ObjectTarget { kind: ObjectKind::Added, index: 0 };
+        for step in 0..=2 {
+            let items = editable_objects(&doc, 0).unwrap();
+            assert_eq!(items.len(), 1);
+            let item = &items[0];
+            assert_eq!(item.target, target);
+            assert_eq!(item.text.as_deref(), Some("hi"));
+            let (x, y) = (12.0 + 4.0 * f64::from(step), 26.0 + 6.0 * f64::from(step));
+            assert_eq!(item.rect, [x, y, x + 20.0, y + 30.0]);
+            if step < 2 {
+                move_objects(&mut doc, 0, &[target], [4.0, 6.0]).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn editable_objects_and_move_objects_cover_malformed_and_edge_cases() {
         // Page without /Contents.
         assert!(editable_objects(&make_doc(None), 0).expect("empty").is_empty());
