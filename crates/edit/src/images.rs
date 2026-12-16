@@ -2071,6 +2071,66 @@ mod cov_tests {
     }
 
     #[test]
+    fn rearranging_a_picture_preserves_only_clips_that_escape_its_scope() {
+        for clip in ["W", "W*"] {
+            let content = format!("q 1 2 3 4 re W n Q 10 20 30 40 re {clip} n /I Do");
+            let ops = super::parse(content.as_bytes()).ops;
+            let (leaked, clipped) = scan_leaking_ops(&ops, 0, ops.len());
+            assert!(clipped);
+            assert_eq!(leaked, ops[5..8]);
+            let (leaked, clipped) = scan_leaking_ops(&ops, 0, 5);
+            assert!(!clipped && leaked.is_empty());
+        }
+    }
+
+    fn placed_image(content: &[u8]) -> Document {
+        let mut doc = image_doc(content, Dict::new());
+        let image = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(1)),
+                (b"Height".to_vec(), Object::Int(1)),
+                (b"ColorSpace".to_vec(), Object::name("DeviceGray")),
+                (b"BitsPerComponent".to_vec(), Object::Int(8)),
+            ]),
+            vec![0],
+        )));
+        let xobjects = Dict::from_iter([(b"I".to_vec(), Object::Ref(image))]);
+        let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xobjects))]);
+        doc.update_dict(pdfcraft_model::pages(&doc)[0].obj, |page| page.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        doc
+    }
+
+    #[test]
+    fn oversized_local_image_moves_leave_the_page_intact() {
+        for (clip, expected) in [("", [5.0, 0.0, 25.0, 20.0]), ("200000 2 1200000 15 re W n ", [7.0, 2.0, 19.0, 17.0])] {
+            let content = format!("0.00001 0 0 1 0 0 cm q {clip}2000000 0 0 20 0 0 cm /I Do Q");
+            let mut doc = placed_image(content.as_bytes());
+            let objects = crate::editable_objects(&doc, 0).unwrap();
+            assert_eq!(objects.len(), 1);
+            assert_eq!(objects[0].target.kind, crate::ObjectKind::Image);
+            let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+            let err = crate::move_objects(&mut doc, 0, &[objects[0].target], [1e8, 0.0]).unwrap_err();
+            assert!(matches!(err, crate::EditError::Invalid(ref message) if message == "the image move is too large"), "{err}");
+            assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+            crate::move_objects(&mut doc, 0, &[objects[0].target], [5.0, 0.0]).unwrap();
+            let moved = crate::editable_objects(&doc, 0).unwrap();
+            for (edge, want) in moved[0].rect.into_iter().zip(expected) {
+                assert!((edge - want).abs() < 1e-6, "{clip} gave {:?}", moved[0].rect);
+            }
+        }
+    }
+
+    #[test]
+    fn bringing_an_image_to_a_singular_destination_refuses_without_editing() {
+        let mut doc = placed_image(b"/Artifact BMC 1 1 2 2 re f EMC q 20 0 0 20 10 10 cm /I Do Q 0 0 0 0 0 0 cm 1 1 2 2 re f");
+        let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let err = change_image(&mut doc, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).unwrap_err();
+        assert!(matches!(err, crate::EditError::Invalid(ref message) if message.contains("non-invertible CTM")), "{err}");
+        assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+    }
+
+    #[test]
     fn images_helpers_cover_state_trackers_clips_scopes_crop_and_translate() {
         let mut st = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
         st.apply(&Op::new("m", vec![Object::Int(0), Object::Int(0)])).expect("m");
