@@ -232,6 +232,40 @@ fn page_panic_retires_shared_generation_and_healthy_pages_use_private_parsers() 
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn closing_the_result_queue_releases_the_worker_even_after_a_page_panic() {
+    for (crash, skipped) in [(false, false), (true, false), (false, true)] {
+        let shared = Arc::new(Shared::default());
+        let request = RenderRequest { page: 0, scale: 1.0, ..Default::default() };
+        lock(&shared.busy).push(None);
+        if skipped {
+            lock(&shared.stuck).insert(request.into());
+        }
+        *lock(&shared.panic_page) = crash.then_some(0);
+        shared.queue.replace(vec![request]);
+        // Supply a closed result queue separately so closing it cannot remove the request.
+        // Keep the wake sender alive: only a failed delivery should end this worker.
+        let results = ResultReceiver(Arc::default());
+        let out = results.0.clone();
+        drop(results);
+        let (wake, rx) = sync_channel(1);
+        let (finished, done) = sync_channel(1);
+        let state = shared.clone();
+        let handle = std::thread::spawn(move || {
+            worker(0, Arc::new(ONE_PAGE.to_vec()), RenderConfig::default(), state, rx, out, Arc::default());
+            let _ = finished.send(());
+        });
+        done.recv_timeout(std::time::Duration::from_secs(30)).expect("worker waited for another request after delivery failed");
+        drop(wake);
+        handle.join().unwrap();
+        assert!(lock(&shared.busy)[0].is_none());
+        assert_eq!(shared.render_started.load(Ordering::Relaxed), usize::from(!skipped));
+        assert_eq!(lock(&shared.stuck).contains(&request.into()), crash || skipped);
+        assert_eq!(shared.parser.valid.load(Ordering::Acquire), !crash);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn results_queued_before_invalidation_are_retried_privately() {
     let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
     pool.set_queue(vec![RenderRequest { tag: 77, scale: 1.0, ..Default::default() }]);
