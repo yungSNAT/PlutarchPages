@@ -6,6 +6,62 @@
 
 use super::*;
 
+/// Upstream #7862. Both lists must agree after a save, including when only one axis is indirect.
+#[test]
+fn image_lists_resolve_indirect_dimensions() {
+    for (width, height) in [(true, false), (false, true), (true, true)] {
+        let mut doc = image_page();
+        let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+        let Object::Stream(mut stream) = (*doc.get(image)).clone() else { panic!("expected an image stream") };
+        for (key, indirect) in [(b"Width".as_slice(), width), (b"Height".as_slice(), height)] {
+            if indirect {
+                let value = doc.add(stream.dict.get(key).cloned().unwrap());
+                stream.dict.set(key.to_vec(), Object::Ref(value));
+            }
+        }
+        doc.set(image, Object::Stream(stream));
+        let doc = reopen(&doc);
+        for list in [images::page_images(&doc, 0), images::reading_images(&doc, 0)] {
+            let sizes: Vec<_> = list.unwrap().into_iter().map(|i| (i.width, i.height)).collect();
+            assert_eq!(sizes, [(4, 2)], "indirect width {width}, height {height}");
+        }
+    }
+}
+
+#[test]
+fn an_array_is_not_an_image_dimension() {
+    let mut doc = image_page();
+    let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+    let Object::Stream(mut stream) = (*doc.get(image)).clone() else { panic!("expected an image stream") };
+    let array = doc.add(Object::Array(vec![Object::Int(7); 50_000]));
+    stream.dict.set(b"Width".to_vec(), Object::Ref(array));
+    doc.set(image, Object::Stream(stream));
+    let doc = reopen(&doc);
+    for list in [images::page_images(&doc, 0), images::reading_images(&doc, 0)] {
+        let sizes: Vec<_> = list.unwrap().into_iter().map(|i| (i.width, i.height)).collect();
+        assert_eq!(sizes, [(0, 2)]);
+    }
+}
+
+#[test]
+fn image_lists_clamp_dimensions_without_wrapping() {
+    let mut doc = image_page();
+    let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+    let fraction = doc.add(Object::Real(2.5));
+    for (width, height, expected) in
+        [(Object::Int(i64::from(u32::MAX) + 1), Object::Int(-1), (u32::MAX, 0)), (Object::Real(4.5), Object::Ref(fraction), (0, 0))]
+    {
+        let Object::Stream(mut stream) = (*doc.get(image)).clone() else { panic!("expected an image stream") };
+        stream.dict.set(b"Width".to_vec(), width);
+        stream.dict.set(b"Height".to_vec(), height);
+        doc.set(image, Object::Stream(stream));
+        for list in [images::page_images(&doc, 0), images::reading_images(&doc, 0)] {
+            let sizes: Vec<_> = list.unwrap().into_iter().map(|i| (i.width, i.height)).collect();
+            assert_eq!(sizes, [expected]);
+        }
+    }
+}
+
 /// Upstream #4861: a variation selector (U+FE0F after a digit or symbol, as emoji keyboards type
 /// it) has no glyph in any fallback face, so the whole edit was refused. It is written as an empty
 /// glyph and reads back with the text. A paragraph keeps the letters its font has in that font

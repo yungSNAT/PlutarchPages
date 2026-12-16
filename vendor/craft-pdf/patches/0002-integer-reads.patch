@@ -1,0 +1,154 @@
+diff --git a/src/cos/document.rs b/src/cos/document.rs
+index 10ca0156c38e20173c0be88fb9c5a40b6cb6207a..9bcff3b8ef30ce6e2f5189d6de928770f213fa88 100644
+--- a/src/cos/document.rs
++++ b/src/cos/document.rs
+@@ -13,6 +13,7 @@ use crate::cos::CosError;
+ use crate::cos::object::{Dict, MAX_DECODED, MAX_JBIG2_GLOBALS, ObjRef, Object, Stream};
+ use crate::cos::parser::{EndstreamIndex, Lexer, is_whitespace, parse_indirect, parse_indirect_shared};
+
++mod integer;
+ mod objects;
+ mod open;
+ mod reader;
+diff --git a/src/cos/document/integer.rs b/src/cos/document/integer.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a6033b52b1cf8752b269ddf64495574a50272df
+--- /dev/null
++++ b/src/cos/document/integer.rs
+@@ -0,0 +1,114 @@
++use super::{Document, Lexer, Object, XrefEntry};
++
++// Include the header and terminator in the budget. Do not let truncation turn a long number
++// into a different integer, or the first number of a reference into its value.
++fn scalar(data: &[u8], offset: usize, header: Option<u32>) -> Option<Object> {
++    let rest = data.get(offset..)?;
++    let window = &rest[..rest.len().min(256)];
++    let mut lexer = Lexer::new(window, 0);
++    if let Some(number) = header {
++        lexer.skip_ws();
++        if std::str::from_utf8(lexer.token()).ok()?.parse::<u32>().ok()? != number {
++            return None;
++        }
++        lexer.skip_ws();
++        std::str::from_utf8(lexer.token()).ok()?.parse::<u16>().ok()?;
++        if !lexer.eat_keyword(b"obj") {
++            return None;
++        }
++    }
++    lexer.skip_ws();
++    if !matches!(window.get(lexer.pos)?, b'+' | b'-' | b'0'..=b'9') {
++        return None;
++    }
++    let value = lexer.object().ok()?;
++    if header.is_some() {
++        if !lexer.eat_keyword(b"endobj") {
++            return None;
++        }
++    } else {
++        lexer.skip_ws();
++        if lexer.pos != rest.len() {
++            return None;
++        }
++    }
++    (lexer.pos < window.len() || rest.len() == window.len()).then_some(value)
++}
++
++impl Document {
++    /// An integer for inventory metadata. Never parse a referenced array, dictionary or string
++    /// to find out that it isn't a number. Damaged offsets and oversized tokens are refused.
++    pub fn resolve_integer(&self, value: &Object) -> Option<i64> {
++        let Object::Ref(mut reference) = *value else { return value.as_int() };
++        for _ in 0..=32 {
++            let file_value;
++            let edited;
++            let value = if self.overlay.contains_key(&reference.num) {
++                edited = self.try_get_reference(reference).ok()?;
++                &*edited
++            } else {
++                super::state::note_read(reference.num, None);
++                if !self.reference_matches(reference) {
++                    return None;
++                }
++                file_value = match self.xref_entry(reference.num)? {
++                    XrefEntry::InFile { offset, .. } => {
++                        let off = usize::try_from(offset).ok()?;
++                        let at = |start| scalar(&self.data, start, Some(reference.num));
++                        at(off).or_else(|| if self.header_offset == 0 { None } else { at(off.checked_add(self.header_offset)?) })?
++                    }
++                    XrefEntry::InStream { stream, index } => {
++                        // Use the reader's decoded stream limit and shared index. Only inspect
++                        // the selected member's prefix, never materialise the member itself.
++                        let data = self.objstm(stream).ok()?;
++                        let i = usize::try_from(index).ok()?;
++                        let (num, off) = (*data.index.get(i)?)?;
++                        if num != reference.num {
++                            return None;
++                        }
++                        let end = match data.index.get(i + 1) {
++                            Some(next) => next.as_ref()?.1,
++                            None => data.data.len(),
++                        };
++                        scalar(data.data.get(off..end)?, 0, None)?
++                    }
++                    XrefEntry::Free { .. } => return None,
++                };
++                &file_value
++            };
++            match value {
++                Object::Ref(next) => reference = *next,
++                _ => return value.as_int(),
++            }
++        }
++        None
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::cos::{ObjRef, testkit::Pdf};
++
++    #[test]
++    fn scalar_reads_leave_large_containers_out_of_the_cache() {
++        let bytes = Pdf::new()
++            .obj("<< /Type /Catalog >>")
++            .obj(format!("[{}]", "7 ".repeat(50_000)))
++            .obj("4 0 R")
++            .obj("+19")
++            .obj(format!("{}42", " ".repeat(300)))
++            .build();
++        let mut doc = Document::open(bytes.into()).unwrap();
++        let read = |n| Object::Ref(ObjRef::new(n, 0));
++        assert_eq!(doc.resolve_integer(&read(2)), None);
++        assert!(!doc.cache.lock().unwrap().contains_key(&2));
++        assert_eq!(doc.resolve_integer(&read(3)), Some(19));
++        assert_eq!(doc.resolve_integer(&Object::Ref(ObjRef::new(4, 1))), None);
++        assert_eq!(doc.resolve_integer(&read(5)), None);
++        doc.set(ObjRef::new(4, 0), Object::Int(23));
++        assert_eq!(doc.resolve_integer(&read(3)), Some(23));
++        doc.set(ObjRef::new(4, 0), read(3));
++        assert_eq!(doc.resolve_integer(&read(3)), None);
++    }
++}
+diff --git a/src/cos/document/tests.rs b/src/cos/document/tests.rs
+index 8d3ad36e64d07911da3413935332d6cab94777d0..df50f84ca999d625247f1e03070d41c5e1d68670 100644
+--- a/src/cos/document/tests.rs
++++ b/src/cos/document/tests.rs
+@@ -1950,6 +1950,17 @@ fn object_stream_file(header: &str, members: &str, member: u8) -> Vec<u8> {
+     object_stream_file_with(header, members, member, false)
+ }
+
++#[test]
++fn an_integer_read_stops_at_the_compressed_members_end() {
++    let read = |header, body| {
++        let doc = Document::open(Arc::new(object_stream_file(header, body, 0))).unwrap();
++        doc.resolve_integer(&Object::Ref(ObjRef::new(3, 0)))
++    };
++    assert_eq!(read("3 0 ", "4"), Some(4));
++    assert_eq!(read("3 0 7 2 ", "4 0 R"), Some(4));
++    assert_eq!(read("3 0 ", &format!("4{}0 R", " ".repeat(300))), None);
++}
++
+ /// [`object_stream_file`], with the stream's `/Length` in object 6 when `indirect_length`.
+ fn object_stream_file_with(header: &str, members: &str, member: u8, indirect_length: bool) -> Vec<u8> {
+     let mut out = b"%PDF-1.5\n".to_vec();

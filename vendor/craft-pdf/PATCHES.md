@@ -16,10 +16,12 @@ building this copy after a revision bump.
   `craft-stream-codecs` and `craft-svg` path dependencies become git dependencies at the base. The
   base's manifest is `Cargo.toml.orig`.
 - `LICENSE-APACHE`, `LICENSE-MIT` and `NOTICE` are craft-libs' own, from its root at the base.
-- `patches/0001-pdfcraft-object-layer.patch` holds every source change, in these files:
+- `patches/0001-pdfcraft-object-layer.patch` carries the original object layer changes.
+- `patches/0002-integer-reads.patch` adds bounded reads for image dimensions.
 
 | Fix | Files | Tests |
 | --- | --- | --- |
+| Reading an indirect integer skips unrelated containers | `src/cos/document.rs`, `src/cos/document/integer.rs` | `scalar_reads_leave_large_containers_out_of_the_cache` |
 | A Document Open password is asked for rather than the file opened owner-first (#603, `45444a9b`, `7033a2e9`) | `src/crypt.rs`, `src/cos/document/open.rs` | `crypt::tests::a_non_empty_user_password_is_reported_as_mandatory`; `crates/cos/tests/it/encryption.rs` |
 | A crypt filter named by a reference that can't be read is never `/Identity`, and a stream is never saved in the clear through a filter `/CF` doesn't hold (#63, #66, `4af80e92`, `68391f05`) | `src/cos/security.rs`, `src/cos/document/open.rs`, `src/cos/document/tests.rs` | `crates/cos/tests/it/encryption.rs` |
 | `Document::try_resolve` keeps the error of a reference that can't be loaded, for the redaction audit (#76, `0e676540`) | `src/cos/document/objects.rs` | `crates/audit` tests |
