@@ -1053,6 +1053,7 @@ fn twin_positions(picked: &[usize], source: &[(String, String)], twin: &[(String
 
 #[cfg(test)]
 mod cov_tests {
+    use super::field_chain;
     use super::{
         FieldValue, FormError, Scripts, ask_viewers_to_redraw, field_root, merged_appearance, recalculate_values, reset, restore_password_values,
         set_value,
@@ -1156,5 +1157,15 @@ mod cov_tests {
             }
         }
         assert_eq!(recalculate_values(&mut doc, &mut SetOther, None).unwrap(), 1);
+    }
+
+    /// A `/Parent` loop ends the chain at the first field met again.
+    #[test]
+    fn a_parent_loop_ends_the_field_chain() {
+        let mut doc = Document::new_empty();
+        let a = doc.add(Object::Dict(Dict::new()));
+        let b = doc.add(Object::Dict(Dict::from_iter([(b"Parent".to_vec(), Object::Ref(a))])));
+        doc.update_dict(a, |d| d.set(b"Parent".to_vec(), Object::Ref(b))).unwrap();
+        assert_eq!(field_chain(&doc, a), vec![a, b]);
     }
 }

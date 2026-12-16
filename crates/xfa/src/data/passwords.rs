@@ -256,4 +256,25 @@ mod cov_tests {
         // password_dataset_wants on a doc without XFA returns empty.
         assert!(password_dataset_wants(&doc).unwrap().is_empty());
     }
+
+    #[test]
+    fn passwords_in_areas_and_unnamed_subforms_are_cleared_from_the_data() {
+        let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <area name="box"><field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></area>
+ <subform layout="tb"><field name="code" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pin>hunter2</pin><code>sesame</code></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+        let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(xdp))).unwrap();
+        assert!(super::has_password_values(&doc));
+        assert_eq!(super::clear_password_values(&mut doc).unwrap(), 2);
+        assert!(!super::has_password_values(&doc));
+        let saved = crate::read_packets(&doc).unwrap().unwrap().xdp;
+        // The typed passwords are gone from the data, not just hidden.
+        assert!(!saved.contains("hunter2") && !saved.contains("sesame"), "{saved}");
+    }
 }

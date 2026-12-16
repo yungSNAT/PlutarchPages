@@ -7786,3 +7786,30 @@ fn display_value_and_picked_in_order_handle_text_and_mismatched_indices() {
     list.selected.push(99);
     assert_eq!(list.picked_in_order(), vec![0, 99]);
 }
+
+/// A field listed twice in `/Fields` is visited once when looking for the fields that list a kid.
+#[test]
+fn a_field_listed_twice_is_visited_once() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [3 0 R 3 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+        "<< /T (a) /Kids [4 0 R] >>".into(),
+        "<< /FT /Tx /T (b) >>".into(),
+    ];
+    let doc = document(&objs);
+    let kid = pdfcraft_cos::ObjRef { num: 4, generation: 0 };
+    assert_eq!(crate::read::listing_fields_named(&doc, "a", &[kid]), vec![pdfcraft_cos::ObjRef { num: 3, generation: 0 }]);
+}
+
+/// A push button holds no value to reset, whatever its `/V` and `/DV` say.
+#[test]
+fn reset_passes_over_push_buttons() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /V (x) /DV (y) /Rect [10 10 80 30] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    assert_eq!(reset(&mut doc, None).unwrap(), 0);
+}

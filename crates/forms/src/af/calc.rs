@@ -685,6 +685,8 @@ mod tests {
         assert_eq!(calculation_reads("var r = /[a-z]/; event.value = this.getField(\"y\").value;"), vec!["y".to_owned()]);
         assert_eq!(calculation_reads("/abc/; event.value = this.getField(\"z\").value;"), vec!["z".to_owned()]);
         assert_eq!(calculation_reads("async function f() { await (1); } event.value = this.getField(\"w\").value;"), vec!["w".to_owned()]);
+        // `await (` after a word other than `for` groups an expression; it opens no condition.
+        assert_eq!(calculation_reads("async function f() { return await (1); } event.value = this.getField(\"q\").value;"), vec!["q".to_owned()]);
         // Invalid notation token (e.g. `*` in primary position) returns None.
         assert_eq!(calculate(&Calculate::Notation("*".to_owned()), &|_| Vec::new()), None);
     }

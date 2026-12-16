@@ -1258,4 +1258,13 @@ mod cov_tests {
         read_own_keys(&el, &[], &mut d);
         assert_eq!(d.int(b"PCFoo"), Some(1));
     }
+
+    #[test]
+    fn read_own_keys_ignores_keys_in_another_namespace() {
+        let xml = r#"<square xmlns:q="urn:example:other" q:keys="&lt;&lt; /PCFoo 2 &gt;&gt;"/>"#;
+        let el = parse_form_xml(xml).unwrap();
+        let mut d = Dict::new();
+        read_own_keys(&el, &[], &mut d);
+        assert!(d.is_empty());
+    }
 }

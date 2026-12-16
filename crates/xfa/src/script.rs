@@ -958,4 +958,53 @@ mod cov_tests {
         live.root.name = "other".into();
         assert_eq!(refresh_value(&mut live.root, &applied, None, "f[0].a[0].f1[0]"), Some(false));
     }
+
+    #[test]
+    fn overrides_skip_values_that_are_not_strings() {
+        let mut doc = Document::new_empty();
+        let mut presence = Dict::new();
+        presence.set(b"f[0].n[0]".to_vec(), Object::Int(1));
+        presence.set(b"f[0].s[0]".to_vec(), Object::String(pdfcraft_cos::PdfString::text("hidden")));
+        let mut stored = Dict::new();
+        stored.set(b"Presence".to_vec(), Object::Dict(presence));
+        let mut af = Dict::new();
+        af.set(super::OVERRIDES_KEY.to_vec(), Object::Dict(stored));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        let read = overrides(&doc);
+        assert_eq!(read.presence.len(), 1);
+        assert_eq!(read.presence.get("f[0].s[0]").map(String::as_str), Some("hidden"));
+    }
+
+    #[test]
+    fn unnamed_page_areas_focus_scripts_in_areas_and_containers_without_overrides() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <area name="a">
+                    <field name="f1" w="40pt" h="12pt"><ui><textEdit/></ui><event activity="enter"><script>1</script></event></field>
+                </area>
+                <area name="b"/>
+                <exclGroup name="eg">
+                    <field name="opt" w="12pt" h="12pt"><ui><checkButton/></ui></field>
+                </exclGroup>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        assert!(super::has_focus_scripts(&tpl));
+        // An unnamed page area with nothing on it takes one page and adds no node.
+        let live = form_tree(&tpl, None, &Overrides::default());
+        assert!(live.root.children.iter().all(|c| !c.som.starts_with("#pageArea")));
+        // An override elsewhere leaves the areas, the group and its member as they were.
+        let mut ov = Overrides::default();
+        ov.presence.insert("f[0].a[0].f1[0]".into(), "hidden".into());
+        let applied = apply_overrides(&tpl, &ov);
+        let kept: Vec<Presence> = applied.root.children.iter().skip(1).map(|n| n.common().presence).collect();
+        assert_eq!(kept, vec![Presence::Visible, Presence::Visible]);
+        let crate::model::Node::ExclGroup(g) = &applied.root.children[2] else { panic!("the group comes third") };
+        assert!(g.fields.iter().all(|f| f.common.presence == Presence::Visible));
+        let crate::model::Node::Area(a) = &applied.root.children[0] else { panic!("the area comes first") };
+        let crate::model::Node::Field(f1) = &a.children[0] else { panic!("the field is in the area") };
+        assert_eq!(f1.common.presence, Presence::Hidden);
+    }
 }
