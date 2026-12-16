@@ -151,6 +151,59 @@ fn executable(path: &Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Use a private CUPS command directory in a child process so parallel tests keep their own PATH.
+#[cfg(target_os = "linux")]
+#[test]
+fn printer_tools_submit_the_selected_queue_and_driver_option() {
+    const QUEUE: &str = "Fixture_Printer";
+    if std::env::var_os("PDFCRAFT_TEST_PRINT_CHILD").is_none() {
+        let dir = workdir("print-tools");
+        executable(
+            &dir.join("lpstat"),
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then echo Fixture_Default; echo Fixture_Printer; else echo 'printer Fixture_Default is idle.'; echo 'printer Fixture_Printer is idle.'; echo 'system default destination: Fixture_Default'; fi\n",
+        );
+        executable(&dir.join("lpoptions"), "#!/bin/sh\necho 'InputSlot/Paper tray: *Auto Tray2'\n");
+        executable(
+            &dir.join("lp"),
+            "#!/bin/sh\nn=1\nif [ -f 1.pdf ]; then n=2; fi\nprintf '%s\\n' \"$@\" > \"$n.args\"\n/bin/cat > \"$n.pdf\"\necho \"request id is $2-42 (0 file(s))\"\n",
+        );
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "automation::fork_tests::printer_tools_submit_the_selected_queue_and_driver_option"])
+            .current_dir(&dir)
+            .env("PDFCRAFT_TEST_PRINT_CHILD", "1")
+            .env("PATH", &dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for (n, queue) in [(1, "Fixture_Default"), (2, QUEUE)] {
+            let args = std::fs::read_to_string(dir.join(format!("{n}.args"))).unwrap();
+            assert!(args.contains(&format!("-d\n{queue}\n")), "{args}");
+            assert!(args.contains("-o\nInputSlot=Tray2\n"), "{args}");
+            assert!(std::fs::read(dir.join(format!("{n}.pdf"))).unwrap().starts_with(b"%PDF-"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+
+    let dir = std::env::current_dir().unwrap();
+    assert_eq!(std::env::var_os("PATH").as_deref(), Some(dir.as_os_str()));
+    let mut a = auto(&dir);
+    let printers = ok(&mut a, "printers", json!({}));
+    assert_eq!(printers["count"], 2);
+    assert_eq!(printers["printers"][0]["name"], "Fixture_Default");
+    assert_eq!(printers["printers"][0]["default"], true);
+    let options = ok(&mut a, "printer_options", json!({"printer": QUEUE}));
+    let tray = &options["options"][0];
+    assert_eq!(tray["key"], "InputSlot");
+    assert_eq!(tray["default"], "Auto");
+    assert_eq!(tray["choices"][1]["value"], "Tray2");
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].clone();
+    for (printer, queue) in [("default", "Fixture_Default"), (QUEUE, QUEUE)] {
+        let job = ok(&mut a, "doc_print", json!({"doc": doc, "printer": printer, "options": {"InputSlot": "Tray2"}}));
+        assert_eq!(job["job"], format!("request id is {queue}-42"));
+    }
+}
+
 /// External converters (PDF-XChange's Office2PDF and browser-to-PDF): off by default; when turned
 /// on, the configured program converts and the result opens. A fake browser stands in for Chrome
 /// and "prints" a prepared PDF to its --print-to-pdf target.
