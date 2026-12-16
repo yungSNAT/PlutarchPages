@@ -439,6 +439,28 @@ fn replacing_a_request_during_initialization_skips_its_obsolete_render() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn queue_replacement_before_the_cancel_signal_skips_the_obsolete_raster() {
+    let pool = RenderPool::new(Arc::new(ONE_PAGE_TWICE.to_vec()), 1, RenderConfig::default());
+    let gate = parse_gate();
+    *lock(&pool.shared.parse_gate) = Some(gate.clone());
+    let first = RenderRequest { page: 0, scale: 1.0, tag: 10, ..Default::default() };
+    let next = RenderRequest { page: 1, tag: 11, ..first };
+    pool.set_queue(vec![first]);
+    gate.entered.wait();
+    // Split set_queue at the point where the queue has changed but the worker's flag has not.
+    let obsolete = pool.shared.queue.replace(vec![next]);
+    gate.release.wait();
+    let page = receive_before_deadline(&pool);
+    assert_eq!(obsolete, [first]);
+    assert_eq!(page.request, next);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert_eq!(pool.shared.parses.load(Ordering::Relaxed), 1);
+    assert_eq!(pool.shared.render_started.load(Ordering::Relaxed), 1);
+    assert!(pool.try_recv().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn idle_and_skipped_workers_release_source_without_parsing() {
     for skipped in [false, true] {
         let shared = Arc::new(Shared::default());
