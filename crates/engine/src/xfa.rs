@@ -1509,6 +1509,68 @@ mod fork_tests;
 mod tests {
     use super::*;
 
+    fn event_output(test: impl FnOnce(&mut Runner<'_, '_>)) -> JsOutput {
+        let (tpl, _) = pdfcraft_xfa::parse(&pdfcraft_xfa::fixtures::scripted_template()).unwrap();
+        let mut doc = pdfcraft_cos::Document::new_empty();
+        let mut out = JsOutput::default();
+        let mut run = XfaRun { page_count: 1, out: &mut out, datasets: None, ran_away: false, highlight: false, time_scale: 1 };
+        let mut runner = Runner::new(&mut doc, &tpl, &mut run, EVENT_BUDGET_MS);
+        test(&mut runner);
+        runner.finish().unwrap();
+        out
+    }
+
+    #[test]
+    fn the_event_reports_all_dropped_messages_once() {
+        let out = event_output(|r| {
+            for i in 0..=MAX_ERRORS_PER_EVENT {
+                r.error(i.to_string());
+            }
+            r.console((0..MAX_CONSOLE_PER_EVENT + 2).map(|i| i.to_string()));
+            for i in 0..MAX_ALERTS_PER_EVENT + 3 {
+                r.alert(crate::js::Message::plain(i.to_string()));
+            }
+        });
+        assert_eq!(out.console.len(), MAX_CONSOLE_PER_EVENT);
+        assert_eq!(out.console.last().unwrap(), &(MAX_CONSOLE_PER_EVENT - 1).to_string());
+        assert_eq!(out.alerts.len(), MAX_ALERTS_PER_EVENT);
+        assert_eq!(out.alerts.last().unwrap().text, (MAX_ALERTS_PER_EVENT - 1).to_string());
+        assert_eq!(out.errors.len(), MAX_ERRORS_PER_EVENT + 1);
+        assert_eq!(out.errors[MAX_ERRORS_PER_EVENT - 1], (MAX_ERRORS_PER_EVENT - 1).to_string());
+        assert_eq!(out.errors.last().unwrap(), "The form's scripts produced too much output; 6 more messages were left out");
+    }
+
+    #[test]
+    fn only_clicks_can_open_links_attachments_and_panels() {
+        use crate::js::Panel;
+        let out = event_output(|r| {
+            let mut ev = ScriptEvent { som: "hello".into(), activity: "calculate".into(), script: String::new(), formcalc: false, message: None };
+            let effects = [
+                XfaEffect::LaunchUrl("https://example.org/".into()),
+                XfaEffect::OpenAttachment { name: "form.pdf".into(), open: false },
+                XfaEffect::ShowPanel(Panel::Attachments),
+            ];
+            assert!(!r.apply_effects(&ev, &effects).unwrap());
+            assert!(r.run.out.requests.is_empty());
+            assert_eq!(r.run.out.console.len(), effects.len());
+            ev.activity = "click".into();
+            assert!(!r.apply_effects(&ev, &effects).unwrap());
+            assert!(r.apply_effects(&ev, &[XfaEffect::Beep, XfaEffect::Highlight(true), XfaEffect::Relayout]).unwrap());
+            assert!(r.run.highlight);
+        });
+        assert_eq!(
+            out.requests,
+            [
+                Request::LaunchUrl("https://example.org/".into()),
+                Request::OpenAttachment { name: "form.pdf".into(), open: false },
+                Request::ShowPanel(Panel::Attachments),
+                Request::Beep,
+                Request::Highlight(true),
+            ]
+        );
+        assert!(out.errors.is_empty());
+    }
+
     /// A run of resets keeps each name once, in the order first given, and a reset of the whole
     /// form takes in the rest, before or after it.
     #[test]
