@@ -270,3 +270,17 @@ fn bags_pem_and_open_edge_cases() -> Result<(), SignError> {
     assert!(matches!(open(&pfx_mismatch, &empty_pw), Err(SignError::Malformed(_))));
     Ok(())
 }
+
+/// A file whose certificate is for another key is refused, not opened as a broken identity.
+#[test]
+fn a_certificate_for_another_key_is_refused() -> Result<(), SignError> {
+    let pw = dyn_text(&[0x74, 0x65, 0x73, 0x74]);
+    let ec = open(include_bytes!("../tests/data/ec-p256.p12"), &pw)?;
+    let rsa = open(include_bytes!("../tests/data/rsa-aes.p12"), &pw)?;
+    let mixed = DigitalId { key: rsa.key, certificate: ec.certificate, chain: Vec::new(), friendly_name: None };
+    let file = write(&mixed, &pw)?;
+    assert!(matches!(open(&file, &pw), Err(SignError::Malformed(why)) if why.contains("does not match")));
+    // A SEQUENCE whose contents are not BER elements.
+    assert!(open(&[0x30, 0x02, 0x04, 0x05], &pw).is_err());
+    Ok(())
+}

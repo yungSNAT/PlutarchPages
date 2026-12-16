@@ -917,4 +917,31 @@ mod tests {
         bpc3_mask.set(b"BitsPerComponent".to_vec(), Object::Int(3));
         assert!(gray_plane(&doc, &Stream::from_raw(bpc3_mask, vec![0]), 1, 1, &mut budget).is_none());
     }
+
+    #[test]
+    fn a_form_without_resources_and_a_short_named_dct_mask() {
+        let mut doc = Document::new_empty();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form_ref = doc.add(Object::Stream(Stream::from_raw(form, vec![])));
+        let mut xobjects = Dict::new();
+        xobjects.set(b"Fm".to_vec(), Object::Ref(form_ref));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        let (mut forms, mut out) = (HashSet::new(), Vec::new());
+        collect(&doc, &res, 0, &mut forms, &mut out);
+        assert!(out.is_empty());
+        assert!(forms.contains(&form_ref));
+
+        // `/DCT` is the inline-image abbreviation of `/DCTDecode`.
+        let gray_img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Gray, vec![90; 64]).unwrap();
+        let gray_jpeg =
+            craft_image_codecs::encode(&gray_img, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        let mut mask = Dict::new();
+        mask.set(b"Width".to_vec(), Object::Int(8));
+        mask.set(b"Height".to_vec(), Object::Int(8));
+        mask.set(b"Filter".to_vec(), Object::name("DCT"));
+        let mut budget = ImageBudget::new(&doc);
+        assert_eq!(gray_plane(&doc, &Stream::from_raw(mask, gray_jpeg), 8, 8, &mut budget).map(|p| p.len()), Some(64));
+    }
 }

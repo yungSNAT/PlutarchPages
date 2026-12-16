@@ -323,4 +323,37 @@ mod tests {
         assert!(zero.flush().is_ok());
         write_all_until_stopped(zero, b"hello", &AtomicBool::new(false));
     }
+
+    #[test]
+    fn speech_retries_an_interrupted_write_and_stops_on_a_broken_pipe() {
+        use std::io::{ErrorKind, Result};
+
+        struct Writer {
+            first_error: Option<ErrorKind>,
+            bytes: Vec<u8>,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+                if let Some(error) = self.first_error.take() {
+                    return Err(error.into());
+                }
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        let stop = AtomicBool::new(false);
+        let text = b"Hello, friend.";
+        let mut interrupted = Writer { first_error: Some(ErrorKind::Interrupted), bytes: Vec::new() };
+        write_all_until_stopped(&mut interrupted, text, &stop);
+        assert_eq!(interrupted.bytes, text);
+
+        let mut broken = Writer { first_error: Some(ErrorKind::BrokenPipe), bytes: Vec::new() };
+        write_all_until_stopped(&mut broken, text, &stop);
+        assert!(broken.first_error.is_none());
+        assert!(broken.bytes.is_empty());
+    }
 }

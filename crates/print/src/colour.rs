@@ -233,6 +233,26 @@ mod tests {
         assert_eq!(rest.len(), 89, "read the limit and one byte more");
     }
 
+    /// Without `HOME` only the system folders are looked in. Run in a child process, as changing
+    /// the environment of this one would race the other tests.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn profile_folders_without_home_lists_only_system_folders() {
+        if std::env::var_os("PDFCRAFT_TEST_PROFILES_NO_HOME").is_some() {
+            let system = [PathBuf::from("/usr/share/color/icc"), PathBuf::from("/usr/local/share/color/icc")];
+            assert_eq!(profile_folders(), system.into_iter().filter(|path| path.is_dir()).collect::<Vec<_>>());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "colour::tests::profile_folders_without_home_lists_only_system_folders"])
+            .env("PDFCRAFT_TEST_PROFILES_NO_HOME", "1")
+            .env_remove("HOME")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"), "{output:?}");
+    }
+
     /// A FIFO named like a profile is neither listed nor opened: opening it for reading would wait
     /// for a writer that never comes.
     #[cfg(unix)]
