@@ -207,13 +207,17 @@ fn pick_face(bytes: &[u8], probe: char, region: &[&str], bold: bool) -> Option<u
 /// prefers a bold face for bold requests. macOS includes bounded downloaded-font locations.
 /// Only fixed platform filenames are used: a PDF font name never becomes a filesystem path.
 fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidate> {
+    candidates_for(std::env::consts::OS, script, family, bold)
+}
+
+fn candidates_for(os: &str, script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidate> {
     let region: &'static [&'static str] = match script {
         Script::Japanese => &["JP", "Japanese"],
         Script::SimplifiedChinese => &["SC", "GB"],
         Script::TraditionalChinese => &["TC", "HK", "CNS"],
         Script::Korean => &["KR", "Korean"],
     };
-    let files: Vec<PathBuf> = if cfg!(windows) {
+    let files: Vec<PathBuf> = if os == "windows" {
         let dir = windows_fonts();
         let names: &[&str] = match script {
             Script::Japanese => &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
@@ -229,7 +233,7 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
             Script::Korean => &["malgun.ttf", "gulim.ttc"],
         };
         names.iter().map(|f| dir.join(f)).collect()
-    } else if cfg!(target_os = "macos") {
+    } else if os == "macos" {
         let names: &[&str] = match script {
             Script::Japanese => &["ヒラギノ角ゴシック W3.ttc", "Hiragino Sans GB.ttc", "PingFang.ttc"],
             Script::SimplifiedChinese => &["PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Light.ttc"],
@@ -238,8 +242,8 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
         };
         // The system folder first, then the downloaded font assets: on recent macOS a face such as
         // PingFang lives in `/System/Library/AssetsV2/com_apple_MobileAsset_Font*/<id>.asset/AssetData`.
-        let mut dirs = vec![PathBuf::from("/System/Library/Fonts")];
-        dirs.extend(macos_font_asset_dirs().iter().cloned());
+        static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+        let dirs = DIRS.get_or_init(|| macos_font_dirs(Path::new("/System/Library/AssetsV2")));
         names.iter().flat_map(|f| dirs.iter().map(move |d| d.join(f))).collect()
     } else {
         let names: &[&str] = match script {
@@ -270,26 +274,22 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
     files.into_iter().map(|path| Candidate { path, region }).collect()
 }
 
-/// The `AssetData` folders of the downloaded font assets of macOS, found once. The ids in their
-/// names change with each asset version, so they are listed rather than named; at most
-/// [`MAX_ASSETS`] are looked at.
-fn macos_font_asset_dirs() -> &'static [PathBuf] {
-    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
-    DIRS.get_or_init(|| {
-        let root = Path::new("/System/Library/AssetsV2");
-        let Ok(kinds) = std::fs::read_dir(root) else { return Vec::new() };
-        let mut dirs = Vec::new();
-        for kind in kinds.flatten().filter(|k| k.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font")) {
-            let Ok(assets) = std::fs::read_dir(kind.path()) else { continue };
-            for asset in assets.flatten().take(MAX_ASSETS) {
-                let data = asset.path().join("AssetData");
-                if data.is_dir() {
-                    dirs.push(data);
-                }
+/// Try system fonts first, then the discovered assets in path order.
+/// Inspect at most [`MAX_ASSETS`] entries per kind.
+fn macos_font_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from("/System/Library/Fonts")];
+    let Ok(kinds) = std::fs::read_dir(root) else { return dirs };
+    for kind in kinds.flatten().filter(|k| k.file_name().to_string_lossy().starts_with("com_apple_MobileAsset_Font")) {
+        let Ok(assets) = std::fs::read_dir(kind.path()) else { continue };
+        for asset in assets.flatten().take(MAX_ASSETS) {
+            let data = asset.path().join("AssetData");
+            if data.is_dir() {
+                dirs.push(data);
             }
         }
-        dirs
-    })
+    }
+    dirs[1..].sort_unstable();
+    dirs
 }
 
 /// Locate the Windows Fonts directory using `WINDIR`, then `SystemRoot`, then `C:\Windows`.
@@ -342,15 +342,46 @@ mod tests {
 
     /// Every family has a Windows list that ends in faces any Chinese Windows has, so a missing
     /// named face still draws the text.
-    #[cfg(windows)]
     #[test]
     fn every_windows_chinese_family_falls_back_to_common_faces() {
         for family in [ChineseFamily::Default, ChineseFamily::Song, ChineseFamily::Hei, ChineseFamily::Kai, ChineseFamily::FangSong] {
-            let list = candidates(Script::SimplifiedChinese, family, false);
+            let list = candidates_for("windows", Script::SimplifiedChinese, family, false);
             assert!(list.iter().any(|c| c.path.ends_with("msyh.ttc")), "{family:?}");
         }
-        let fangsong = candidates(Script::SimplifiedChinese, ChineseFamily::FangSong, false);
+        let fangsong = candidates_for("windows", Script::SimplifiedChinese, ChineseFamily::FangSong, false);
         assert!(fangsong.first().is_some_and(|c| c.path.ends_with("simfang.ttf")));
+    }
+
+    #[test]
+    fn platform_fallbacks_prefer_the_regional_face() {
+        for (script, windows, macos) in [
+            (Script::Japanese, "YuGothR.ttc", "ヒラギノ角ゴシック W3.ttc"),
+            (Script::SimplifiedChinese, "msyhbd.ttc", "PingFang.ttc"),
+            (Script::TraditionalChinese, "msjh.ttc", "PingFang.ttc"),
+            (Script::Korean, "malgun.ttf", "AppleSDGothicNeo.ttc"),
+        ] {
+            let first = |os| candidates_for(os, script, ChineseFamily::Default, true).remove(0).path;
+            assert!(first("windows").ends_with(windows));
+            assert_eq!(first("macos"), Path::new("/System/Library/Fonts").join(macos));
+        }
+    }
+
+    #[test]
+    fn macos_font_assets_follow_system_fonts_in_path_order() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-font-assets-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let system = PathBuf::from("/System/Library/Fonts");
+        assert_eq!(macos_font_dirs(&root.join("missing")), std::slice::from_ref(&system));
+        let kind = root.join("com_apple_MobileAsset_Font7");
+        let a = kind.join("a.asset/AssetData");
+        let b = kind.join("b.asset/AssetData");
+        for path in [&b, &a, &kind.join("empty.asset"), &root.join("Other/c.asset/AssetData")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::write(root.join("com_apple_MobileAsset_Font8"), []).unwrap();
+        let dirs = macos_font_dirs(&root);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(dirs, [system, a, b]);
     }
 
     /// Invalid font bytes, missing paths and directories produce no candidate face rather
@@ -400,7 +431,6 @@ mod tests {
         let cand = Candidate { path: path.to_path_buf(), region: &["Inter"] };
         assert_eq!(read(&cand, 'A', false).map(|(_, idx)| idx), Some(0));
         assert!(windows_fonts().ends_with("Fonts"));
-        let _ = macos_font_asset_dirs();
     }
 
     /// Platform candidates are absolute TrueType paths and exclude the font families barred
