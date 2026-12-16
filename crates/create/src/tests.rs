@@ -1844,9 +1844,10 @@ fn g4_rows(s: &Stream) -> Vec<Vec<bool>> {
         rows_are_byte_aligned: false,
         encoding: hayro_ccitt::EncodingMode::Group4,
         strict: true,
+        cancel: None,
     };
     let mut out = Rows(Vec::new(), w as usize);
-    hayro_ccitt::decode(&s.raw, &mut out, &mut hayro_ccitt::DecoderContext::new(settings)).unwrap();
+    hayro_ccitt::decode(&s.raw, &mut out, &settings).unwrap();
     out.0
 }
 
