@@ -951,3 +951,24 @@ mod tests {
         assert_eq!(found2.survivors.len(), 1);
     }
 }
+
+#[cfg(test)]
+mod sweep_cap_cov_tests {
+    use pdfcraft_cos::{Document, ObjRef, Object};
+
+    use super::{Elsewhere, Found, MAX_SWEEP_OBJECTS, Survivors, sweep};
+    use crate::metadata::Search;
+
+    #[test]
+    fn sweep_reports_other_and_stops_at_max_sweep_objects() {
+        let mut doc = Document::new_empty();
+        for num in 1..=(MAX_SWEEP_OBJECTS as u32 + 1) {
+            doc.set(ObjRef::new(num, 0), Object::Null);
+        }
+        let search = Search::new(&["secret".into()], true, 1024);
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        sweep(&doc, &search, &mut found);
+        assert_eq!(found.counts.other, 1);
+        assert!(found.survivors.is_empty());
+    }
+}

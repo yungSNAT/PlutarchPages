@@ -944,3 +944,34 @@ mod tests {
         assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[None]).is_err());
     }
 }
+
+#[cfg(test)]
+mod unlink_forms_cov_tests {
+    use std::collections::HashSet;
+
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+    use super::unlink_from_forms;
+    use crate::RedactError;
+
+    #[test]
+    fn unlink_from_forms_refuses_when_reachable_forms_exceed_limit() {
+        const HOLDERS: usize = 20_001;
+        let mut doc = Document::new_empty();
+        let keys: Vec<Vec<u8>> = (b'A'..=b'Z').chain(b'a'..=b'x').map(|b| vec![b]).collect();
+        let mut next_ref = 100_000u32;
+        let mut holders = Vec::with_capacity(HOLDERS);
+        for _ in 0..HOLDERS {
+            let xobjects = Dict::from_iter(keys.iter().map(|key| {
+                let r = ObjRef::new(next_ref, 0);
+                next_ref += 1;
+                (key.clone(), Object::Ref(r))
+            }));
+            let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xobjects))]);
+            holders.push(doc.add(Object::Dict(Dict::from_iter([(b"Resources".to_vec(), Object::Dict(res))]))));
+        }
+        let doomed = HashSet::from([ObjRef::new(1, 0)]);
+        let err = unlink_from_forms(&mut doc, &holders, &doomed, &[]).unwrap_err();
+        assert_eq!(err, RedactError::Refused("the forms the document's resources draw are more than can be followed".into()));
+    }
+}

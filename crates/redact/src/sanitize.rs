@@ -1389,3 +1389,24 @@ mod tests {
         assert!(!done.is_empty());
     }
 }
+
+#[cfg(test)]
+mod collect_owned_cov_tests {
+    use pdfcraft_cos::{Dict, Object};
+
+    use super::{Held, MAX_DIRECT_DEPTH, collect_owned};
+
+    #[test]
+    fn collect_owned_stops_past_direct_depth_limit() {
+        let mut inner = Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Int(99))]));
+        for _ in 0..=MAX_DIRECT_DEPTH {
+            inner = Object::Array(vec![inner]);
+        }
+        let outer = Object::Dict(Dict::from_iter([(b"Metadata".to_vec(), Object::Int(1)), (b"Deep".to_vec(), inner)]));
+        let mut seen = Vec::new();
+        collect_owned(&outer, Held::Owner, b"Metadata", &mut |own, value| {
+            seen.push((own, value.clone()));
+        });
+        assert_eq!(seen, vec![(true, Object::Int(1))]);
+    }
+}
