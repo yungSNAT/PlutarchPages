@@ -442,6 +442,15 @@ pub fn impose(src: &Document, settings: &Settings) -> Result<Vec<u8>, PrintError
 /// as they are. This is how [`Settings::type3_raster`] keeps Type 3 text away from the Windows
 /// print component; the engine renders the pictures.
 pub fn impose_with_pictures(src: &Document, settings: &Settings, pictures: &std::collections::HashMap<usize, Stream>) -> Result<Vec<u8>, PrintError> {
+    impose_counted(src, settings, pictures).map(|(bytes, _)| bytes)
+}
+
+/// As [`impose_with_pictures`], returning the planned sheet count for checking the written PDF.
+pub fn impose_counted(
+    src: &Document,
+    settings: &Settings,
+    pictures: &std::collections::HashMap<usize, Stream>,
+) -> Result<(Vec<u8>, usize), PrintError> {
     let pages = source_pages(src);
     let sizes: Vec<(f64, f64)> = pages.iter().map(|p| p.display_size(src)).collect();
     let sheets = layout(&sizes, settings)?;
@@ -535,7 +544,7 @@ pub fn impose_with_pictures(src: &Document, settings: &Settings, pictures: &std:
     if doc.trailer().contains(b"Encrypt") {
         doc.remove_encryption();
     }
-    Ok(write_full(&doc, &SaveOptions::default())?)
+    Ok((write_full(&doc, &SaveOptions::default())?, sheets.len()))
 }
 
 /// Which source pages land on each sheet (for previews and the sheet count).

@@ -15,6 +15,18 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// A failed reopen on a later attempt leaves the earlier, readable copy available.
+fn smaller_copy(
+    best: usize,
+    candidate: std::result::Result<pdfcraft_engine::optimizer::Optimized, pdfcraft_engine::EditError>,
+) -> Result<Option<pdfcraft_engine::optimizer::Optimized>> {
+    match candidate {
+        Ok(copy) => Ok((copy.0.len() < best).then_some(copy)),
+        Err(pdfcraft_engine::EditError::Reopen(_)) => Ok(None),
+        Err(err) => Err(failed(err)),
+    }
+}
+
 impl Automation {
     // ---- documents ---------------------------------------------------------------------------
 
@@ -469,10 +481,10 @@ impl Automation {
                 if tried.contains(&s) {
                     continue;
                 }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
+                let candidate = self.session.optimized_bytes(id, &s, &discard);
                 tried.push(s);
                 attempts += 1;
-                if b2.len() < bytes.len() {
+                if let Some((b2, r2)) = smaller_copy(bytes.len(), candidate)? {
                     (bytes, r, step_used) = (b2, r2, k + 1);
                 }
             }
@@ -838,6 +850,16 @@ impl Automation {
         out["security"] = security(self.doc(a)?);
         Ok(out)
     }
+}
+
+#[test]
+fn optimization_retries_keep_the_smallest_readable_copy() {
+    use pdfcraft_engine::EditError;
+    let copy = |n| Ok((std::sync::Arc::new(vec![0; n]), Default::default()));
+    assert_eq!(smaller_copy(3, copy(2)).unwrap().unwrap().0.len(), 2);
+    assert!(smaller_copy(3, copy(3)).unwrap().is_none());
+    assert!(smaller_copy(3, Err(EditError::Reopen("unreadable".into()))).unwrap().is_none());
+    assert!(smaller_copy(3, Err(EditError::Cancelled)).is_err());
 }
 
 #[cfg(test)]

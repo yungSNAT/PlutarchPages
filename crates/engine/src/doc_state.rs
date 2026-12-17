@@ -106,6 +106,19 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// A rewritten copy must open in both readers. Optimisation preserves the source page
+/// count. Printing may put several pages on a sheet, so count the output sheets instead.
+pub(crate) fn check_copy(bytes: &Arc<Vec<u8>>, reopen: Option<&str>, render: Option<&str>, expected: usize) -> Result<(), String> {
+    guard(|| {
+        let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), reopen).map_err(|e| e.to_string())?;
+        let pages = pdfcraft_organize::page_count(&doc).map_err(|e| e.to_string())?;
+        if pages != expected {
+            return Err(format!("the copy changed the page count from {expected} to {pages}"));
+        }
+        pdfcraft_render::check_pages(bytes.clone(), render, expected).map_err(|e| e.to_string())
+    })?
+}
+
 /// Validate the signature fields of `cos` (written as `bytes`).
 pub(crate) fn signatures_of(
     cos: &pdfcraft_cos::Document,
