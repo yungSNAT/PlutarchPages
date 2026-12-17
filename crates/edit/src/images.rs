@@ -2352,6 +2352,124 @@ mod cov_tests {
             .expect("res");
         assert!(translate_images(&mut doc_bt, 0, &[0], [5.0, 0.0]).is_err());
     }
+
+    #[test]
+    fn images_edge_helpers_cover_invalid_ops_limits_and_subnormal_ctms() {
+        let mut st = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
+        st.apply(&Op::new("m", vec![Object::Int(0)])).expect("short m");
+        assert!(st.current_point().is_none());
+
+        let mut many_body = b"10 0 0 10 0 0 cm ".to_vec();
+        many_body.extend_from_slice(&b"/I Do ".repeat(super::MAX_PAGE_IMAGES + 1));
+        let doc_many = placed_image(&many_body);
+        assert!(page_images(&doc_many, 0).is_err());
+
+        let doc = Document::new_empty();
+        let mut eg = EffectiveGState::default();
+        let bm_empty = Arc::new(Object::Dict(Dict::from_iter([(b"BM".to_vec(), Object::Array(Vec::new()))])));
+        eg.merge_shared(&bm_empty, &doc, Matrix::IDENTITY);
+        assert!(eg.bm.is_none());
+
+        assert!(determine_arrange_spans(&[Op::new("q", Vec::new())], 1, &(1..1), false, false).is_err());
+        assert!(!scan_leaking_ops(&[Op::new("W", Vec::new())], 0, 1).1);
+
+        let two = Matrix([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let near_two = Matrix([2.0, 0.0, 0.0, 2.0, f64::from_bits(1), 0.0]);
+        let ext_empty = ExtractedScopeState { clip_ops: Vec::new(), state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        let subnormal = build_relocated_unit_ops(None, &[(Op::new("gs", vec![Object::name("G")]), near_two)], &[], ext_empty, two, near_two.0, false)
+            .expect("subnormal");
+        assert!(!subnormal.iter().any(|op| op.is("cm")));
+
+        let ext_clip =
+            ExtractedScopeState { clip_ops: vec![Op::new("n", Vec::new())], state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        let clipped_id = build_relocated_unit_ops(None, &[], &[], ext_clip, Matrix::IDENTITY, Matrix::IDENTITY.0, false).expect("identity clip");
+        assert!(!clipped_id.iter().any(|op| op.is("cm")));
+
+        let mut doc_op = placed_image(b"10 0 0 10 0 0 cm /I Do");
+        let page = pdfcraft_model::pages(&doc_op)[0].clone();
+        let streams = super::content_streams(&doc_op, &page.dict).expect("streams");
+        let mut img = page_images(&doc_op, 0).expect("imgs").remove(0);
+        img.op = 0;
+        assert!(super::transform_image(&mut doc_op, &page, &streams, &img, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).is_err());
+        assert!(super::crop_image_impl(&mut doc_op, &page, &streams, &img, [0.0, 0.0, 5.0, 5.0]).is_err());
+    }
+
+    #[test]
+    fn arrange_image_covers_added_stream_gs_font_clips_and_leaking_ctm() {
+        // Arranging inside an added item's stream is refused.
+        let mut doc_added = placed_image(b"q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_added = pdfcraft_model::pages(&doc_added)[0].clone();
+        let c_ref = p_added.dict.get(b"Contents").and_then(Object::as_ref).expect("ref");
+        doc_added.update_dict(c_ref, |d| d.set(b"PCAdded".to_vec(), Object::Dict(Dict::new()))).expect("tag");
+        assert!(change_image(&mut doc_added, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).is_err());
+
+        // ExtGState with /Font clears older direct Tf during arrange scan.
+        let mut doc_gs = placed_image(b"BT /F1 12 Tf ET /G1 gs q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let gs = Dict::from_iter([(b"Font".to_vec(), Object::Array(vec![Object::name("F1"), Object::Int(12)]))]);
+        let p_gs = pdfcraft_model::pages(&doc_gs)[0].clone();
+        let mut res_gs = p_gs.dict.get(b"Resources").and_then(Object::as_dict).cloned().expect("res");
+        res_gs.set(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])));
+        res_gs.set(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"G1".to_vec(), Object::Dict(gs))])));
+        doc_gs.update_dict(p_gs.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res_gs))).expect("res");
+        change_image(&mut doc_gs, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).expect("arrange gs font");
+
+        // Empty-path clip cannot be re-emitted cleanly.
+        let mut doc_empty_clip = placed_image(b"W n q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        assert!(change_image(&mut doc_empty_clip, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).is_err());
+
+        // Rotated outer CTM produces a 1-ULP non-identity leaking matrix with no leaking cm op.
+        let mut doc_rot = placed_image(b"0.3 0.7 -0.7 0.3 10 20 cm q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        change_image(&mut doc_rot, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).expect("arrange rot");
+
+        // Mismatched outer clip prefix refuses arrange.
+        let mut doc_prefix = placed_image(b"0 0 100 100 re W n q 0 0 50 50 re W n 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_pref = pdfcraft_model::pages(&doc_prefix)[0].clone();
+        let s_pref = super::content_streams(&doc_prefix, &p_pref.dict).expect("s");
+        let mut img_pref = page_images(&doc_prefix, 0).expect("imgs").remove(0);
+        img_pref.clips.clear();
+        assert!(super::arrange_image(&mut doc_prefix, &p_pref, &s_pref, &img_pref, super::ArrangeOrder::BringToFront).is_err());
+
+        // Quadratic Bezier clip path fails clip_path_to_ops during arrange.
+        let mut doc_quad = placed_image(b"q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_quad = pdfcraft_model::pages(&doc_quad)[0].clone();
+        let s_quad = super::content_streams(&doc_quad, &p_quad.dict).expect("s");
+        let mut img_quad = page_images(&doc_quad, 0).expect("imgs").remove(0);
+        let mut qpath = BezPath::new();
+        qpath.move_to(Point::new(0.0, 0.0));
+        qpath.quad_to(Point::new(1.0, 1.0), Point::new(2.0, 0.0));
+        img_quad.clips.push(ClipPath { path: Arc::new(qpath), even_odd: false, app_crop: false });
+        assert!(super::arrange_image(&mut doc_quad, &p_quad, &s_quad, &img_quad, super::ArrangeOrder::BringToFront).is_err());
+
+        // Single owned /PCAdded stream whose whole unit wraps the image takes the single-object list path.
+        let mut doc_one = placed_image(b"BT (x) Tj 10 0 0 10 0 0 cm /I Do ET");
+        let p_one = pdfcraft_model::pages(&doc_one)[0].clone();
+        let c_one = p_one.dict.get(b"Contents").and_then(Object::as_ref).expect("ref");
+        doc_one.update_dict(c_one, |d| d.set(b"PCAdded".to_vec(), Object::Dict(Dict::new()))).expect("tag");
+        let s_one = super::content_streams(&doc_one, &p_one.dict).expect("s");
+        let mut img_one = page_images(&doc_one, 0).expect("imgs").remove(0);
+        img_one.stream = 1;
+        super::arrange_image(&mut doc_one, &p_one, &s_one, &img_one, super::ArrangeOrder::BringToFront).expect("single stream owned");
+    }
+
+    #[test]
+    fn crop_and_translate_cover_overflow_and_unscoped_editor_crop() {
+        let mut doc_crop = placed_image(b"1e-5 0 0 1e-5 0 0 cm /I Do");
+        assert!(change_image(&mut doc_crop, 0, 0, &ImageChange::Crop([0.0, 0.0, 1e8, 1e8])).is_err());
+
+        let mut doc_unscoped = placed_image(b"/PdfCraftImageCrop MP 0 0 100 100 re W n 50 0 0 50 0 0 cm /I Do");
+        assert!(translate_images(&mut doc_unscoped, 0, &[0], [5.0, 0.0]).is_err());
+
+        let mut doc_local_ov = placed_image(b"1e-6 0 0 1e-6 0 0 cm q /PdfCraftImageCrop MP 0 0 1e8 1e8 re W n 1e8 0 0 1e8 0 0 cm /I Do Q");
+        assert!(translate_images(&mut doc_local_ov, 0, &[0], [1e7, 0.0]).is_err());
+
+        let mut doc_fold_ov = placed_image(b"q 1 0 0 1 6e11 0 cm /PdfCraftImageCrop MP 0 0 10 10 re W n 10 0 0 10 0 0 cm /I Do Q");
+        assert!(translate_images(&mut doc_fold_ov, 0, &[0], [5e11, 0.0]).is_err());
+    }
 }
 
 #[cfg(test)]

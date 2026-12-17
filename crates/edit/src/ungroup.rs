@@ -872,13 +872,18 @@ mod cov_tests {
         let mul_gs = Dict::from_iter([(b"BM".to_vec(), Object::name("Multiply"))]);
         let sh_pat =
             Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(2)), (b"ExtGState".to_vec(), Object::Dict(mul_gs))]), Vec::new());
+        let plain_pat = Stream::from_raw(Dict::from_iter([(b"PatternType".to_vec(), Object::Int(2))]), Vec::new());
         let inline_form = form_stream(Dict::new(), b"");
         let b_res = Dict::from_iter([
-            (b"Pattern".to_vec(), Object::Dict(Dict::from_iter([(b"P".to_vec(), Object::Stream(sh_pat))]))),
+            (
+                b"Pattern".to_vec(),
+                Object::Dict(Dict::from_iter([(b"P".to_vec(), Object::Stream(sh_pat)), (b"PPlain".to_vec(), Object::Stream(plain_pat))])),
+            ),
             (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"In".to_vec(), Object::Stream(inline_form))]))),
         ]);
         let mut walk = BlendWalk { path: Vec::new(), known: HashMap::new(), reads: 0, budget: &mut budget, text: false, group: true };
         assert!(!blends_inside(&doc, &b_res, &[Op::new("Do", vec![Object::name("In")])], 0, &mut walk));
+        assert!(!blends_inside(&doc, &b_res, &[Op::new("scn", vec![Object::name("PPlain")])], 0, &mut walk));
         assert!(blends_inside(&doc, &b_res, &[Op::new("scn", vec![Object::name("P")])], 0, &mut walk));
 
         // state_at with missing ExtGState name.

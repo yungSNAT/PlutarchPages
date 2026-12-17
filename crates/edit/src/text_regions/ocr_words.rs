@@ -475,5 +475,30 @@ mod tests {
         // drawn_right returns Err when an untouched line disappears from `after`.
         let wlines = word_lines(&doc_split, 0).expect("wlines");
         assert!(drawn_right(&wlines, &[0], &[]).is_err());
+
+        // apply rejects a non-empty change that draws no readable words.
+        let mut doc_ws = make_ocr(b"BT /F1 12 Tf 3 Tr 1 0 0 1 10 100 Tm (one) Tj ET");
+        let (_, blocks_ws) = crate::text_lines_and_blocks(&doc_ws, 0).expect("ws");
+        let plan_ws = [Change { runs: 0..1, words: 0..1, text: "   ".to_owned(), squeeze: None }];
+        assert!(apply(&mut doc_ws, 0, &blocks_ws[0], &[0], &plan_ws, &style, 64).is_err());
+
+        // rewrite_changed_words returns None when MAX_TRIES refits still overflow.
+        let mut stream = String::from("BT /F1 12 Tf 3 Tr");
+        for i in 0..20 {
+            stream.push_str(&format!(" 1 0 0 1 {} 100 Tm (a{i:02}) Tj", 10 + i * 24));
+        }
+        stream.push_str(" ET");
+        let mut doc_long = make_ocr(stream.as_bytes());
+        let p_long = pdfcraft_model::pages(&doc_long)[0].obj;
+        doc_long
+            .update_dict(p_long, |d| d.set(b"MediaBox".to_vec(), Object::Array([0, 0, 2000, 200].into_iter().map(Object::Int).collect())))
+            .expect("wide");
+        let (lines_long, blocks_long) = crate::text_lines_and_blocks(&doc_long, 0).expect("long");
+        assert_eq!(blocks_long.len(), 1);
+        let mut draft = String::from("MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM");
+        for i in 1..20 {
+            draft.push_str(&format!(" a{i:02}"));
+        }
+        assert!(rewrite_changed_words(&mut doc_long, 0, &blocks_long[0], &lines_long, &draft, &style, 64).is_none());
     }
 }
