@@ -451,3 +451,28 @@ mod tests {
         assert!(found[1].title.len() <= MAX_TITLE + 4);
     }
 }
+
+#[cfg(test)]
+mod headings_cov_tests {
+    use super::headings;
+    use crate::tests::{pdf, stream};
+
+    #[test]
+    fn marks_skips_child_element_without_k_entry() {
+        let doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+                stream("/H1 << /MCID 0 >> BDC BT /F1 12 Tf (Title) Tj ET EMC"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+                "<< /Type /StructTreeRoot /K [7 0 R] >>".into(),
+                "<< /S /H1 /Pg 3 0 R /K [<< /S /Span >> 0] >>".into(),
+            ],
+            "",
+        );
+        let found = headings(&doc);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Title");
+    }
+}

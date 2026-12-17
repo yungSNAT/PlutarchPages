@@ -700,3 +700,30 @@ mod coverage_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod import_cov_tests {
+    use super::{Mark, insert_file_bookmark};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn insert_file_bookmark_handles_empty_child_outline() {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        let page_ref = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let mark = Mark { title: "Empty".to_string(), page: page_ref, outline: Vec::new() };
+        insert_file_bookmark(&mut doc, &mark, 0).unwrap();
+        let top = crate::outline::top_level_bookmarks(&doc);
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].title, "Empty");
+    }
+}

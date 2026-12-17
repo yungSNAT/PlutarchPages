@@ -931,3 +931,52 @@ mod tests {
         assert!(matches!(res, Err(OptimizeError::Cancelled)));
     }
 }
+
+#[cfg(test)]
+mod fragments_cov_tests {
+    use super::{add_xobject, drawn_in_sequence};
+    use pdfcraft_content::parse;
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    use std::cell::Cell;
+
+    #[test]
+    fn three_column_grid_and_inherited_direct_xobject_resources() {
+        let mut doc = Document::new_empty();
+        let mut im_d = Dict::new();
+        im_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        im_d.set(b"Width".to_vec(), Object::Int(2));
+        im_d.set(b"Height".to_vec(), Object::Int(2));
+        im_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        im_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        let im = doc.add(Object::Stream(Stream::flate(im_d, &[50; 4])));
+
+        let mut xobjects = Dict::new();
+        xobjects.set(b"G".to_vec(), Object::Ref(im));
+        let ops = parse(
+            b"q 10 0 0 10 0 10 cm /G Do Q\n\
+              q 10 0 0 10 10 10 cm /G Do Q\n\
+              q 10 0 0 10 20 10 cm /G Do Q\n\
+              q 10 0 0 10 0 0 cm /G Do Q\n\
+              q 10 0 0 10 10 0 cm /G Do Q\n\
+              q 10 0 0 10 20 0 cm /G Do Q\n",
+        )
+        .ops;
+        let reads = Cell::new(0usize);
+        assert_eq!(drawn_in_sequence(&ops, 0, 6, &xobjects, &doc, &reads).len(), 6);
+
+        let mut inherited_res = Dict::new();
+        inherited_res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        let mut parent = Dict::new();
+        parent.set(b"Resources".to_vec(), Object::Dict(inherited_res));
+        let parent_ref = doc.add(Object::Dict(parent));
+        let mut page = Dict::new();
+        page.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let page_ref = doc.add(Object::Dict(page));
+
+        add_xobject(&mut doc, page_ref, b"Added", im).unwrap();
+        let page_obj = doc.get(page_ref);
+        let xo = page_obj.as_dict().unwrap().get(b"Resources").and_then(Object::as_dict).unwrap().get(b"XObject").and_then(Object::as_dict).unwrap();
+        assert_eq!(xo.reference(b"G"), Some(im));
+        assert_eq!(xo.reference(b"Added"), Some(im));
+    }
+}

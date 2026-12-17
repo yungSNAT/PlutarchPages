@@ -658,3 +658,59 @@ mod tests {
         share_fields_with_originals(&mut d2, p2, &HashSet::from([cyc_f])).unwrap();
     }
 }
+
+#[cfg(test)]
+mod fields_cov_tests {
+    use super::{replace_kid, share_fields_with_originals};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+    use std::collections::HashSet;
+
+    #[test]
+    fn share_fields_and_replace_kid_cover_parentless_widget_non_dict_acroform_and_sibling_kids() {
+        // Standalone copied widget without /Parent merged into an existing parent field (line 403).
+        let mut doc = Document::new_empty();
+        let mut orig = Dict::new();
+        orig.set(b"T".to_vec(), Object::String(PdfString::text("shared")));
+        orig.set(b"Kids".to_vec(), Object::Array(Vec::new()));
+        let orig_ref = doc.add(Object::Dict(orig));
+
+        let mut copied = Dict::new();
+        copied.set(b"Subtype".to_vec(), Object::name("Widget"));
+        copied.set(b"T".to_vec(), Object::String(PdfString::text("shared")));
+        let copied_ref = doc.add(Object::Dict(copied));
+
+        let mut page = Dict::new();
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(copied_ref)]));
+        let page_ref = doc.add(Object::Dict(page));
+
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(orig_ref), Object::Ref(copied_ref)]));
+        let form_ref = doc.add(Object::Dict(form));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(form_ref))).unwrap();
+
+        share_fields_with_originals(&mut doc, page_ref, &HashSet::from([orig_ref])).unwrap();
+        assert_eq!(doc.get(copied_ref).as_dict().unwrap().reference(b"Parent"), Some(orig_ref));
+        assert_eq!(doc.get(orig_ref).as_dict().unwrap().get(b"Kids"), Some(&Object::Array(vec![Object::Ref(copied_ref)])));
+
+        // Direct non-dict /AcroForm leaves catalog untouched (line 418).
+        let mut doc2 = Document::new_empty();
+        let root2 = doc2.root().unwrap();
+        doc2.update_dict(root2, |c| c.set(b"AcroForm".to_vec(), Object::Null)).unwrap();
+        let empty_page = doc2.add(Object::Dict(Dict::new()));
+        share_fields_with_originals(&mut doc2, empty_page, &HashSet::new()).unwrap();
+        assert_eq!(doc2.get(root2).as_dict().unwrap().get(b"AcroForm"), Some(&Object::Null));
+
+        // replace_kid preserves sibling entries that do not match old (line 457).
+        let sibling = doc.add(Object::Dict(Dict::new()));
+        let old_k = doc.add(Object::Dict(Dict::new()));
+        let mut parent_d = Dict::new();
+        parent_d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(sibling), Object::Ref(old_k)]));
+        let parent_ref = doc.add(Object::Dict(parent_d));
+        let mut new_k_d = Dict::new();
+        new_k_d.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let new_k = doc.add(Object::Dict(new_k_d));
+        replace_kid(&mut doc, &mut [], old_k, new_k).unwrap();
+        assert_eq!(doc.get(parent_ref).as_dict().unwrap().get(b"Kids"), Some(&Object::Array(vec![Object::Ref(sibling), Object::Ref(new_k)])));
+    }
+}

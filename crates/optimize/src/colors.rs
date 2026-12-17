@@ -554,3 +554,18 @@ mod tests {
         assert_eq!(convert_xobject(&mut doc, (ps_ref, None), owner, &Dict::new(), 0, &mut done, &mut rpt), ps_ref);
     }
 }
+
+#[cfg(test)]
+mod colors_cov_tests {
+    use super::{ColorReport, convert_ops};
+    use pdfcraft_cos::{Dict, Document};
+
+    #[test]
+    fn sc_with_invalid_operand_count_in_rgb_does_not_increment_left() {
+        let doc = Document::new_empty();
+        let mut report = ColorReport::default();
+        let (_, changed, _) = convert_ops(&doc, b"/DeviceRGB cs 0.5 sc", &Dict::new(), &mut report);
+        assert!(changed);
+        assert_eq!(report.left, 0);
+    }
+}

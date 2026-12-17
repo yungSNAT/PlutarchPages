@@ -627,3 +627,40 @@ mod tests {
         assert!(matches!(autotag_text(&mut doc), Err(AutoTagError::Unsupported { .. })));
     }
 }
+
+#[cfg(test)]
+mod autotag_cov_tests {
+    use super::{AutoTagError, MAX_PAGE_BYTES, autotag_text};
+    use crate::tests::{pdf, stream};
+    use pdfcraft_cos::{Dict, ObjRef, Object, Stream};
+
+    #[test]
+    fn autotag_rejects_second_stream_past_page_budget_and_unknown_outside_operator() {
+        // First stream uses MAX_PAGE_BYTES - 1 bytes so total reaches MAX_PAGE_BYTES and the second stream sees remaining == 0 (line 101).
+        let mut doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [4 0 R 5 0 R] >>".into(),
+                stream(""),
+                stream(""),
+            ],
+            "",
+        );
+        let fill = vec![b' '; MAX_PAGE_BYTES - 1];
+        doc.set(ObjRef::new(4, 0), Object::Stream(Stream::flate(Dict::new(), &fill)));
+        assert!(matches!(autotag_text(&mut doc), Err(AutoTagError::Unsupported { .. })));
+
+        // Operator outside BT..ET that is neither harmless_outside nor painted_outside hits painted_outside fallback (line 191).
+        let mut bad_op = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>".into(),
+                stream("/F1 12 Tf"),
+            ],
+            "",
+        );
+        assert!(matches!(autotag_text(&mut bad_op), Err(AutoTagError::Unsupported { .. })));
+    }
+}
