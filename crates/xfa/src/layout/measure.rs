@@ -499,3 +499,87 @@ impl Layouter<'_> {
         self.cells(row, cols, inner_w, &ctx.with_som(&row.common, sib), depth).1
     }
 }
+
+#[cfg(test)]
+mod measure_cov_tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use super::super::{Ctx, Layouter, MAX_DEPTH};
+    use crate::layout::layout;
+    use crate::model::{Font, Node, Para, Template, Views};
+    use crate::parse::parse;
+
+    #[test]
+    fn measure_table_non_row_empty_caption_rich_captions_and_grown_side_caption() {
+        let xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="300pt" h="300pt"/></pageArea></pageSet>
+                <field name="who" id="who_id" w="60pt" h="12pt"><ui><textEdit/></ui><value><text>Ada</text></value></field>
+                <subform name="pos" w="200pt" h="120pt">
+                    <subform name="tbl" layout="table" w="100pt" columnWidths="100pt">
+                        <draw name="nonrow" w="100pt" h="14pt"><value><text>header</text></value></draw>
+                    </subform>
+                </subform>
+                <field name="empty_cap" w="100pt"><ui><textEdit/></ui><caption/></field>
+                <field name="rich_btn" w="100pt">
+                    <ui><button/></ui>
+                    <caption><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>Press</p></body></exData></value></caption>
+                </field>
+                <field name="rich_side" w="160pt">
+                    <ui><textEdit/></ui>
+                    <caption placement="left" reserve="60pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>Hi <span xfa:embed="#who_id" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/></p></body></exData></value></caption>
+                </field>
+                <field name="grow_side" w="160pt">
+                    <ui><textEdit multiLine="1"/></ui>
+                    <caption placement="left" reserve="40pt"><value><text>Label</text></value></caption>
+                    <value><text>Long enough text to measure grown_text_height beside a left caption</text></value>
+                </field>
+            </subform>
+        </template>"##;
+        let (tpl, _) = parse(xml).unwrap();
+        let form = layout(&tpl, None).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert!(form.fields >= 5);
+    }
+
+    #[test]
+    fn measure_depth_guards_and_non_container_content_width() {
+        let tpl = Template::default();
+        let l = Layouter {
+            tpl: &tpl,
+            data: None,
+            uses: Vec::new(),
+            areas: Rc::new(Vec::new()),
+            pages: Vec::new(),
+            cur: None,
+            names: HashMap::new(),
+            taken: HashSet::new(),
+            template_names: HashSet::new(),
+            values: HashMap::new(),
+            warnings: Vec::new(),
+            warned: HashSet::new(),
+            fields: 0,
+            items: 0,
+            image_bytes: 0,
+            measured: RefCell::new(HashMap::new()),
+            measures: Cell::new(0),
+            drawn_chars: Cell::new(0),
+            leaves: Vec::new(),
+            splitting: None,
+            field_border: None,
+            views: Views::ALL,
+            frames: Vec::new(),
+            overrides: None,
+            master_copies: Vec::new(),
+        };
+        let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
+        let draw = Node::Draw(Box::default());
+        assert_eq!(l.size_at(&draw, 120.0, &ctx, MAX_DEPTH + 1, 0), (120.0, 0.0));
+        assert_eq!(l.content_width(&draw, 120.0, &ctx, 0), 120.0);
+        let (packed, h) = l.pack_instances(&[draw], 120.0, &ctx, MAX_DEPTH + 1, "");
+        assert!(packed.is_empty());
+        assert_eq!(h, 0.0);
+    }
+}

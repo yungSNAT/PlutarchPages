@@ -525,3 +525,151 @@ fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f6
         limit
     }
 }
+
+#[cfg(test)]
+mod flow_cov_tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use super::super::{Ctx, Cursor, Item, Layouter, MAX_DEPTH, Page, Rect};
+    use crate::layout::layout;
+    use crate::model::{Common, Field, Font, Layout, Node, PageArea, Para, Subform, Template, Ui, Views};
+    use crate::parse::parse;
+
+    fn empty_layouter(tpl: &Template) -> Layouter<'_> {
+        Layouter {
+            tpl,
+            data: None,
+            uses: Vec::new(),
+            areas: Rc::new(Vec::new()),
+            pages: Vec::new(),
+            cur: None,
+            names: HashMap::new(),
+            taken: HashSet::new(),
+            template_names: HashSet::new(),
+            values: HashMap::new(),
+            warnings: Vec::new(),
+            warned: HashSet::new(),
+            fields: 0,
+            items: 0,
+            image_bytes: 0,
+            measured: RefCell::new(HashMap::new()),
+            measures: Cell::new(0),
+            drawn_chars: Cell::new(0),
+            leaves: Vec::new(),
+            splitting: None,
+            field_border: None,
+            views: Views::ALL,
+            frames: Vec::new(),
+            overrides: None,
+            master_copies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn splittable_field_hidden_border_tall_top_caption_and_tiny_area() {
+        // A splittable field after a spacer with a hidden border and tall single-line top caption
+        // exercises empty border drain, lowest_break fresh-area deferral, non-split widget handoff,
+        // and zero-height splitting piece skip.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="100pt"/></pageArea></pageSet>
+                <draw name="sp" w="200pt" h="20pt"><value><text>top</text></value></draw>
+                <field name="notes" w="200pt" minH="120pt">
+                    <ui><textEdit multiLine="1"/></ui>
+                    <border><edge presence="hidden"/></border>
+                    <caption placement="top" reserve="60pt"><font size="200pt"/><value><text>Big</text></value></caption>
+                </field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = parse(xml).unwrap();
+        let form = layout(&tpl, None).unwrap();
+        assert!(form.pages.len() >= 2);
+
+        // Content area shorter than 1pt takes the unsplittable infinity-cut path.
+        let tiny = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="1pt"/></pageArea></pageSet>
+                <draw name="d" w="100pt" h="20pt"><value><text>tiny</text></value></draw>
+            </subform>
+        </template>"#;
+        let (mut tpl_tiny, _) = parse(tiny).unwrap();
+        tpl_tiny.root.page_set.as_mut().unwrap().areas[0].content[0].h = 0.5;
+        let form_tiny = layout(&tpl_tiny, None).unwrap();
+        assert_eq!(form_tiny.pages.len(), 1);
+
+        // Flowed table skips a hidden child.
+        let tbl = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <subform name="t" layout="table" columnWidths="100pt">
+                    <subform name="hid" layout="row" presence="hidden">
+                        <draw w="100pt" h="12pt"><value><text>skip</text></value></draw>
+                    </subform>
+                    <subform name="vis" layout="row">
+                        <draw w="100pt" h="12pt"><value><text>keep</text></value></draw>
+                    </subform>
+                </subform>
+            </subform>
+        </template>"#;
+        let (tpl_tbl, _) = parse(tbl).unwrap();
+        let form_tbl = layout(&tpl_tbl, None).unwrap();
+        assert_eq!(form_tbl.pages.len(), 1);
+
+        // When an item taller than what remains starts above seg_top, lowest_break defers it
+        // to a fresh area (seg_top) if this area already has content, or cuts at limit otherwise.
+        assert_eq!(super::lowest_break([(15.0, 120.0)].into_iter(), 100.0, 20.0, true), 20.0);
+        assert_eq!(super::lowest_break([(15.0, 120.0)].into_iter(), 100.0, 20.0, false), 100.0);
+    }
+
+    #[test]
+    fn flow_layouter_guards_without_pages_or_cursor() {
+        let tpl = Template::default();
+        let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
+        let mut l = empty_layouter(&tpl);
+
+        // split_block with no pages and flow_subform_in past MAX_DEPTH both return Ok(()).
+        l.split_block(0, 0.0, 50.0, false).unwrap();
+        let tb = Node::Subform(Box::new(Subform { layout: Layout::Tb, ..Default::default() }));
+        l.flow_subform_in(&tb, None, &ctx, MAX_DEPTH + 1, 0).unwrap();
+
+        // flow_subform_in with cur == None skips framing (flow_mark() is None).
+        l.flow_subform_in(&tb, None, &ctx, 0, 0).unwrap();
+        assert!(l.frames.is_empty());
+
+        // place_block undo path when pages is empty leaves pages empty without panicking.
+        let area = PageArea { width: 100.0, height: 100.0, content: vec![Rect::new(0.0, 0.0, 100.0, 100.0)], ..Default::default() };
+        l.areas = Rc::new(vec![area]);
+        l.uses = vec![0];
+        l.cur = Some(Cursor { area: 0, content: 0, rect: Rect::new(0.0, 0.0, 100.0, 100.0), y: 50.0, placed: false });
+        let splittable = Node::Field(Box::new(Field {
+            common: Common { name: Some("s".into()), ..Default::default() },
+            ui: Ui::TextEdit,
+            multiline: true,
+            ..Default::default()
+        }));
+        l.place_block(&splittable, 0.0, (100.0, 120.0), &ctx, 0, 0, true).unwrap();
+
+        // split_block finishing with cur == None, and continuing into break_frames with cur == None.
+        l.cur = None;
+        l.pages.push(Page {
+            width: 612.0,
+            height: 792.0,
+            items: vec![Item::Fill { rect: Rect::new(0.0, 0.0, 10.0, 10.0), color: [0.0; 3] }],
+            area: None,
+        });
+        l.split_block(0, 0.0, 10.0, false).unwrap();
+
+        l.cur = None;
+        l.pages.clear();
+        l.pages.push(Page {
+            width: 612.0,
+            height: 792.0,
+            items: vec![Item::Fill { rect: Rect::new(0.0, 0.0, 10.0, 900.0), color: [0.0; 3] }],
+            area: None,
+        });
+        l.split_block(0, 0.0, 900.0, true).unwrap();
+        assert!(l.pages.len() >= 2);
+    }
+}

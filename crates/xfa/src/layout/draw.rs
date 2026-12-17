@@ -492,3 +492,76 @@ impl Layouter<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod draw_cov_tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::{HashMap, HashSet};
+    use std::rc::Rc;
+
+    use super::super::{Ctx, Layouter, MAX_DEPTH, Rect};
+    use crate::layout::layout;
+    use crate::model::{Font, Node, Para, Subform, Views};
+    use crate::parse::parse;
+
+    #[test]
+    fn draw_row_and_node_depth_guards_invisible_row_and_fixed_table_children() {
+        // Invisible table row hits draw_row !views.any(); fixed-height table goes through
+        // draw_node_in Layout::Table with both a hidden child and a non-row draw child.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p"><contentArea w="300pt" h="300pt"/></pageArea></pageSet>
+                <subform name="flow_tbl" layout="table" columnWidths="100pt">
+                    <subform name="inv_row" layout="row" presence="invisible">
+                        <draw w="100pt" h="12pt"><value><text>hidden</text></value></draw>
+                    </subform>
+                </subform>
+                <subform name="fixed_tbl" layout="table" w="100pt" h="40pt" columnWidths="100pt">
+                    <subform name="skip_row" layout="row" presence="hidden">
+                        <draw w="100pt" h="12pt"><value><text>no</text></value></draw>
+                    </subform>
+                    <draw name="nonrow" w="100pt" h="12pt"><value><text>yes</text></value></draw>
+                </subform>
+            </subform>
+        </template>"#;
+        let (tpl, _) = parse(xml).unwrap();
+        let form = layout(&tpl, None).unwrap();
+        assert_eq!(form.pages.len(), 1);
+        assert!(form.pages[0].items.iter().any(|it| matches!(it, super::Item::Text(s) if s.text == "yes")));
+        assert!(!form.pages[0].items.iter().any(|it| matches!(it, super::Item::Text(s) if s.text == "hidden")));
+
+        // Direct depth guard checks on draw_row and draw_node.
+        let mut l = Layouter {
+            tpl: &tpl,
+            data: None,
+            uses: Vec::new(),
+            areas: Rc::new(Vec::new()),
+            pages: Vec::new(),
+            cur: None,
+            names: HashMap::new(),
+            taken: HashSet::new(),
+            template_names: HashSet::new(),
+            values: HashMap::new(),
+            warnings: Vec::new(),
+            warned: HashSet::new(),
+            fields: 0,
+            items: 0,
+            image_bytes: 0,
+            measured: RefCell::new(HashMap::new()),
+            measures: Cell::new(0),
+            drawn_chars: Cell::new(0),
+            leaves: Vec::new(),
+            splitting: None,
+            field_border: None,
+            views: Views::ALL,
+            frames: Vec::new(),
+            overrides: None,
+            master_copies: Vec::new(),
+        };
+        let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
+        let row = Subform::default();
+        let rect = Rect::new(0.0, 0.0, 100.0, 20.0);
+        l.draw_row(&row, &[100.0], rect, &ctx, MAX_DEPTH + 1, 0).unwrap();
+        l.draw_node(&Node::Draw(Box::default()), rect, &ctx, MAX_DEPTH + 1, 0).unwrap();
+    }
+}

@@ -277,4 +277,64 @@ mod cov_tests {
         // The typed passwords are gone from the data, not just hidden.
         assert!(!saved.contains("hunter2") && !saved.contains("sesame"), "{saved}");
     }
+
+    #[test]
+    fn password_walk_depth_budget_duplicate_path_no_pageset_and_structured_clear_error() {
+        // Template without <pageSet>, deep nesting > MAX_DEPTH, duplicate data path for password fields,
+        // and value-group password element with all 16 pcxfa..pcxfa15 prefixes taken so clearing fails cleanly.
+        let deep = format!("{}{}", "<subform>".repeat(66), "</subform>".repeat(66));
+        let taken_ns: String = (0..16)
+            .map(|i| if i == 0 { " xmlns:pcxfa=\"http://example.com/0\"".to_string() } else { format!(" xmlns:pcxfa{i}=\"http://example.com/{i}\"") })
+            .collect();
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+                <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                    <subform name="form">
+                        {deep}
+                        <area name="a"><field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></area>
+                        <field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field>
+                    </subform>
+                </template>
+                <datasets><data><form><pin{taken_ns}><value>secret</value></pin></form></data></datasets>
+            </xdp:xdp>"#
+        );
+        let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(&xdp))).unwrap();
+        let err = super::clear_password_values(&mut doc).unwrap_err();
+        assert!(matches!(err, crate::XfaError::Malformed(_)));
+
+        // Nested repeating subforms exhaust MAX_FORM_NODES across both instance and child loops.
+        let big_xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+            <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="form">
+                    <subform name="a"><occur initial="500" max="500"/>
+                        <subform name="b"><occur initial="500" max="500"/>
+                            <field name="p" w="10pt" h="10pt"><ui><passwordEdit/></ui></field>
+                        </subform>
+                    </subform>
+                    <field name="after" w="10pt" h="10pt"><ui><passwordEdit/></ui></field>
+                </subform>
+            </template>
+            <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets>
+        </xdp:xdp>"#;
+        let big_doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(big_xdp))).unwrap();
+        assert!(password_dataset_wants(&big_doc).unwrap().is_empty());
+
+        // Datasets packet without a template packet exercises password_dataset_wants with no parsed template.
+        let mut no_tpl = Document::new_empty();
+        let ds_ref = no_tpl.add(Object::Stream(pdfcraft_cos::Stream::flate(
+            Dict::new(),
+            b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><pin>pw</pin></xfa:data></xfa:datasets>",
+        )));
+        let mut pw = Dict::new();
+        pw.set(b"FT".to_vec(), Object::name("Tx"));
+        pw.set(b"Ff".to_vec(), Object::Int(1 << 13));
+        pw.set(b"T".to_vec(), PdfString::text("pin"));
+        let pw_ref = no_tpl.add(Object::Dict(pw));
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Ref(ds_ref)]));
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(pw_ref)]));
+        let root = no_tpl.root().unwrap();
+        no_tpl.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert_eq!(password_dataset_wants(&no_tpl).unwrap().len(), 1);
+    }
 }
