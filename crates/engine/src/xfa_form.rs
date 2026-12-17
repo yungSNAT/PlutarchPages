@@ -393,7 +393,7 @@ mod xfa_form_cov_tests {
 
         // `strip_xfa` reports fields whose AcroForm value differs from XFA datasets.
         let xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"root\"/></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f>from_xfa</f></xfa:data></xfa:datasets></xdp:xdp>";
-        let mut xfa_cos = pdfcraft_cos::Document::open(Arc::new(
+        let xfa_pdf = Arc::new(
             pdfcraft_testkit::Pdf::new()
                 .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 5 0 R >> >>")
                 .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
@@ -401,9 +401,10 @@ mod xfa_form_cov_tests {
                 .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (from_acro) /Rect [10 10 100 30] /P 3 0 R >>")
                 .stream("", xdp)
                 .build(),
-        ))
-        .unwrap();
-        let mut cx = EditCtx::new(None, 0);
+        );
+        let salt = xfa_pdf.len() as u64;
+        let mut xfa_cos = pdfcraft_cos::Document::open(xfa_pdf).unwrap();
+        let mut cx = EditCtx::new(None, salt);
         strip_xfa(&mut xfa_cos, &mut cx).unwrap();
         assert!(cx.xfa_removed.iter().any(|n| n.contains("held a value other than")), "{:?}", cx.xfa_removed);
     }
@@ -425,7 +426,7 @@ mod xfa_form_cov_tests {
         // `xfa_after_data_change` with `cx.xfa = None` and `calculate = true` empties missing Text,
         // Radio, and Combo fields, skips PushButton, and records an error for read-only fields.
         let empty_xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>";
-        let mut static_cos = pdfcraft_cos::Document::open(Arc::new(
+        let static_pdf = Arc::new(
             pdfcraft_testkit::Pdf::new()
                 .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R 8 0 R 9 0 R] /XFA 10 0 R >> >>")
                 .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
@@ -439,9 +440,10 @@ mod xfa_form_cov_tests {
                 .stream("", empty_xdp)
                 .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"")
                 .build(),
-        ))
-        .unwrap();
-        let mut cx = EditCtx::new(None, 0);
+        );
+        let salt = static_pdf.len() as u64;
+        let mut static_cos = pdfcraft_cos::Document::open(static_pdf).unwrap();
+        let mut cx = EditCtx::new(None, salt);
         xfa_after_data_change(&mut static_cos, &mut cx, true).unwrap();
         let by_name: std::collections::HashMap<_, _> = pdfcraft_forms::fields(&static_cos).into_iter().map(|f| (f.name, f.value)).collect();
         assert_eq!(by_name.get("txt").map(Vec::as_slice), Some(&[][..]));
@@ -453,7 +455,7 @@ mod xfa_form_cov_tests {
         // when the target COS document lacks valid XFA layout/page structure.
         let (tpl, _) = pdfcraft_xfa::parse(&pdfcraft_xfa::fixtures::scripted_template()).unwrap();
         let mut broken_cos = pdfcraft_cos::Document::new_empty();
-        let mut cx_err = EditCtx::new(None, 0);
+        let mut cx_err = EditCtx::new(None, salt);
         cx_err.xfa = Some(Arc::new(tpl));
         xfa_after_data_change(&mut broken_cos, &mut cx_err, true).unwrap();
         assert!(!cx_err.xfa_out.errors.is_empty());

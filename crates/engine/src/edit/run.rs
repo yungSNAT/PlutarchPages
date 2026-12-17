@@ -1298,8 +1298,9 @@ mod recolour_tests {
                 .stream("", b"q 1 0 0 1 10 10 cm /Fm0 Do Q")
                 .build(),
         );
+        let salt = form_pdf.len() as u64;
         let mut form_cos = pdfcraft_cos::Document::open(form_pdf).unwrap();
-        let mut cx = EditCtx::new(None, 0);
+        let mut cx = EditCtx::new(None, salt);
         assert!(run_edit(&mut form_cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::RotateBy(f64::NAN) }, &mut cx).is_err());
         assert!(
             run_edit(
