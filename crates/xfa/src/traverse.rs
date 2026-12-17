@@ -486,4 +486,42 @@ mod cov_tests {
         let empty = Template::default();
         order_widgets(&Node::Draw(Box::default()), &empty, None, &mut form.pages);
     }
+
+    #[test]
+    fn traverse_node_budget_depth_root_field_order_oob_and_after_cycle() {
+        let empty = Template::default();
+        let mut pages = Vec::new();
+
+        // Root Field has no parent and leaves the traversal tree empty.
+        order_widgets(&Node::Field(Box::default()), &empty, None, &mut pages);
+
+        // Depth past MAX_DEPTH stops recursion cleanly.
+        let mut deep = Node::Draw(Box::default());
+        for _ in 0..=super::MAX_DEPTH + 1 {
+            deep = Node::Subform(Box::new(crate::model::Subform { children: vec![deep], ..Default::default() }));
+        }
+        order_widgets(&deep, &empty, None, &mut pages);
+
+        // Nested repeating subforms past MAX_NODES mark the tree too large and keep layout order.
+        let leaf = Node::Subform(Box::new(crate::model::Subform {
+            occur: crate::model::Occur { min: 1, max: Some(500), initial: 500 },
+            ..Default::default()
+        }));
+        let outer = Node::Subform(Box::new(crate::model::Subform {
+            occur: crate::model::Occur { min: 1, max: Some(500), initial: 500 },
+            children: vec![leaf],
+            ..Default::default()
+        }));
+        order_widgets(&outer, &empty, None, &mut pages);
+
+        // Tree::order with an out-of-bounds kid index skips safely,
+        // and Tree::after on a cyclic parent chain terminates with None.
+        let mut tree = super::Tree::new(&empty, None, &pages);
+        let common = crate::model::Common::default();
+        let root_id = tree.push(Class::Subform, &common, None, true).unwrap();
+        tree.nodes[root_id].kids.push(999);
+        tree.order(root_id, false);
+        tree.nodes[root_id].parent = Some(root_id);
+        assert_eq!(tree.after(root_id), None);
+    }
 }

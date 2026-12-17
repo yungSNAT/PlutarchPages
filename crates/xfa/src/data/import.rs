@@ -442,5 +442,10 @@ mod cov_tests {
         );
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af5))).unwrap();
         assert!(matches!(export_data(&doc, false, "a.pdf"), Err(XfaError::Malformed(_))));
+
+        // import_node depth guard past MAX_IMPORT_DEPTH returns TooLarge.
+        let xml_doc = crate::xml::Document::parse("<a/>").unwrap();
+        let mut budget = super::ImportBudget::new();
+        assert!(matches!(super::import_node(xml_doc.root_element(), MAX_IMPORT_DEPTH + 1, &mut budget), Err(XfaError::TooLarge(_))));
     }
 }

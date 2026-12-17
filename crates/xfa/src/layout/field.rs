@@ -325,4 +325,34 @@ mod cov_tests {
         let f = Field { caption: Some(Caption { reserve: Some(10.0), ..Default::default() }), ..Default::default() };
         assert_eq!(auto_check_reserve(&f, Placement::Top, 100.0, None), None);
     }
+
+    #[test]
+    fn auto_check_reserve_unreserved_top_without_height_and_oversized_data_image() {
+        // CheckButton without reserve and Placement::Top with unknown height returns None.
+        let cb = Field { ui: crate::model::Ui::CheckButton, caption: Some(Caption { reserve: None, ..Default::default() }), ..Default::default() };
+        assert_eq!(auto_check_reserve(&cb, Placement::Top, 100.0, None), None);
+
+        // ImageEdit field whose dataset text exceeds MAX_DATA_IMAGE base64 limit warns and skips.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <field name="pic" w="60pt" h="60pt"><ui><imageEdit/></ui></field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        let huge_b64 = "A".repeat(super::MAX_DATA_IMAGE / 3 * 4 + 5);
+        let data = crate::data::DataNode {
+            name: "data".into(),
+            text: String::new(),
+            group: false,
+            children: vec![crate::data::DataNode {
+                name: "f".into(),
+                text: String::new(),
+                group: false,
+                children: vec![crate::data::DataNode { name: "pic".into(), text: huge_b64, group: false, children: Vec::new() }],
+            }],
+        };
+        let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+        assert!(form.warnings.iter().any(|w| w.contains("larger than 32 MB")));
+    }
 }

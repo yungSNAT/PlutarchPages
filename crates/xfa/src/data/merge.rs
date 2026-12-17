@@ -583,4 +583,31 @@ mod cov_tests {
         assert!(!readable(&big, Within::Packet, &mut w_big));
         assert!(!readable("<broken", Within::Xdp, &mut w_big));
     }
+
+    #[test]
+    fn value_group_control_char_and_mismatched_source_warnings() {
+        // Control character in a multi-select value group emits CONTROL warning.
+        let xml = "<datasets><data><pick><value>a</value></pick></data></datasets>";
+        let want = Want { som: "pick".into(), path: vec![("pick".into(), 0)], text: "b\u{0007}".into(), ensure: false };
+        let mut warnings = Vec::new();
+        let res = merge(xml, Within::Packet, Op::Values(&[want]), &mut warnings);
+        assert!(matches!(res, Merged::Changed(_)));
+        assert!(warnings.iter().any(|w| w.contains(super::CONTROL)));
+
+        // merge_values with a truncated source reports unrewritable value group, leaf, and new nodes.
+        let full = "<datasets><data><grp><value>a</value></grp><leaf>old</leaf></data></datasets>";
+        let doc = crate::xml::Document::parse(full).unwrap();
+        let data = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "data").unwrap();
+        let wants = [
+            Want { som: "grp".into(), path: vec![("grp".into(), 0)], text: "b".into(), ensure: false },
+            Want { som: "leaf".into(), path: vec![("leaf".into(), 0)], text: "new".into(), ensure: false },
+            Want { som: "added".into(), path: vec![("added".into(), 0)], text: "val".into(), ensure: false },
+        ];
+        let mut edits = Vec::new();
+        let mut bad_warnings = Vec::new();
+        super::merge_values("<datasets>", data, &wants, &mut edits, &mut bad_warnings);
+        assert!(edits.is_empty());
+        assert!(bad_warnings.iter().any(|w| w.contains(super::STRUCTURED)));
+        assert!(bad_warnings.iter().any(|w| w.contains("could not be added")));
+    }
 }

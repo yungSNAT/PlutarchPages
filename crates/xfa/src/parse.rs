@@ -1575,4 +1575,30 @@ mod cov_tests {
         assert_eq!(names, [Some("a"), Some("d"), Some("eg")]);
         assert!(tpl.root.children.iter().all(|n| n.common().presence == crate::model::Presence::Hidden));
     }
+
+    #[test]
+    fn oversized_images_standalone_empty_cdata_and_saved_state_depth_guard() {
+        // Standalone empty CDATA before an element keeps an empty Text node that parse_rich skips.
+        let empty_cdata = template(
+            r#"<draw name="d" w="50pt" h="20pt"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><![CDATA[]]><b/>ok</p></body></exData></value></draw>"#,
+        );
+        let (tpl_cd, _) = parse(&empty_cdata).unwrap();
+        assert_eq!(tpl_cd.root.children.len(), 1);
+
+        // apply_saved_state returns early past MAX_DEPTH.
+        let xml_doc = crate::xml::Document::parse("<subform/>").unwrap();
+        super::apply_saved_state(&mut [], xml_doc.root_element(), super::MAX_DEPTH + 1);
+
+        // Oversized base64 image (> MAX_IMAGE / 3 * 4 + 4) is skipped with a warning.
+        let too_big_b64 = "A".repeat(super::MAX_IMAGE / 3 * 4 + 5);
+        let xdp_b64 = template(&format!(r#"<draw name="big1"><value><image>{too_big_b64}</image></value></draw>"#));
+        let (_, warns_b64) = parse(&xdp_b64).unwrap();
+        assert!(warns_b64.iter().any(|w| w.contains("larger than 32 MB")));
+
+        // Oversized raw image (transferEncoding="none", len > MAX_IMAGE) is skipped with a warning.
+        let too_big_raw = "A".repeat(super::MAX_IMAGE + 1);
+        let xdp_raw = template(&format!(r#"<draw name="big2"><value><image transferEncoding="none">{too_big_raw}</image></value></draw>"#));
+        let (_, warns_raw) = parse(&xdp_raw).unwrap();
+        assert!(warns_raw.iter().any(|w| w.contains("larger than 32 MB")));
+    }
 }

@@ -436,5 +436,8 @@ mod cov_tests {
         // nodes_limit hit on a text node returns Err.
         let opts = ParsingOptions { allow_dtd: false, nodes_limit: 1 };
         assert!(Document::parse_with_options("<a>hi</a>", opts).is_err());
+
+        // resolve_ns handles the reserved xmlns prefix.
+        assert_eq!(super::resolve_ns(&[], "xmlns", true).unwrap().as_deref(), Some(XMLNS_NS));
     }
 }

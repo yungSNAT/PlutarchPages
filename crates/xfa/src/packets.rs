@@ -213,4 +213,28 @@ mod cov_tests {
         assert_eq!(encode("hi", Encoding::Utf8 { bom: true }), b"\xEF\xBB\xBFhi");
         assert_eq!(encode("a", Encoding::Utf16Le { bom: false }), vec![b'a', 0]);
     }
+
+    #[test]
+    fn read_packets_rejects_combined_streams_over_max_xdp() {
+        use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+
+        let mut doc = Document::new_empty();
+        let half_plus = vec![b' '; (super::MAX_XDP / 2) + 1];
+        let s1 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), half_plus.clone())));
+        let s2 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), half_plus)));
+        let mut af = Dict::new();
+        af.set(
+            b"XFA".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("preamble")),
+                Object::Ref(s1),
+                Object::String(PdfString::text("template")),
+                Object::Ref(s2),
+            ]),
+        );
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        let err = super::read_packets(&doc).unwrap_err();
+        assert!(matches!(err, crate::XfaError::TooLarge(_)));
+    }
 }
