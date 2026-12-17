@@ -904,3 +904,52 @@ mod work_bound_tests {
         assert!(detect(&overlap_label, &comb_shapes, &[], &[]).iter().all(|c| !matches!(c.kind, Kind::Comb { .. })));
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{MAX_RECT_POINTS, MAX_SAVES, page_shapes};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    fn page_with_content(stream: &[u8]) -> Document {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), stream.to_vec())));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 400.into(), 400.into()]));
+        page.set(b"Contents".to_vec(), Object::Ref(content));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn page_shapes_covers_deep_save_restore_short_re_empty_points_and_complex_line_cap() {
+        // 1. Push past MAX_SAVES (lost = 2), apply cm (moved_at = 2), push again (lost = 3),
+        //    then Q (lost = 2, not < moved_at -> false branch on restore).
+        let mut stream = "q ".repeat(MAX_SAVES + 2);
+        stream.push_str("1 0 0 1 10 0 cm q Q ");
+        stream.push_str(&"Q ".repeat(MAX_SAVES + 2));
+
+        // 2. Short `re` (< 4 numbers) finishes the subpath without resetting `cur`, so the
+        //    following `l` seeds `path.points` from `cur` when `path.points.is_empty()`.
+        stream.push_str("10 20 m 10 20 re 80 20 l S\n");
+
+        // 3. A subpath with > MAX_RECT_POINTS `l` points marks the path complex.
+        stream.push_str("0 0 m ");
+        for i in 1..=(MAX_RECT_POINTS + 2) {
+            stream.push_str(&format!("{i} {} l ", i % 2));
+        }
+        stream.push_str("S\n");
+
+        let doc = page_with_content(stream.as_bytes());
+        let shapes = page_shapes(&doc, 0);
+        assert!(shapes.rules.contains(&[10.0, 20.0, 80.0, 20.0]));
+    }
+}

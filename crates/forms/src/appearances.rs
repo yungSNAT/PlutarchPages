@@ -332,3 +332,45 @@ mod cov_tests {
         assert_eq!(cache.bytes, 4);
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{Widget, appearance_inputs};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn appearance_inputs_handles_indirect_acroform_without_font_and_non_dict_acroform() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let w_ref = doc.add(Object::Dict(Dict::new()));
+        let w = Widget {
+            obj: w_ref,
+            page: None,
+            rect: [0.0; 4],
+            on_state: None,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+
+        // Indirect /AcroForm with /DR lacking /Font exercises the false branch of /DR /Font lookup.
+        let mut af = Dict::new();
+        af.set(b"DR".to_vec(), Object::Dict(Dict::new()));
+        let af_ref = doc.add(Object::Dict(af));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(af_ref))).unwrap();
+        assert!(!appearance_inputs(&doc, &w).is_empty());
+
+        // Indirect /AcroForm resolving to Null exercises the false branch of `form.as_dict()`.
+        let null_af = doc.add(Object::Null);
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(null_af))).unwrap();
+        assert!(!appearance_inputs(&doc, &w).is_empty());
+    }
+}

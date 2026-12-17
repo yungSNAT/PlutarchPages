@@ -605,3 +605,41 @@ mod cov_tests {
         assert!(!empty_box(&doc, &w).raw.is_empty());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::button_appearance;
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    #[test]
+    fn button_appearance_skips_icon_stream_with_degenerate_bbox() {
+        let mut doc = Document::new_empty();
+        let mut icon_dict = Dict::new();
+        icon_dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 0.into(), 0.into()]));
+        let icon_ref = doc.add(Object::Stream(Stream::from_raw(icon_dict, b"q Q".to_vec())));
+        let mut mk = Dict::new();
+        mk.set(b"I".to_vec(), Object::Ref(icon_ref));
+        let mut w_dict = Dict::new();
+        w_dict.set(b"MK".to_vec(), Object::Dict(mk));
+        let w_ref = doc.add(Object::Dict(w_dict));
+        let w = crate::Widget {
+            obj: w_ref,
+            page: None,
+            rect: [0.0, 0.0, 40.0, 40.0],
+            on_state: None,
+            state: None,
+            tab: 0,
+            locked: false,
+            hidden: false,
+            read_only: false,
+            rotation: 0,
+            caption: None,
+            mouse_up_script: None,
+            mouse_down: false,
+            list: None,
+            round: false,
+        };
+        let (stream, _) = button_appearance(&doc, &w, "");
+        assert!(!String::from_utf8_lossy(&stream.decoded().unwrap()).contains("/Icon Do"));
+    }
+}

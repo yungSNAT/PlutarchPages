@@ -719,3 +719,40 @@ mod tests {
         assert!(find_urls(&chars).is_empty());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{LinkAction, LinkStyle, LinkZoom, add, annots, page_ref, set};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn write_action_replaces_dest_with_non_page_first_element_and_matching_zoom() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        let idx = add(&mut doc, 0, [0.0, 0.0, 20.0, 20.0], &LinkAction::Page { page: 0, zoom: LinkZoom::FitPage }, &LinkStyle::default()).unwrap();
+        let p0 = page_ref(&doc, 0).unwrap();
+        let link_ref = annots(&doc, p0)[idx].as_ref().unwrap();
+        doc.update_dict(link_ref, |d| {
+            d.remove(b"A");
+            d.set(b"Dest".to_vec(), Object::Array(vec![Object::name("Bad"), Object::name("Fit")]));
+        })
+        .unwrap();
+
+        set(&mut doc, 0, idx, None, Some(&LinkAction::Page { page: 0, zoom: LinkZoom::FitPage }), None).unwrap();
+        let updated = doc.get(link_ref).as_dict().cloned().unwrap();
+        let dest = updated.get(b"Dest").and_then(Object::as_array).unwrap();
+        assert_eq!(dest.first(), Some(&Object::Ref(p0)));
+    }
+}

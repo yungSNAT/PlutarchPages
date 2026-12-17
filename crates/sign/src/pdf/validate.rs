@@ -737,3 +737,123 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, v: &Dict, (l0, o1, c
 #[cfg(test)]
 #[path = "validate_tests.rs"]
 mod x509_rsa_sha1_tests;
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{
+        DigestAlg, DigestCache, MAX_DSS_ENTRIES, Modification, SignatureInfo, SignatureValidation, Status, TrustStore, VerifiedSignature,
+        finish_validation, signature_contents,
+    };
+    use crate::der::{self, tag};
+    use crate::{SignError, Time};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
+    use std::sync::Arc;
+
+    fn blank_info(field: &str) -> SignatureInfo {
+        SignatureInfo {
+            field: field.into(),
+            signed: true,
+            page: None,
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: Some("ETSI.CAdES.detached".into()),
+            doc_timestamp: false,
+            certify: None,
+            revision: 1,
+            signed_len: 3,
+            digest: None,
+            algorithm: None,
+            timestamp: false,
+            timestamp_time: None,
+            status: Status::Unknown,
+            modification: Modification::None,
+            verdict_shown: false,
+            details: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn finish_validation_preserves_invalid_status_and_signature_contents_skips_non_dict_v() -> Result<(), SignError> {
+        let id = crate::pkcs12::open(include_bytes!("../../tests/data/ec-p256.p12"), "test")?;
+        let issuer = &id.certificate;
+        let now = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
+        let trust = TrustStore { certs: vec![issuer.clone()] };
+
+        // 1. Revoked signer + Locked::Unchecked (no prior problems) preserves Status::Invalid.
+        let build = |covered: usize| {
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm 3 0 R >>")
+                .obj("<< /Type /Pages /Kids [] /Count 0 >>")
+                .obj("<< /Fields [4 0 R] >>")
+                .obj("<< /FT /Sig /T (Other0) /V 5 0 R /Lock 1 >>")
+                .obj(format!("<< /Type /Sig /ByteRange [0 1 2 {:06}] >>", covered.saturating_sub(2)))
+                .build()
+        };
+        let probe = build(1000);
+        let rev1 = build(probe.len());
+        let mut full = rev1.clone();
+        full.extend_from_slice(b"% trailing comment\n");
+        let mut rev_doc = Document::open(Arc::new(full.clone())).expect("open");
+
+        let alg256 = DigestAlg::Sha256.algorithm();
+        let ecdsa256 = der::seq(&[&der::oid("1.2.840.10045.4.3.2")]);
+        let nh = DigestAlg::Sha256.digest(&[&issuer.issuer.raw]);
+        let kh = DigestAlg::Sha256.digest(&[&issuer.public_key.key_bits()]);
+        let cid = der::seq(&[&alg256, &der::octets(&nh), &der::octets(&kh), &der::uint(&issuer.serial)]);
+        let single = der::seq(&[&cid, &der::tlv(tag::ctx(1), &now.encode()), &now.encode()]);
+        let tbs = der::seq(&[&der::tlv(tag::ctx(1), &issuer.subject.raw), &now.encode(), &der::seq(&[&single])]);
+        let sig = id.key.sign(DigestAlg::Sha256, &tbs)?;
+        let basic = der::seq(&[&tbs, &ecdsa256, &der::bit_string(&sig)]);
+        let ocsp_revoked =
+            der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1.1"), &der::octets(&basic)]))]);
+        let ocsp_ref = rev_doc.add(Object::Stream(Stream::from_raw(Dict::new(), ocsp_revoked)));
+        let mut dss = Dict::new();
+        dss.set(b"OCSPs".to_vec(), Object::Array(vec![Object::Ref(ocsp_ref)]));
+        let root = rev_doc.root().expect("root");
+        rev_doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Dict(dss))).expect("set dss");
+
+        let mut info = blank_info("UnboundField");
+        finish_validation(
+            SignatureValidation { doc: &rev_doc, bytes: &full, trust: &trust, info: &mut info, cache: &DigestCache::default() },
+            VerifiedSignature { covered: rev1.len(), certificate: issuer.clone(), embedded: &[], cms_time: Some(now), unverified_time: None },
+        );
+        assert_eq!(info.status, Status::Invalid);
+
+        // 2. DssRevocation::Incomplete alongside Disallowed modification (problems == true) keeps Status::Invalid.
+        let mut inc_doc = Document::new_empty();
+        let many_crls: Vec<Object> =
+            (0..=MAX_DSS_ENTRIES).map(|_| Object::Ref(inc_doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![1]))))).collect();
+        let mut inc_dss = Dict::new();
+        inc_dss.set(b"CRLs".to_vec(), Object::Array(many_crls));
+        let inc_root = inc_doc.root().expect("root");
+        inc_doc.update_dict(inc_root, |c| c.set(b"DSS".to_vec(), Object::Dict(inc_dss))).expect("set dss");
+        let mut inc_info = blank_info("Sig1");
+        finish_validation(
+            SignatureValidation { doc: &inc_doc, bytes: b"abcdef", trust: &trust, info: &mut inc_info, cache: &DigestCache::default() },
+            VerifiedSignature { covered: 3, certificate: issuer.clone(), embedded: &[], cms_time: Some(now), unverified_time: None },
+        );
+        assert_eq!(inc_info.status, Status::Invalid);
+
+        // 3. signature_contents skips a signature field whose /V resolves to a non-dict.
+        let mut sc_doc = Document::new_empty();
+        let mut f = Dict::new();
+        f.set(b"FT".to_vec(), Object::name("Sig"));
+        f.set(b"T".to_vec(), PdfString::text("NonDictV"));
+        f.set(b"V".to_vec(), Object::Int(42));
+        let f_ref = sc_doc.add(Object::Dict(f));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(f_ref)]));
+        let sc_root = sc_doc.root().expect("root");
+        sc_doc.update_dict(sc_root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).expect("set af");
+        assert!(signature_contents(&sc_doc).is_empty());
+        Ok(())
+    }
+}

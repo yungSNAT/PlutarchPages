@@ -508,3 +508,39 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::calculation_order;
+    use crate::author::{NewField, add_field};
+    use crate::{fields, set_field_script};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn calculation_order_deduplicates_repeated_script_reads() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        add_field(&mut doc, 0, [10.0, 10.0, 80.0, 30.0], &NewField::Text { multiline: false }, Some("a")).unwrap();
+        add_field(&mut doc, 0, [10.0, 40.0, 80.0, 60.0], &NewField::Text { multiline: false }, Some("total")).unwrap();
+        set_field_script(&mut doc, "total", "calculate", Some("event.value = this.getField(\"a\").value + this.getField(\"a\").value;")).unwrap();
+
+        let mut all = fields(&doc);
+        let total = all.iter_mut().find(|f| f.name == "total").unwrap();
+        total.actions.calculate = crate::af::Calculate::Custom("this.getField(\"a\").value".into());
+        let order = calculation_order(&doc, &all);
+        assert_eq!(order.fields.len(), 1);
+        assert_eq!(order.fields[0].reads, vec!["a".to_string()]);
+    }
+}

@@ -1567,3 +1567,145 @@ mod tests {
         assert_eq!(change_kind(&doc, &old, &bare_fields, None), kind::SIGNATURE);
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{MAX_ANNOT_ENTRIES, Modification, classify_changes, dss_walk, kind, only_validation_data, page_tree_nodes, unlisted_bodies};
+    use pdfcraft_cos::{Dict, Document, Object};
+    use std::sync::Arc;
+
+    fn minimal_pdf() -> Vec<u8> {
+        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    fn startxref_value(pdf: &[u8]) -> String {
+        let at = pdf.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;
+        pdf[at..].iter().skip_while(|b| b.is_ascii_whitespace()).take_while(|b| b.is_ascii_digit()).map(|b| *b as char).collect()
+    }
+
+    #[test]
+    fn duplicate_xref_oddities_inexact_entries_only_validation_data_and_dss_limit() {
+        let signed = minimal_pdf();
+        let prev = startxref_value(&signed);
+        let old = Document::open(Arc::new(signed.clone())).unwrap();
+
+        // Two new in-use entries at offset 0 produce two identical kind::OTHER xref oddities.
+        let mut odd_bytes = signed.clone();
+        let sec = odd_bytes.len();
+        odd_bytes.extend_from_slice(
+            format!(
+                "xref\n3 2\n0000000000 00000 n \n0000000000 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\nstartxref\n{sec}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let odd_doc = Document::open(Arc::new(odd_bytes)).unwrap();
+        let m = classify_changes(&odd_doc, Some(old.clone()), None);
+        assert!(matches!(&m, Modification::Disallowed(k) if k.contains(&kind::OTHER)), "{m:?}");
+
+        // Two appended objects with wrong xref offsets (inexact entries) both map to kind::OTHER.
+        let mut inexact_bytes = signed.clone();
+        let off3 = inexact_bytes.len() + 1;
+        inexact_bytes.extend_from_slice(b"3 0 obj\n(a)\nendobj\n");
+        let off4 = inexact_bytes.len() + 1;
+        inexact_bytes.extend_from_slice(b"4 0 obj\n(b)\nendobj\n");
+        let sec = inexact_bytes.len();
+        inexact_bytes.extend_from_slice(
+            format!(
+                "xref\n3 2\n{off3:010} 00000 n \n{off4:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\nstartxref\n{sec}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let inexact_doc = Document::open(Arc::new(inexact_bytes)).unwrap();
+        let m = classify_changes(&inexact_doc, Some(old.clone()), None);
+        assert!(matches!(&m, Modification::Disallowed(k) if k.contains(&kind::OTHER)), "{m:?}");
+
+        // only_validation_data with kind::SIGNATURE already in disallowed skips duplicate push.
+        let mut sig_doc = old.clone();
+        let mut sig = Dict::new();
+        sig.set(b"Type".to_vec(), Object::name("Sig"));
+        sig.set(b"SubFilter".to_vec(), Object::name("adbe.pkcs7.detached"));
+        sig_doc.add(Object::Dict(sig));
+        let mut allowed = vec![kind::SIGNATURE];
+        let mut disallowed = vec![kind::SIGNATURE];
+        only_validation_data(&mut allowed, &mut disallowed, &sig_doc, &old);
+        assert!(allowed.is_empty());
+        assert_eq!(disallowed, vec![kind::SIGNATURE]);
+
+        // dss_walk stops once steps > LIMIT (100_000).
+        let mut dss_doc = Document::new_empty();
+        let mut dss = Dict::new();
+        dss.set(b"Certs".to_vec(), Object::Array(vec![Object::Null; 100_005]));
+        let root = dss_doc.root().unwrap();
+        dss_doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Dict(dss))).unwrap();
+        assert!(dss_walk(&dss_doc).is_empty());
+    }
+
+    #[test]
+    fn unbounded_annots_page_tree_and_header_count_are_refused() {
+        // 1. Over-budget /Annots on a signed page sets annots_unbounded -> Disallowed([OTHER]).
+        let mut big_annots = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Null; MAX_ANNOT_ENTRIES + 1]));
+        let p_ref = big_annots.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Type".to_vec(), Object::name("Pages"));
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p_ref)]));
+        pages.set(b"Count".to_vec(), Object::Int(1));
+        let pages_ref = big_annots.add(Object::Dict(pages));
+        let root = big_annots.root().unwrap();
+        big_annots.update_dict(root, |c| c.set(b"Pages".to_vec(), Object::Ref(pages_ref))).unwrap();
+        let m = classify_changes(&Document::new_empty(), Some(big_annots), None);
+        assert!(matches!(&m, Modification::Disallowed(k) if k.contains(&kind::OTHER)), "{m:?}");
+
+        // 2. Over-budget page tree (> 1_000_000 /Kids-bearing nodes) -> page_tree_nodes None & PAGES disallowed.
+        let mut big_tree = Document::new_empty();
+        let mut kid_refs = Vec::with_capacity(1_000_000);
+        let mut empty_kids = Dict::new();
+        empty_kids.set(b"Kids".to_vec(), Object::Array(Vec::new()));
+        for _ in 0..1_000_000 {
+            kid_refs.push(Object::Ref(big_tree.add(Object::Dict(empty_kids.clone()))));
+        }
+        let mut tree_root = Dict::new();
+        tree_root.set(b"Type".to_vec(), Object::name("Pages"));
+        tree_root.set(b"Kids".to_vec(), Object::Array(kid_refs));
+        let tree_root_ref = big_tree.add(Object::Dict(tree_root));
+        let root = big_tree.root().unwrap();
+        big_tree.update_dict(root, |c| c.set(b"Pages".to_vec(), Object::Ref(tree_root_ref))).unwrap();
+        assert!(page_tree_nodes(&big_tree).is_none());
+        let m = classify_changes(&Document::new_empty(), Some(big_tree), None);
+        assert!(matches!(&m, Modification::Disallowed(k) if k.contains(&kind::PAGES)), "{m:?}");
+
+        // 3. Over-budget distinct object headers (> 1 << 20) in appended bytes -> unlisted_bodies None.
+        let signed = minimal_pdf();
+        let prev = startxref_value(&signed);
+        let old = Document::open(Arc::new(signed.clone())).unwrap();
+        let mut bytes = signed;
+        bytes.reserve(15_000_000);
+        for n in 3..=((1u32 << 20) + 4) {
+            bytes.extend_from_slice(n.to_string().as_bytes());
+            bytes.extend_from_slice(b" 0 obj\n");
+        }
+        let obj3 = bytes.len();
+        bytes.extend_from_slice(b"3 0 obj\n(x)\nendobj\n");
+        let sec = bytes.len();
+        bytes.extend_from_slice(
+            format!("xref\n3 1\n{obj3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R /Prev {prev} >>\nstartxref\n{sec}\n%%EOF\n").as_bytes(),
+        );
+        let many_hdrs = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(unlisted_bodies(&many_hdrs, &old), None);
+    }
+}

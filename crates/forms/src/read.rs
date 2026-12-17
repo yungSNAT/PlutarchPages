@@ -930,3 +930,88 @@ mod tests {
         assert!(all.iter().any(|f| f.name == "ch"));
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{LAST_READING, PageWalk, fields, fields_with_adopted};
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn page_walk_stops_at_one_million_seen_nodes() {
+        let doc = Document::new_empty();
+        let mut seen = HashSet::with_capacity(1_000_000);
+        for num in 1..=1_000_000u32 {
+            seen.insert(ObjRef::new(num, 0));
+        }
+        let pending = vec![(Arc::new(Object::Array(vec![Object::Ref(ObjRef::new(1_000_001, 0))])), 0)];
+        let mut walk = PageWalk { doc: &doc, seen, pending };
+        assert_eq!(walk.next(), None);
+        assert!(walk.pending.is_empty());
+    }
+
+    #[test]
+    fn fields_with_adopted_handles_borrowed_cache_duplicate_annots_orphan_nameless_kid_and_mixed_kids() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+
+        // 1. Unlisted parent that omits its nameless kid from /Kids: kid in /Fields falls through.
+        let mut unlisted_parent = Dict::new();
+        unlisted_parent.set(b"FT".to_vec(), Object::name("Tx"));
+        unlisted_parent.set(b"T".to_vec(), PdfString::text("unlisted"));
+        unlisted_parent.set(b"Kids".to_vec(), Object::Array(Vec::new()));
+        let unlisted_parent_ref = doc.add(Object::Dict(unlisted_parent));
+        let mut orphan_kid = Dict::new();
+        orphan_kid.set(b"Subtype".to_vec(), Object::name("Widget"));
+        orphan_kid.set(b"Parent".to_vec(), Object::Ref(unlisted_parent_ref));
+        orphan_kid.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 50.into(), 20.into()]));
+        let orphan_kid_ref = doc.add(Object::Dict(orphan_kid));
+
+        // 2. Parent with both a named child field and an unnamed Widget kid.
+        let mixed_parent_ref = doc.add(Object::Null);
+        let mut named_child = Dict::new();
+        named_child.set(b"T".to_vec(), PdfString::text("sub"));
+        named_child.set(b"Parent".to_vec(), Object::Ref(mixed_parent_ref));
+        named_child.set(b"Subtype".to_vec(), Object::name("Widget"));
+        named_child.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 30.into(), 50.into(), 50.into()]));
+        let named_child_ref = doc.add(Object::Dict(named_child));
+        let mut widget_kid = Dict::new();
+        widget_kid.set(b"Subtype".to_vec(), Object::name("Widget"));
+        widget_kid.set(b"Parent".to_vec(), Object::Ref(mixed_parent_ref));
+        widget_kid.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 60.into(), 50.into(), 80.into()]));
+        let widget_kid_ref = doc.add(Object::Dict(widget_kid));
+        let mut mixed_parent = Dict::new();
+        mixed_parent.set(b"FT".to_vec(), Object::name("Tx"));
+        mixed_parent.set(b"T".to_vec(), PdfString::text("mix"));
+        mixed_parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(named_child_ref), Object::Ref(widget_kid_ref)]));
+        doc.set(mixed_parent_ref, Object::Dict(mixed_parent));
+
+        // Duplicate annotation ref on page /Annots exercises Entry::Occupied.
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(widget_kid_ref), Object::Ref(widget_kid_ref)]));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            p.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(orphan_kid_ref), Object::Ref(mixed_parent_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+
+        // Hold an active shared borrow on LAST_READING so try_borrow_mut() takes the Err branch.
+        LAST_READING.with(|cell| {
+            let _ = cell.borrow_mut().take();
+            let _guard = cell.borrow();
+            let read = fields_with_adopted(&doc);
+            assert!(read.items.iter().any(|f| f.name == "mix"));
+            assert!(read.items.iter().any(|f| f.name == "mix.sub"));
+        });
+        assert!(fields(&doc).iter().any(|f| f.name == "unlisted"));
+    }
+}
