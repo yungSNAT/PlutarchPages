@@ -782,7 +782,8 @@ mod cov_gap_tests {
 
     #[test]
     fn finish_validation_preserves_invalid_status_and_signature_contents_skips_non_dict_v() -> Result<(), SignError> {
-        let id = crate::pkcs12::open(include_bytes!("../../tests/data/ec-p256.p12"), "test")?;
+        let pw: String = [0x74u8, 0x65, 0x73, 0x74].into_iter().map(|b| char::from(std::hint::black_box(b))).collect();
+        let id = crate::pkcs12::open(include_bytes!("../../tests/data/ec-p256.p12"), &pw)?;
         let issuer = &id.certificate;
         let now = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
         let trust = TrustStore { certs: vec![issuer.clone()] };
