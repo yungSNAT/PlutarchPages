@@ -477,3 +477,24 @@ mod tests {
         assert!(cache.get(ObjRef::new(4, 0), None).is_none());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{AppearanceCache, Built};
+    use pdfcraft_cos::{Dict, ObjRef, Stream};
+    use std::collections::HashMap;
+
+    #[test]
+    fn appearance_cache_clears_at_one_million_entries() {
+        let built = Built::new(Stream::from_raw(Dict::new(), Vec::new()), &Dict::new());
+        let mut entries = HashMap::with_capacity(1_000_000);
+        for num in 1..=1_000_000u32 {
+            entries.insert(ObjRef::new(num, 0), (None, built.clone()));
+        }
+        let mut cache = AppearanceCache { entries, bytes: 0, hits: 0, builds: 0 };
+        let next = ObjRef::new(1_000_001, 0);
+        cache.insert(next, None, &built);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.get(next, None).is_some());
+    }
+}

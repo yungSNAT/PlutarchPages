@@ -1169,3 +1169,135 @@ mod cov_tests {
         assert_eq!(field_chain(&doc, a), vec![a, b]);
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{FieldValue, FormError, has_password_flag, reset, set_value, share_value};
+    use crate::{NewField, NoScripts, add_field, fields, flags};
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        doc
+    }
+
+    #[test]
+    fn share_value_twins_thai_refusal_and_reset_invalid_default() {
+        let mut doc = one_page_doc();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let p0 = doc.get(pages_ref).as_dict().and_then(|d| d.get(b"Kids")).and_then(Object::as_array).unwrap()[0].as_ref().unwrap();
+
+        add_field(&mut doc, 0, [10.0, 10.0, 90.0, 30.0], &NewField::Text { multiline: false }, Some("tx")).unwrap();
+        add_field(&mut doc, 0, [10.0, 40.0, 70.0, 60.0], &NewField::Button { caption: "Go".into() }, Some("btn")).unwrap();
+
+        // Unassigned codepoint in the Thai block (U+0E3B) is refused regardless of CRAFT_FONTS_DIR.
+        let err = set_value(&mut doc, "tx", &FieldValue::Text("\u{0E3B}".into())).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(_)));
+
+        // Direct share_value on PushButton returns Ok(()).
+        let btn = fields(&doc).into_iter().find(|f| f.name == "btn").unwrap();
+        share_value(&mut doc, (btn.obj, &[]), &btn, &[], &mut NoScripts).unwrap();
+
+        // Twin Text fields: clearing the first removes /V on the twin.
+        let mut t1 = Dict::new();
+        t1.set(b"FT".to_vec(), Object::name("Tx"));
+        t1.set(b"T".to_vec(), PdfString::text("twin_tx"));
+        t1.set(b"Subtype".to_vec(), Object::name("Widget"));
+        t1.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 70.into(), 80.into(), 90.into()]));
+        t1.set(b"V".to_vec(), PdfString::text("old"));
+        let t2 = t1.clone();
+        let t1_ref = doc.add(Object::Dict(t1));
+        let t2_ref = doc.add(Object::Dict(t2));
+
+        // Twin Radio fields with matching on_state "Yes": setting "Yes" hits `_ => Ok(())` in share_value.
+        let make_radio = |doc: &mut Document, y: i64| {
+            let mut ap_n = Dict::new();
+            ap_n.set(b"Yes".to_vec(), Object::Dict(Dict::new()));
+            ap_n.set(b"Off".to_vec(), Object::Dict(Dict::new()));
+            let mut ap = Dict::new();
+            ap.set(b"N".to_vec(), Object::Dict(ap_n));
+            let mut r = Dict::new();
+            r.set(b"FT".to_vec(), Object::name("Btn"));
+            r.set(b"Ff".to_vec(), Object::Int(flags::RADIO as i64));
+            r.set(b"T".to_vec(), PdfString::text("twin_rg"));
+            r.set(b"Subtype".to_vec(), Object::name("Widget"));
+            r.set(b"Rect".to_vec(), Object::Array(vec![10.into(), y.into(), 26.into(), (y + 16).into()]));
+            r.set(b"AP".to_vec(), Object::Dict(ap));
+            doc.add(Object::Dict(r))
+        };
+        let r1_ref = make_radio(&mut doc, 100);
+        let r2_ref = make_radio(&mut doc, 125);
+
+        let af_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"AcroForm")).unwrap();
+        doc.update_dict(af_ref, |d| {
+            let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.extend([Object::Ref(t1_ref), Object::Ref(t2_ref), Object::Ref(r1_ref), Object::Ref(r2_ref)]);
+            d.set(b"Fields".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+        doc.update_dict(p0, |d| {
+            let mut list = d.get(b"Annots").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.extend([Object::Ref(t1_ref), Object::Ref(t2_ref), Object::Ref(r1_ref), Object::Ref(r2_ref)]);
+            d.set(b"Annots".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+
+        set_value(&mut doc, "twin_tx", &FieldValue::Text(String::new())).unwrap();
+        assert!(doc.get(t2_ref).as_dict().and_then(|d| d.get(b"V")).is_none());
+        set_value(&mut doc, "twin_rg", &FieldValue::Radio(Some("Yes".into()))).unwrap();
+        assert_eq!(doc.get(r2_ref).as_dict().and_then(|d| d.name(b"V")), Some(&b"Yes"[..]));
+
+        // Reset fails with non-ReadOnly error when /DV exceeds /MaxLen.
+        let tx_obj = fields(&doc).into_iter().find(|f| f.name == "tx").unwrap().obj;
+        doc.update_dict(tx_obj, |d| {
+            d.set(b"MaxLen".to_vec(), Object::Int(2));
+            d.set(b"DV".to_vec(), PdfString::text("too_long"));
+        })
+        .unwrap();
+        let err = reset(&mut doc, None).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(_)));
+    }
+
+    #[test]
+    fn has_password_flag_finds_password_sibling_under_unlisted_parent_of_fields_entry() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let parent_ref = doc.add(Object::Null);
+
+        let mut listed_child = Dict::new();
+        listed_child.set(b"FT".to_vec(), Object::name("Tx"));
+        listed_child.set(b"T".to_vec(), PdfString::text("plain"));
+        listed_child.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let listed_child_ref = doc.add(Object::Dict(listed_child));
+
+        let mut secret_sibling = Dict::new();
+        secret_sibling.set(b"FT".to_vec(), Object::name("Tx"));
+        secret_sibling.set(b"T".to_vec(), PdfString::text("secret"));
+        secret_sibling.set(b"Ff".to_vec(), Object::Int(flags::PASSWORD as i64));
+        secret_sibling.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        let secret_sibling_ref = doc.add(Object::Dict(secret_sibling));
+
+        let mut parent = Dict::new();
+        parent.set(b"T".to_vec(), PdfString::text("grp"));
+        parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(listed_child_ref), Object::Ref(secret_sibling_ref)]));
+        doc.set(parent_ref, Object::Dict(parent));
+
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(listed_child_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert!(has_password_flag(&doc));
+    }
+}

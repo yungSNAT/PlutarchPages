@@ -744,3 +744,46 @@ mod tests {
         assert!(listed.is_empty());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{DISCOVERY_CACHE_LIMIT, DigestAlg, DigestCache, TimestampCandidates};
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::Arc;
+
+    #[test]
+    fn timestamp_candidates_skips_caching_past_limit_and_handles_poisoned_locks() {
+        let base = Document::new_empty();
+        let bytes = pdfcraft_cos::write_full(&base, &SaveOptions::default()).expect("write");
+        let mut opened = Document::open(Arc::new(bytes.clone())).expect("open");
+
+        let cache = DigestCache::default();
+        let prior: Vec<ObjRef> = (10_000..10_000 + DISCOVERY_CACHE_LIMIT as u32).map(|num| ObjRef::new(num, 0)).collect();
+        *cache.discovery.lock().expect("lock") =
+            Some(TimestampCandidates { source: opened.source_identity(), modified: Vec::new(), candidates: prior });
+
+        let mut ts = Dict::new();
+        ts.set(b"Type".to_vec(), Object::name("DocTimeStamp"));
+        ts.set(b"SubFilter".to_vec(), Object::name("ETSI.RFC3161"));
+        ts.set(b"ByteRange".to_vec(), Object::Array(vec![0.into(), 1.into(), 2.into(), 3.into()]));
+        opened.add(Object::Dict(ts));
+
+        let found = cache.timestamp_candidates(&opened);
+        assert_eq!(found.len(), DISCOVERY_CACHE_LIMIT + 1);
+        assert!(cache.discovery.lock().expect("lock").is_none());
+
+        // Poison revisions and digest mutexes so the Err branches of lock() run cleanly.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = cache.revisions.lock().unwrap();
+            panic!("poison revisions");
+        }));
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = cache.map.lock().unwrap();
+            panic!("poison digest map");
+        }));
+        assert!(cache.revision(&opened, &bytes, bytes.len()).is_some());
+        let d = cache.digest(DigestAlg::Sha256, &bytes, 0, 1, bytes.len());
+        assert_eq!(d.len(), 32);
+    }
+}

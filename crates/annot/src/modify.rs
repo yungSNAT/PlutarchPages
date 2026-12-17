@@ -1880,3 +1880,120 @@ mod tests {
         assert_eq!(doc.get(strike_r).as_dict().cloned().unwrap(), strike_before);
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{
+        AnnotError, BorderShape, MAX_ERASE_SAMPLES, MAX_STORED_INK_POINTS, Meta, annot_dict, annot_ref, apply_text_box, erase_ink, num_array,
+        set_rect,
+    };
+    use crate::{LineEnding, NewAnnotation, Shape, Style, add_annotation};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 400, 400].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+        doc
+    }
+
+    #[test]
+    fn resize_oval_freetext_and_restore_on_failed_new_text_appearance() {
+        let mut doc = one_page_doc();
+        let meta = Meta::default();
+        let oval_idx = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::TextBox { rect: [20.0, 20.0, 120.0, 80.0], font_size: 12.0 },
+                contents: "oval".into(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        let (_, oval_ref) = annot_ref(&mut doc, 0, oval_idx).unwrap();
+        doc.update_dict(oval_ref, |d| d.set(b"PCBorderShape".to_vec(), Object::name("Oval"))).unwrap();
+        set_rect(&mut doc, 0, oval_idx, [10.0, 10.0, 180.0, 110.0], &meta).unwrap();
+        // Second resize now sees /RD from the oval shape and takes `(BorderShape::Oval, Some(was))`.
+        set_rect(&mut doc, 0, oval_idx, [10.0, 10.0, 200.0, 130.0], &meta).unwrap();
+        assert_eq!(BorderShape::of(&annot_dict(&doc, oval_ref)), BorderShape::Oval);
+
+        let callout_idx = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::Callout {
+                    rect: [80.0, 80.0, 160.0, 120.0],
+                    knee: [60.0, 100.0],
+                    point: [20.0, 100.0],
+                    ending: LineEnding::OpenArrow,
+                    font_size: 12.0,
+                },
+                contents: "note".into(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        let (_, callout_ref) = annot_ref(&mut doc, 0, callout_idx).unwrap();
+        doc.update_dict(callout_ref, |d| d.set(b"LE".to_vec(), Object::name("Bogus"))).unwrap();
+        let before = annot_dict(&doc, callout_ref);
+        let err = apply_text_box(&mut doc, callout_ref, [90.0, 90.0, 170.0, 130.0], &meta, true).unwrap_err();
+        assert!(matches!(err, AnnotError::Unsupported(_)));
+        assert_eq!(annot_dict(&doc, callout_ref), before);
+    }
+
+    #[test]
+    fn erase_ink_rejects_final_point_sample_cap_and_stored_point_cap() {
+        let mut doc = one_page_doc();
+        let meta = Meta::default();
+        let idx = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::Ink { strokes: vec![vec![[0.0, 0.0], [10.0, 0.0]]] },
+                contents: String::new(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &meta,
+        )
+        .unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, idx).unwrap();
+
+        // 2000 segments * 2000 samples = MAX_ERASE_SAMPLES; the final point tips it over by 1.
+        let mut exact_cap = Vec::with_capacity((MAX_ERASE_SAMPLES / 2000 + 1) * 2);
+        for i in 0..=(MAX_ERASE_SAMPLES / 2000) {
+            exact_cap.push(if i % 2 == 0 { 0.0 } else { 2000.0 });
+            exact_cap.push(0.0);
+        }
+        doc.update_dict(r, |d| d.set(b"InkList".to_vec(), Object::Array(vec![num_array(&exact_cap)]))).unwrap();
+        let err = erase_ink(&mut doc, 0, idx, &[[0.0, 0.0]], 1.0, &meta).unwrap_err();
+        assert!(matches!(err, AnnotError::Invalid(_)));
+
+        // Erasing the start leaves > MAX_STORED_INK_POINTS densified points in `kept`.
+        let segs = MAX_STORED_INK_POINTS / 2000 + 1;
+        let mut dense = Vec::with_capacity((segs + 2) * 2);
+        dense.extend_from_slice(&[-10.0, 0.0]);
+        for i in 0..=segs {
+            dense.push(if i % 2 == 0 { 100.0 } else { 2100.0 });
+            dense.push(0.0);
+        }
+        doc.update_dict(r, |d| d.set(b"InkList".to_vec(), Object::Array(vec![num_array(&dense)]))).unwrap();
+        let err = erase_ink(&mut doc, 0, idx, &[[-10.0, 0.0]], 1.0, &meta).unwrap_err();
+        assert!(matches!(err, AnnotError::Invalid(_)));
+    }
+}

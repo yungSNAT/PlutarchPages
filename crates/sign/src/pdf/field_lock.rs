@@ -249,3 +249,20 @@ mod tests {
         assert!(lock_fields(&mut doc, &lock).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::policies;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn policies_ignores_non_field_mdp_signature_references() {
+        let doc = Document::new_empty();
+        let mut doc_mdp = Dict::new();
+        doc_mdp.set(b"Type".to_vec(), Object::name("SigRef"));
+        doc_mdp.set(b"TransformMethod".to_vec(), Object::name("DocMDP"));
+        let mut v = Dict::new();
+        v.set(b"Reference".to_vec(), Object::Array(vec![Object::Dict(doc_mdp)]));
+        assert!(policies(&doc, &Dict::new(), &v).is_empty());
+    }
+}
