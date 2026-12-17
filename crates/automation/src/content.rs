@@ -511,3 +511,30 @@ mod tests {
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("images have no text")));
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Automation, ToolError};
+
+    #[test]
+    fn object_copy_cut_refuses_when_modification_is_not_permitted() {
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+        a.call("page_add_text", &json!({ "doc": doc.0, "page": 1, "text": "Locked", "rect": [10, 10, 100, 40] })).unwrap();
+        a.call("doc_protect", &json!({ "doc": doc.0, "permissions_password": "owner", "changes": "none" })).unwrap();
+        let protected = a.session.save_bytes(doc).unwrap();
+        let restricted = a.session.open("restricted.pdf", None, protected, None).unwrap();
+        let err =
+            a.call("object_copy", &json!({ "doc": restricted.0, "page": 1, "objects": [{ "kind": "added", "index": 1 }], "cut": true })).unwrap_err();
+        assert!(matches!(err, ToolError::Failed(_)), "{err:?}");
+    }
+}

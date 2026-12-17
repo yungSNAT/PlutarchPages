@@ -356,3 +356,35 @@ mod tests {
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("10000")));
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation};
+
+    #[test]
+    fn redact_apply_reports_lost_conformance_identification() {
+        let mut a = Automation::new();
+        let xmp = concat!(
+            r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>"#,
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="Bluefin"/>"#,
+            r#"</rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#
+        );
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 400 400] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", "BT /F1 18 Tf 50 300 Td (Bluefin) Tj ET")
+            .stream("/Type /Metadata /Subtype /XML", xmp)
+            .build();
+        let doc = a.session.open("lost_id.pdf", None, Arc::new(bytes), None).unwrap();
+        a.redact_mark(&Args(&json!({ "doc": doc.0, "find": "Bluefin" }))).unwrap();
+        let applied = a.redact_apply(&Args(&json!({ "doc": doc.0 }))).unwrap();
+        assert_eq!(applied["identification"]["pdfa"], "lost");
+    }
+}

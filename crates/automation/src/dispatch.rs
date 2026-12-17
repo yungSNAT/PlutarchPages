@@ -1144,3 +1144,78 @@ mod tests {
         assert!(a.call("text_script", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "script": "superscript", "range": [1] })).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Automation, Content, ToolError};
+
+    #[test]
+    fn camera_mode_image_edit_text_fonts_text_edit_and_duplicate_attachments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Automation::new();
+
+        // Build a page with an image and two text lines.
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 6 0 R >> >> >>")
+            .stream("", "q 100 0 0 100 10 10 cm /Im0 Do Q BT /F1 14 Tf 1 0 0 1 20 250 Tm (Line one) Tj 1 0 0 1 20 180 Tm (Line two) Tj ET")
+            .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode", "FF000000FF000000FFFFFFFF>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // page_enhance_camera: invalid mode and valid mode with flat 8-number corners.
+        let err = a
+            .call("page_enhance_camera", &json!({ "doc": doc.0, "page": 1, "corners": [0, 0, 100, 0, 100, 100, 0, 100], "mode": "bogus" }))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown mode")), "{err:?}");
+        let photo_doc = a.session.open("photo.pdf", None, a.session.get(doc).unwrap().bytes.clone(), None).unwrap();
+        a.call("page_enhance_camera", &json!({ "doc": photo_doc.0, "page": 1, "corners": [10, 190, 110, 190, 110, 290, 10, 290], "mode": "bw" }))
+            .unwrap();
+
+        // image_edit unknown action.
+        let err = a.call("image_edit", &json!({ "doc": doc.0, "page": 1, "image": 1, "action": "bogus" })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown action")), "{err:?}");
+
+        // text_font_files without root/roots/directories queries installed directories.
+        let fonts = a.call("text_font_files", &json!({})).unwrap().remove(0);
+        assert!(matches!(fonts, Content::Json(v) if v["fonts"].is_array()));
+
+        // text_font_import: file over 16 MiB refused, and importing the same font twice skips new resource metadata.
+        let big_font = dir.path().join("huge.ttf");
+        let f = std::fs::File::create(&big_font).unwrap();
+        f.set_len((16 << 20) + 1).unwrap();
+        drop(f);
+        let err = a.call("text_font_import", &json!({ "doc": doc.0, "page": 1, "path": big_font.to_string_lossy() })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("16 MiB")), "{err:?}");
+
+        let font_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts/JetBrainsMono-Regular.ttf");
+        let first = a.call("text_font_import", &json!({ "doc": doc.0, "page": 1, "path": font_path.to_string_lossy() })).unwrap().remove(0);
+        assert!(matches!(first, Content::Json(v) if v.get("resource").is_some()));
+        let second = a.call("text_font_import", &json!({ "doc": doc.0, "page": 1, "path": font_path.to_string_lossy() })).unwrap().remove(0);
+        assert!(matches!(second, Content::Json(v) if v.get("resource").is_none()));
+
+        // text_edit: deleting the last text line via line edit omits `line` from the response.
+        let line_edit = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "line": 2, "text": "" })).unwrap().remove(0);
+        assert!(matches!(line_edit, Content::Json(v) if v.get("line").is_none()));
+
+        // attachment_edit rejects ambiguous display name when two document attachments share it.
+        let dup_pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(k1) 4 0 R (k2) 5 0 R] >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .obj("<< /Type /Filespec /F (dup.txt) /UF (dup.txt) /EF << /F 6 0 R >> >>")
+            .obj("<< /Type /Filespec /F (dup.txt) /UF (dup.txt) /EF << /F 6 0 R >> >>")
+            .stream("", "hello")
+            .build();
+        let dup_doc = a.session.open("dup_att.pdf", None, Arc::new(dup_pdf), None).unwrap();
+        let err = a.call("attachment_edit", &json!({ "doc": dup_doc.0, "name": "dup.txt", "description": "desc" })).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("more than one document attachment")), "{err:?}");
+    }
+}
