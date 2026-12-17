@@ -217,4 +217,71 @@ mod tests {
         assert!(best.is_none());
         assert_eq!(picture_in_form(&cos, ObjRef::new(4, 0)), Some(ObjRef::new(7, 0)));
     }
+
+    #[test]
+    fn inline_images_decode_errors_limit_exceeded_and_resource_less_form_are_handled() {
+        use super::pictures;
+        use crate::Session;
+
+        // Nested Form without `/Resources` exercises the None branch in `collect`.
+        let no_res_bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Empty 5 0 R >> >>", b"")
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"")
+                .build(),
+        );
+        let no_res_cos = pdfcraft_cos::Document::open(no_res_bytes).unwrap();
+        assert_eq!(picture_in_form(&no_res_cos, ObjRef::new(4, 0)), None);
+
+        // Direct stream XObject (no object ref) is ignored by `pictures` and `page_image_at`.
+        // Oversized JPEG SOF0 (9000x9000 > MAX_COPY_PIXELS) hits `LimitExceeded`, and corrupt JPEG hits `other`.
+        let huge_jpg: &[u8] = &[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x23, 0x28, 0x23, 0x28, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9];
+        let bad_jpg: &[u8] = b"\xFF\xD8\xFF\x00notjpeg";
+        let page_bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 100] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+                .stream("", b"q 80 0 0 80 10 10 cm /ImDirect Do Q")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Big 6 0 R /Bad 7 0 R >> >> /Contents 8 0 R >>")
+                .stream(
+                    "/Type /XObject /Subtype /Image /Width 9000 /Height 9000 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
+                    huge_jpg,
+                )
+                .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", bad_jpg)
+                .stream("", b"q 20 0 0 20 0 0 cm /Big Do Q q 20 0 0 20 30 0 cm /Bad Do Q")
+                .build(),
+        );
+        let attach_direct = |cos: &mut pdfcraft_cos::Document| {
+            let page0 = pdfcraft_model::pages(cos)[0].obj;
+            let mut img = pdfcraft_cos::Dict::new();
+            img.set(b"Type".to_vec(), pdfcraft_cos::Object::name("XObject"));
+            img.set(b"Subtype".to_vec(), pdfcraft_cos::Object::name("Image"));
+            img.set(b"Width".to_vec(), pdfcraft_cos::Object::Int(2));
+            img.set(b"Height".to_vec(), pdfcraft_cos::Object::Int(2));
+            img.set(b"ColorSpace".to_vec(), pdfcraft_cos::Object::name("DeviceGray"));
+            img.set(b"BitsPerComponent".to_vec(), pdfcraft_cos::Object::Int(8));
+            let mut xobj = pdfcraft_cos::Dict::new();
+            xobj.set(b"ImDirect".to_vec(), pdfcraft_cos::Object::Stream(pdfcraft_cos::Stream::from_raw(img, vec![255; 4])));
+            let mut res = pdfcraft_cos::Dict::new();
+            res.set(b"XObject".to_vec(), pdfcraft_cos::Object::Dict(xobj));
+            cos.update_dict(page0, |d| d.set(b"Resources".to_vec(), pdfcraft_cos::Object::Dict(res))).unwrap();
+        };
+        let mut cos = pdfcraft_cos::Document::open(page_bytes.clone()).unwrap();
+        attach_direct(&mut cos);
+        assert!(pictures(&cos, 0).is_empty());
+
+        let mut s = Session::new();
+        let id = s.open("copy.pdf", None, page_bytes, None).unwrap();
+        attach_direct(&mut s.doc_mut(id).unwrap().editor.as_mut().unwrap().cos);
+        let doc = s.get(id).unwrap();
+        assert_eq!(doc.page_image_at(0, [50.0, 50.0]), None);
+        let limit_err = doc.page_image_rgba(1, 0).unwrap_err();
+        assert!(limit_err.contains("too large"), "{limit_err}");
+        let bad_err = doc.page_image_rgba(1, 1).unwrap_err();
+        assert!(!bad_err.is_empty());
+    }
 }

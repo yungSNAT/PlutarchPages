@@ -562,5 +562,39 @@ mod tests {
         s.doc_mut(id).unwrap().editor = None;
         let r = s.get(id).unwrap().print_readiness();
         assert!(r.findings.iter().any(|f| f.id == "document"));
+
+        // Direct stream XObject (no object ref) plus a Form XObject image paired with an unreadable Form
+        // (making `effective_resolutions` report INFINITY) hit both image_reports branches.
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /FmOk 4 0 R /FmBad 6 0 R >> >> /Contents 7 0 R >>")
+                .stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im 5 0 R >> >>",
+                    b"q 100 0 0 100 0 0 cm /Im Do Q",
+                )
+                .stream("/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8", [0u8; 100])
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /FlateDecode", b"not valid zlib")
+                .stream("", b"q 50 0 0 50 0 0 cm /ImDirect Do Q /FmOk Do /FmBad Do")
+                .build(),
+        );
+        let mut cos = Document::open(bytes).unwrap();
+        let page0 = pdfcraft_model::pages(&cos)[0].obj;
+        let mut img = Dict::new();
+        img.set(b"Type".to_vec(), Object::name("XObject"));
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        img.set(b"Width".to_vec(), Object::Int(10));
+        img.set(b"Height".to_vec(), Object::Int(10));
+        img.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let mut xobj =
+            cos.get(page0).as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().clone();
+        xobj.set(b"ImDirect".to_vec(), Object::Stream(Stream::from_raw(img, vec![0u8; 100])));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xobj));
+        cos.update_dict(page0, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+        let report = inspect(&cos);
+        assert!(report.findings.iter().any(|f| f.id == "image-ppi-unknown"));
     }
 }

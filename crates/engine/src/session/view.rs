@@ -507,5 +507,8 @@ mod tests {
         doc.fonts_stale = true;
         s.refresh_fonts(id);
         assert!(s.get(id).is_some_and(|d| !d.fonts_stale));
+
+        // Corrupt bytes cause `text_links` render to yield `res.text == None` and return empty.
+        assert!(s.text_links(id, 0).links.is_empty());
     }
 }

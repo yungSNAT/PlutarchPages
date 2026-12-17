@@ -1959,4 +1959,45 @@ mod tests {
         collect_fields(&container, &mut collected, 64);
         assert!(collected.is_empty());
     }
+
+    #[test]
+    fn xfa_depth_button_set_access_dedup_unindexed_remove_and_void_calculate_are_covered() {
+        // 258-deep FormNode chain hits the `depth <= 256` boundary in `to_js::trees`.
+        let mut deep = FormNode { som: "leaf".into(), ..FormNode::default() };
+        for i in 0..258 {
+            deep = FormNode { som: format!("n{i}"), children: vec![deep], ..FormNode::default() };
+        }
+        let empty_tpl = Template::default();
+        let js_tree = to_js(&deep, &empty_tpl);
+        assert_eq!(js_tree.som, "n257");
+
+        // Scripted XFA template with a click script that writes to a PushButton (`hello.rawValue`),
+        // sets `qty.access` twice to the same value, and a calculate script returning `undefined`.
+        let template = pdfcraft_xfa::fixtures::scripted_template()
+            .replace(
+                r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+                r#"hello.rawValue = "ignored"; qty.access = "readOnly"; qty.access = "readOnly";"#,
+            )
+            .replace(
+                r#"<field name="total""#,
+                r#"<field name="noop_calc" w="1in" h="0.2in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">var tmp = 1;</script></calculate></field><field name="total""#,
+            );
+        let mut s = crate::Session::new();
+        let id = s.open("xfa_cov.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+
+        // `RemoveInstance` with an unindexed SOM (`form.row` without `[0]`) hits the `None` branch of `indexed_som_tail`,
+        // and `flush` on a doc without an XFA entry leaves `r.stream == None`.
+        let (tpl, _) = pdfcraft_xfa::parse(&template).unwrap();
+        let mut bare = pdfcraft_cos::Document::new_empty();
+        let mut js_out = crate::js::JsOutput::default();
+        let mut run = XfaRun { page_count: 1, out: &mut js_out, datasets: None, ran_away: false, highlight: false, time_scale: 1 };
+        let mut runner = Runner::new(&mut bare, &tpl, &mut run, 5_000);
+        let ev = ScriptEvent { som: "form[0].hello[0]".into(), activity: "click".into(), script: String::new(), formcalc: false, message: None };
+        let dup_access = XfaEffect::SetAccess { som: "form[0].qty[0]".into(), access: "readOnly".into() };
+        assert!(runner.apply_effects(&ev, &[dup_access.clone(), dup_access, XfaEffect::RemoveInstance { som: "form.row".into() }]).unwrap());
+        runner.flush().unwrap();
+    }
 }

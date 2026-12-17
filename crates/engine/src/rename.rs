@@ -627,3 +627,96 @@ mod tests {
         assert!(RenameError::Failed("disk".into()).to_string().contains("disk"));
     }
 }
+
+#[cfg(all(test, unix))]
+mod rename_cov_tests {
+    #[test]
+    fn move_no_replace_covers_rollback_and_directory_fallback() {
+        use super::move_no_replace;
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("pdfcraft-rename-cov-fb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (ro_dir, rw_dir) = (base.join("ro"), base.join("rw"));
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::create_dir_all(&rw_dir).unwrap();
+
+        // Hard link succeeds from read-only source dir into writable target dir; unlinking the source
+        // fails with PermissionDenied and triggers rollback removal of the newly linked destination.
+        let src = ro_dir.join("src.pdf");
+        let dst = rw_dir.join("dst.pdf");
+        std::fs::write(&src, b"keep").unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = move_no_replace(&src, &dst).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(!dst.exists(), "rollback removed the hard link");
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Hard link into a read-only dir containing an existing target fails with EACCES (not AlreadyExists),
+        // falling back to symlink_metadata() which detects the existing file and returns AlreadyExists.
+        let ro_existing = ro_dir.join("taken.pdf");
+        std::fs::write(&ro_existing, b"taken").unwrap();
+        let rw_src = rw_dir.join("from.pdf");
+        std::fs::write(&rw_src, b"from").unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = move_no_replace(&rw_src, &ro_existing).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // `hard_link` on a directory fails with EPERM -> falls back to symlink_metadata check and rename.
+        let d_src = rw_dir.join("d_src");
+        let d_moved = rw_dir.join("d_moved");
+        std::fs::create_dir(&d_src).unwrap();
+        move_no_replace(&d_src, &d_moved).unwrap();
+        assert!(d_moved.is_dir() && !d_src.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn session_rename_error_mappings_and_rooted_validation() {
+        use super::{RenameError, Session, rooted};
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("pdfcraft-rename-cov-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("docs");
+        let other_root = base.join("other");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&other_root).unwrap();
+
+        // Rooted open_dir propagates non-LOOP/NOTDIR errors (ENOENT) and below rejects `..`.
+        assert_eq!(
+            rooted::move_no_replace(&dir, &dir.join("missing/a.pdf"), &dir.join("missing/b.pdf")).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(rooted::move_no_replace(&dir, &dir.join("sub/../a.pdf"), &dir.join("sub/../b.pdf")).unwrap_err().to_string().contains("odd name"));
+
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let file = dir.join("doc.pdf");
+        std::fs::write(&file, bytes.as_ref()).unwrap();
+        let id = session.open("doc.pdf", Some(file.to_string_lossy().into_owned()), bytes, None).unwrap();
+
+        // Dangling symlink: `target.exists()` is false in `rename_target`, but `move_no_replace` hits AlreadyExists.
+        let dangling = dir.join("dangling.pdf");
+        std::os::unix::fs::symlink(dir.join("nonexistent.pdf"), &dangling).unwrap();
+        assert_eq!(session.rename_file(id, "dangling"), Err(RenameError::Exists("dangling.pdf".into())));
+        std::fs::remove_file(&dangling).unwrap();
+
+        // Read-only folder triggers PermissionDenied mapping.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(matches!(session.rename_file(id, "denied"), Err(RenameError::Failed(m)) if m.contains("permission")));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // File outside the confined root triggers the catch-all ErrorKind::Other mapping.
+        assert!(matches!(session.rename_file_in(id, "out", Some(&other_root)), Err(RenameError::Failed(m)) if m.contains("allowed folder")));
+
+        // Removing the backing file on disk triggers NotFound mapping.
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(session.rename_file(id, "gone"), Err(RenameError::Failed(m)) if m.contains("no longer")));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
