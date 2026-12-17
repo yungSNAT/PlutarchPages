@@ -205,10 +205,6 @@ impl Walker<'_> {
     /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
     /// marked truncated.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
-        if self.events.len() >= MAX_EVENTS {
-            self.truncated = true;
-            return;
-        }
         let all = scripts
             .iter()
             .map(|s| (s, s.activity.as_str(), None))
@@ -217,6 +213,10 @@ impl Walker<'_> {
         for (s, activity, message) in all {
             if s.text.trim().is_empty() {
                 continue;
+            }
+            if self.events.len() >= MAX_EVENTS {
+                self.truncated = true;
+                return;
             }
             match self.script_bytes.checked_add(s.text.len()).filter(|n| *n <= MAX_EVENT_SCRIPT_BYTES) {
                 Some(n) => self.script_bytes = n,
