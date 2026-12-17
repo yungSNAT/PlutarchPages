@@ -75,6 +75,9 @@ pub struct OptimizeJob {
     /// The text redacted since the last save, which the optimized copy must not keep: checked
     /// after the copy's own Remove hidden information step, which may clear it.
     held: Option<pdfcraft_redact::Removed>,
+    pages: usize,
+    reopen: Option<String>,
+    render: Option<String>,
 }
 
 impl Session {
@@ -96,6 +99,9 @@ impl Session {
                 ..SaveOptions::default()
             },
             held: self.held_redacted(id),
+            pages: doc.info.pages.len(),
+            reopen: editor.keys.reopen.clone(),
+            render: doc.password.clone(),
         })
     }
 }
@@ -109,7 +115,7 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts, held } = self;
+        let OptimizeJob { mut cos, settings, discard, opts, held, pages, reopen, render } = self;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
@@ -154,8 +160,9 @@ impl OptimizeJob {
         let all: Vec<pdfcraft_cos::ObjRef> = cos.object_numbers().into_iter().map(|n| pdfcraft_cos::ObjRef::new(n, cos.generation(n))).collect();
         let merged = pdfcraft_organize::dedupe_resources(&mut cos, &all, false);
         step(OptimizeStage::Writing)?;
-        let bytes = write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?;
-        Ok((Arc::new(bytes), OptimizeReport { optimize: report, merged, discarded }))
+        let bytes = Arc::new(write_full(&cos, &opts).map_err(|e| EditError::Write(e.to_string()))?);
+        crate::doc_state::check_copy(&bytes, reopen.as_deref(), render.as_deref(), pages).map_err(EditError::Reopen)?;
+        Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }
 }
 
@@ -181,8 +188,7 @@ mod tests {
         assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{fractions:?}");
     }
 
-    #[test]
-    fn optimize_job_returns_cancelled_when_progress_stops_mid_run() {
+    fn one_page_job() -> super::OptimizeJob {
         let bytes = Arc::new(
             pdfcraft_testkit::Pdf::new()
                 .obj("<< /Type /Catalog /Pages 2 0 R >>")
@@ -192,8 +198,19 @@ mod tests {
         );
         let mut s = Session::new();
         let id = s.open("opt.pdf", None, bytes, None).unwrap();
-        let job = s.optimize_job(id, &optimize::Settings::default(), &[]).unwrap();
-        let res = job.run(|_| false);
+        s.optimize_job(id, &optimize::Settings::default(), &[]).unwrap()
+    }
+
+    #[test]
+    fn optimization_refuses_a_copy_missing_a_page() {
+        let mut job = one_page_job();
+        job.pages = 2;
+        assert!(matches!(job.run(|_| true), Err(EditError::Reopen(reason)) if reason.contains("page count")));
+    }
+
+    #[test]
+    fn optimize_job_returns_cancelled_when_progress_stops_mid_run() {
+        let res = one_page_job().run(|_| false);
         assert!(matches!(res, Err(EditError::Cancelled)));
     }
 }

@@ -37,6 +37,36 @@ pub struct Printed {
     pub type3_pages: Vec<usize>,
 }
 
+impl Printed {
+    fn checked((bytes, sheets): (Vec<u8>, usize), type3_pages: Vec<usize>) -> Result<Self, EditError> {
+        let bytes = Arc::new(bytes);
+        crate::doc_state::check_copy(&bytes, None, None, sheets).map_err(EditError::Print)?;
+        Ok(Self { bytes: Arc::unwrap_or_clone(bytes), type3_pages })
+    }
+}
+
+/// Render each source page once, retaining its first position and all requested repetitions.
+fn raster_pages(pages: &[usize]) -> (std::borrow::Cow<'_, [usize]>, Vec<usize>) {
+    if pages.is_sorted_by(|a, b| a < b) {
+        return (std::borrow::Cow::Borrowed(pages), (0..pages.len()).collect());
+    }
+    let dense = pages.iter().copied().max().unwrap_or(0).saturating_add(1).min(pages.len());
+    let mut distinct = Vec::with_capacity(dense);
+    let mut order = Vec::with_capacity(pages.len());
+    // Storage follows the length of the print request, even for a sparse list of page numbers.
+    let mut positions = vec![usize::MAX; dense];
+    let mut sparse = std::collections::HashMap::new();
+    for &page in pages {
+        let slot = positions.get_mut(page).unwrap_or_else(|| sparse.entry(page).or_insert(usize::MAX));
+        if *slot == usize::MAX {
+            *slot = distinct.len();
+            distinct.push(page);
+        }
+        order.push(*slot);
+    }
+    (std::borrow::Cow::Owned(distinct), order)
+}
+
 impl PrintSource {
     fn cos(&self) -> Result<pdfcraft_cos::Document, EditError> {
         match &self.working {
@@ -59,23 +89,12 @@ impl PrintSource {
         // Print as image: the pages used become pictures first, then the picture document is
         // imposed in their place (its page k is the k-th distinct source page used).
         if let Some(raster) = low_res.as_ref().or(settings.raster.as_ref()) {
-            let mut distinct: Vec<usize> = Vec::new();
-            for &p in &settings.pages {
-                if !distinct.contains(&p) {
-                    distinct.push(p);
-                }
-            }
+            let (distinct, pages) = raster_pages(&settings.pages);
             let bytes = print_raster::rasterize(&self.export, &self.layers, &distinct, raster, settings.content).map_err(EditError::Print)?;
             let pictures = pdfcraft_cos::Document::open(Arc::new(bytes)).map_err(|e| EditError::Print(e.to_string()))?;
-            let remapped = print::Settings {
-                pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
-                content: print::Content::Document,
-                raster: None,
-                type3_raster: None,
-                ..settings.clone()
-            };
-            let bytes = pdfcraft_print::impose(&pictures, &remapped).map_err(|e| EditError::Print(e.to_string()))?;
-            return Ok(Printed { bytes, type3_pages: Vec::new() });
+            let remapped = print::Settings { pages, content: print::Content::Document, raster: None, type3_raster: None, ..settings.clone() };
+            let output = pdfcraft_print::impose_counted(&pictures, &remapped, &Default::default()).map_err(|e| EditError::Print(e.to_string()))?;
+            return Printed::checked(output, Vec::new());
         }
         let mut cos = self.cos()?;
         // Comments and fields without an appearance print as the page shows them (and as Print
@@ -117,8 +136,8 @@ impl PrintSource {
             }
             None => Default::default(),
         };
-        let bytes = pdfcraft_print::impose_with_pictures(&cos, settings, &pictures).map_err(|e| EditError::Print(e.to_string()))?;
-        Ok(Printed { bytes, type3_pages })
+        let output = pdfcraft_print::impose_counted(&cos, settings, &pictures).map_err(|e| EditError::Print(e.to_string()))?;
+        Printed::checked(output, type3_pages)
     }
 
     /// The pages among `pages` (0-based) that [`print::Settings::type3_raster`] prints as pictures
@@ -148,9 +167,19 @@ mod tests {
     }
 
     #[test]
-    fn cos_opens_from_bytes_and_low_res_skips_type3() {
+    fn print_copy_reopens_before_delivery_and_keeps_the_page_list() {
+        let pdf = type3_pdf();
+        let output = super::Printed::checked((pdf.as_ref().clone(), 1), vec![0]).unwrap();
+        assert_eq!(&output.bytes, pdf.as_ref());
+        assert_eq!(output.type3_pages, [0]);
+        for invalid in [(Vec::new(), 1), (pdf.as_ref().clone(), 2)] {
+            assert!(matches!(super::Printed::checked(invalid, vec![]), Err(super::EditError::Print(_))));
+        }
+    }
+
+    fn print_source() -> PrintSource {
         let bytes = type3_pdf();
-        let mut source = PrintSource {
+        PrintSource {
             export: ExportSource { bytes: bytes.clone(), config: Default::default(), pages: 1, sizes: vec![(200.0, 200.0)] },
             working: None,
             bytes,
@@ -160,7 +189,29 @@ mod tests {
             low_resolution_only: false,
             signatures: Arc::default(),
             captions: Arc::new(StatusCaptions { valid: String::new(), unknown: String::new(), invalid: String::new() }),
-        };
+        }
+    }
+
+    #[test]
+    fn repeated_pages_print_in_order_on_the_planned_number_of_sheets() {
+        let (distinct, order) = super::raster_pages(&[usize::MAX, 2, usize::MAX, 5, 2]);
+        assert_eq!(&*distinct, &[usize::MAX, 2, 5]);
+        assert_eq!(order, [0, 1, 0, 2, 1]);
+        let (distinct, order) = super::raster_pages(&[1, 5, 9]);
+        assert!(matches!(distinct, std::borrow::Cow::Borrowed([1, 5, 9])));
+        assert_eq!(order, [0, 1, 2]);
+        let source = print_source();
+        for raster in [None, Some(print::Raster { dpi: 72.0, ..Default::default() })] {
+            let settings = print::Settings { pages: vec![0; 3], layout: print::Layout::multiple(2), raster, ..Default::default() };
+            let output = source.print(&settings).unwrap();
+            let doc = pdfcraft_cos::Document::open(Arc::new(output.bytes)).unwrap();
+            assert_eq!(pdfcraft_organize::page_count(&doc).unwrap(), 2);
+        }
+    }
+
+    #[test]
+    fn cos_opens_from_bytes_and_low_res_skips_type3() {
+        let mut source = print_source();
         assert!(source.cos().is_ok());
         assert_eq!(source.type3_pages(&[0], print::Content::Document), vec![0]);
         source.low_resolution_only = true;
