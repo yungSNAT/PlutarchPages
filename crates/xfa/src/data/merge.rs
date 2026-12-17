@@ -266,27 +266,31 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     if edits.is_empty() {
         return Merged::Unchanged;
     }
-    // Apply from the end, so earlier positions stay valid; overlapping edits (two fields bound
-    // to one node) keep the first.
+    // Copy each untouched span once. Two fields writing the same empty element have
+    // identical zero-length ranges, so an overlap test alone would concatenate them.
     edits.sort_by_key(|e| (e.start, e.end));
-    let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
-    for e in edits {
-        if kept.last().is_some_and(|k| e.start < k.end) {
-            if kept.last().is_some_and(|k| k.text != e.text) && !warnings.iter().any(|w| w == CONFLICT) {
+    let mut out = String::with_capacity(src.len());
+    let mut last: Option<&Edit> = None;
+    let mut at = 0;
+    for e in &edits {
+        if let Some(k) = last
+            && (e.start < k.end || (e.start, e.end) == (k.start, k.end))
+        {
+            if k.text != e.text && !warnings.iter().any(|w| w == CONFLICT) {
                 warnings.push(CONFLICT.into());
             }
             continue;
         }
-        kept.push(e);
-    }
-    let mut out = src.to_string();
-    for e in kept.iter().rev() {
-        if out.get(e.start..e.end).is_none() {
+        if src.get(e.start..e.end).is_none() {
             warnings.push("The XFA data could not be updated; the field values were not written to it".into());
             return Merged::Failed;
         }
-        out.replace_range(e.start..e.end, &e.text);
+        out.push_str(&src[at..e.start]);
+        out.push_str(&e.text);
+        at = e.end;
+        last = Some(e);
     }
+    out.push_str(&src[at..]);
     if shift > 0 {
         match out.get(shift..out.len().saturating_sub(WRAP_CLOSE.len())) {
             Some(inner) => out = inner.to_string(),
@@ -504,6 +508,26 @@ mod cov_tests {
     use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, readable, start_tag_end};
     use crate::MAX_XML_DEPTH;
     use crate::data::import::ImportNode;
+
+    #[test]
+    fn fields_sharing_an_empty_data_node_write_one_value_and_report_conflicts_once() {
+        let want = |name: &str, text: &str| Want { som: name.into(), path: vec![(name.into(), 0)], text: text.into(), ensure: false };
+        for node in ["<a></a>", "<a/>", "<a>old</a>"] {
+            let xml = format!("<datasets><data><b>長い</b>{node}<!--keep--><c>x</c></data></datasets>");
+            for other in ["é & 1", "second"] {
+                let wants = [want("a", "é & 1"), want("c", "長い"), want("a", other), want("b", "y"), want("a", other)];
+                let mut warnings = Vec::new();
+                let result = merge(&xml, Within::Packet, Op::Values(&wants), &mut warnings);
+                let expected = "<datasets><data><b>y</b><a>é &amp; 1</a><!--keep--><c>長い</c></data></datasets>";
+                assert!(matches!(result, Merged::Changed(s) if s == expected), "{node} and {other}");
+                if other == "second" {
+                    assert_eq!(warnings, [super::CONFLICT]);
+                } else {
+                    assert!(warnings.is_empty());
+                }
+            }
+        }
+    }
 
     #[test]
     fn merge_edge_cases_missing_elements_conflicts_and_readable() {
