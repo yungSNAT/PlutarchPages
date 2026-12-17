@@ -113,6 +113,35 @@ fn repeated_requests_at_the_layout_limit_warn_once_and_still_finish_the_form() {
 }
 
 #[test]
+fn only_omitted_scripts_trigger_the_event_limit_warning_and_only_once() {
+    let out = scripted_form(|doc, _, run| {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form"><field name="plain"/></subform></template>"#;
+        let (mut tpl, _) = pdfcraft_xfa::parse(xml).unwrap();
+        let script = |text: &str| pdfcraft_xfa::model::Script { activity: "click".into(), text: text.into(), formcalc: true };
+        tpl.root.scripts.resize(20_000, script("1"));
+        tpl.root.scripts.push(script(" "));
+        let mut runner = Runner::new(doc, &tpl, run, EVENT_BUDGET_MS);
+        assert_eq!(runner.live().events.len(), 20_000);
+        assert!(!runner.live().truncated);
+        runner.finish().unwrap();
+        assert!(run.out.errors.is_empty());
+
+        tpl.root.scripts.push(script("2"));
+        let mut runner = Runner::new(doc, &tpl, run, EVENT_BUDGET_MS);
+        for _ in 0..2 {
+            let live = runner.live();
+            assert!(live.truncated);
+            assert_eq!(live.events.len(), 20_000);
+            assert_eq!(live.events.last().unwrap().script, "1");
+            runner.invalidate();
+        }
+        runner.finish().unwrap();
+    });
+    assert_eq!(out.errors.len(), 1);
+    assert!(out.errors[0].contains("20000 scripted events"));
+}
+
+#[test]
 fn a_removed_target_does_not_consume_the_last_script_in_the_budget() {
     let out = scripted_form(|doc, tpl, run| {
         let mut runner = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
