@@ -1843,3 +1843,20 @@ mod tests {
         assert!(out.patterns_painted.iter().any(|p| p == b"P1"));
     }
 }
+
+#[cfg(test)]
+mod split_piece_cov_tests {
+    use pdfcraft_content::{Pieces, parse};
+
+    use super::split_into_pieces;
+
+    #[test]
+    fn split_into_pieces_ignores_ops_whose_piece_index_exceeds_count() {
+        let joined = Pieces::join(&[b"q Q".to_vec()]);
+        let ops = parse(joined.data()).ops;
+        assert_eq!(ops.len(), 2);
+        let (pieces, rewrite) = split_into_pieces(&joined, ops, 0, false);
+        assert!(pieces.is_empty());
+        assert!(rewrite.is_empty());
+    }
+}
