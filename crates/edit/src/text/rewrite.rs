@@ -1777,4 +1777,103 @@ mod cov_tests {
         let mut doc_bad_q = one_page(b"BT /F1 12 Tf 10 100 Td /bad 0 (hi) \" ET", f_dict);
         assert!(translate_blocks(&mut doc_bad_q, 0, &[0], [5.0, 0.0]).is_err());
     }
+
+    #[test]
+    fn replace_line_and_rewrite_block_cover_source_show_rtl_reveal_and_actual_text() {
+        // Subset Type0 font encoding only 'A' (no space), with huge Tc so source_show overflows.
+        let mut doc_sub = one_page(b"BT /F1 0.001 Tf 1e304 Tc 10 100 Td <0041> Tj ET", Dict::new());
+        let desc = doc_sub.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+            (b"BaseFont".to_vec(), Object::name("ABCDEF+Subset")),
+            (b"W".to_vec(), Object::Array(vec![Object::Int(65), Object::Array(vec![Object::Int(600)])])),
+        ])));
+        let tu = doc_sub.add(Object::Stream(Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 1 beginbfchar <0041> <0041> endbfchar endcmap end end".to_vec(),
+        )));
+        let sub_font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"BaseFont".to_vec(), Object::name("ABCDEF+Subset")),
+            (b"Encoding".to_vec(), Object::name("Identity-H")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(desc)])),
+            (b"ToUnicode".to_vec(), Object::Ref(tu)),
+        ]);
+        let p_sub = pdfcraft_model::pages(&doc_sub)[0].obj;
+        doc_sub
+            .update_dict(p_sub, |d| {
+                d.set(
+                    b"Resources".to_vec(),
+                    Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(sub_font))])))])),
+                )
+            })
+            .expect("sub res");
+        assert!(super::replace_line(&mut doc_sub.clone(), 0, 0, "A A").is_err());
+        assert!(super::replace_line(&mut doc_sub.clone(), 0, 0, "A A \u{6F22}").is_err());
+        assert!(super::replace_line(&mut doc_sub.clone(), 0, 0, "A A B").is_err());
+
+        // Unbalanced parenthesis mirrored in RTL fallback triggers type3_encode error.
+        let helv = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let f_helv = Dict::from_iter([(b"F1".to_vec(), Object::Dict(helv))]);
+        let mut doc_mir = one_page(b"BT /F1 12 Tf 10 100 Td (hi) Tj ET", f_helv.clone());
+        assert!(super::replace_line(&mut doc_mir, 0, 0, "\u{05E9}\u{05DC}\u{05D5}\u{05DD} (").is_err());
+
+        // RTL same-width replacement skips gap insert; styled rewrite on Hebrew is refused.
+        let mut doc_heb = one_page(b"BT /F1 12 Tf 100 100 Td (DCBA) Tj ET", Dict::new());
+        let tu_heb = doc_heb.add(Object::Stream(Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 4 beginbfchar <41> <05e9> <42> <05dc> <43> <05d5> <44> <05dd> endbfchar endcmap end end".to_vec(),
+        )));
+        let heb = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("HebrewCustom")),
+            (b"ToUnicode".to_vec(), Object::Ref(tu_heb)),
+        ]);
+        let p_heb = pdfcraft_model::pages(&doc_heb)[0].obj;
+        doc_heb
+            .update_dict(p_heb, |d| {
+                d.set(
+                    b"Resources".to_vec(),
+                    Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(heb))])))])),
+                )
+            })
+            .expect("heb res");
+        super::replace_line(&mut doc_heb.clone(), 0, 0, "\u{05E9}\u{05DC}\u{05D5}\u{05DD}").expect("same width rtl");
+        assert!(super::rewrite_block(&mut doc_heb, 0, 0, None, &BlockStyle { resource: Some("F1".into()), ..Default::default() }).is_err());
+
+        // reveal_ops rejects non-finite inverse-transformed cover corners.
+        let doc_line = one_page(b"BT /F1 12 Tf 3 Tr 10 100 Td (a) Tj ET", f_helv.clone());
+        let mut line = super::text_lines(&doc_line, 0).expect("line").remove(0);
+        line.rect = [1e308, 0.0, 1e308, 10.0];
+        let block = TextBlock {
+            text: "a".into(),
+            rect: line.rect,
+            base_font: "Helvetica".into(),
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            lines: vec![0],
+            rows: vec![vec![0]],
+            editor_text: "a".into(),
+            reflow_text: "a".into(),
+            spans: vec![(0..1, 0)],
+            invisible: true,
+        };
+        assert!(
+            reveal_ops(&block, &[line], &BlockStyle { cover: Some([1.0, 1.0, 1.0]), ..Default::default() }, [1e-10, 0.0, 0.0, 1e-10, 0.0, 0.0])
+                .is_err()
+        );
+
+        // translate_blocks refuses ActualText sequences whose extra_ops lack direct show entries.
+        let mut doc_at = one_page(b"BT /F1 12 Tf 10 100 Td /Span << /ActualText (hi) >> BDC (h) Tj (i) Tj EMC ET", f_helv);
+        assert!(translate_blocks(&mut doc_at, 0, &[0], [5.0, 0.0]).is_err());
+    }
 }

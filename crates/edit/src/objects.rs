@@ -479,4 +479,75 @@ mod cov_tests {
         doc_tiny.update_dict(p3, |d| d.set(b"Contents".to_vec(), Object::Ref(s3))).expect("c");
         assert!(move_objects(&mut doc_tiny, 0, &[ObjectTarget { kind: ObjectKind::Added, index: 0 }], [1e6, 0.0]).is_err());
     }
+
+    #[test]
+    fn editable_objects_rejects_excess_count_out_of_range_indirect_rect_and_joined_nesting() {
+        // Too many total objects in one content stream.
+        let mut doc_many = make_doc(None);
+        let img = doc_many.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(1)),
+                (b"Height".to_vec(), Object::Int(1)),
+            ]),
+            Vec::new(),
+        )));
+        let mut body = b"10 0 0 10 0 0 cm ".to_vec();
+        body.extend_from_slice(&b"/I Do ".repeat(MAX_PAGE_OBJECTS + 1));
+        let cs = doc_many.add(Object::Stream(Stream::flate(Dict::new(), &body)));
+        let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"I".to_vec(), Object::Ref(img))])))]);
+        let p = pdfcraft_model::pages(&doc_many)[0].obj;
+        doc_many
+            .update_dict(p, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(cs));
+                d.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .expect("many");
+        assert!(editable_objects(&doc_many, 0).is_err());
+
+        // Object outside valid coordinate bounds.
+        let mut doc_far = make_doc(None);
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let cs_far = doc_far.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 2000000000 0 Td (hi) Tj ET".to_vec())));
+        let res_far = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])))]);
+        let p_far = pdfcraft_model::pages(&doc_far)[0].obj;
+        doc_far
+            .update_dict(p_far, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(cs_far));
+                d.set(b"Resources".to_vec(), Object::Dict(res_far));
+            })
+            .expect("far");
+        assert!(editable_objects(&doc_far, 0).is_err());
+
+        // Added item whose /Rect holds four numbers plus a trailing non-numeric entry.
+        let mut doc_ind = make_doc(None);
+        let mut params = Dict::new();
+        params.set(b"Kind".to_vec(), Object::name("Text"));
+        params.set(b"Text".to_vec(), pdfcraft_cos::PdfString::text("hi"));
+        params.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(50), Object::Int(20), Object::name("extra")]));
+        let mut sd = Dict::new();
+        sd.set(b"PCMark".to_vec(), Object::name("Added"));
+        sd.set(b"PCAdded".to_vec(), Object::Dict(params));
+        let s_ind = doc_ind.add(Object::Stream(Stream::flate(sd, b"q 1 0 0 1 0 0 cm Q")));
+        let p_ind = pdfcraft_model::pages(&doc_ind)[0].obj;
+        doc_ind.update_dict(p_ind, |d| d.set(b"Contents".to_vec(), Object::Ref(s_ind))).expect("ind");
+        assert!(editable_objects(&doc_ind, 0).is_err());
+
+        // Cross-stream string literal hides Q when streams join, exceeding added_geometry's q cap.
+        let mut doc_nest = make_doc(None);
+        let mut s0_bytes = b"q ".repeat(1023);
+        s0_bytes.push(b'(');
+        let s0 = doc_nest.add(Object::Stream(Stream::flate(Dict::new(), &s0_bytes)));
+        let s1 = doc_nest.add(Object::Stream(Stream::from_raw(Dict::new(), b"Q) q q Q".to_vec())));
+        let s2 = doc_nest.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p_nest = pdfcraft_model::pages(&doc_nest)[0].obj;
+        doc_nest
+            .update_dict(p_nest, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(s0), Object::Ref(s1), Object::Ref(s2)])))
+            .expect("nest");
+        assert!(editable_objects(&doc_nest, 0).is_err());
+    }
 }

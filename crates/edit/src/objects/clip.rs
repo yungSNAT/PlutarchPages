@@ -300,4 +300,18 @@ mod cov_tests {
         assert!(out.iter().any(|op| op.is("Tw")));
         assert!(out.iter().any(|op| op.is("Tc")));
     }
+
+    #[test]
+    fn replay_skips_non_numeric_quote_and_short_td_operands() {
+        let ops = vec![
+            Op::new("BT", Vec::new()),
+            Op::new("TD", vec![Object::Int(1)]),
+            Op::new("\"", vec![Object::name("x"), Object::name("y"), Object::String(pdfcraft_cos::PdfString::text("hi"))]),
+            Op::new("ET", Vec::new()),
+        ];
+        let keep = BTreeSet::from([2]);
+        let shows = HashMap::from([(2, (Matrix::IDENTITY, 0))]);
+        let out = replay(&ops, &keep, &shows).expect("replay");
+        assert!(!out.iter().any(|op| op.is("TL") || op.is("Tw") || op.is("Tc")));
+    }
 }

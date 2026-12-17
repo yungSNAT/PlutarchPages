@@ -1159,4 +1159,49 @@ mod cov_tests {
         assert!(!text_lines(&doc2, 0).expect("tl").is_empty());
         assert!(!reading_lines(&doc2, 0).expect("rl").0.is_empty());
     }
+
+    #[test]
+    fn form_call_non_stream_and_unchanged_visual_indic_reading_lines() {
+        let non_stream = super::FormCall {
+            obj: super::ObjRef::new(1, 0),
+            data: Vec::new(),
+            form: super::Arc::new(Object::Null),
+            own: None,
+            ctm: Matrix::IDENTITY,
+            bounds: None,
+        };
+        assert!(non_stream.own_resources().is_none());
+
+        let mut doc = Document::new_empty();
+        let tu = doc.add(Object::Stream(Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <0915> endbfchar endcmap end end".to_vec(),
+        )));
+        let indic = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("KrutiDev010")),
+            (b"ToUnicode".to_vec(), Object::Ref(tu)),
+        ]);
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 10 100 Td (A) Tj ET".to_vec())));
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(indic))])))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let (lines, _) = reading_lines(&doc, 0).expect("reading");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].visual_order);
+        assert_eq!(lines[0].text, "\u{0915}");
+    }
 }

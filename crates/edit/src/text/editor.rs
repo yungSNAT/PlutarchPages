@@ -161,12 +161,111 @@ pub(crate) fn layout_draft(
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{BUILTIN_THAI_FONT, Dict, Object, builtin_thai_choice};
+    use pdfcraft_cos::Stream;
+
+    use super::{BUILTIN_THAI_FONT, BlockStyle, Dict, Document, Object, builtin_thai_choice, text_edit_layout, text_editor_fonts};
+
+    fn page_with(content: &[u8], fonts: Dict) -> Document {
+        let mut doc = Document::new_empty();
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.to_vec())));
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        doc
+    }
+
+    fn embedded_font(doc: &mut Document, base_font: &str, bytes: &[u8]) -> Object {
+        let ff = doc.add(Object::Stream(Stream::flate(Dict::new(), bytes)));
+        let desc =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("FontDescriptor")), (b"FontFile2".to_vec(), Object::Ref(ff))])));
+        let font = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("TrueType")),
+            (b"BaseFont".to_vec(), Object::name(base_font)),
+            (b"FontDescriptor".to_vec(), Object::Ref(desc)),
+        ])));
+        Object::Ref(font)
+    }
 
     #[test]
     fn builtin_thai_choice_disambiguates_existing_name() {
         let mut fonts = Dict::new();
         fonts.set(BUILTIN_THAI_FONT.as_bytes().to_vec(), Object::Null);
         assert_eq!(builtin_thai_choice(&fonts), format!("{BUILTIN_THAI_FONT}_"));
+    }
+
+    #[test]
+    fn text_editor_fonts_enforces_budget_and_deduplicates_matching_faces() {
+        // Duplicate matching source faces add each approved full face once.
+        let mut doc = page_with(b"", Dict::new());
+        let f1 = embedded_font(&mut doc, "ABCDEF+NotoSansThai", pdfcraft_fonts::INTER_REGULAR);
+        let f2 = embedded_font(&mut doc, "GHIJKL+NotoSansThai", pdfcraft_fonts::INTER_REGULAR);
+        let fonts = Dict::from_iter([(b"F1".to_vec(), f1), (b"F2".to_vec(), f2)]);
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).expect("res");
+        let list = text_editor_fonts(&doc, 0).expect("editor fonts");
+        let approved = list.iter().filter(|f| f.resource.starts_with("PCApproved")).count();
+        assert_eq!(approved, pdfcraft_fonts::embedding::matching_faces("NotoSansThai").len());
+
+        // Exhausting the 32 MiB budget skips oversized source fonts and omits the builtin Thai choice.
+        let padded = |size: usize| {
+            let mut buf = pdfcraft_fonts::INTER_REGULAR.to_vec();
+            buf.resize(size, 0);
+            buf
+        };
+        let mut doc_cap = page_with(b"", Dict::new());
+        let b15 = padded(15 << 20);
+        let b3 = padded(3 << 20);
+        let b2 = padded(2 << 20);
+        let cap_fonts = Dict::from_iter([
+            (b"F1".to_vec(), embedded_font(&mut doc_cap, "CapOne", &b15)),
+            (b"F2".to_vec(), embedded_font(&mut doc_cap, "CapTwo", &b15)),
+            (b"F3".to_vec(), embedded_font(&mut doc_cap, "CapSkip", &b3)),
+            (b"F4".to_vec(), embedded_font(&mut doc_cap, "CapExact", &b2)),
+        ]);
+        let p_cap = pdfcraft_model::pages(&doc_cap)[0].obj;
+        doc_cap
+            .update_dict(p_cap, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(cap_fonts))]))))
+            .expect("cap res");
+        let capped = text_editor_fonts(&doc_cap, 0).expect("capped fonts");
+        assert_eq!(capped.len(), 3);
+        assert!(capped.iter().all(|f| !f.choice_only && f.resource != "F3"));
+    }
+
+    #[test]
+    fn layout_draft_trims_trailing_spaces_on_rtl_line() {
+        let mut doc = page_with(b"BT /F1 12 Tf 100 100 Td (DCBA) Tj ET", Dict::new());
+        let tu = doc.add(Object::Stream(Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 5 beginbfchar <20> <0020> <41> <05e9> <42> <05dc> <43> <05d5> <44> <05dd> endbfchar endcmap end end".to_vec(),
+        )));
+        let heb = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("HebrewCustom")),
+            (b"ToUnicode".to_vec(), Object::Ref(tu)),
+        ]);
+        let p = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p, |d| {
+            d.set(
+                b"Resources".to_vec(),
+                Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(heb))])))])),
+            )
+        })
+        .expect("heb res");
+        let layout = text_edit_layout(&doc, 0, 0, "\u{05E9}\u{05DC}\u{05D5}\u{05DD}   ", &BlockStyle::default()).expect("rtl layout");
+        assert!(layout.draft_rect.is_some());
     }
 }

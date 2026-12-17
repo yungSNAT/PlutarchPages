@@ -680,4 +680,22 @@ mod cov_tests {
 
         assert_eq!(clipped(Some(crop), None), None);
     }
+
+    #[test]
+    fn restored_copy_refuses_when_earlier_fill_shadows_tagged_copy() {
+        let mut doc = doc_with(None);
+        let earlier = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"1 g 0 0 100 100 re f".to_vec())));
+        let parsed = pdfcraft_content::parse(b"1 g 0 0 100 100 re n");
+        let mut note = Dict::new();
+        note.set(b"Index".to_vec(), Object::Int(2));
+        note.set(b"Op".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(b"f".to_vec())));
+        note.set(b"Before".to_vec(), Object::String(pdfcraft_cos::PdfString { bytes: ops_hash(&parsed.ops[..2]), hex: true }));
+        let mut copy_dict = Dict::new();
+        copy_dict.set(super::TAG.to_vec(), Object::Dict(note));
+        let copy = doc.add(Object::Stream(Stream::from_raw(copy_dict, b"1 g 0 0 100 100 re n".to_vec())));
+        let p_obj = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(p_obj, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(earlier), Object::Ref(copy)]))).expect("contents");
+        let page = pdfcraft_model::pages(&doc)[0].clone();
+        assert!(super::restored_copy(&doc, &page, copy).is_none());
+    }
 }
