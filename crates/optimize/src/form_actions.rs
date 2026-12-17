@@ -558,3 +558,27 @@ mod tests {
         assert_eq!(chained2.as_dict().unwrap().get(b"Next").and_then(Object::as_array).unwrap().len(), 2);
     }
 }
+
+#[cfg(test)]
+mod form_actions_cov_tests {
+    use super::Walk;
+    use pdfcraft_cos::{Document, ObjRef, Object};
+    use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn lists_form_action_ignores_scalar_items() {
+        let doc = Document::new_empty();
+        let mut walk = Walk {
+            this: ObjRef::new(1, 0),
+            changed: false,
+            steps: 0,
+            limit: 100,
+            exhausted: false,
+            chain: HashSet::new(),
+            looped: false,
+            writes: HashMap::new(),
+        };
+        assert!(!walk.reaches_form_action(&doc, &[Object::Int(1)]));
+        assert!(!walk.exhausted);
+    }
+}

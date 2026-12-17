@@ -675,3 +675,30 @@ mod tests {
         mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
     }
 }
+
+#[cfg(test)]
+mod alt_cov_tests {
+    use super::elements;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn elements_stops_after_one_million_entries() {
+        let mut doc = Document::new_empty();
+        let mut leaf = Dict::new();
+        leaf.set(b"S".to_vec(), Object::name("P"));
+        let count = 1_000_002usize;
+        let mut kids = Vec::with_capacity(count);
+        for _ in 0..count {
+            let r = doc.add(Object::Dict(leaf.clone()));
+            kids.push(Object::Ref(r));
+        }
+        let mut struct_root = Dict::new();
+        struct_root.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
+        struct_root.set(b"K".to_vec(), Object::Array(kids));
+        let struct_root_ref = doc.add(Object::Dict(struct_root));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"StructTreeRoot".to_vec(), Object::Ref(struct_root_ref))).unwrap();
+
+        assert_eq!(elements(&doc).len(), 1_000_001);
+    }
+}

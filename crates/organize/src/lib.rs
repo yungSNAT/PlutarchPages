@@ -900,3 +900,105 @@ mod coverage_tests {
         drop_widgets(&mut dw, vec![ObjRef::new(999, 0)]).unwrap();
     }
 }
+
+#[cfg(test)]
+mod organize_cov_tests {
+    use super::{drop_named_destinations, drop_widgets, prune_tree_node, recover_page_tree, walk};
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, XrefEntry};
+    use std::sync::Arc;
+
+    #[test]
+    fn page_walk_stops_at_one_million_seen_nodes() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        let kids: Vec<Object> = (100u32..1_000_105).map(|n| Object::Ref(ObjRef::new(n, 0))).collect();
+        doc.update_dict(pages_ref, |d| d.set(b"Kids".to_vec(), Object::Array(kids))).unwrap();
+        assert!(walk(&doc).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recover_page_tree_handles_in_stream_entry_whose_object_stream_is_missing() {
+        let mut bytes = b"%PDF-1.5\n".to_vec();
+        let off1 = bytes.len();
+        bytes.extend_from_slice(b"1 0 obj\n<< /Type /Catalog >>\nendobj\n");
+        let off2 = bytes.len();
+        let mut xref_data = Vec::with_capacity(16);
+        // Obj 0: free
+        xref_data.extend_from_slice(&[0, 0, 0, 255]);
+        // Obj 1: in-file catalog
+        xref_data.push(1);
+        xref_data.extend_from_slice(&(off1 as u16).to_be_bytes());
+        xref_data.push(0);
+        // Obj 2: in-file xref stream itself
+        xref_data.push(1);
+        xref_data.extend_from_slice(&(off2 as u16).to_be_bytes());
+        xref_data.push(0);
+        // Obj 3: compressed in non-existent object stream 99, index 0
+        xref_data.push(2);
+        xref_data.extend_from_slice(&99u16.to_be_bytes());
+        xref_data.push(0);
+
+        bytes
+            .extend_from_slice(format!("2 0 obj\n<< /Type /XRef /Size 4 /W [1 2 1] /Root 1 0 R /Length {} >>\nstream\n", xref_data.len()).as_bytes());
+        bytes.extend_from_slice(&xref_data);
+        bytes.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{off2}\n%%EOF\n").as_bytes());
+
+        let mut doc = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(doc.xref_entry(3), Some(XrefEntry::InStream { stream: 99, index: 0 }));
+        assert_eq!(doc.xref_entry(99), None);
+
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        doc.set(ObjRef::new(3, 0), Object::Dict(page));
+
+        assert_eq!(recover_page_tree(&mut doc).unwrap(), 1);
+    }
+
+    #[test]
+    fn unchanged_legacy_dests_name_tree_and_partial_or_unlisted_widgets() {
+        let mut doc = Document::new_empty();
+        let keep = doc.add(Object::Dict(Dict::new()));
+        let gone = doc.add(Object::Dict(Dict::new()));
+
+        // Indirect legacy /Dests with no destination pointing to `gone` (line 384).
+        let mut legacy = Dict::new();
+        legacy.set(b"alive".to_vec(), Object::Array(vec![Object::Ref(keep), Object::name("Fit")]));
+        let legacy_ref = doc.add(Object::Dict(legacy));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Dests".to_vec(), Object::Ref(legacy_ref))).unwrap();
+        assert!(drop_named_destinations(&mut doc, &[gone]).unwrap().is_empty());
+
+        // prune_tree_node with no entries matching `gone` (line 476).
+        let mut node = Dict::new();
+        node.set(
+            b"Names".to_vec(),
+            Object::Array(vec![Object::String(PdfString::literal(b"alive".to_vec())), Object::Array(vec![Object::Ref(keep), Object::name("Fit")])]),
+        );
+        let mut dead = Vec::new();
+        let mut stack = Vec::new();
+        assert!(!prune_tree_node(&doc, &mut node, &[gone], &mut dead, &mut stack));
+        assert!(dead.is_empty());
+
+        // drop_widgets: parent still has another kid (line 503), parent missing widget (line 505), direct AcroForm missing widget (line 519).
+        let parent_f = doc.add(Object::Dict(Dict::new()));
+        let mut w1 = Dict::new();
+        w1.set(b"Parent".to_vec(), Object::Ref(parent_f));
+        let w1_ref = doc.add(Object::Dict(w1));
+        let mut w2 = Dict::new();
+        w2.set(b"Parent".to_vec(), Object::Ref(parent_f));
+        let w2_ref = doc.add(Object::Dict(w2));
+        let mut w_unlisted = Dict::new();
+        w_unlisted.set(b"Parent".to_vec(), Object::Ref(parent_f));
+        let w_unlisted_ref = doc.add(Object::Dict(w_unlisted));
+        doc.update_dict(parent_f, |f| f.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(w1_ref), Object::Ref(w2_ref)]))).unwrap();
+
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(parent_f)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+
+        drop_widgets(&mut doc, vec![w1_ref, w_unlisted_ref, ObjRef::new(888, 0)]).unwrap();
+        assert_eq!(doc.get(parent_f).as_dict().unwrap().get(b"Kids"), Some(&Object::Array(vec![Object::Ref(w2_ref)])));
+    }
+}

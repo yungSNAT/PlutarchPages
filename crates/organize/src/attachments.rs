@@ -270,3 +270,27 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod attachments_cov_tests {
+    use super::clear_embedded_files;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn clear_embedded_files_keeps_non_empty_indirect_names_dict() {
+        let mut doc = Document::new_empty();
+        let mut ind_names = Dict::new();
+        ind_names.set(b"EmbeddedFiles".to_vec(), Object::Dict(Dict::new()));
+        ind_names.set(b"Dests".to_vec(), Object::Dict(Dict::new()));
+        let ind_ref = doc.add(Object::Dict(ind_names));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Ref(ind_ref))).unwrap();
+
+        clear_embedded_files(&mut doc).unwrap();
+        assert_eq!(doc.get(root).as_dict().unwrap().reference(b"Names"), Some(ind_ref));
+        let kept = doc.get(ind_ref);
+        let kept_dict = kept.as_dict().unwrap();
+        assert!(!kept_dict.contains(b"EmbeddedFiles"));
+        assert!(kept_dict.contains(b"Dests"));
+    }
+}

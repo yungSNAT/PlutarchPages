@@ -154,3 +154,16 @@ mod tests {
         assert_eq!(d.get(b"B"), Some(&Object::Bool(true)));
     }
 }
+
+#[cfg(test)]
+mod transition_cov_tests {
+    use super::{Transition, trans_dict};
+
+    #[test]
+    fn fly_transition_with_default_scale_and_transparency_omits_ss_and_b() {
+        let fly = Transition::new("Fly");
+        let d = trans_dict(&fly);
+        assert!(!d.contains(b"SS"));
+        assert!(!d.contains(b"B"));
+    }
+}

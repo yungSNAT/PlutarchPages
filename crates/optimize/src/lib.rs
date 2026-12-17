@@ -842,3 +842,37 @@ mod tests {
         assert_eq!(discard_search_index(&mut doc, root).unwrap(), 0);
     }
 }
+
+#[cfg(test)]
+mod lib_cov_tests {
+    use super::{Compatibility, Settings, optimize, required_encryption_version};
+    use pdfcraft_cos::{Algorithm, Dict, Document, NewEncryption, Object};
+
+    #[test]
+    fn legacy_rc4_encryption_allows_pdf_1_4_compatibility() {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        let page_ref = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        doc.set_encryption_legacy(&NewEncryption {
+            algorithm: Algorithm::Rc4_128,
+            user_password: "u",
+            owner_password: "o",
+            permissions: -1,
+            encrypt_metadata: true,
+            seed: [2; 32],
+        })
+        .unwrap();
+        assert_eq!(required_encryption_version(&doc), None);
+        optimize(&mut doc, &Settings { compatibility: Compatibility::Pdf1_4, ..Settings::default() }).unwrap();
+        assert_eq!(doc.version(), "1.4");
+    }
+}

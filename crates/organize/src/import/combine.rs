@@ -370,3 +370,39 @@ mod tests {
         assert_eq!(crate::page_count(&extracted).unwrap(), 1);
     }
 }
+
+#[cfg(test)]
+mod combine_cov_tests {
+    use super::combine_grouped;
+    use pdfcraft_cos::{Dict, Document, Object, PdfString};
+
+    fn one_page_doc() -> Document {
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(200), Object::Int(300)]));
+        let p = doc.add(Object::Dict(page));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+        doc
+    }
+
+    #[test]
+    fn combine_grouped_omits_pdfx_standard_when_inputs_disagree() {
+        let mut pdfx = one_page_doc();
+        let mut info = Dict::new();
+        info.set(b"GTS_PDFXVersion".to_vec(), Object::String(PdfString::text("PDF/X-1a:2001")));
+        let info_ref = pdfx.add(Object::Dict(info));
+        pdfx.trailer_mut().set(b"Info".to_vec(), Object::Ref(info_ref));
+
+        let plain = one_page_doc();
+        let combined = combine_grouped(&[(0, "PdfX", &pdfx, None), (1, "Plain", &plain, None)]).unwrap();
+        assert_eq!(crate::page_count(&combined).unwrap(), 2);
+        assert!(crate::info(&combined, "GTS_PDFXVersion").is_none());
+    }
+}

@@ -469,3 +469,49 @@ fn maps_to_unicode(doc: &Document, f: &Dict) -> bool {
         },
     }
 }
+
+#[cfg(test)]
+mod content_cov_tests {
+    use super::{Scan, Walk, document_rule};
+    use crate::Rule;
+    use pdfcraft_cos::{Algorithm, DecodeBudget, Dict, Document, NewEncryption, Object, SaveOptions, Stream, write_full};
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    #[test]
+    fn scan_marks_incomplete_when_form_decode_exhausts_budget_and_permission_flag_fails_when_cleared() {
+        // Form XObject exceeding the remaining decode budget triggers Scan::incomplete (line 117).
+        let mut doc = Document::new_empty();
+        let mut form_dict = Dict::new();
+        form_dict.set(b"Type".to_vec(), Object::name("XObject"));
+        form_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        form_dict.set(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        let form_ref = doc.add(Object::Stream(Stream::flate(form_dict, b"                ")));
+
+        let mut xobjects = Dict::new();
+        xobjects.set(b"Fm1".to_vec(), Object::Ref(form_ref));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+
+        let mut scan = Scan::default();
+        let mut walk = Walk { doc: &doc, scan: &mut scan, page: 0, forms: HashSet::new(), budget: DecodeBudget::new(4, 1) };
+        walk.content(b"/Fm1 Do", &res, false, 0);
+        assert!(scan.incomplete.contains(&0));
+
+        // Encrypted document with accessibility permission bit (bit 9) cleared triggers Rule::PermissionFlag (line 183).
+        let mut enc = Document::new_empty();
+        enc.set_encryption(&NewEncryption {
+            algorithm: Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: !(1 << 9),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        let bytes = write_full(&enc, &SaveOptions::default()).unwrap();
+        let reopened = Document::open(Arc::new(bytes)).unwrap();
+        let findings = document_rule(&reopened, Rule::PermissionFlag, &[], &Scan::default());
+        assert_eq!(findings.len(), 1);
+    }
+}
