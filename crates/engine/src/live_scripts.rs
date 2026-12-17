@@ -430,4 +430,48 @@ mod coverage_tests {
         let run = s.run_timers_at_most(DocId(999), 200.0, 2);
         assert_eq!(run.ran, 0);
     }
+
+    #[test]
+    fn live_step_layers_fallback_timer_reset_and_refusal_are_covered() {
+        use super::{ScriptRun, set_layers, take_view_changes};
+        use std::sync::Arc;
+
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /V (hi) /Rect [10 10 80 30] /P 3 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("live.pdf", None, bytes, None).unwrap();
+
+        // Out-of-range layer index leaves `changed = false`.
+        assert!(!set_layers(s.doc_mut(id).unwrap(), &[(99, true)]));
+
+        // `take_view_changes` matches by name when `object_id` is `None`.
+        let before = pdfcraft_js::FieldState::new("a", pdfcraft_js::FieldType::Text, Vec::new());
+        let mut after = before.clone();
+        after.display = 1;
+        let mut out = pdfcraft_js::Outcome { changed: vec![after], ..Default::default() };
+        let (shown, _) = take_view_changes(&[before], &mut out);
+        assert_eq!(shown, vec![("a".into(), 1)]);
+
+        // `live_step` on missing doc pushes an error.
+        let mut run = ScriptRun::default();
+        s.live_step(DocId(999), "", pdfcraft_js::Event::doc("Test"), None, &mut run);
+        assert!(!run.output.errors.is_empty());
+
+        // Scheduled timer script requesting `resetForm` keeps `Request::Reset` rather than logging a warning.
+        s.run_javascript(id, "app.setTimeOut('this.resetForm();', 1);", None).unwrap();
+        let reset_run = s.run_timers_at_most(id, 100.0, 1);
+        assert_eq!(reset_run.ran, 1);
+        assert!(reset_run.output.console.is_empty(), "{:?}", reset_run.output.console);
+
+        // Runaway loop triggers `execution_refused && !realm_untouched`, skipping view changes and invalidating the realm.
+        let mut runaway = ScriptRun::default();
+        s.live_step(id, "var n = 0; while (true) { n++; }", pdfcraft_js::Event::doc("Page Open"), None, &mut runaway);
+        assert!(!runaway.output.errors.is_empty());
+    }
 }

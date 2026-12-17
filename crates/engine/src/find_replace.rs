@@ -394,4 +394,57 @@ mod coverage_tests {
         let query = Replace { find: "Hello".into(), with: "World".into(), case_sensitive: true, whole_words: false };
         assert!(s.get(lid).unwrap().plan_replace(&[0], &query, Which::All, None).is_err());
     }
+
+    #[test]
+    fn missing_page_refusal_multiple_matches_and_spanning_at_are_covered() {
+        // Page missing from the underlying COS tree makes `text_blocks` return `Err` and records a refusal.
+        let mut s = Session::new();
+        let cid = s.open("two_pages.pdf", None, Arc::new(crate::tests::fixture(2)), None).unwrap();
+        pdfcraft_organize::delete_pages(&mut s.doc_mut(cid).unwrap().editor.as_mut().unwrap().cos, &[1]).unwrap();
+        let q = Replace { find: "foo".into(), with: "bar".into(), case_sensitive: true, whole_words: false };
+        let found = std::collections::BTreeMap::from([(1usize, 2usize)]);
+        let rep = s.get(cid).unwrap().plan_replace(&[1], &q, Which::All, Some(&found)).unwrap();
+        assert_eq!(rep.refusals.len(), 1);
+        assert!(rep.refusals[0].starts_with("page 2:"), "{:?}", rep.refusals);
+
+        // Paragraph with two matches: `Which::At` picks the nearest match (later match has larger distance),
+        // and an `end` outside the paragraph reports `Skip::SpansParagraphs`.
+        let two = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", b"BT /F1 12 Tf 20 150 Td (foo middle foo) Tj ET")
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        );
+        let tid = s.open("two.pdf", None, two, None).unwrap();
+        let doc = s.get(tid).unwrap();
+        let info = &doc.info.pages[0];
+        let start = info.user_to_view(25.0, 154.0);
+        let inside_end = info.user_to_view(40.0, 154.0);
+        let ok = doc.plan_replace(&[0], &q, Which::At { page: 0, start, end: inside_end }, None).unwrap();
+        assert_eq!(ok.replaced, 1);
+
+        let outside_end = info.user_to_view(280.0, 20.0);
+        let span = doc.plan_replace(&[0], &q, Which::At { page: 0, start, end: outside_end }, None).unwrap();
+        assert_eq!(span.skipped.get(&Skip::SpansParagraphs), Some(&1));
+
+        // Two horizontally disjoint paragraphs on adjacent rows: replacing the second with wider text merges
+        // them on re-read, so the first paragraph is refused as moved.
+        let merge_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+                .stream("", b"BT /F1 12 Tf 140 164 Td (foo) Tj ET BT /F1 12 Tf 20 150 Td (foo) Tj ET")
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .build(),
+        );
+        let mid = s.open("merge.pdf", None, merge_pdf, None).unwrap();
+        let mq = Replace { find: "foo".into(), with: "foo aaaaaaaaaaaaaaaa".into(), case_sensitive: true, whole_words: false };
+        let mrep = s.get(mid).unwrap().plan_replace(&[0], &mq, Which::All, None).unwrap();
+        assert_eq!(mrep.replaced, 1);
+        assert!(mrep.refusals.iter().any(|r| r.contains("paragraphs moved")), "{:?}", mrep.refusals);
+    }
 }

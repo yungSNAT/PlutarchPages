@@ -898,4 +898,112 @@ mod editing_coverage_tests {
             assert!(Session::refresh_scoped(doc, scope).is_ok());
         }
     }
+
+    #[test]
+    fn icon_depth_poisoned_sync_batch_rename_xfa_reset_and_layer_ids_are_covered() {
+        use super::{layer_ids, sync_script_history};
+
+        // 129-level nested Array exhausts `icon_changed`'s recursion depth guard (`depth == 128`).
+        let mut nested = Object::Int(1);
+        for _ in 0..129 {
+            nested = Object::Array(vec![nested]);
+        }
+        let mut a = Cos::new_empty();
+        let root = a.add(nested);
+        let b = a.clone();
+        let mut budget = 10_000;
+        assert!(icon_changed(&a, &b, root, &mut budget));
+
+        // `layer_ids` skips non-dict and duplicate OCG entries.
+        let mut ocg_doc = Cos::new_empty();
+        let g1 = ocg_doc.add(Object::Dict(pdfcraft_cos::Dict::new()));
+        let bad = ocg_doc.add(Object::Int(7));
+        let mut props = pdfcraft_cos::Dict::new();
+        props.set("OCGs", Object::Array(vec![Object::Ref(g1), Object::Ref(g1), Object::Ref(bad)]));
+        let props_ref = ocg_doc.add(Object::Dict(props));
+        let cat = ocg_doc.root().unwrap();
+        ocg_doc.update_dict(cat, |d| d.set("OCProperties", Object::Ref(props_ref))).unwrap();
+        assert_eq!(layer_ids(&ocg_doc), vec![(g1.num, g1.generation)]);
+
+        // `Edit::Batch` wrapping `InsertPagesFrom` with colliding field names hits the fallback label arm.
+        let form_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /Rect [10 10 80 30] /P 3 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("base.pdf", None, form_pdf.clone(), None).unwrap();
+        s.apply(
+            id,
+            Edit::Batch {
+                label: "Batch insert".into(),
+                edits: vec![Edit::InsertPagesFrom {
+                    at: 1,
+                    name: "other.pdf".into(),
+                    bytes: form_pdf,
+                    pages: Some(vec![0]),
+                    field_conflicts: crate::FieldConflicts::Rename,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(s.get(id).unwrap().can_undo(), Some("Batch insert"));
+
+        // XFA document: `SetInfo` skips XFA dataset sync (`Scope::Metadata`), and `ResetForm` triggers XFA reset collect.
+        let xfa_bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+        let xfa_id = s.open("xfa.pdf", None, xfa_bytes, None).unwrap();
+        s.apply(xfa_id, Edit::SetInfo { key: "Title".into(), value: "Demo".into() }).unwrap();
+        s.apply(xfa_id, Edit::ResetForm { names: None }).unwrap();
+
+        // `sync_script_history` with a poisoned runtime lock, plus `adopt_keys` and `refresh` when `editor` is `None`.
+        let rt = Arc::new(std::sync::Mutex::new(pdfcraft_js::session::ScriptSession::default()));
+        let rt_clone = Arc::clone(&rt);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = rt_clone.lock().unwrap();
+            panic!("poison");
+        }));
+        let doc = s.doc_mut(id).unwrap();
+        doc.js_runtime = rt;
+        sync_script_history(doc, &a, &b);
+        doc.editor = None;
+        Session::adopt_keys(doc);
+        assert!(Session::refresh(doc).is_ok());
+    }
+
+    #[test]
+    fn xfa_relayout_failure_is_reported_as_write_error() {
+        let mut s = Session::new();
+        let xfa_bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+        let xfa_id = s.open("xfa_relayout.pdf", None, xfa_bytes, None).unwrap();
+        let qty_name = s.get(xfa_id).unwrap().form.iter().find(|f| f.name.contains("qty")).unwrap().name.clone();
+        let xdoc = s.doc_mut(xfa_id).unwrap();
+        xdoc.xfa_template = None;
+        xdoc.xfa_scripts_off = true;
+        let cos = &mut xdoc.editor.as_mut().unwrap().cos;
+        let bad_tpl = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), b"<template><unclosed")));
+        let ok_ds = cos.add(Object::Stream(pdfcraft_cos::Stream::flate(
+            pdfcraft_cos::Dict::new(),
+            b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form/></xfa:data></xfa:datasets>",
+        )));
+        let root = cos.root().unwrap();
+        let af_obj = cos.get(root).as_dict().unwrap().get(b"AcroForm").unwrap().clone();
+        let mut af = cos.resolve(&af_obj).as_dict().unwrap().clone();
+        af.set(
+            b"XFA".to_vec(),
+            Object::Array(vec![
+                Object::String(pdfcraft_cos::PdfString::text("template")),
+                Object::Ref(bad_tpl),
+                Object::String(pdfcraft_cos::PdfString::text("datasets")),
+                Object::Ref(ok_ds),
+            ]),
+        );
+        cos.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert!(matches!(
+            s.apply(xfa_id, Edit::SetFieldValue { name: qty_name, value: crate::FieldValue::Text("99".into()) }),
+            Err(EditError::Write(_))
+        ));
+    }
 }

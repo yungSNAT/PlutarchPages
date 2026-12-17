@@ -1279,4 +1279,122 @@ mod recolour_tests {
             run_edit(&mut cos, &Edit::ImportData { name: "bad.pdf".into(), bytes: Arc::new(b"junk %PDF-1.7 broken".to_vec()) }, &mut cx).is_err()
         );
     }
+
+    #[test]
+    fn page_image_added_transforms_xfa_icon_and_batch_refusal_are_covered() {
+        use super::{Edit, EditCtx, ImageEdit, run_edit};
+        use std::sync::Arc;
+
+        let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![128; 12]).unwrap();
+        let png = Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &Default::default()).unwrap());
+
+        // Grouped Form artwork rejects non-finite RotateBy and bitmap Replace.
+        let form_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm0 4 0 R >> >> /Contents 5 0 R >>")
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50]", b"0 0 50 50 re f")
+                .stream("", b"q 1 0 0 1 10 10 cm /Fm0 Do Q")
+                .build(),
+        );
+        let mut form_cos = pdfcraft_cos::Document::open(form_pdf).unwrap();
+        let mut cx = EditCtx::new(None, 0);
+        assert!(run_edit(&mut form_cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::RotateBy(f64::NAN) }, &mut cx).is_err());
+        assert!(
+            run_edit(
+                &mut form_cos,
+                &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Replace { name: "a.png".into(), bytes: png.clone() } },
+                &mut cx
+            )
+            .is_err()
+        );
+
+        // Added image covers perpendicular flipped transforms, 180-degree Rotate(2), and Ungroup fallthrough.
+        let blank_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut cos = pdfcraft_cos::Document::open(blank_pdf).unwrap();
+        run_edit(&mut cos, &Edit::AddImage { page: 0, name: "a.png".into(), bytes: png.clone(), rect: Some([20.0, 20.0, 80.0, 60.0]) }, &mut cx)
+            .unwrap();
+        run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform([0.0, 1.0, 1.0, 0.0, 0.0, 0.0]) }, &mut cx)
+            .unwrap();
+        run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform([0.0, -1.0, -1.0, 0.0, 0.0, 0.0]) }, &mut cx)
+            .unwrap();
+        run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Rotate(2) }, &mut cx).unwrap();
+        assert!(run_edit(&mut cos, &Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Ungroup }, &mut cx).is_err());
+
+        // DuplicateField when already present on target page, and ConvertToGray with invalid page.
+        run_edit(
+            &mut cos,
+            &Edit::AddField { page: 0, rect: [10.0, 10.0, 50.0, 30.0], kind: crate::NewField::Text { multiline: false }, name: Some("f".into()) },
+            &mut cx,
+        )
+        .unwrap();
+        assert!(run_edit(&mut cos, &Edit::DuplicateField { name: "f".into(), pages: vec![0] }, &mut cx).is_err());
+        assert!(run_edit(&mut pdfcraft_cos::Document::new_empty(), &Edit::ConvertToGray { pages: Vec::new() }, &mut cx).is_err());
+
+        // Batch stops early when `cx.js` already recorded a refusal.
+        let mut runner = crate::js::JsRunner::new(&cos, "batch.pdf", false);
+        runner.refused = Some("budget".into());
+        cx.js = Some(runner);
+        run_edit(
+            &mut cos,
+            &Edit::Batch {
+                label: "Refused".into(),
+                edits: vec![
+                    Edit::SetInfo { key: "Title".into(), value: "First".into() },
+                    Edit::SetInfo { key: "Author".into(), value: "Skipped".into() },
+                ],
+            },
+            &mut cx,
+        )
+        .unwrap();
+        assert!(pdfcraft_organize::info(&cos, "Author").is_none());
+        cx.js = None;
+
+        // XFA image field: JP2 rejected by `image_content_type`; PNG writes via `som_to_path` (`cx.xfa = None`);
+        // a non-stream/non-array `/XFA` entry triggers `!r.written && r.warnings.is_empty()`.
+        let bx = |ty: &[u8], payload: &[u8]| {
+            let mut v = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(ty);
+            v.extend_from_slice(payload);
+            v
+        };
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&[0, 3, 7, 7, 0, 0]);
+        let jp2 = Arc::new(
+            [
+                craft_image_codecs::jp2_probe::JP2_SIGNATURE.to_vec(),
+                bx(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+                bx(b"jp2h", &bx(b"ihdr", &ihdr)),
+                bx(b"jp2c", &[0xFF, 0x4F, 0xFF, 0x51]),
+            ]
+            .concat(),
+        );
+        let xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>";
+        let mut xfa_cos = pdfcraft_cos::Document::open(Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 5 0 R >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (pic) /Rect [10 10 80 80] /P 3 0 R /A << /S /JavaScript /JS (event.target.buttonImportIcon();) >> >>")
+                .stream("", xdp)
+                .build(),
+        ))
+        .unwrap();
+        assert!(run_edit(&mut xfa_cos, &Edit::SetFieldImage { name: "pic".into(), image: jp2 }, &mut cx).is_err());
+        run_edit(&mut xfa_cos, &Edit::SetFieldImage { name: "pic".into(), image: png.clone() }, &mut cx).unwrap();
+        let root = xfa_cos.root().unwrap();
+        let mut af = xfa_cos.get(root).as_dict().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap().clone();
+        af.set(b"XFA".to_vec(), pdfcraft_cos::Object::Int(0));
+        xfa_cos.update_dict(root, |c| c.set(b"AcroForm".to_vec(), pdfcraft_cos::Object::Dict(af))).unwrap();
+        assert!(run_edit(&mut xfa_cos, &Edit::SetFieldImage { name: "pic".into(), image: png }, &mut cx).is_err());
+    }
 }

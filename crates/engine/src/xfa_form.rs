@@ -363,3 +363,99 @@ mod tests {
         assert_eq!(image_content_type(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
     }
 }
+
+#[cfg(test)]
+mod xfa_form_cov_tests {
+    use super::{EditCtx, radio_button, strip_xfa, sync_xfa_state, undrawn_field_warnings, xfa_after_data_change};
+    use crate::Session;
+    use std::sync::Arc;
+
+    #[test]
+    fn undrawn_warnings_radio_fallback_and_strip_differ_are_covered() {
+        // Text field with an undrawable emoji under Helvetica produces a '?' appearance warning.
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (emo) /Rect [10 10 100 30] /DA (/Helv 12 Tf 0 g) /P 3 0 R >>")
+                .build(),
+        ))
+        .unwrap();
+        pdfcraft_forms::set_value(&mut cos, "emo", &crate::FieldValue::Text("hi \u{1F600}".into())).unwrap();
+        let warnings = undrawn_field_warnings(&cos);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("U+1F600"), "{warnings:?}");
+
+        // `radio_button` falls back to `item` when neither datum nor `state_for_export` matches.
+        let field = pdfcraft_forms::fields(&cos).pop().unwrap();
+        assert_eq!(radio_button(&cos, &field, None, "FallbackItem"), "FallbackItem");
+
+        // `strip_xfa` reports fields whose AcroForm value differs from XFA datasets.
+        let xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"root\"/></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f>from_xfa</f></xfa:data></xfa:datasets></xdp:xdp>";
+        let mut xfa_cos = pdfcraft_cos::Document::open(Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA 5 0 R >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (from_acro) /Rect [10 10 100 30] /P 3 0 R >>")
+                .stream("", xdp)
+                .build(),
+        ))
+        .unwrap();
+        let mut cx = EditCtx::new(None, 0);
+        strip_xfa(&mut xfa_cos, &mut cx).unwrap();
+        assert!(cx.xfa_removed.iter().any(|n| n.contains("held a value other than")), "{:?}", cx.xfa_removed);
+    }
+
+    #[test]
+    fn sync_xfa_state_scripts_off_and_after_data_change_clearing_and_error() {
+        // `sync_xfa_state` keeps `xfa_template == None` when `xfa_scripts_off` is true.
+        let mut s = Session::new();
+        let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+        let id = s.open("xfa.pdf", None, bytes, None).unwrap();
+        let doc = s.doc_mut(id).unwrap();
+        doc.xfa = None;
+        doc.xfa_template = None;
+        doc.xfa_scripts_off = true;
+        sync_xfa_state(doc);
+        assert!(doc.xfa.is_some());
+        assert!(doc.xfa_template.is_none());
+
+        // `xfa_after_data_change` with `cx.xfa = None` and `calculate = true` empties missing Text,
+        // Radio, and Combo fields, skips PushButton, and records an error for read-only fields.
+        let empty_xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>";
+        let mut static_cos = pdfcraft_cos::Document::open(Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R 8 0 R 9 0 R] /XFA 10 0 R >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (txt) /V (filled) /Rect [10 10 80 25] /P 3 0 R >>")
+                .obj("<< /FT /Btn /Ff 32768 /T (rad) /V /Yes /Kids [6 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [10 30 25 45] /AS /Yes /AP << /N << /Yes 11 0 R /Off 11 0 R >> >> /P 3 0 R >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (cmb) /Opt [(A) (B)] /V (A) /Rect [10 50 80 65] /P 3 0 R >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (btn) /V (x) /Rect [10 70 80 85] /P 3 0 R >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 1 /T (ro) /V (locked) /Rect [10 90 80 105] /P 3 0 R >>")
+                .stream("", empty_xdp)
+                .stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"")
+                .build(),
+        ))
+        .unwrap();
+        let mut cx = EditCtx::new(None, 0);
+        xfa_after_data_change(&mut static_cos, &mut cx, true).unwrap();
+        let by_name: std::collections::HashMap<_, _> = pdfcraft_forms::fields(&static_cos).into_iter().map(|f| (f.name, f.value)).collect();
+        assert_eq!(by_name.get("txt").map(Vec::as_slice), Some(&[][..]));
+        assert_eq!(by_name.get("rad").map(Vec::as_slice), Some(&[][..]));
+        assert_eq!(by_name.get("cmb").map(Vec::as_slice), Some(&[][..]));
+        assert!(cx.xfa_out.errors.iter().any(|e| e.contains("ro: not emptied")), "{:?}", cx.xfa_out.errors);
+
+        // `xfa_after_data_change` with `cx.xfa = Some(tpl)` records errors from `on_data_replaced`
+        // when the target COS document lacks valid XFA layout/page structure.
+        let (tpl, _) = pdfcraft_xfa::parse(&pdfcraft_xfa::fixtures::scripted_template()).unwrap();
+        let mut broken_cos = pdfcraft_cos::Document::new_empty();
+        let mut cx_err = EditCtx::new(None, 0);
+        cx_err.xfa = Some(Arc::new(tpl));
+        xfa_after_data_change(&mut broken_cos, &mut cx_err, true).unwrap();
+        assert!(!cx_err.xfa_out.errors.is_empty());
+    }
+}

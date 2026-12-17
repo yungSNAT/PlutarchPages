@@ -271,4 +271,32 @@ mod tests {
         s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
         assert!(s.speech_text(id, 0).is_err());
     }
+
+    #[test]
+    fn speech_pages_truncates_at_max_speech() {
+        // Ten `/ActualText` spans of 35 KB each yield ~350 KB/page; 4 pages exceed MAX_SPEECH (1 MiB) cleanly.
+        let chunk = "a".repeat(35_000);
+        let mut stream = String::from("BT /F1 12 Tf 20 700 Td ");
+        for _ in 0..10 {
+            stream.push_str("/Span << /ActualText (");
+            stream.push_str(&chunk);
+            stream.push_str(") >> BDC (x) Tj EMC 0 -20 Td ");
+        }
+        stream.push_str("ET");
+        let compressed = pdfcraft_cos::Stream::flate(pdfcraft_cos::Dict::new(), stream.as_bytes()).raw;
+        let mut pdf = pdfcraft_testkit::Pdf::new();
+        pdf = pdf
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R] /Count 4 /MediaBox [0 0 600 800] >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .stream("/Filter /FlateDecode", &compressed);
+        for _ in 0..4 {
+            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>");
+        }
+        let mut s = Session::new();
+        let id = s.open("long.pdf", None, Arc::new(pdf.build()), None).unwrap();
+        let out = s.speech_pages(id, &[0, 1, 2, 3]).unwrap();
+        assert!(out.truncated);
+        assert_eq!(out.text.len(), MAX_SPEECH);
+    }
 }

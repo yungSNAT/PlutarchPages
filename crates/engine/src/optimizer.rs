@@ -213,4 +213,31 @@ mod tests {
         let res = one_page_job().run(|_| false);
         assert!(matches!(res, Err(EditError::Cancelled)));
     }
+
+    #[test]
+    fn optimize_job_maps_non_cancelled_optimize_errors() {
+        let mut cos = pdfcraft_cos::Document::open(Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        ))
+        .unwrap();
+        cos.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+        let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+        let mut s = Session::new();
+        let id = s.open("aes256.pdf", None, bytes, None).unwrap();
+        let settings = optimize::Settings { compatibility: optimize::Compatibility::Pdf1_4, ..Default::default() };
+        let err = s.optimized_bytes(id, &settings, &[]).unwrap_err();
+        assert!(matches!(err, EditError::Optimize(ref m) if m.contains("encryption")), "{err}");
+    }
 }
