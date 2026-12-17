@@ -442,3 +442,44 @@ mod tests {
         assert!(a.form_set_actions(&Args(&json!({ "doc": doc.0, "field": "Btn", "actions": [{ "trigger": "mouse_up" }] }))).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn js_event_rejects_widgetless_field_and_detect_and_actions_report_variants() {
+        let mut a = Automation::new();
+        let widgetless_and_other = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] >>")
+            .obj("<< /FT /Tx /T (NoWidget) >>")
+            .obj(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (LaunchBtn) /Rect [10 10 80 30] /P 3 0 R /A << /S /Launch /F (doc.txt) >> >>",
+            )
+            .build();
+        let doc = a.session.open("forms.pdf", None, Arc::new(widgetless_and_other), None).unwrap();
+
+        let err = a.js_event(&Args(&json!({ "doc": doc.0, "field": "NoWidget", "event": "mouse_up" }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("has no widget")), "{err:?}");
+
+        let acts = a.form_actions(&Args(&json!({ "doc": doc.0, "field": "LaunchBtn" }))).unwrap();
+        assert_eq!(acts["actions"][0]["other"], "Launch");
+
+        let checkbox_pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", "50 300 12 12 re S BT /F1 12 Tf 70 302 Td (Agree) Tj ET")
+            .build();
+        let cb_doc = a.session.open("cb.pdf", None, Arc::new(checkbox_pdf), None).unwrap();
+        let detected = a.form_detect_fields(&Args(&json!({ "doc": cb_doc.0, "add": false }))).unwrap();
+        assert!(detected["fields"].as_array().unwrap().iter().any(|f| f["kind"] == "checkbox"), "{detected}");
+    }
+}

@@ -643,3 +643,47 @@ mod tests {
         assert!(a.doc_print(&Args(&json!({ "doc": doc.0, "path": out, "layout": "booklet", "booklet_subset": "bogus" }))).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::resolve_paper;
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn resolve_paper_checks_driver_papers_and_doc_print_handles_permissions_and_will_print() {
+        let err = resolve_paper(Some("NoSuchDriverPaper"), Some("nonexistent-printer")).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown paper")), "{err:?}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Automation::new();
+
+        // Printing disallowed: doc_print skips WillPrint actions before failing print permissions.
+        let plain = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(plain), None).unwrap();
+        a.call("doc_protect", &json!({ "doc": doc.0, "permissions_password": "owner", "printing": "none" })).unwrap();
+        let protected = a.session.save_bytes(doc).unwrap();
+        let no_print = a.session.open("noprint.pdf", None, protected, None).unwrap();
+        let blocked_out = dir.path().join("blocked.pdf");
+        let err = a.doc_print(&Args(&json!({ "doc": no_print.0, "path": blocked_out.to_string_lossy() }))).unwrap_err();
+        assert!(matches!(err, ToolError::Failed(_)), "{err:?}");
+
+        // WillPrint document action output is included under `will_print`.
+        let with_wp = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AA << /WP << /S /JavaScript /JS (console.println\\('wp-ran'\\);) >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let wp_doc = a.session.open("wp.pdf", None, Arc::new(with_wp), None).unwrap();
+        let wp_out = dir.path().join("wp_out.pdf");
+        let res = a.doc_print(&Args(&json!({ "doc": wp_doc.0, "path": wp_out.to_string_lossy() }))).unwrap();
+        assert_eq!(res["will_print"]["console"][0], "wp-ran", "{res}");
+    }
+}

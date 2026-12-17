@@ -1015,3 +1015,68 @@ mod tests {
         assert!(a.call("doc_export_data", &json!({ "doc": doc.0, "path": out, "what": "bogus" })).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn form_fill_warning_merge_table_widths_flags_and_calculation_order_paths() {
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 7 0 R] /CO [4 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 7 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (CalcA) /Rect [10 300 120 320] /P 3 0 R /DA (/Helv 12 Tf 0 g) /AA << /C << /S /JavaScript /JS (event.value = 1;) >> >> >>")
+            .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (CalcB) /Rect [10 260 120 280] /P 3 0 R /DA (/Helv 12 Tf 0 g) /AA << /C << /S /JavaScript /JS (event.value = 2;) >> >> >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+            .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (Narrow) /Rect [10 220 32 240] /P 3 0 R /DA (/Helv 12 Tf 0 g) >>")
+            .build();
+        let doc = a.session.open("forms.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // Fill a narrow fixed-font field with both an unrepresentable character and overflowing text.
+        let filled = a.form_fill(&Args(&json!({ "doc": doc.0, "values": { "Narrow": format!("\u{1F600}{}", "A".repeat(40)) } }))).unwrap();
+        let warnings = filled["warnings"].as_array().unwrap();
+        assert!(warnings.len() >= 2, "{filled}");
+
+        // form_add_field_table rejects non-numeric widths.
+        let err =
+            a.form_add_field_table(&Args(&json!({ "doc": doc.0, "page": 1, "rect": [10, 10, 200, 100], "rows": 1, "widths": ["bad"] }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("widths")), "{err:?}");
+
+        // form_set_props: invalid widget with export_value, plus remaining flag names.
+        let err = a.form_set_props(&Args(&json!({ "doc": doc.0, "field": "CalcB", "export_value": "Yes", "widget": 0 }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("widget")), "{err:?}");
+        a.form_set_props(&Args(&json!({
+            "doc": doc.0,
+            "field": "CalcB",
+            "flags": {
+                "sort": true,
+                "editable": true,
+                "multi_select": true,
+                "commit_immediately": true,
+                "radios_in_unison": true
+            }
+        })))
+        .unwrap();
+
+        // form_calculation_order: NotInOrder issue on CalcB, move later, and invalid move.
+        let calc = a.form_calculation_order(&Args(&json!({ "doc": doc.0 }))).unwrap();
+        assert!(
+            calc["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == "CalcB" && f["issues"].as_array().unwrap().iter().any(|i| i["issue"] == "not_in_order")),
+            "{calc}"
+        );
+        let moved = a.form_calculation_order(&Args(&json!({ "doc": doc.0, "field": "CalcA", "move": "later" }))).unwrap();
+        assert_eq!(moved["calculation_order"][0], "CalcB");
+        let err = a.form_calculation_order(&Args(&json!({ "doc": doc.0, "field": "CalcA", "move": "sideways" }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("earlier or later")), "{err:?}");
+    }
+}

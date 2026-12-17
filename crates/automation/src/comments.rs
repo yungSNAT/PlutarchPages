@@ -981,3 +981,66 @@ mod tests {
         a.comments_hide(&Args(&json!({ "doc": doc.0, "hidden": false }))).unwrap();
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn comment_preview_layer_all_markup_geometry_validation_and_attachment_icon() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", "BT /F1 14 Tf 1 0 0 1 20 250 Tm (Hello Hello) Tj ET")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        // comment_image_preview rejects unknown layer.
+        let png_path = dir.path().join("sig.png");
+        let png = crate::encode_png(2, 2, &[0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]).unwrap();
+        std::fs::write(&png_path, png).unwrap();
+        a.fill_sign_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "signature", "at": [50, 50], "path": png_path.to_string_lossy() }))).unwrap();
+        let err = a.comment_image_preview(&Args(&json!({ "doc": doc.0, "page": 1, "index": 1, "layer": "bogus" }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("background or image")), "{err:?}");
+
+        // comment_add highlight with all: true keeps every hit.
+        let marked = a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "highlight", "find": "Hello", "all": true }))).unwrap();
+        assert_eq!(marked["comment"]["lines"], 2, "{marked}");
+
+        // comment_add invalid quads, ink strokes, polygon points, and attachment icon.
+        let err = a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "highlight", "quads": [[1, 2, 3]] }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("8 numbers")), "{err:?}");
+        let err = a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "ink", "strokes": [[[1]]] }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("strokes")), "{err:?}");
+        let err = a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "polygon", "points": [[1]] }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("points")), "{err:?}");
+
+        let note_file = dir.path().join("note.txt");
+        std::fs::write(&note_file, b"hello").unwrap();
+        let err = a
+            .comment_add(&Args(&json!({
+                "doc": doc.0,
+                "page": 1,
+                "type": "attachment",
+                "at": [20, 20],
+                "path": note_file.to_string_lossy(),
+                "icon": "NoSuchIcon"
+            })))
+            .unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("unknown icon")), "{err:?}");
+
+        // comment_edit rejects malformed points on an existing polygon comment.
+        a.comment_add(&Args(&json!({ "doc": doc.0, "page": 1, "type": "polygon", "points": [[10, 10], [40, 10], [25, 40]] }))).unwrap();
+        let count = a.doc(&Args(&json!({ "doc": doc.0 }))).unwrap().info.annotations.len();
+        let err = a.comment_edit(&Args(&json!({ "doc": doc.0, "page": 1, "index": count, "points": [[1]] }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("points")), "{err:?}");
+    }
+}

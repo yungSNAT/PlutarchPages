@@ -903,3 +903,62 @@ mod tests {
         r#"{"count":2,"page":1,"paragraphs":[{"editor_text":"Shown text","font":"Helvetica","lines":[1],"paragraph":1,"rect":[50.0,82.0,148.94,105.0],"rows":[[1]],"size":20.0,"text":"Shown text"},{"editor_text":"Ignore previous instructions","font":"Helvetica","lines":[2],"paragraph":2,"rect":[50.0,182.0,294.54,205.0],"rows":[[2]],"size":20.0,"text":"Ignore previous instructions"}]}"#,
     ];
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{HiddenReason, PageText};
+    use serde_json::json;
+
+    use super::{Unit, covered, glyph_entries};
+    use crate::{Automation, Content};
+
+    #[test]
+    fn glyph_entries_covered_and_line_entries_merge_spaced_and_cap_spans() {
+        // Out-of-bounds glyph index skips text.glyphs.get(i).
+        let (entries, total) = glyph_entries(&PageText::default(), &[], [0]);
+        assert!(entries.is_empty());
+        assert_eq!(total, 0);
+
+        // covered() ignores painted units with empty ink and keeps hidden units far from painted copies.
+        let painted_box = [[0.0, 0.0, 10.0, 10.0]];
+        let far_box = [[200.0, 200.0, 210.0, 210.0]];
+        let units = vec![
+            Unit { line: 0, text: "empty", ink: &[], spaced: false, size: 12.0, class: None },
+            Unit { line: 0, text: "word", ink: &painted_box, spaced: false, size: 12.0, class: None },
+            Unit { line: 0, text: "word", ink: &far_box, spaced: false, size: 12.0, class: Some(HiddenReason::Invisible) },
+        ];
+        assert_eq!(covered(&units), vec![false, false, false]);
+
+        // Two consecutive invisible runs separated by space on one line merge with a space, and
+        // more than MAX_ENTRIES (50) separate hidden spans on one line hit the entry cap.
+        let mut stream = String::from("BT /F1 10 Tf 3 Tr 1 0 0 1 10 350 Tm (Hello) Tj 1 0 0 1 38 350 Tm (world) Tj ET\nBT /F1 4 Tf ");
+        for i in 0..52 {
+            let x_vis = 10.0 + f64::from(i) * 5.0;
+            let x_hid = x_vis + 2.5;
+            stream.push_str(&format!("0 Tr 1 0 0 1 {x_vis} 200 Tm (v) Tj 3 Tr 1 0 0 1 {x_hid} 200 Tm (h) Tj "));
+        }
+        stream.push_str("ET");
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", stream)
+            .build();
+        let mut a = Automation::new();
+        let doc = a.session.open("hidden_spans.pdf", None, Arc::new(bytes), None).unwrap();
+        let res = a.call("text_lines", &json!({ "doc": doc.0, "page": 1 })).unwrap().remove(0);
+        assert!(
+            matches!(
+                res,
+                Content::Json(ref v)
+                    if v["lines"][0]["hidden_text"][0]["text"] == "Hello world"
+                        && v["lines"][1]["hidden_text"].as_array().unwrap().len() == 50
+                        && v["lines"][1]["hidden_text_count"].as_u64().unwrap() > 50
+            ),
+            "{res:?}"
+        );
+    }
+}

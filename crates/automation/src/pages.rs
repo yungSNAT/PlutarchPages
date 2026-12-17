@@ -623,3 +623,29 @@ mod tests {
         assert!(render_warning_text(RenderWarning::Type3WidthsMissing).contains("Type 3"));
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn render_errors_on_overflowing_page_box() {
+        let mut a = Automation::new();
+        let huge = format!("1{}.0", "0".repeat(38));
+        let overflow = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {huge} {huge}] /UserUnit 75000 >>"))
+            .build();
+        let doc = a.session.open("inf.pdf", None, Arc::new(overflow), None).unwrap();
+        let err = a.page_render(&Args(&json!({ "doc": doc.0, "page": 1 }))).unwrap_err();
+        assert!(matches!(err, ToolError::Failed(ref m) if m.contains("could not be rendered")), "{err:?}");
+
+        let err = a.render_pixels(doc.0, 1, 1.0).unwrap_err();
+        assert!(matches!(err, ToolError::Failed(ref m) if m.contains("could not be rendered")), "{err:?}");
+    }
+}

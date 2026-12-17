@@ -504,3 +504,23 @@ mod tests {
         assert_eq!(link_target(info, &LinkTarget::Other("Sound".into()))["other"], "Sound");
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use serde_json::json;
+
+    use super::{close_row, parse_style_ranges};
+    use crate::ToolError;
+
+    #[test]
+    fn style_ranges_rejects_bad_font_flag_and_close_row_ignores_empty_stack() {
+        let bad = json!([{ "range": [0, 1], "font": "helvetica", "bold": "yes" }]);
+        let err = parse_style_ranges(Some(&bad)).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("bold")));
+
+        let mut open = Vec::new();
+        let mut roots = Vec::new();
+        close_row(&mut open, &mut roots);
+        assert!(roots.is_empty());
+    }
+}

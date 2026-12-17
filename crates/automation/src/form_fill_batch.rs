@@ -440,3 +440,51 @@ mod tests {
         assert_eq!(text_value(radio, "Off", false).unwrap(), Value::Null);
     }
 }
+
+#[cfg(all(test, unix))]
+mod cov_automation_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::read_data;
+    use crate::{Args, Automation};
+
+    #[test]
+    fn batch_refuses_symlink_leaving_out_dir_and_stream_over_data_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let out = root.join("out");
+        let other = root.join("other");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let outside_file = other.join("escape.pdf");
+        std::fs::write(&outside_file, b"kept").unwrap();
+        std::os::unix::fs::symlink(outside_file, out.join("escape.pdf")).unwrap();
+        std::fs::write(root.join("rows.csv"), "file,Note\nescape.pdf,hi\n").unwrap();
+
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let mut a = Automation::new().with_root(root).unwrap();
+        let doc = a.session.open("form.pdf", None, Arc::new(pdf), None).unwrap();
+        a.call("form_add_field", &json!({ "doc": doc.0, "page": 1, "type": "text", "rect": [10, 10, 120, 30], "name": "Note" })).unwrap();
+
+        let res = a
+            .form_fill_batch(&Args(&json!({
+                "doc": doc.0,
+                "data": "rows.csv",
+                "out_dir": "out",
+                "name_column": "file"
+            })))
+            .unwrap();
+        assert_eq!(res["failed"], 1);
+        assert_eq!(res["rows"][0]["error"], "the output path leaves out_dir");
+
+        let err = read_data(Path::new("/dev/zero")).unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
+    }
+}
