@@ -929,3 +929,22 @@ mod cov_tests {
         assert!(collide(&dense_refs, &|_| 10.0, 10.0, &mut sc));
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{TextGlyph, reverse_rtl};
+
+    #[test]
+    fn reverse_rtl_skips_write_when_spaces_slice_is_shorter_than_idx() {
+        let glyph = TextGlyph {
+            text: "ש".into(),
+            rect: [0.0, 0.0, 10.0, 10.0],
+            quad: [[0.0, 10.0], [10.0, 10.0], [10.0, 0.0], [0.0, 0.0]],
+            direction: [1.0, 0.0],
+        };
+        let mut idx = [0usize];
+        let mut spaces = [];
+        reverse_rtl(&[&glyph], &[0], &mut idx, &mut spaces);
+        assert_eq!(idx, [0]);
+    }
+}

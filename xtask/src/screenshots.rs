@@ -243,3 +243,27 @@ mod tests {
         assert!(res.is_err());
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{PDF, run_in};
+
+    #[test]
+    fn run_in_reports_spawn_error_when_shot_binary_is_missing() {
+        let dir = crate::gates::PrivateDir::new("screenshots-missing-shot").expect("temp dir");
+        let root = dir.path();
+        let pdf_path = root.join(PDF);
+        std::fs::create_dir_all(pdf_path.parent().unwrap()).expect("pdf parent");
+        std::fs::write(&pdf_path, b"%PDF-1.7\n").expect("stub pdf");
+
+        let stub_src = root.join("ok.rs");
+        std::fs::write(&stub_src, "fn main() {}\n").expect("write stub source");
+        let cargo_ok = root.join("cargo-ok").with_extension(std::env::consts::EXE_EXTENSION);
+        let compiled = std::process::Command::new("rustc").arg(&stub_src).arg("-o").arg(&cargo_ok).status().expect("compile stub");
+        assert!(compiled.success());
+
+        let err = run_in(root, &["pdfcraft-viewer".into()], &cargo_ok, &root.join("target"), |_| Ok(()), |_| Ok(()))
+            .expect_err("missing shot binary fails");
+        assert!(err.to_string().contains("running shot for pdfcraft-viewer"), "{err:#}");
+    }
+}

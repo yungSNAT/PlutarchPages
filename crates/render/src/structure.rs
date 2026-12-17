@@ -381,3 +381,23 @@ trailer
         assert!(matches!(view.get_page_fonts((2, 0)), Err(Error::RecursionLimit)));
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use std::sync::Arc;
+
+    use super::{LazyStructure, Structure};
+
+    #[test]
+    fn indirect_non_dictionary_resources_are_ignored_in_get_page_fonts() {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>")
+            .obj("42")
+            .build();
+        let view = LazyStructure::new(Arc::new(pdf), None).unwrap();
+        let fonts = view.get_page_fonts((3, 0)).unwrap();
+        assert!(fonts.is_empty());
+    }
+}

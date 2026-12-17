@@ -928,3 +928,16 @@ fn set_text(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bo
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::tiff_page_is_bilevel;
+
+    #[test]
+    fn tiff_page_without_bits_per_sample_tag_is_not_bilevel() {
+        // Minimal valid little-endian TIFF with an IFD at offset 8 containing one ImageWidth
+        // entry (tag 256, LONG, count 1, value 10) and no BitsPerSample tag.
+        let tiff = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x00\x01\x04\x00\x01\x00\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00";
+        assert!(!tiff_page_is_bilevel(tiff, 8));
+    }
+}
