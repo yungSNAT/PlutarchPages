@@ -854,3 +854,24 @@ mod cov_tests {
         assert_eq!(same_non_sbs.visual_between(0, 1, None), None);
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{PageText, TextGlyph};
+
+    fn glyph(text: &str, rect: [f32; 4]) -> TextGlyph {
+        let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
+        TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }
+    }
+
+    #[test]
+    fn visual_between_selects_rows_in_single_column_when_reading_order_strays() {
+        let page = PageText {
+            glyphs: vec![glyph("a", [0.0, 0.0, 10.0, 10.0]), glyph("z", [0.0, 40.0, 10.0, 50.0]), glyph("b", [0.0, 20.0, 10.0, 30.0])],
+            line_of: vec![0, 1, 2],
+            space_before: vec![false; 3],
+            truncated: false,
+        };
+        assert_eq!(page.visual_between(0, 2, None), Some(vec![0, 2]));
+    }
+}

@@ -316,3 +316,74 @@ mod tests {
         assert_eq!(collect(&[locked.to_string_lossy().as_ref()]), [hidden]);
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use std::sync::Arc;
+
+    use super::{PageRenderer, RenderConfig, RenderRequest, RequestKind, check_one, edit_round_trip};
+
+    fn assemble_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::with_capacity(objects.len());
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn check_one_records_page_render_errors_for_degenerate_page_box() {
+        let huge = format!("1{}.0", "0".repeat(38));
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {huge} {huge}] /UserUnit 75000 >>").into_bytes(),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("degenerate.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let rendered = PageRenderer::new(Arc::new(pdf.clone()), RenderConfig::default()).render(RenderRequest {
+            page: 0,
+            kind: RequestKind::Pixels,
+            tile: None,
+            scale: 0.5,
+            tag: 0,
+            preview: false,
+        });
+        assert!(rendered.error.as_deref().is_some_and(|e| e.contains("empty or invalid page box")), "{:?}", rendered.error);
+        check_one(&[path.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    }
+
+    #[test]
+    fn edit_round_trip_stops_decoding_streams_once_budget_is_exhausted() {
+        // 2,100,000 RunLengthDecode repeat pairs expand past the 256 MiB DecodeBudget::page() cap,
+        // so object 3 exhausts the budget and object 4 trips the loop's early break.
+        let mut rle = Vec::with_capacity(4_200_000);
+        for _ in 0..2_100_000 {
+            rle.extend_from_slice(&[0x81, 0x00]);
+        }
+        let mut stream_obj = format!("<< /Filter /RunLengthDecode /Length {} >>\nstream\n", rle.len()).into_bytes();
+        stream_obj.extend_from_slice(&rle);
+        stream_obj.extend_from_slice(b"\nendstream");
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec(),
+            stream_obj,
+            b"<< /Extra true >>".to_vec(),
+        ]);
+        let doc = pdfcraft_cos::Document::open(Arc::new(pdf.clone())).unwrap();
+        assert_eq!(doc.object_numbers(), [1, 2, 3, 4]);
+        edit_round_trip(&pdf);
+    }
+}

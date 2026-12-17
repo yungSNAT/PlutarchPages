@@ -443,3 +443,33 @@ impl Interp<'_> {
 
 #[cfg(test)]
 mod fork_tests;
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use super::Val;
+    use crate::fork_test_support::{field, form1, row};
+    use crate::formcalc::fork_test_support::interp;
+    use crate::xfa::{XHost, XfaDoc};
+
+    #[test]
+    fn gather_deduplicates_seen_nodes_and_ident_returns_list_for_multi_match_som() {
+        let root = Arc::new(form1(vec![
+            row("row", "form1[0].row[0]".into(), 0, (1, 5), vec![field("item", "form1[0].row[0].item[0]", "10", true)]),
+            row("row", "form1[0].row[1]".into(), 1, (1, 5), vec![field("item", "form1[0].row[1].item[0]", "20", true)]),
+            field("flag", "form1[0].flag[0]", "1", true),
+        ]));
+        let mut host = XHost::new(root, false, "form1[0].flag[0]", &XfaDoc::default());
+        let mut interp = interp(&mut host);
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        interp.gather(&mut out, &mut seen, [0, 0]).unwrap();
+        assert_eq!(out, vec![0]);
+
+        let val = interp.ident("row[*]").unwrap();
+        assert!(matches!(val, Val::List(ref items) if items.len() == 2), "{val:?}");
+    }
+}

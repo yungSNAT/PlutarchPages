@@ -664,3 +664,29 @@ mod cov_tests {
         assert!(err.contains("page 6 does not exist"), "{err}");
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use std::sync::Arc;
+
+    use super::{PageRenderer, RenderConfig, RenderRequest, RequestKind, Tile};
+
+    #[test]
+    fn tiled_request_with_nan_scale_reports_invalid_options_error() {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+            .build();
+        let mut renderer = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
+        let out = renderer.render(RenderRequest {
+            page: 0,
+            kind: RequestKind::Pixels,
+            tile: Some(Tile { x: 0, y: 0, w: 16, h: 16 }),
+            scale: f32::NAN,
+            tag: 0,
+            preview: false,
+        });
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("scale or viewport offset is invalid")), "{:?}", out.error);
+    }
+}

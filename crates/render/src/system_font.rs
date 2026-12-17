@@ -552,3 +552,63 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use craft_pdf::interpret::font::FallbackFontQuery;
+    use craft_pdf::interpret::hayro_cmap::{CharacterCollection, CidFamily};
+
+    use super::{fallback, pick_face};
+
+    /// Wrap an SFNT font in a two-face TrueType Collection where both faces share the same table
+    /// directory so face 1 ties face 0's score.
+    fn two_face_ttc(sfnt: &[u8]) -> Vec<u8> {
+        let header_len: u32 = 20;
+        let mut ttc = Vec::with_capacity(sfnt.len() + header_len as usize);
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        ttc.extend_from_slice(&2u32.to_be_bytes());
+        ttc.extend_from_slice(&header_len.to_be_bytes());
+        ttc.extend_from_slice(&header_len.to_be_bytes());
+        let sfnt_start = ttc.len();
+        ttc.extend_from_slice(sfnt);
+        let num_tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+        for i in 0..num_tables {
+            let off_pos = sfnt_start + 12 + i * 16 + 8;
+            let old = u32::from_be_bytes([ttc[off_pos], ttc[off_pos + 1], ttc[off_pos + 2], ttc[off_pos + 3]]);
+            let shifted = old + header_len;
+            ttc[off_pos..off_pos + 4].copy_from_slice(&shifted.to_be_bytes());
+        }
+        ttc
+    }
+
+    #[test]
+    fn pick_face_handles_unmatched_weight_and_equal_scoring_collection_faces() {
+        let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+        // Bold request against a Regular face leaves the weight bonus unapplied.
+        assert_eq!(pick_face(inter, 'A', &[], true), Some(0));
+        // A two-face collection with identical scores keeps the first face.
+        let ttc = two_face_ttc(inter);
+        assert_eq!(pick_face(&ttc, 'A', &[], false), Some(0));
+    }
+
+    #[test]
+    fn fallback_returns_none_when_disabled_by_env() {
+        if std::env::var_os("PDFCRAFT_TEST_SYSTEM_FONT_OFF").is_some() {
+            let query = FallbackFontQuery {
+                character_collection: Some(CharacterCollection { family: CidFamily::AdobeGB1, supplement: 4 }),
+                ..FallbackFontQuery::default()
+            };
+            assert!(fallback(&query).is_none());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "system_font::tail_cov_tests::fallback_returns_none_when_disabled_by_env"])
+            .env("PDFCRAFT_TEST_SYSTEM_FONT_OFF", "1")
+            .env("PDFCRAFT_SYSTEM_FONTS", "0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"), "{output:?}");
+    }
+}

@@ -796,3 +796,72 @@ mod cov_tests {
         assert_eq!(page.error.as_deref(), Some("the document could not be parsed"));
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tail_cov_tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{channel, sync_channel};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use super::{Busy, BusyPublishGate, BusyStage, RenderConfig, RenderPool, RenderRequest, RequestKind, Shared, lock, worker};
+
+    fn sample_request() -> RenderRequest {
+        RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }
+    }
+
+    #[test]
+    fn watchdog_handles_extra_busy_slot_without_matching_stop_flag() {
+        let mut pool = RenderPool::new(Arc::new(b"not a pdf".to_vec()), 1, RenderConfig::default());
+        pool.set_stuck_after(Duration::ZERO);
+        let req = sample_request();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let valid = Arc::new(AtomicBool::new(true));
+        {
+            let mut busy = lock(&pool.shared.busy);
+            busy.push(Some(Busy {
+                request: req,
+                since: Instant::now() - Duration::from_secs(1),
+                stage: BusyStage::Private,
+                cancelled: cancelled.clone(),
+                valid: valid.clone(),
+            }));
+        }
+        pool.watchdog();
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!valid.load(std::sync::atomic::Ordering::Acquire));
+        assert!(*lock(&pool.retired_workers) >= 1);
+    }
+
+    #[test]
+    fn worker_exits_when_obsolete_or_aborted_without_busy_slot() {
+        let req = sample_request();
+        let bytes = Arc::new(b"not a pdf".to_vec());
+
+        // 1. Worker pauses at busy_publish_gate with an empty busy table while the request turns
+        // obsolete: busy.get_mut(0) is None and release_request(0) returns false.
+        let shared = Arc::new(Shared::default());
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        *lock(&shared.busy_publish_gate) = Some(BusyPublishGate { request: req, entered: entered_tx, release: Arc::new(Mutex::new(release_rx)) });
+        shared.queue.replace(vec![req]);
+        let (_wtx, wrx) = sync_channel::<()>(1);
+        let out = shared.queue.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_shared = shared.clone();
+        let worker_bytes = bytes.clone();
+        let handle = std::thread::spawn(move || worker(0, worker_bytes, RenderConfig::default(), worker_shared, wrx, out, stop));
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("worker entered publish gate");
+        shared.queue.replace(Vec::new());
+        release_tx.send(()).expect("release worker");
+        handle.join().expect("worker exits cleanly on obsolete release");
+
+        // 2. Worker with pre-set stop flag and empty busy table hits aborted() + !release_request(0).
+        let aborted_shared = Arc::new(Shared::default());
+        aborted_shared.queue.replace(vec![req]);
+        let (_wtx2, wrx2) = sync_channel::<()>(1);
+        let out2 = aborted_shared.queue.clone();
+        let stop2 = Arc::new(AtomicBool::new(true));
+        worker(0, bytes, RenderConfig::default(), aborted_shared, wrx2, out2, stop2);
+    }
+}
