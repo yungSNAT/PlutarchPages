@@ -290,6 +290,7 @@ fn check_limits(
     part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
 ) {
     let over = limits::exceeded(doc, objs, &super::referenced_content(doc, objs), limits::PDF_1_4);
+    over.intents.report("6.2.9", part1_issue);
     if over.int {
         part1_issue("6.1.12", "An integer is outside the 32-bit range", None, None);
     }
