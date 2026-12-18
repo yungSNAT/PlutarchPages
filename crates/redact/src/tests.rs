@@ -10,6 +10,7 @@ mod coverage_interp_lib;
 mod coverage_sanitize_elsewhere;
 mod coverage_structure;
 mod fork_tests;
+mod security_hardening;
 
 fn pdf(objs: Vec<Vec<u8>>) -> Document {
     Document::open(Arc::new(Pdf::new().objs(objs).build())).unwrap()
