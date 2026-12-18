@@ -20,6 +20,8 @@ use crate::js::Request;
 const MAX_SCRIPTS_PER_EVENT: usize = 2_000;
 /// Most times the form is laid out again for one event (a script adding rows in a loop).
 const MAX_RELAYOUTS_PER_EVENT: usize = 50;
+/// Most times `xfa.host.resetData` scans the form for one event.
+const MAX_RESETS_PER_EVENT: usize = 100;
 /// Most message boxes, console lines and errors kept for one event.
 const MAX_ALERTS_PER_EVENT: usize = 100;
 const MAX_CONSOLE_PER_EVENT: usize = 1_000;
@@ -508,6 +510,8 @@ struct Runner<'a, 'b> {
     skipped: usize,
     relayouts: usize,
     relayouts_skipped: bool,
+    resets: usize,
+    resets_skipped: bool,
     /// Lay the form out once, when the event ends, rather than after every script that changed
     /// its structure (opening: see [`on_open`]).
     defer_relayout: bool,
@@ -561,6 +565,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             skipped: 0,
             relayouts: 0,
             relayouts_skipped: false,
+            resets: 0,
+            resets_skipped: false,
             defer_relayout: false,
             relayout_owed: false,
             dropped_output: 0,
@@ -823,7 +829,22 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// Apply a coalesced `xfa.host.resetData` scan unless the event has reached
+    /// [`MAX_RESETS_PER_EVENT`].
+    fn apply_reset(&mut self, names: &[String]) -> Result<(), String> {
+        if self.resets >= MAX_RESETS_PER_EVENT {
+            if !self.resets_skipped {
+                self.resets_skipped = true;
+                self.error(format!("The form's scripts asked to reset the form more than {MAX_RESETS_PER_EVENT} times; later resets were skipped"));
+            }
+            return Ok(());
+        }
+        self.resets += 1;
+        self.reset(names)
+    }
+
     /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
+    /// Call through [`Self::apply_reset`] so the event's reset cap applies.
     fn reset(&mut self, names: &[String]) -> Result<(), String> {
         self.flush()?;
         let by_som = self.by_som().clone();
@@ -1011,7 +1032,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     pending_reset.get_or_insert_with(ResetRun::default).add(names);
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        self.reset(run.names())?;
+                        self.apply_reset(run.names())?;
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),

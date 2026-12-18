@@ -152,10 +152,26 @@ fn find(explicit: Option<&Path>, what: &str, installed: Vec<PathBuf>, names: &[&
     installed.into_iter().find(|p| usable(p)).or_else(|| on_path(names)).ok_or_else(|| ExternalError::Unavailable(format!("{what} is not installed")))
 }
 
+fn absolute_dir(value: Option<OsString>) -> Option<PathBuf> {
+    value.map(PathBuf::from).filter(|p| p.is_absolute())
+}
+
+/// Resolve a `SystemRoot` value, falling back to `C:\Windows` when absent or relative.
+#[cfg(any(windows, test))]
+pub(crate) fn resolve_system_root(value: Option<OsString>) -> PathBuf {
+    absolute_dir(value).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// The Windows system directory (`SystemRoot`), ignoring relative or empty values.
+#[cfg(windows)]
+pub(crate) fn windows_system_root() -> PathBuf {
+    resolve_system_root(std::env::var_os("SystemRoot"))
+}
+
 fn under(vars: &[&str], rels: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for v in vars {
-        if let Some(base) = std::env::var_os(v).map(PathBuf::from).filter(|p| p.is_absolute()) {
+        if let Some(base) = absolute_dir(std::env::var_os(v)) {
             out.extend(rels.iter().map(|r| base.join(r)));
         }
     }
@@ -963,5 +979,23 @@ mod tests {
         std::fs::set_permissions(&hang, std::fs::Permissions::from_mode(0o755)).unwrap();
         let r = office_version_with_timeout(&hang, Duration::from_millis(200));
         assert!(matches!(&r, Err(ExternalError::Unavailable(m)) if m.contains("report its version")), "{r:?}");
+    }
+
+    #[test]
+    fn system_root_rejects_relative_values_and_accepts_absolute_ones() {
+        let fallback = PathBuf::from(r"C:\Windows");
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(under(&["CARGO_MANIFEST_DIR"], &["src/lib.rs"]), vec![manifest_dir.join("src/lib.rs")]);
+        assert_eq!(resolve_system_root(None), fallback);
+        for relative in ["", ".", r".\Windows", r"relative\win", "relative/win", r"\Windows", "C:Windows"] {
+            assert_eq!(resolve_system_root(Some(OsString::from(relative))), fallback, "relative SystemRoot {relative:?} must fall back");
+        }
+        assert_eq!(resolve_system_root(Some(manifest_dir.clone().into_os_string())), manifest_dir);
+        #[cfg(windows)]
+        {
+            let root = windows_system_root();
+            assert!(root.is_absolute(), "resolved SystemRoot must be absolute: {}", root.display());
+            assert_eq!(root, resolve_system_root(std::env::var_os("SystemRoot")));
+        }
     }
 }
