@@ -33,7 +33,8 @@ mod prune;
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
 pub(crate) use prune::{
-    prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn,
+    expand_accepted_refs, prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns,
+    unlink_undrawn,
 };
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
@@ -1673,6 +1674,8 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
     // As for page content streams: the source text of an added item (Edit ▸ Add
     // content) would keep what the rewrite removed.
     dict.remove(b"PCAdded");
+    // Drop any XMP metadata stream attached to the original Form XObject.
+    dict.remove(b"Metadata");
     let mut cleaned_res = res.clone();
     // Install rewritten nested forms before finding live property names: a new form may
     // still inherit its caller's resources, and its new Do name must resolve here.

@@ -1186,6 +1186,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     retired.extend(&doomed_xobjects);
     retired.extend(&gone);
     retired.extend(&gone_payloads);
+    let retired = interp::expand_accepted_refs(doc, retired);
     check_retired(doc, &retired)?;
     // The interpreter can remove a pattern's paint while another use keeps the cell reachable.
     // Inspect the finished selected pages, including rewritten Forms, and all pages if a removed

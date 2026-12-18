@@ -172,7 +172,9 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
         return Some(None);
     }
     let mut dict = s.dict.clone();
-    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates"] {
+    // `/Metadata` holds the original image's XMP packet and must not carry over onto a
+    // partly redacted image.
+    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata"] {
         dict.remove(key);
     }
     if !data_elsewhere(doc, s) {
