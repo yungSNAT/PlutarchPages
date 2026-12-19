@@ -3193,15 +3193,7 @@ trailer << /Root 1 0 R >>
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run_steps(6);
     let n = h.state().views.len() - 1;
-    // Until page 1's raster is in, full screen veils it and the click reaches no field; on a slow
-    // machine that takes more frames than the six above.
-    for _ in 0..600 {
-        if h.state().views[n].presentation_settled() {
-            break;
-        }
-        h.run_steps(1);
-    }
-    assert!(h.state().views[n].presentation_settled(), "page 1 is shown");
+    wait_until_page_shown(&mut h, n);
     let r = h.state().views[n].page_screen_rect(0).expect("page 1 on screen");
     // One page only: the click can't turn away from the field.
     click_with(&mut h, egui::pos2(r.left() + r.width() * 0.5, r.top() + r.height() * (400.0 - 120.0) / 400.0), Modifiers::NONE);
@@ -3337,6 +3329,19 @@ fn presenting_pdf(pdf: &'static [u8], options: &'static [(&'static str, &'static
     assert!(h.state().full_screen);
     settle(&mut h);
     h
+}
+
+/// Run frames until full screen shows the current page of view `n` in full. Until its raster is
+/// in, full screen veils the page and a click turns it instead of reaching what is on it. The
+/// raster comes from a worker thread that does not follow the harness clock, so the wait is on
+/// that state, not on a count of frames, which a loaded machine can use up first.
+fn wait_until_page_shown(h: &mut Harness<'static, PdfCraftApp>, n: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !h.state().views[n].presentation_settled() {
+        assert!(std::time::Instant::now() < deadline, "page 1 is shown");
+        h.run_steps(1);
+        std::thread::yield_now();
+    }
 }
 
 /// Run frames until the renderer has nothing left to deliver (bounded, in real time: the
@@ -3538,15 +3543,7 @@ fn full_screen_click_on_a_field_fills_it_and_turns_no_page() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::L);
     h.run_steps(6);
     let n = h.state().views.len() - 1;
-    // Until page 1's raster is in, full screen veils it and a click turns the page; on a slow
-    // machine that takes more frames than the six above.
-    for _ in 0..600 {
-        if h.state().views[n].presentation_settled() {
-            break;
-        }
-        h.run_steps(1);
-    }
-    assert!(h.state().views[n].presentation_settled(), "page 1 is shown");
+    wait_until_page_shown(&mut h, n);
     let r = h.state().views[n].page_screen_rect(0).expect("page 1 on screen");
     let on_field = egui::pos2(r.left() + r.width() * 0.5, r.top() + r.height() * (400.0 - 120.0) / 400.0);
     click_with(&mut h, on_field, Modifiers::NONE);
