@@ -147,13 +147,42 @@ pub(crate) fn touched(doc: &Document, resources: &Dict, before: &[u8], after: &[
     (changed, empty)
 }
 
-fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, stream: Option<(ObjRef, ObjRef)>) -> Option<i64> {
+/// Target page and optional rewritten content stream, expanded across every generation `doc`
+/// accepts for each slot so structure elements naming a repaired object under its alternate
+/// generation still match.
+struct TargetRefs {
+    pages: HashSet<ObjRef>,
+    stream: Option<(HashSet<ObjRef>, ObjRef)>,
+}
+
+impl TargetRefs {
+    fn new(doc: &Document, page: ObjRef, stream: Option<(ObjRef, ObjRef)>) -> Self {
+        Self {
+            pages: crate::interp::expand_accepted_refs(doc, [page]),
+            stream: stream.map(|(original, replacement)| (crate::interp::expand_accepted_refs(doc, [original]), replacement)),
+        }
+    }
+
+    fn matches_page(&self, pg: Option<ObjRef>) -> bool {
+        pg.is_some_and(|r| self.pages.contains(&r))
+    }
+
+    fn matches_stream(&self, stm: Option<ObjRef>) -> bool {
+        match (&self.stream, stm) {
+            (None, None) => true,
+            (Some((originals, _)), Some(r)) => originals.contains(&r),
+            _ => false,
+        }
+    }
+}
+
+fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: &TargetRefs) -> Option<i64> {
     match &*doc.resolve(o) {
-        Object::Int(n) if page == Some(target) && stream.is_none() => Some(*n),
+        Object::Int(n) if target.matches_page(page) && target.stream.is_none() => Some(*n),
         Object::Dict(m) if m.name(b"Type") == Some(b"MCR") => {
             let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
             let stm = m.get(b"Stm").and_then(Object::as_ref);
-            (pg == Some(target) && stm == stream.map(|s| s.0)).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
+            (target.matches_page(pg) && target.matches_stream(stm)).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
         }
         _ => None,
     }
@@ -203,9 +232,10 @@ pub(crate) fn clean_within(
     let mut pages = HashMap::new();
     let mut parents = Parents::new();
     let mut hits: Vec<(ObjRef, Dict, Option<ObjRef>, bool)> = Vec::new();
+    let target = TargetRefs::new(doc, page, stream);
     // Whether marked content `x` (a kid on page `pg`) is one this cleanup must change.
     let touches = |doc: &Document, x: &Object, pg: Option<ObjRef>| {
-        mcid_of(doc, x, pg, page, stream).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
+        mcid_of(doc, x, pg, &target).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
     };
     while let Some((k, pg, above)) = todo.pop() {
         match k {
@@ -250,8 +280,8 @@ pub(crate) fn clean_within(
                     None => inherited_page(doc, &d, &mut pages)?,
                 };
                 let (_, kids) = kids_of(doc, &d);
-                let sensitive = kids.iter().any(|x| mcid_of(doc, x, pg, page, stream).is_some_and(|m| changed.contains(&m)));
-                let remap = stream.is_some() && kids.iter().any(|x| mcid_of(doc, x, pg, page, stream).is_some());
+                let sensitive = kids.iter().any(|x| mcid_of(doc, x, pg, &target).is_some_and(|m| changed.contains(&m)));
+                let remap = stream.is_some() && kids.iter().any(|x| mcid_of(doc, x, pg, &target).is_some());
                 if sensitive || remap {
                     hits.push((r, d.clone(), pg, sensitive));
                 }
@@ -266,14 +296,15 @@ pub(crate) fn clean_within(
         let (array, list) = kids_of(doc, &d);
         let mut keep = Vec::new();
         for mut kid in list {
-            let mcid = mcid_of(doc, &kid, pg, page, stream);
+            let mcid = mcid_of(doc, &kid, pg, &target);
             if mcid.is_some_and(|m| empty.contains(&m)) {
                 continue;
             }
-            if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
+            if let Some((originals, replacement)) = target.stream.as_ref().filter(|_| mcid.is_some()) {
+                let replacement = *replacement;
                 let retarget = |m: &mut Dict| {
                     m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                    if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                    if m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|r| originals.contains(&r)) {
                         m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                     }
                 };
@@ -478,6 +509,7 @@ pub(crate) fn drop_object_refs_within(doc: &mut Document, gone: &HashSet<ObjRef>
     else {
         return Ok(0);
     };
+    let gone = &crate::interp::expand_accepted_refs(doc, gone.iter().copied());
     // Elements are reached from the root's /K, and also from the parent tree and the ID tree:
     // one listed only there (left behind by an editor, say) still points at its annotation.
     let mut todo: Vec<(Object, Above)> =

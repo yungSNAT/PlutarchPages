@@ -210,3 +210,68 @@ fn a_code_page_declaration_cannot_override_a_unicode_marker() {
     let invalid_utf8 = [b"\xef\xbb\xbf".as_slice(), &data].concat();
     assert!(decode_data_file(&invalid_utf8).unwrap().is_err());
 }
+
+#[test]
+fn alternating_resets_stop_at_the_per_event_limit_and_warn_once() {
+    let price_som = "form[0].page1[0].price[0]";
+    let price_path = pdfcraft_xfa::som_to_path(price_som);
+    let ev = ScriptEvent { som: "form[0].page1[0].hello[0]".into(), activity: "click".into(), script: String::new(), formcalc: false, message: None };
+
+    let out = scripted_form(|doc, tpl, run| {
+        let mut runner = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+        runner.resets = MAX_RESETS_PER_EVENT - 1;
+        // Consecutive resets coalesce into one scan and use the last reset slot.
+        let batch = [
+            XfaEffect::SetValue { som: price_som.into(), value: "99".into() },
+            XfaEffect::ResetData(vec!["price".into()]),
+            XfaEffect::ResetData(vec!["qty".into()]),
+        ];
+        assert!(!runner.apply_effects(&ev, &batch).expect("final allowed reset"));
+        assert_eq!(runner.resets, MAX_RESETS_PER_EVENT, "coalesced resets use one slot");
+        assert_eq!(runner.data.as_ref().and_then(|d| d.text_at(&price_path)), Some("5"), "allowed reset restores default");
+        assert!(runner.run.out.errors.is_empty(), "cap warning must not fire within limit");
+
+        // Alternating writes and resets past the cap leave later values intact and warn once.
+        let overflow = [
+            XfaEffect::SetValue { som: price_som.into(), value: "77".into() },
+            XfaEffect::ResetData(vec!["price".into()]),
+            XfaEffect::SetValue { som: price_som.into(), value: "88".into() },
+            XfaEffect::ResetData(vec!["price".into()]),
+        ];
+        assert!(!runner.apply_effects(&ev, &overflow).expect("capped resets skip cleanly"));
+        assert_eq!(runner.resets, MAX_RESETS_PER_EVENT, "skipped resets do not advance counter");
+        assert_eq!(runner.data.as_ref().and_then(|d| d.text_at(&price_path)), Some("88"), "capped resets leave field untouched");
+        runner.finish().expect("finish event");
+    });
+    assert_eq!(out.errors.len(), 1, "overflow warns once: {:?}", out.errors);
+    assert!(out.errors[0].contains(&format!("more than {MAX_RESETS_PER_EVENT} times")), "{:?}", out.errors);
+
+    // Counters already above the cap are rejected fail-closed as well.
+    let above = scripted_form(|doc, tpl, run| {
+        let mut runner = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+        runner.resets = MAX_RESETS_PER_EVENT + 1;
+        runner.set_value(price_som, "42");
+        runner.apply_reset(&["price".into()]).expect("above-cap reset skips cleanly");
+        assert_eq!(runner.data.as_ref().and_then(|d| d.text_at(&price_path)), Some("42"), "above-cap reset must not overwrite value");
+        runner.finish().expect("finish above-cap event");
+    });
+    assert_eq!(above.errors.len(), 1, "above-cap reset warns once: {:?}", above.errors);
+}
+
+#[test]
+fn a_click_script_alternating_resets_and_writes_is_capped() {
+    let total_iterations = MAX_RESETS_PER_EVENT + 5;
+    let script = format!(r#"for (var i = 0; i &lt; {total_iterations}; i++) {{ price.rawValue = i + 10; xfa.host.resetData("price"); }}"#);
+    let template = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, &script);
+    let mut session = crate::Session::new();
+    let id = session.open("reset_cap.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).expect("open form");
+    let _ = session.take_js_output(id);
+
+    let out = session.run_javascript(id, "", Some("hello")).expect("run click script");
+    let expected_error = format!("The form's scripts asked to reset the form more than {MAX_RESETS_PER_EVENT} times; later resets were skipped");
+    assert_eq!(out.error.as_deref(), Some(expected_error.as_str()), "expected reset cap diagnostic: {out:?}");
+    let expected = (total_iterations + 9).to_string();
+    let price = session.get(id).expect("doc exists").form.iter().find(|f| f.name == "price").expect("price field").value.clone();
+    assert_eq!(price, [expected], "resets past the per-event cap must not revert later writes");
+    assert!(session.take_js_output(id).errors.is_empty(), "run_javascript already surfaced the diagnostic");
+}

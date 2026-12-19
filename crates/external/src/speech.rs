@@ -55,8 +55,7 @@ impl SpeechBackend {
     pub fn detect() -> Option<SpeechBackend> {
         #[cfg(windows)]
         {
-            let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let ps = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            let ps = crate::windows_system_root().join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
             ps.is_file().then_some(SpeechBackend::WindowsPowerShell(ps))
         }
         #[cfg(target_os = "macos")]
@@ -309,6 +308,14 @@ mod tests {
         assert_eq!(SpeechBackend::WindowsPowerShell(PathBuf::from("ps")).name(), "Windows speech");
         assert_eq!(SpeechBackend::MacSay(PathBuf::from("say")).name(), "macOS speech");
         assert_eq!(SpeechBackend::EspeakNg(PathBuf::from("espeak-ng")).name(), "eSpeak NG");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detect_resolves_windows_powershell_under_system_root() {
+        let expected = crate::windows_system_root().join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert!(expected.is_file(), "expected Windows PowerShell at {}", expected.display());
+        assert_eq!(SpeechBackend::detect(), Some(SpeechBackend::WindowsPowerShell(expected)));
     }
 
     #[test]

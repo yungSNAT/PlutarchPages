@@ -169,8 +169,7 @@ pub(crate) fn end_tree(child: &mut Child) {
     {
         use std::os::windows::process::CommandExt;
         // taskkill ends the tree (/T) by force (/F). It is part of every Windows installation.
-        let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        let _ = Command::new(system.join("System32").join("taskkill.exe"))
+        let _ = Command::new(crate::windows_system_root().join("System32").join("taskkill.exe"))
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -285,5 +284,24 @@ mod tests {
         assert!(cleaned.get());
         assert!(matches!(run(1), Ended::Done));
         assert!(matches!(run(2), Ended::Done));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn end_tree_terminates_and_reaps_a_running_windows_child() {
+        let mut cmd = Command::new(crate::windows_system_root().join("System32").join("findstr.exe"));
+        cmd.arg("^$").stdin(Stdio::piped());
+        let mut child = spawn(cmd, "findstr").expect("spawn findstr");
+        let _stdin = child.stdin.take();
+        assert!(child.try_wait().expect("poll running child").is_none(), "child should wait on open stdin");
+        end_tree(&mut child);
+        let exited = child.try_wait().expect("poll terminated child").is_some();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(exited, "end_tree must terminate and reap the child");
     }
 }
