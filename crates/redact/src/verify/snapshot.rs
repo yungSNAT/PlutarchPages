@@ -95,7 +95,12 @@ impl Snapshot {
             let removed: Vec<Removed> = {
                 let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images);
                 scope.removed = Some(Vec::new());
-                process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY);
+                // A walk that stopped (a refusal, or an image copy that doesn't read back) saw
+                // only part of what goes, and so would leave the proof too little to look for:
+                // the capture fails as `apply` would.
+                if let Some(error) = process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY).error {
+                    return Err(error.on_page(pi + 1));
+                }
                 scope.removed.take().unwrap_or_default()
             };
             let lines = joined(&removed);

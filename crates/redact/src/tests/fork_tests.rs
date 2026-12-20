@@ -1306,3 +1306,68 @@ fn a_copy_past_the_runs_allowance_stops_the_run_for_the_allowance() {
         assert_eq!(refused.err(), Some(RedactError::ImagesPastAllowance), "{filter}");
     }
 }
+
+/// An image whose data is in another file (`/F`), which a reader may draw instead of the samples
+/// here, can't be cleared in this file: under a mark it is removed whole and reported removed,
+/// whether this file holds samples for it or not.
+#[test]
+fn an_image_whose_data_is_in_another_file_is_removed_under_a_mark() {
+    let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /F (ext.bin)";
+    for samples in [[0xFFu8; 4].as_slice(), &[]] {
+        let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, samples)]);
+        mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed), (0, 1), "{} samples", samples.len());
+        assert!(!content(&doc, 0).contains("Do"), "{} samples: {}", samples.len(), content(&doc, 0));
+    }
+}
+
+/// The snapshot walks the page as `apply` does. A walk that stopped saw only part of what goes,
+/// which would leave the proof too little to look for: the capture fails with `apply`'s error.
+#[test]
+fn a_snapshot_whose_walk_stopped_fails() {
+    let deep = [b"q ".repeat(crate::interp::MAX_SAVED_STATES + 1), b"BT /F1 10 Tf 10 100 Td (SECRET) Tj ET".to_vec()].concat();
+    let mut doc = one_page(&deep, "", vec![]);
+    mark(&mut doc, 0, &[[5.0, 95.0, 50.0, 110.0]], "");
+    let refused = crate::verify::Snapshot::capture(&doc, None);
+    assert!(matches!(&refused, Err(RedactError::PageRefused { page: 1, reason }) if reason.contains("4096")), "{refused:?}");
+
+    let (content, rect) = (b"q 256 0 0 64 0 0 cm /Im Do Q".as_slice(), [0.5, 40.5, 60.5, 60.5]);
+    for (filter, coded) in coded_scans() {
+        let doc = marked_scan(&filter, &coded, content, rect);
+        assert!(crate::verify::Snapshot::capture(&doc, None).is_ok(), "{filter}");
+        crate::image::IGNORE_CLEARING.with(|c| c.set(true));
+        let refused = crate::verify::Snapshot::capture(&doc, None);
+        crate::image::IGNORE_CLEARING.with(|c| c.set(false));
+        assert_eq!(refused.err(), Some(RedactError::ImageUnproven { page: 1, image: ObjRef::new(7, 0) }), "{filter}");
+    }
+}
+
+/// An image of the largest size clearing takes, coded in a few bytes, under many marks: going
+/// through its pixels for each mark is paid from the run's allowance, so the run stops for want
+/// of allowance where decoding alone fits, and the document stays as it was.
+#[test]
+fn many_marks_over_a_large_image_stop_at_the_runs_allowance() {
+    const SIDE: u32 = 8192;
+    const STRIPS: u64 = 32;
+    assert_eq!(u64::from(SIDE) * u64::from(SIDE), crate::image::MAX_PIXELS);
+    let coded = pdfcraft_filters::encode_g4(&vec![0xFF; (SIDE / 8 * SIDE) as usize], SIDE, SIDE).unwrap();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {SIDE} /Rows {SIDE} >>"
+    );
+    let mut doc = one_page(b"q 256 0 0 256 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, &coded)]);
+    // Strips the height of the image: each touches every row.
+    let strips: Vec<[f64; 4]> = (0..STRIPS).map(|k| [4.0 + 7.0 * k as f64, -1.0, 5.0 + 7.0 * k as f64, 257.0]).collect();
+    mark(&mut doc, 0, &strips, "");
+    let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
+    let mut probe = pdfcraft_cos::ImageBudget::with_work(u64::MAX);
+    probe.decode(&doc, s, 1 << 30).unwrap();
+    // Room to decode the image and its copy twice over, short of one pass of the marks over it.
+    let allowance = 8 * (u64::MAX - probe.work_left());
+    assert!(allowance < STRIPS * crate::image::MAX_PIXELS, "{allowance}");
+    let before = content(&doc, 0);
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(allowance));
+    assert_eq!(refused.err(), Some(RedactError::ImagesPastAllowance));
+    assert_eq!(content(&doc, 0), before);
+    assert_eq!(named_stream(&doc, 0, b"Im").map(|s| s.raw), Some(coded));
+}

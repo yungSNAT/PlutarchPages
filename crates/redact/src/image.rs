@@ -5,8 +5,10 @@
 //! CCITT fax and JBIG2 images decode through `ImageBudget::decode`, but for Group 3 on
 //! bytes, which PdfCraft's renderer may draw as other rows, and a JBIG2 page of other rows than the
 //! image's. Images whose codec PdfCraft can't decode (DCT, JPX), and those, return `None`, and the
-//! caller removes the whole image instead; that is fail-closed. A copy stored as Group 4 or JBIG2
-//! is decoded again, as a reader decodes it, and must give every pixel cleared that was to be and
+//! caller removes the whole image instead; that is fail-closed. So do images whose data is in
+//! another file (`/F`), and those whose pixels the run's allowance can't go through for every
+//! region (each region against each pixel is paid for). A copy stored as Group 4 or JBIG2 is
+//! decoded again, as a reader decodes it, and must give every pixel cleared that was to be and
 //! every other as the original had it; one that doesn't stops the redaction ([`Refusal::Unproven`]).
 
 use pdfcraft_content::{Matrix, overlaps};
@@ -104,6 +106,20 @@ impl Footprint<'_> {
         self.rects.iter().any(|r| overlaps(*r, pixel_box, 0.0))
     }
 
+    /// Pays the run's `budget` for going through the pixels once, as [`Footprint::clear`] and
+    /// [`reads_back`] do: every region against each row, and against each pixel of a row one
+    /// touches. Decoding paid for the pixels alone, which a few bytes of a large image ask for, so
+    /// with many regions this is the work that counts. `false` once the allowance is spent: the
+    /// image is then refused, as one past it is.
+    fn pay(&self, budget: &mut ImageBudget) -> bool {
+        let regions = self.rects.len() as u64;
+        if !budget.pay_pixels((self.h as u64).saturating_mul(regions)) {
+            return false;
+        }
+        let touched = (0..self.h).filter(|&j| self.row(j).is_some()).count() as u64;
+        budget.pay_pixels(touched.saturating_mul(self.w as u64).saturating_mul(regions))
+    }
+
     /// Sets each sample bit of every pixel a region touches in `data` (rows `row_bits` apart,
     /// pixels `bits_per_pixel` wide) to `clear_bit`. Gives the pixels cleared, or `None` when one
     /// lies past `data`. The caller checks that `data`'s size in bits fits, so no index overflows.
@@ -134,7 +150,8 @@ impl Footprint<'_> {
 
 /// Whether `copy`, decoded as a reader decodes it (within `allowance` and the run's `budget`),
 /// gives the one-bit `original` with every pixel `area` touches set to `clear_bit` and every other
-/// unchanged. A copy that can't be decoded, or decodes to fewer rows, doesn't.
+/// unchanged. A copy that can't be decoded, or decodes to fewer rows, doesn't, nor does one whose
+/// pixels the allowance can't go through ([`Footprint::pay`]).
 fn reads_back(
     doc: &Document,
     copy: &Stream,
@@ -145,6 +162,9 @@ fn reads_back(
     budget: &mut ImageBudget,
 ) -> bool {
     let Ok(decoded) = budget.decode(doc, copy, allowance) else { return false };
+    if !area.pay(budget) {
+        return false;
+    }
     let row = area.w.div_ceil(8);
     (0..area.h).all(|j| {
         let touched = area.row(j);
@@ -160,7 +180,9 @@ fn reads_back(
 
 fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Cleared> {
     // Separate masks can retain the original image data.
-    if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
+    // Data in another file can't be cleared from this one, and a reader may draw it instead of
+    // what is here: the image goes whole.
+    if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") || data_elsewhere(doc, s) {
         return None;
     }
     let supported = |n: &[u8]| {
@@ -253,20 +275,21 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     // What a copy stored as Group 4 or JBIG2 is checked against.
     let original = bilevel.then(|| data.clone());
     let area = Footprint { ctm, rects, w, h };
+    // Past the allowance, as an image it can't decode is: removed, and `apply` refuses the run.
+    if !area.pay(budget) {
+        return None;
+    }
     // `bytes * 8` fits, and every bit index is below it.
     if area.clear(&mut data, row_bits, bits_per_pixel, clear_bit)? == 0 {
         return Some(Cleared::Untouched);
     }
     let mut dict = s.dict.clone();
     // `/Metadata` holds the original image's XMP packet and must not carry over onto a
-    // partly redacted image.
-    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata"] {
+    // partly redacted image. The copy's data is all here: `/F` (null, or a reference to no
+    // object, as the original's can only be) and the parameters of data in another file go, so
+    // that nothing can point a reader elsewhere.
+    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata", b"F", b"FFilter", b"FDecodeParms"] {
         dict.remove(key);
-    }
-    if !data_elsewhere(doc, s) {
-        // Parameters for data in another file mean nothing without `/F`, but may name a dictionary.
-        dict.remove(b"FFilter");
-        dict.remove(b"FDecodeParms");
     }
     #[cfg(test)]
     let data = if IGNORE_CLEARING.with(std::cell::Cell::get) { original.clone().unwrap_or(data) } else { data };
