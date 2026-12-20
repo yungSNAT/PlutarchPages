@@ -30,15 +30,15 @@ This is the sequence used for v0.23.0 and v0.24.0.
 2. **Merge it and wait for `ci.yml` on `main`.** The run for the merge commit must pass. The
    workflow's `version` job refuses a push to `release` whose commit has no passing `ci.yml` run on
    `main`.
-3. **Tag the merge commit.** A person makes a signed annotated tag `vX.Y.Z` on that commit and
-   pushes it:
+3. **Tag the merge commit.** Set `merge_sha` to the full commit ID from the passing run in step 2.
+   Use the release version in place of `0.3.0` in these commands.
 
    ```sh
-   git tag -s -a v0.3.0 -m "PdfCraft v0.3.0" <merge commit>
+   git tag -s -a v0.3.0 -m "PdfCraft v0.3.0" "${merge_sha:?}"
    git push origin v0.3.0
    ```
 4. **Fast-forward the protected `release` branch to the same commit.** Never force it:
-   `git push origin <merge commit>:release`. A merge commit made on `release` would have no `ci.yml`
+   `git push origin "${merge_sha:?}:refs/heads/release"`. A merge commit made on `release` would have no `ci.yml`
    run on `main` and would stop at step 2's check.
 5. **Wait for the draft.** The workflow builds and tests every package, which takes about an hour.
    The `draft` job refuses a tag that sits on any other commit than the one pushed, and refuses a
@@ -73,8 +73,8 @@ pushing to `release`: a push to `ryan/release-*`, or a manual run with `targets`
 a manual run to the packages being worked on; the package-list check is skipped for such a run. The
 optional `version` input (such as `0.3.0-rc.1`) overrides `Cargo.toml` for that run only; each job
 applies it with `cargo xtask version set` before building, so the binaries report it too
-(`gh workflow run release.yml --ref <branch>`). The nightly run on `main` builds everything except
-macOS.
+(`gh workflow run release.yml --ref <branch>`). The nightly run on `main` builds all targets,
+including macOS.
 
 ## What gets built
 
