@@ -1343,31 +1343,27 @@ fn a_snapshot_whose_walk_stopped_fails() {
     }
 }
 
-/// An image of the largest size clearing takes, coded in a few bytes, under many marks: going
-/// through its pixels for each mark is paid from the run's allowance, so the run stops for want
-/// of allowance where decoding alone fits, and the document stays as it was.
+/// An image of the largest size clearing takes, coded in a few bytes, under many marks: decoding
+/// it fits the run's allowance, but going through its pixels for each mark is paid from it too,
+/// and doesn't. The run stops for want of allowance before going through them, and the document
+/// stays as it was.
 #[test]
 fn many_marks_over_a_large_image_stop_at_the_runs_allowance() {
     const SIDE: u32 = 8192;
-    const STRIPS: u64 = 32;
+    const STRIPS: u64 = 320;
     assert_eq!(u64::from(SIDE) * u64::from(SIDE), crate::image::MAX_PIXELS);
     let coded = pdfcraft_filters::encode_g4(&vec![0xFF; (SIDE / 8 * SIDE) as usize], SIDE, SIDE).unwrap();
     let dict = format!(
         "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {SIDE} /Rows {SIDE} >>"
     );
     let mut doc = one_page(b"q 256 0 0 256 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, &coded)]);
-    // Strips the height of the image: each touches every row.
-    let strips: Vec<[f64; 4]> = (0..STRIPS).map(|k| [4.0 + 7.0 * k as f64, -1.0, 5.0 + 7.0 * k as f64, 257.0]).collect();
+    // Thin strips the height of the image: each touches every row.
+    let strips: Vec<[f64; 4]> = (0..STRIPS).map(|k| [2.0 + 0.75 * k as f64, -1.0, 2.25 + 0.75 * k as f64, 257.0]).collect();
     mark(&mut doc, 0, &strips, "");
-    let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
-    let mut probe = pdfcraft_cos::ImageBudget::with_work(u64::MAX);
-    probe.decode(&doc, s, 1 << 30).unwrap();
-    // Room to decode the image and its copy twice over, short of one pass of the marks over it.
-    let allowance = 8 * (u64::MAX - probe.work_left());
+    let allowance = pdfcraft_cos::ImageBudget::new(&doc).work_left();
     assert!(allowance < STRIPS * crate::image::MAX_PIXELS, "{allowance}");
     let before = content(&doc, 0);
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(allowance));
-    assert_eq!(refused.err(), Some(RedactError::ImagesPastAllowance));
+    assert_eq!(apply(&mut doc, None).err(), Some(RedactError::ImagesPastAllowance));
     assert_eq!(content(&doc, 0), before);
     assert_eq!(named_stream(&doc, 0, b"Im").map(|s| s.raw.to_vec()), Some(coded));
 }

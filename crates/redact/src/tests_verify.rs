@@ -1133,6 +1133,12 @@ fn a_malformed_form_matrix_or_bbox_is_unswept() {
         let form = stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 300] {dict}"), b"BT /F1 10 Tf 10 100 Td (x) Tj ET");
         let spec = Spec { resources: "/XObject << /Fm1 7 0 R >>", extra: vec![form], ..Spec::default() };
         let mut doc = marked_content(b"/Fm1 Do", spec);
+        // A malformed `/Matrix` stops the walk `apply` takes, and so the capture (PATCHES.md).
+        if dict.starts_with("/Matrix") {
+            let refused = Snapshot::capture(&doc, None);
+            assert!(matches!(&refused, Err(RedactError::PageRefused { page: 1, reason }) if reason.contains("/Matrix")), "{dict}: {refused:?}");
+            continue;
+        }
         let proof = prove_unapplied(&mut doc);
         assert_eq!(surface(&proof, Surface::ExtractedText).verdict, Verdict::Unswept, "{dict}: {}", proof.to_text());
         assert!(!proof.passed());

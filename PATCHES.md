@@ -41,6 +41,9 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `Snapshot::capture` fails with the walk's error, as `apply` does, where upstream ignores it.
   Code in `crates/redact/src/image.rs` and `verify/snapshot.rs`; tests in
   `crates/redact/src/tests/fork_tests.rs` and `crates/redact/src/image/tests/fork_tests.rs`.
+  Upstream's `a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one` expects
+  `Refusal::Remove` for a non-null `/F` and no `/F` on a copy, and
+  `a_malformed_form_matrix_or_bbox_is_unswept` expects the capture to refuse a malformed `/Matrix`.
 - **Copy-restricted documents** refuse text extraction through the tools, including `text_find`.
 - **`app.alert` replies** must be one of the alert's own button ids (1 OK, 2 Cancel, 3 No, 4 Yes).
   Upstream turns a reply of 1 (OK) on a Yes/No or Yes/No/Cancel alert into 2 (Cancel), which a
