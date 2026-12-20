@@ -1,0 +1,161 @@
+name: Pull request mutation
+
+# Mutation tests the lines a pull request changes in each workspace package's
+# src/, one job per changed package, so a pull request that touches several
+# crates gets a 45-minute job for each, run side by side. A missed or timed-out
+# mutant fails the run, as does a failing baseline, a tool error or a run cut
+# off before every mutant was tested. Unviable mutants (ones that do not build)
+# pass. Plain pull_request with read-only contents and no secrets, so pull
+# requests from forks are safe.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - Cargo.lock
+      - .github/workflows/pr-mutation.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  # From the merge base with the base branch tip, so commits that landed on the
+  # base, or that the branch merged in from it, are not counted. vendor/ and the
+  # fuzz crates are not workspace members, so cargo metadata leaves them out.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+      packages: ${{ steps.plan.outputs.packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: List the changed packages
+        id: plan
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$BASE_REF" "$HEAD_SHA")
+          dirs=$(git diff --name-only "$base" "$HEAD_SHA" -- 'crates/*/src/*.rs' 'apps/*/src/*.rs' 'xtask/src/*.rs' \
+            | sed 's|/src/.*||' | sort -u | jq -Rsc 'split("\n") | map(select(. != ""))')
+          packages=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -c --arg root "$PWD/" --argjson dirs "$dirs" \
+              '[.packages[] | {dir: (.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")), name} | select(.dir | IN($dirs[]))]')
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+          if [ "$packages" = '[]' ]; then
+            echo "No Rust change under a workspace package's src/ since ${base:0:12}, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  mutants:
+    needs: plan
+    if: needs.plan.outputs.packages != '[]'
+    name: mutants (${{ matrix.package.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.plan.outputs.packages) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+      # The tests that draw Chinese text need craft-fonts, as in ci.yml's coverage job.
+      CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+      CRAFT_FONTS_REQUIRED: '1'
+    steps:
+      # The head commit, so the tree matches the new side of the diff.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+          persist-credentials: false
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+      - name: Install Linux build dependencies
+        uses: storytold/craft-common-actions/actions/install-apt-packages@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+        with:
+          packages: >-
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+            libgtk-3-dev qpdf poppler-utils
+      - name: Collect the package's Rust diff
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIR: ${{ matrix.package.dir }}
+        run: git diff "$BASE" "$HEAD_SHA" -- "$DIR/src/*.rs" > "$RUNNER_TEMP/pr.diff"
+      - name: Install the Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      # Never saves, so pull requests cannot evict main's caches. It restores
+      # nothing either: CI's coverage cache holds an instrumented stable build,
+      # and CARGO_PROFILE_TEST_DEBUG=0 on 1.100.1 here would rebuild it all.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # --in-place reuses one target directory for every mutant in this
+      # disposable checkout. Exit codes: 0 every viable mutant caught, 2 missed,
+      # 3 timeout, 4 failing baseline, 124 stopped at the soft limit.
+      - name: Mutate the changed lines
+        env:
+          PACKAGE: ${{ matrix.package.name }}
+        run: |
+          set -euo pipefail
+          [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
+          code=0
+          timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place --package "$PACKAGE" \
+            --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 || code=$?
+          {
+            echo "## Mutation testing of changed lines in $PACKAGE"
+            echo
+            echo "cargo-mutants exit code: $code"
+            echo
+            for kind in caught missed timeout unviable; do
+              n=$(grep -cs . "mutants.out/$kind.txt" || true)
+              echo "- $kind: ${n:-0}"
+            done
+            for kind in missed timeout; do
+              if [ -s "mutants.out/$kind.txt" ]; then
+                printf '\n### %s mutants\n\n```\n' "${kind^}"
+                cat "mutants.out/$kind.txt"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Keep the mutants output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out-${{ github.event.pull_request.number }}-${{ matrix.package.name }}-${{ github.run_attempt }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 7
