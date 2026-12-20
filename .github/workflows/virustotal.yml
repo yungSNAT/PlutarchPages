@@ -3,7 +3,8 @@ name: VirusTotal
 # Uploads each file of a published release to VirusTotal and links the reports in the
 # release notes. It needs the repository secret VT_API_KEY.
 on:
-  # release.yml only drafts a release; a person publishing the draft raises this event.
+  # A person publishing a release raises this event. release.yml's own publishing doesn't (GITHUB_TOKEN
+  # events start no workflows), so release.yml dispatches this workflow with the tag instead.
   release:
     types: [published]
   workflow_dispatch:

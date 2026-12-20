@@ -1,7 +1,7 @@
 name: Release
 
 # Builds unsigned Windows, Linux, macOS, FreeBSD and web packages. A push to `release` also drafts
-# the GitHub release; publishing the draft is a person's decision. A push to `ryan/release-*` is a
+# the GitHub release, checks the draft and publishes it (the `publish` job). A push to `ryan/release-*` is a
 # dry run: it builds and tests the same packages and drafts nothing. A manual run is a dry run too,
 # and `targets` limits it to the packages being worked on, as each full run takes 300 to 700
 # runner-minutes (macOS counted at 10). Before pushing to `release`, make one full dry run of the
@@ -896,3 +896,46 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: artifacts/*
+
+  # Checks the draft as a person did before publishing it, then publishes it with one PATCH
+  # (packaging/release_publish.rs). A failed check leaves the draft unpublished; a failed read-back
+  # leaves it published. Either way the job fails for a person to look at, and nothing is deleted.
+  # Rerunning it downloads the files again and repeats every check.
+  publish:
+    name: Check and publish the draft
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+    needs: [version, draft]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      attestations: read # Verify each file's provenance attestation.
+      contents: write # Read the draft (drafts need write access) and publish it.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The runner's own Rust builds the helper.
+      - name: Check the draft and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          rustc --edition=2024 -D warnings packaging/release_publish.rs -o "$RUNNER_TEMP/release-publish"
+          "$RUNNER_TEMP/release-publish" "$GITHUB_REPOSITORY" "v$VERSION" "$GITHUB_SHA" "$RUNNER_TEMP/publish"
+
+  # A release published with GITHUB_TOKEN raises no `release` event for other workflows, so the
+  # VirusTotal scan that a person's publishing starts is started here instead.
+  virustotal:
+    name: Start the VirusTotal scan
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # Dispatch virustotal.yml.
+    steps:
+      - name: Dispatch virustotal.yml for the published tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh workflow run virustotal.yml --ref main -f tag="v$VERSION"
