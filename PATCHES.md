@@ -33,6 +33,17 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `crates/redact/src/tests/fork_tests.rs` and `crates/redact/src/image/tests/fork_tests.rs`.
   Upstream's `a_jbig2_image_past_the_runs_allowance_stops_the_run` matches `Refusal::Remove`
   where it matched `Err(())`.
+- **Redaction** removes an image whose data is in another file (`/F`) whole, unread, where
+  upstream clears the samples in this file and keeps `/F`, which a reader may draw instead. A
+  cleared copy carries no `/F`, `/FFilter` or `/FDecodeParms`. Going through an image's pixels
+  for each region, to clear them and to read a copy back, is paid from the run's image allowance
+  (`Footprint::pay`), so many marks over a large image stop the run with `ImagesPastAllowance`.
+  `Snapshot::capture` fails with the walk's error, as `apply` does, where upstream ignores it.
+  Code in `crates/redact/src/image.rs` and `verify/snapshot.rs`; tests in
+  `crates/redact/src/tests/fork_tests.rs` and `crates/redact/src/image/tests/fork_tests.rs`.
+  Upstream's `a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one` expects
+  `Refusal::Remove` for a non-null `/F` and no `/F` on a copy, and
+  `a_malformed_form_matrix_or_bbox_is_unswept` expects the capture to refuse a malformed `/Matrix`.
 - **Copy-restricted documents** refuse text extraction through the tools, including `text_find`.
 - **`app.alert` replies** must be one of the alert's own button ids (1 OK, 2 Cancel, 3 No, 4 Yes).
   Upstream turns a reply of 1 (OK) on a Yes/No or Yes/No/Cancel alert into 2 (Cancel), which a
