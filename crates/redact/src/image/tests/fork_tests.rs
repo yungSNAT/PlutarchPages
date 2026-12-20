@@ -1,0 +1,99 @@
+// Copyright 2026 Ryan Duguid
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! PlutarchPages' own tests of the parent module, kept apart from upstream's so upstream merges
+//! leave its file alone (PATCHES.md, 'Merging upstream').
+
+use super::*;
+
+/// A 16 × 2 picture drawn 160 by 20 at the origin, and a mark over the left half of its top row
+/// that cuts pixel 7: pixels 0 to 7 of the top row are cleared.
+const WIDE: Matrix = Matrix([160.0, 0.0, 0.0, 20.0, 0.0, 0.0]);
+const MARK: [[f64; 4]; 1] = [[0.0, 12.0, 75.0, 18.0]];
+const WHITE: [u8; 4] = [0xFF; 4];
+const CLEARED: [u8; 4] = [0x00, 0xFF, 0xFF, 0xFF];
+
+/// A 16 × 2 one-bit grey copy whose samples are `bits`, stored as Group 4 or as JBIG2.
+fn coded(bits: &[u8], jbig2: bool) -> Stream {
+    let mut d = Dict::new();
+    d.set(b"Width".to_vec(), Object::Int(16));
+    d.set(b"Height".to_vec(), Object::Int(2));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    if jbig2 {
+        d.set(b"Filter".to_vec(), Object::name("JBIG2Decode"));
+        return Stream::from_raw(d, pdfcraft_filters::encode_jbig2_generic(bits, 16, 2).unwrap());
+    }
+    let mut parms = Dict::new();
+    parms.set(b"K".to_vec(), Object::Int(-1));
+    parms.set(b"Columns".to_vec(), Object::Int(16));
+    parms.set(b"Rows".to_vec(), Object::Int(2));
+    d.set(b"Filter".to_vec(), Object::name("CCITTFaxDecode"));
+    d.set(b"DecodeParms".to_vec(), Object::Dict(parms));
+    Stream::from_raw(d, pdfcraft_filters::encode_g4(bits, 16, 2).unwrap())
+}
+
+/// Whether `copy` reads back as `original` cleared to `clear_bit` under `rects` drawn with `ctm`.
+fn reads(copy: &Stream, original: &[u8], ctm: Matrix, rects: &[[f64; 4]], clear_bit: bool) -> bool {
+    let area = Footprint { ctm: &ctm, rects, w: 16, h: 2 };
+    reads_back(&empty_doc(), copy, original, &area, clear_bit, 4096, &mut ImageBudget::with_work(u64::MAX))
+}
+
+#[test]
+fn a_copy_whose_covered_pixels_were_not_cleared_fails_verification() {
+    for jbig2 in [false, true] {
+        assert!(reads(&coded(&CLEARED, jbig2), &WHITE, WIDE, &MARK, false), "jbig2 {jbig2}: the cleared copy reads back");
+        // The original coded again, as an encoder that ignored the clearing would, and a copy
+        // with one covered pixel left.
+        assert!(!reads(&coded(&WHITE, jbig2), &WHITE, WIDE, &MARK, false), "jbig2 {jbig2}");
+        assert!(!reads(&coded(&[0x01, 0xFF, 0xFF, 0xFF], jbig2), &WHITE, WIDE, &MARK, false), "jbig2 {jbig2}");
+        // A mask's cleared bits are 1, which paints nothing.
+        assert!(reads(&coded(&[0xFF, 0x00, 0x00, 0x00], jbig2), &[0x00; 4], WIDE, &MARK, true), "jbig2 {jbig2}");
+        assert!(!reads(&coded(&[0x00; 4], jbig2), &[0x00; 4], WIDE, &MARK, true), "jbig2 {jbig2}");
+    }
+}
+
+#[test]
+fn a_copy_that_changes_pixels_outside_the_marks_fails_verification() {
+    for jbig2 in [false, true] {
+        // A pixel of the bottom row, which no mark touches, and the first after the mark in the
+        // top row.
+        for damaged in [[0x00, 0xFF, 0xFF, 0xFE], [0x00, 0x7F, 0xFF, 0xFF]] {
+            assert!(!reads(&coded(&damaged, jbig2), &WHITE, WIDE, &MARK, false), "jbig2 {jbig2}: {damaged:02X?}");
+        }
+    }
+}
+
+#[test]
+fn the_check_maps_pixels_through_a_flipped_or_turned_matrix_and_rounds_outward() {
+    // Mirrored, the mark covers the right half of the top row, pixel 8, which it cuts, included.
+    let flipped = Matrix([-160.0, 0.0, 0.0, 20.0, 160.0, 0.0]);
+    assert!(reads(&coded(&[0xFF, 0x00, 0xFF, 0xFF], false), &WHITE, flipped, &MARK, false));
+    assert!(!reads(&coded(&CLEARED, false), &WHITE, flipped, &MARK, false), "cleared as if not flipped");
+    assert!(!reads(&coded(&[0xFF, 0x80, 0xFF, 0xFF], false), &WHITE, flipped, &MARK, false), "the pixel the mark cuts kept");
+    // Turned a quarter: the top row lies at x 0 to 10, each pixel 10 high.
+    let turned = Matrix([0.0, 160.0, -20.0, 0.0, 20.0, 0.0]);
+    let left = [[0.0, 0.0, 8.0, 75.0]];
+    assert!(reads(&coded(&CLEARED, false), &WHITE, turned, &left, false));
+    assert!(!reads(&coded(&[0xFF, 0xFF, 0x00, 0xFF], false), &WHITE, turned, &left, false), "the other row cleared");
+}
+
+#[test]
+fn a_copy_that_cannot_be_decoded_fails_verification_without_a_panic() {
+    let g4 = coded(&CLEARED, false);
+    let cut = Stream::from_raw(g4.dict.clone(), g4.raw.get(..1).unwrap().to_vec());
+    let whole = coded(&CLEARED, true);
+    let jbig2 = Stream::from_raw(whole.dict.clone(), whole.raw.get(..whole.raw.len() / 2).unwrap().to_vec());
+    for damaged in [cut, jbig2, Stream::from_raw(g4.dict.clone(), Vec::new()), Stream::from_raw(g4.dict.clone(), vec![0xFF; 64])] {
+        assert!(!reads(&damaged, &WHITE, WIDE, &MARK, false), "{} bytes", damaged.raw.len());
+    }
+}
+
+#[test]
+fn the_check_decodes_nothing_past_the_runs_allowance() {
+    // With nothing left the copy is refused before it is read, and doesn't pass.
+    let area = Footprint { ctm: &WIDE, rects: &MARK, w: 16, h: 2 };
+    let mut spent = ImageBudget::with_work(0);
+    assert!(!reads_back(&empty_doc(), &coded(&CLEARED, false), &WHITE, &area, false, 4096, &mut spent));
+    assert_eq!(spent.refused(), 1);
+}

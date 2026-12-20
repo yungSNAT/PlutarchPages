@@ -25,6 +25,14 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `an_xobject_of_unknown_subtype_under_a_mark_goes` in `crates/redact/src/tests.rs`. A page whose
   drawn content is too large or can't be read to check refuses with `Unchecked` instead. An inline widget under a mark is
   removed with its field, as upstream does (`an_inline_widget_under_a_mark_takes_its_field`).
+- **Redaction** decodes a cleared copy of a one-bit image stored as Group 4 or JBIG2 again before
+  using it: every pixel a mark touches must read back cleared and every other as the decoded
+  original had it, or the run refuses with `ImageUnproven`; a copy the run's allowance can't read
+  back refuses it with `ImagesPastAllowance`. Upstream trusts the encoders. Code in
+  `crates/redact/src/image.rs` (`Footprint`, `reads_back`, `Refusal`) and `interp.rs`; tests in
+  `crates/redact/src/tests/fork_tests.rs` and `crates/redact/src/image/tests/fork_tests.rs`.
+  Upstream's `a_jbig2_image_past_the_runs_allowance_stops_the_run` matches `Refusal::Remove`
+  where it matched `Err(())`.
 - **Copy-restricted documents** refuse text extraction through the tools, including `text_find`.
 - **`app.alert` replies** must be one of the alert's own button ids (1 OK, 2 Cancel, 3 No, 4 Yes).
   Upstream turns a reply of 1 (OK) on a Yes/No or Yes/No/Cancel alert into 2 (Cancel), which a
