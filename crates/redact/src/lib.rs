@@ -83,6 +83,12 @@ pub enum RedactError {
     UnreadableAnnotation { page: usize, annotation: usize },
     #[error("redaction could not be verified: {0} item(s) were still found under the marks, so nothing was changed")]
     Residue(usize),
+    /// The cleared copy of an image, stored as Group 4 or JBIG2, doesn't decode to the original
+    /// with exactly the pixels under the marks cleared, or can't be decoded again.
+    #[error(
+        "redaction could not be verified: the cleared copy of image {image} on page {page} doesn't decode to its pixels under the marks cleared and the others unchanged, so nothing was changed"
+    )]
+    ImageUnproven { page: usize, image: ObjRef },
     /// A mark's overlay text has a character Helvetica can't draw; nothing was redacted.
     #[error("page {page} cannot be redacted safely: {reason}; nothing was changed")]
     Pattern { page: usize, reason: PatternProblem },
