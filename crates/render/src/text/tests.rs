@@ -378,6 +378,26 @@ fn actual_text_boxes_keep_superscripts_and_glyphs_drawn_after_another_line() {
     assert_eq!(boxed(6, "Indent"), small_box);
 }
 
+/// More small lines set over the first glyph than `merge` remembers (8) still stay out of the
+/// replacement's box: each is over the first glyph's place along the line.
+#[test]
+fn actual_text_boxes_keep_many_small_lines_over_the_first_glyph_out() {
+    let raised: String = (0..10).map(|k| format!("1 0 0 1 20 {} Tm (a) Tj ", 210.5 + 0.6 * f64::from(k))).collect();
+    let pdf = marked_pages(&[
+        &format!("BT /Span <</ActualText (Q)>> BDC /F1 20 Tf 1 0 0 1 20 200 Tm (a) Tj /F1 1 Tf {raised}EMC ET"),
+        "BT /Span <</ActualText (Q)>> BDC /F1 20 Tf 1 0 0 1 20 200 Tm (a) Tj EMC ET",
+        &format!("BT /F1 1 Tf {raised}ET"),
+    ]);
+    // The small lines are drawn and read on their own.
+    assert_eq!(marked_text(&pdf, 2).plain_text().matches('a').count(), 10);
+    let boxed = |page: usize| {
+        let t = marked_text(&pdf, page);
+        assert_eq!(t.plain_text(), "Q");
+        t.glyphs.iter().find(|g| g.text == "Q").map(|g| g.rect).unwrap()
+    };
+    assert_eq!(boxed(0), boxed(1));
+}
+
 /// A vertical glyph is as wide across its column as its horizontal width, centred on the column
 /// (ISO 32000-2 §9.7.4.3), so its place across the column is the middle, whatever its width: a
 /// glyph three times as wide in the next column, 18 units away on either side, stays out of the
