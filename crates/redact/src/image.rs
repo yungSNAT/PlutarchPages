@@ -65,23 +65,18 @@ struct Footprint<'a> {
 }
 
 impl Footprint<'_> {
-    /// Row `j`'s bounds in image space, which has its origin at the bottom left; row 0 is at the top.
-    fn rows(&self, j: usize) -> (f64, f64) {
-        (1.0 - (j + 1) as f64 / self.h as f64, 1.0 - j as f64 / self.h as f64)
-    }
-
-    /// Whether a region touches row `j`.
-    fn row(&self, j: usize) -> bool {
-        let (v0, v1) = self.rows(j);
+    /// Row `j`'s bounds in image space, which has its origin at the bottom left (row 0 is at the
+    /// top), when a region touches the row.
+    fn row(&self, j: usize) -> Option<(f64, f64)> {
+        let (v0, v1) = (1.0 - (j + 1) as f64 / self.h as f64, 1.0 - j as f64 / self.h as f64);
         let row_box = self.ctm.bbox([0.0, v0, 1.0, v1]);
-        self.rects.iter().any(|r| overlaps(*r, row_box, 0.0))
+        self.rects.iter().any(|r| overlaps(*r, row_box, 0.0)).then_some((v0, v1))
     }
 
-    /// Whether a region touches pixel `i` of row `j`. The bounding box may cover extra pixels for
-    /// a rotated or skewed image; that conservative over-clear prevents a touched sample surviving
-    /// in the file.
-    fn pixel(&self, i: usize, j: usize) -> bool {
-        let (v0, v1) = self.rows(j);
+    /// Whether a region touches pixel `i` of the row [`Footprint::row`] bounds by `(v0, v1)`. The
+    /// bounding box may cover extra pixels for a rotated or skewed image; that conservative
+    /// over-clear prevents a touched sample surviving in the file.
+    fn pixel(&self, i: usize, (v0, v1): (f64, f64)) -> bool {
         let (u0, u1) = (i as f64 / self.w as f64, (i + 1) as f64 / self.w as f64);
         let pixel_box = self.ctm.bbox([u0, v0, u1, v1]);
         self.rects.iter().any(|r| overlaps(*r, pixel_box, 0.0))
@@ -92,8 +87,8 @@ impl Footprint<'_> {
     /// lies past `data`. The caller checks that `data`'s size in bits fits, so no index overflows.
     fn clear(&self, data: &mut [u8], row_bits: usize, bits_per_pixel: usize, clear_bit: bool) -> Option<usize> {
         let mut cleared = 0usize;
-        for j in (0..self.h).filter(|&j| self.row(j)) {
-            for i in (0..self.w).filter(|&i| self.pixel(i, j)) {
+        for (j, v) in (0..self.h).filter_map(|j| Some((j, self.row(j)?))) {
+            for i in (0..self.w).filter(|&i| self.pixel(i, v)) {
                 cleared += 1;
                 let start = j * row_bits + i * bits_per_pixel;
                 for bit in start..start + bits_per_pixel {
@@ -131,7 +126,7 @@ fn reads_back(
             // Below the raster's size, which the caller checked fits.
             let (byte, shift) = (j * row + i / 8, 7 - i % 8);
             let (Some(got), Some(was)) = (decoded.get(byte), original.get(byte)) else { return false };
-            let want = if touched && area.pixel(i, j) { clear_bit } else { (was >> shift) & 1 == 1 };
+            let want = if touched.is_some_and(|v| area.pixel(i, v)) { clear_bit } else { (was >> shift) & 1 == 1 };
             (got >> shift) & 1 == u8::from(want)
         })
     })
