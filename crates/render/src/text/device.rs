@@ -102,7 +102,9 @@ pub(super) fn redraw_tolerance(rect: &[f32; 4]) -> f32 {
 /// ActualText replaces the whole marked-content sequence (ISO 32000-2 §14.9.4), so a replacement
 /// spanning several lines or writing directions still reads once, from its first line, and the
 /// glyphs after that line stand for nothing of their own. One box over several lines would break
-/// selection and line grouping. `None` when the first glyph's box isn't finite.
+/// selection and line grouping. `None` when the first glyph's box isn't finite, or when a
+/// replacement the content never closed (`closed` false) leaves the first glyph's baseline or
+/// writing direction.
 /// `vertical` says which glyphs are a vertical font's (missing ones are not).
 fn merge(drawn: &[Drawn], vertical: &[bool], text: String, closed: bool) -> Option<Drawn> {
     let first = drawn.first()?;
@@ -494,7 +496,7 @@ impl TextDevice {
                 continue;
             };
             let run = glyphs.get(range.clone()).unwrap_or_default();
-            let replacement = &self.replaced[k];
+            let Some(replacement) = self.replaced.get(k) else { continue };
             // Each redraw takes its own copy of the replacement, and one long replacement can
             // have many redraws: past the budget a redraw keeps its glyphs, as past the work budget.
             let Some(left) = text_left.checked_sub(replacement.text.len()) else {
