@@ -130,9 +130,33 @@ jobs:
         run: |
           set -euo pipefail
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
+          # Code inside #[cfg(windows)] or #[cfg(target_os = "windows")] items
+          # never compiles on Linux, so its mutants would all be reported as
+          # missed. Names are unique within their file; where a Windows item
+          # shares its name with another platform's, its lines are given.
+          skip=(
+            --exclude apps/pdfcraft/src/motion.rs
+            --exclude crates/sign/src/windows.rs
+            -E '^apps/pdfcraft/src/main\.rs:.*(replace | in )(taskbar_icon|install_taskbar_icon|set_taskbar_icon|windows_display_gpus)( |$)'
+            -E '^apps/pdfcraft/src/single_instance\.rs:.*(replace | in )session_id( |$)'
+            -E '^apps/pdfcraft/src/single_instance\.rs:(19[2-9]|200):'
+            -E '^crates/automation/src/bates\.rs:.*(replace | in )probe_files_for_resolved_outputs( |$)'
+            -E '^crates/automation/src/batch\.rs:(45[6-9]|4[6-9][0-9]|[56][0-9][0-9]|7[0-5][0-9]|760):'
+            -E '^crates/external/src/lib\.rs:.*(replace | in )windows_system_root( |$)'
+            -E '^crates/platform/src/owner_only\.rs:.*(replace | in )(system_tool|sid_lookups_on_this_thread|current_user_sid|restrict_to_owner|create_private_dir|set_access_list|icacls|read_with_sddl|sddl_of)( |$)'
+            -E '^crates/platform/src/zone\.rs:.*(replace | in )(read_zone|has_zone_id|zone_stream)( |$)'
+            -E '^crates/print/src/spool\.rs:.*(replace | in )(missing_print_dll_in|missing_print_dll|unavailable|print_ticket_provider|printer_papers_internal|resolve_paper_name)( |$)'
+            -E '^crates/print/src/spool\.rs:52[0-7]:'
+            -E '^crates/print/src/spool/windows_duplex\.rs:.*(replace | in )job( |$)'
+            -E '^crates/ui-egui/src/i18n\.rs:.*(replace | in )windows_ui_language( |$)'
+            -E '^crates/ui-egui/src/persist/paper\.rs:.*(replace | in )windows_paper( |$)'
+            -E '^crates/ui-egui/src/persist/units\.rs:.*(replace | in )windows_measure( |$)'
+            -E '^crates/ui-egui/src/tools/sign_ui\.rs:.*(replace | in )entry_unusable( |$)'
+            -E '^crates/ui-egui/src/platform/drag_pointer\.rs:(2[5-9]|3[0-6]):'
+          )
           code=0
           timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place --package "$PACKAGE" \
-            --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 || code=$?
+            --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 "${skip[@]}" || code=$?
           {
             echo "## Mutation testing of changed lines in $PACKAGE"
             echo
