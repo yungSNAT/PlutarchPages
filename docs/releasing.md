@@ -1,46 +1,80 @@
 # Releasing PdfCraft
 
-Every push to the `release` branch runs `.github/workflows/release.yml`. It builds installers for
-macOS, Windows, Linux, FreeBSD and the web, signs the ones it has certificates for, and creates or
-updates a **draft** GitHub Release named `PdfCraft v<version>`. Nobody sees a draft until a
-maintainer publishes it.
+A release is made from a tag and the `release` branch. Pushing the `release` branch runs
+`.github/workflows/release.yml`. It builds and tests the packages for macOS, Windows, Linux, FreeBSD
+and the web, signs every file with Sigstore, and creates a **draft** GitHub Release named
+`PlutarchPages v<version>`. Nobody sees a draft until a maintainer publishes it. The workflow does
+not create the tag: a person does, before pushing `release`.
+
+The workflow builds the packages without platform certificates (no Authenticode or Developer ID
+signing, no notarisation). What it adds is a Sigstore bundle per file, a build provenance
+attestation and `SHA256SUMS.txt`.
 
 The pipeline was ported from PhotoCraft's. User-facing names say **PdfCraft**; files, binaries and
 ids stay lowercase (`pdfcraft-<version>-<platform>-<arch>.<ext>`, `ai.storyteller.pdfcraft`).
 
 ## Cutting a release
 
-1. **Bump the version** on `main`. It lives only in `[workspace.package] version` in the root
-   `Cargo.toml`:
+This is the sequence used for v0.23.0 and v0.24.0.
+
+1. **Open a version-bump pull request.** It changes only `Cargo.toml` and `Cargo.lock` (see #418).
+   The version lives only in `[workspace.package] version` in the root `Cargo.toml`:
 
    ```sh
    cargo xtask version                 # prints the current version
    cargo xtask version set 0.3.0       # or 0.3.0-rc.1; updates Cargo.toml and Cargo.lock
    ```
 
-   Commit the change through the normal review flow (see the `Release: PdfCraft v0.2.1` PR).
-2. **Fast-forward `release` to `main`**: with your `main` up to date, run
-   `git push origin main:release`. The workflow starts by itself. It first checks that the commit
-   passed CI on `main`, so a merge commit made on `release` stops there.
-3. **Wait for the draft.** When every job has finished (notarization is the slow part), the
-   Releases page has a draft `PdfCraft v0.3.0` targeting the pushed commit, with every artifact
-   and `SHA256SUMS.txt`. The notes are generated from the merged PRs.
-4. **Check it.** Download an installer or two and read the job summaries. A `::warning::` there
-   means a signing secret was missing and that artifact is unsigned.
-5. **Publish** the draft in the GitHub UI. Publishing creates the `v0.3.0` tag. Versions with a
-   pre-release suffix (`-rc.1`) are marked as pre-releases.
+   Before merging, its hosted checks must pass and so must a release dry run. A push to a
+   `ryan/release-*` branch is a dry run (see **Test runs** below).
+2. **Merge it and wait for `ci.yml` on `main`.** The run for the merge commit must pass. The
+   workflow's `version` job refuses a push to `release` whose commit has no passing `ci.yml` run on
+   `main`.
+3. **Tag the merge commit.** A person makes a signed annotated tag `vX.Y.Z` on that commit and
+   pushes it:
 
-Pushing to `release` again before you publish rebuilds the same draft and replaces its assets.
-Once the draft is published, the workflow refuses to touch that version again, so bump it first.
+   ```sh
+   git tag -s -a v0.3.0 -m "PdfCraft v0.3.0" <merge commit>
+   git push origin v0.3.0
+   ```
+4. **Fast-forward the protected `release` branch to the same commit.** Never force it:
+   `git push origin <merge commit>:release`. A merge commit made on `release` would have no `ci.yml`
+   run on `main` and would stop at step 2's check.
+5. **Wait for the draft.** The workflow builds and tests every package, which takes about an hour.
+   The `draft` job refuses a tag that sits on any other commit than the one pushed, and refuses a
+   version that is already published. It writes `SHA256SUMS.txt`, signs it and every package, creates
+   the draft `PlutarchPages v0.3.0` targeting the pushed commit with the notes generated from the
+   merged PRs, then attests the files. Versions with a pre-release suffix (`-rc.1`) are marked as
+   pre-releases. The Windows x64 install test sometimes fails for reasons unrelated to the change;
+   re-run the failed jobs.
+6. **Check the draft** before publishing:
+   - the asset names match the previous release's, apart from the version;
+   - `sha256sum -c SHA256SUMS.txt` passes in a directory holding the downloaded assets;
+   - `gh attestation verify <file> --repo yungSNAT/PlutarchPages` passes for a few packages.
 
-**Test runs:** *Actions ▸ Release ▸ Run workflow* runs the whole pipeline by hand. The optional
-`version` input (such as `0.3.0-rc.1`) overrides `Cargo.toml` for that run only; each job applies it
-with `cargo xtask version set` before building, so the binaries report it too. The signing jobs
-(macOS, Windows) and the draft-release job use the `release` environment, so pick the `release`
-branch in the dialog for a full run. On any other branch the same dispatch is a **dry run**: the
-Linux, Flatpak, FreeBSD and web jobs build and check everything, the signing jobs are refused by the
-environment's branch rule, and the draft-release job (which needs them) is skipped, so nothing is
-published (`gh workflow run release.yml --ref <branch>`).
+   If the attestation step failed, re-run the `draft` job before publishing: the draft then exists
+   without attestations.
+7. **Publish** the draft in the GitHub UI, or through the API. In the API, send `tag_name` with
+   `draft=false` in the same request. Sending `draft=false` alone renamed the v0.24.0 release to
+   `untagged-…` and created a stray tag of that name, which then had to be repaired.
+8. **VirusTotal.** Publishing starts `.github/workflows/virustotal.yml`, which uploads each file and
+   links the reports in the release notes. To run it by hand for a published tag, use
+   *Actions ▸ VirusTotal ▸ Run workflow* with the `tag` input.
+
+Pushing to `release` again before you publish rebuilds the same draft and replaces its assets. Once
+the draft is published, the workflow refuses to touch that version again, so bump it first.
+
+**Test runs:** a push to a `ryan/release-*` branch, a manual run (*Actions ▸ Release ▸ Run workflow*)
+on any branch and the nightly schedule are **dry runs**. They build and test the same packages but
+skip the CI-on-`main` check and the `draft` job, so nothing is signed or published. A full run takes
+300 to 700 runner-minutes (macOS counted at 10), so make one full dry run of the commit before
+pushing to `release`: a push to `ryan/release-*`, or a manual run with `targets` empty. The optional
+`targets` input (`windows linux macos riscv64 freebsd web`; `linux` includes Flatpak and Arch) limits
+a manual run to the packages being worked on; the package-list check is skipped for such a run. The
+optional `version` input (such as `0.3.0-rc.1`) overrides `Cargo.toml` for that run only; each job
+applies it with `cargo xtask version set` before building, so the binaries report it too
+(`gh workflow run release.yml --ref <branch>`). The nightly run on `main` builds everything except
+macOS.
 
 ## What gets built
 
@@ -242,21 +276,15 @@ covered in [`packaging/web/README.md`](../packaging/web/README.md).
 
 ## Secrets
 
-The signing secrets live in the repository's **`release` environment** (*Settings ▸ Environments ▸
-release*), restricted to the `release` branch; every job in `release.yml` declares
-`environment: release`. Each secret is optional: if one is missing, that platform's artifacts are
-unsigned and the run shows a warning.
+`release.yml` uses no repository secrets and no deployment environment. The `draft` job gets
+`contents: write`, `id-token: write` and `attestations: write` from its own `permissions` block, and
+`GITHUB_TOKEN` creates the release. Sigstore signing is keyless, using the job's OIDC identity.
 
-| Secret | Used for |
-|---|---|
-| `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | base64 Developer ID Application `.p12` and its password |
-| `KEYCHAIN_PASSWORD` | the temporary CI keychain (random if unset) |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | `notarytool` (an app-specific password) |
-| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | base64 `.pfx` code-signing certificate and its password |
-| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | service principal for Azure Trusted Signing (instead of a `.pfx`) |
-| `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_CERT_PROFILE` | Trusted Signing endpoint, account and certificate profile |
-
-`GITHUB_TOKEN` creates the release; only the final job gets `contents: write`.
+The packaging scripts can sign with platform certificates, but the release workflow does not supply
+any, so the packages it builds are unsigned (macOS ad-hoc signed). The macOS notarisation and
+Windows `signtool` sections above describe what the scripts do when run with certificates, for
+example locally. They are not part of the release. The VirusTotal workflow needs the repository
+secret `VT_API_KEY`.
 
 ## Checks
 
