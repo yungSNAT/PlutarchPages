@@ -290,4 +290,47 @@ mod cov_tests {
         let group_ok = matches!(&tpl.root.children[1], Node::ExclGroup(g) if is_resolved(&g.fields[0].value) && g.fields[0].caption.as_ref().is_some_and(|c| is_resolved(&c.value)));
         assert!(area_ok && group_ok);
     }
+
+    #[test]
+    fn resolve_total_budget_on_known_href_captionless_field_and_template_depth_guard() {
+        let mut doc = Document::new_empty();
+        // Two 512-byte streams fill MAX_TOTAL (1024 in tests); a third known stream triggers
+        // the kept >= MAX_TOTAL over_total() warning.
+        let s1 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![1u8; super::MAX_IMAGE])));
+        let s2 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![2u8; super::MAX_IMAGE])));
+        let s3 = doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![3u8; 8])));
+        let mut tree = Dict::new();
+        tree.set(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("a.png")),
+                Object::Ref(s1),
+                Object::String(PdfString::text("b.png")),
+                Object::Ref(s2),
+                Object::String(PdfString::text("c.png")),
+                Object::Ref(s3),
+            ]),
+        );
+        let mut names = Dict::new();
+        names.set(b"XFAImages".to_vec(), Object::Dict(tree));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+
+        let mk_img = |href: &str| Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some(href.into()) };
+        let mut tpl = Template::default();
+        // Captionless field exercises field() with caption == None.
+        tpl.root.children.push(Node::Field(Box::new(Field { value: mk_img("a.png"), caption: None, ..Default::default() })));
+        tpl.root.children.push(Node::Field(Box::new(Field { value: mk_img("b.png"), caption: None, ..Default::default() })));
+        tpl.root.children.push(Node::Field(Box::new(Field { value: mk_img("c.png"), caption: None, ..Default::default() })));
+
+        // Nested subforms past MAX_TEMPLATE_DEPTH stop cleanly at the depth guard.
+        let mut deep = Node::Field(Box::new(Field { value: mk_img("a.png"), caption: None, ..Default::default() }));
+        for _ in 0..=super::MAX_TEMPLATE_DEPTH + 1 {
+            deep = Node::Subform(Box::new(crate::model::Subform { children: vec![deep], ..Default::default() }));
+        }
+        tpl.root.children.push(deep);
+
+        let warnings = resolve(&mut tpl, &doc);
+        assert!(warnings.iter().any(|w| w.contains("too much memory")));
+    }
 }

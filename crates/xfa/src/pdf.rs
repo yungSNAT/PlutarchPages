@@ -1714,4 +1714,142 @@ mod tests {
         assert_eq!(em.image_xobject(&png, "image/png"), None);
         assert_eq!(em.warnings.len(), before + 1);
     }
+
+    #[test]
+    fn existing_fields_depth_limit_unnamed_and_signature_without_appearance() {
+        // NODE_KEY field at MAX_FIELD_DEPTH stops recursion; unnamed field adds no name;
+        // signed field without /AP populates signature value without /AP.
+        let mut doc = Document::new_empty();
+        let mut deep_node = Dict::new();
+        deep_node.set(NODE_KEY.to_vec(), Object::Bool(true));
+        deep_node.set(b"Kids".to_vec(), Object::Array(Vec::new()));
+        let mut cur = doc.add(Object::Dict(deep_node));
+        for i in (0..MAX_FIELD_DEPTH).rev() {
+            cur = doc.add(field(&format!("p{i}"), Object::Array(vec![Object::Ref(cur)])));
+        }
+        let unnamed = doc.add(Object::Dict(Dict::new()));
+        let mut sig = Dict::new();
+        sig.set(b"T".to_vec(), Object::String(PdfString::literal("f[0].sig[0]")));
+        sig.set(b"FT".to_vec(), Object::name("Sig"));
+        sig.set(b"V".to_vec(), Object::Dict(Dict::new()));
+        let sig_ref = doc.add(Object::Dict(sig));
+        let (signed, names) = existing(&doc, vec![Object::Ref(cur), Object::Ref(unnamed), Object::Ref(sig_ref)]);
+        assert!(signed.get("f[0].sig[0]").is_some_and(|s| s.appearance.is_none()));
+        assert!(!names.contains(""));
+
+        // write_form with indirect /AcroForm, no catalog change, signed signature without /AP,
+        // single-segment signature SOM, whitespace-only link span, and indirect /OCProperties /D /AS entry.
+        let mut doc2 = Document::new_empty();
+        let root = doc2.root().unwrap();
+        let mut pre_sig = Dict::new();
+        pre_sig.set(b"FT".to_vec(), Object::name("Sig"));
+        pre_sig.set(b"V".to_vec(), Object::Dict(Dict::new()));
+        pre_sig.set(SOM_KEY.to_vec(), Object::String(PdfString::text("sig[0]")));
+        let pre_sig_ref = doc2.add(Object::Dict(pre_sig));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(pre_sig_ref)]));
+        let af_ref = doc2.add(Object::Dict(af));
+        doc2.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Ref(af_ref))).unwrap();
+
+        let mk_sig = |name: &str, som: &str| {
+            Item::Widget(Box::new(Widget {
+                rect: Rect::new(10.0, 10.0, 80.0, 20.0),
+                kind: WidgetKind::Signature,
+                name: name.into(),
+                som: som.into(),
+                tooltip: None,
+                face: Face::of(&crate::model::Font::default()),
+                h_align: crate::model::HAlign::Left,
+                multiline: false,
+                max_chars: None,
+                read_only: false,
+                border: crate::layout::WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.5 },
+                value: None,
+                default: None,
+                action: None,
+                items: Vec::new(),
+                no_scroll: false,
+                views: crate::model::Views::ALL,
+                required: false,
+            }))
+        };
+        let blank_link = Item::Text(Span {
+            x: 10.0,
+            baseline: 20.0,
+            text: "   ".into(),
+            face: Face::of(&crate::model::Font::default()),
+            link: Some(std::sync::Arc::from("https://example.com")),
+        });
+        let form = Form {
+            pages: vec![Page { width: 200.0, height: 200.0, area: None, items: vec![mk_sig("sig", "sig[0]"), blank_link] }],
+            fields: 1,
+            warnings: Vec::new(),
+        };
+        let written = write_form(&mut doc2, &form).unwrap();
+        assert_eq!(written.pages, 1);
+    }
+
+    #[test]
+    fn earlier_images_cap_non_image_group_oob_and_indirect_as_entry() {
+        let mut doc = Document::new_empty();
+        // Page with 1 non-image XObject and MAX_REMEMBERED_IMAGES + 1 hashed images hits both
+        // the skip branch and the remembered-images cap.
+        let mut xobjs = Dict::new();
+        let mut form_d = Dict::new();
+        form_d.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form_ref = doc.add(Object::Stream(Stream::from_raw(form_d, Vec::new())));
+        xobjs.set(b"Fm0".to_vec(), Object::Ref(form_ref));
+        for i in 0..=MAX_REMEMBERED_IMAGES {
+            let mut img_d = Dict::new();
+            img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+            img_d.set(IMAGE_SHA_KEY.to_vec(), Object::String(PdfString::literal(format!("{i:064x}"))));
+            let r = doc.add(Object::Stream(Stream::from_raw(img_d, Vec::new())));
+            xobjs.set(format!("Im{i}").into_bytes(), Object::Ref(r));
+        }
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xobjs));
+        let mut page_d = Dict::new();
+        page_d.set(b"Resources".to_vec(), Object::Dict(res));
+        let page_ref = doc.add(Object::Dict(page_d));
+        let mut pages_d = Dict::new();
+        pages_d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages_d));
+        let found = earlier_images(&doc, pages_ref);
+        assert_eq!(found.len(), MAX_REMEMBERED_IMAGES);
+
+        // Emitter::group with out-of-bounds index safely falls back to GROUPS[0].
+        let mut em = Emitter {
+            doc: &mut doc,
+            images: HashMap::new(),
+            fields: Vec::new(),
+            radio_groups: HashMap::new(),
+            radio_selected: HashMap::new(),
+            field_count: 0,
+            warnings: Vec::new(),
+            signed: Default::default(),
+            groups: [None; 2],
+            used: [false; 2],
+            taken: Default::default(),
+            nodes: HashMap::new(),
+        };
+        let fallback_ocg = em.group(99);
+        assert!(em.doc.get(fallback_ocg).as_dict().is_some());
+
+        // register_groups updates an indirect /AS entry in place.
+        let mut app = Dict::new();
+        app.set(b"Event".to_vec(), Object::name("View"));
+        app.set(b"Category".to_vec(), Object::Array(vec![Object::name("View")]));
+        app.set(b"OCGs".to_vec(), Object::Array(Vec::new()));
+        let app_ref = doc.add(Object::Dict(app));
+        let mut d = Dict::new();
+        d.set(b"AS".to_vec(), Object::Array(vec![Object::Ref(app_ref)]));
+        let mut props = Dict::new();
+        props.set(b"D".to_vec(), Object::Dict(d));
+        let mut catalog = Dict::new();
+        catalog.set(b"OCProperties".to_vec(), Object::Dict(props));
+        let ocg = doc.add(Object::Dict(Dict::new()));
+        let changed = register_groups(&mut doc, &mut catalog, &[Some(ocg), None], [true, false]).unwrap();
+        assert!(changed);
+        assert!(!doc.get(app_ref).as_dict().unwrap().get(b"OCGs").unwrap().as_array().unwrap().is_empty());
+    }
 }

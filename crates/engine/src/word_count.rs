@@ -376,5 +376,17 @@ mod tests {
         deep_src.bytes = std::sync::Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
         let deep_report = count(deep_src, &[0], opts, |_| true).unwrap();
         assert!(deep_report.unclassified_structure);
+
+        // A single `/K` array larger than 100,000 items hits the stack-size guard directly.
+        let mut wide_src = source(&["BT /F1 12 Tf 10 200 Td (Hi) Tj ET"], "");
+        let mut wide_doc = pdfcraft_cos::Document::open(wide_src.bytes.clone()).unwrap();
+        let mut wide_tree = Dict::new();
+        wide_tree.set(b"K".to_vec(), Object::Array(vec![Object::Int(0); 100_001]));
+        let wide_ref = wide_doc.add(Object::Dict(wide_tree));
+        let wide_root = wide_doc.root().unwrap();
+        wide_doc.update_dict(wide_root, |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(wide_ref))).unwrap();
+        wide_src.bytes = std::sync::Arc::new(pdfcraft_cos::write_full(&wide_doc, &Default::default()).unwrap());
+        let wide_report = count(wide_src, &[0], opts, |_| true).unwrap();
+        assert!(wide_report.unclassified_structure);
     }
 }

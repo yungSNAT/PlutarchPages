@@ -1784,3 +1784,34 @@ mod tests {
         assert!(build_on_page(&doc, &callout, None).is_none());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::build_on_page;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    fn real_array(nums: &[f64]) -> Object {
+        Object::Array(nums.iter().copied().map(Object::Real).collect())
+    }
+
+    #[test]
+    fn line_and_polyline_overflowing_endpoints_fail_line_end() {
+        let doc = Document::new_empty();
+
+        let mut line = Dict::new();
+        line.set(b"Subtype".to_vec(), Object::name("Line"));
+        line.set(b"Rect".to_vec(), real_array(&[0.0, 0.0, 50.0, 50.0]));
+        line.set(b"C".to_vec(), real_array(&[1.0, 0.0, 0.0]));
+        line.set(b"L".to_vec(), real_array(&[0.0, 0.0, f64::MAX, f64::MAX]));
+        line.set(b"LE".to_vec(), Object::Array(vec![Object::name("OpenArrow"), Object::name("None")]));
+        assert!(build_on_page(&doc, &line, None).is_none());
+
+        let mut poly = Dict::new();
+        poly.set(b"Subtype".to_vec(), Object::name("PolyLine"));
+        poly.set(b"Rect".to_vec(), real_array(&[0.0, 0.0, 50.0, 50.0]));
+        poly.set(b"C".to_vec(), real_array(&[1.0, 0.0, 0.0]));
+        poly.set(b"Vertices".to_vec(), real_array(&[0.0, 0.0, f64::MAX, f64::MAX]));
+        poly.set(b"LE".to_vec(), Object::Array(vec![Object::name("OpenArrow"), Object::name("None")]));
+        assert!(build_on_page(&doc, &poly, None).is_none());
+    }
+}

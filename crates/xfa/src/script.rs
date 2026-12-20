@@ -205,10 +205,6 @@ impl Walker<'_> {
     /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
     /// marked truncated.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
-        if self.events.len() >= MAX_EVENTS {
-            self.truncated = true;
-            return;
-        }
         let all = scripts
             .iter()
             .map(|s| (s, s.activity.as_str(), None))
@@ -217,6 +213,10 @@ impl Walker<'_> {
         for (s, activity, message) in all {
             if s.text.trim().is_empty() {
                 continue;
+            }
+            if self.events.len() >= MAX_EVENTS {
+                self.truncated = true;
+                return;
             }
             match self.script_bytes.checked_add(s.text.len()).filter(|n| *n <= MAX_EVENT_SCRIPT_BYTES) {
                 Some(n) => self.script_bytes = n,
@@ -1006,5 +1006,118 @@ mod cov_tests {
         let crate::model::Node::Area(a) = &applied.root.children[0] else { panic!("the area comes first") };
         let crate::model::Node::Field(f1) = &a.children[0] else { panic!("the field is in the area") };
         assert_eq!(f1.common.presence, Presence::Hidden);
+    }
+
+    #[test]
+    fn walker_depth_and_budget_limits_and_page_area_uses_unknown_area() {
+        let (tpl, _) = crate::parse::parse(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="f">
+                    <pageSet><pageArea name="p1"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                    <exclGroup name="eg">
+                        <field name="o1" w="10pt" h="10pt"><ui><checkButton/></ui></field>
+                        <field name="o2" w="10pt" h="10pt"><ui><checkButton/></ui></field>
+                    </exclGroup>
+                </subform>
+            </template>"#,
+        )
+        .unwrap();
+        let ov = Overrides::default();
+        let mut w =
+            super::Walker { tpl: &tpl, data: None, ov: &ov, events: Vec::new(), script_bytes: 0, nodes: super::MAX_FORM_NODES - 1, truncated: false };
+        assert!(w.children(&tpl.root.children, "f[0]", super::MAX_DEPTH + 1).is_empty());
+        let built = w.children(&tpl.root.children, "f[0]", 0);
+        assert_eq!(built.len(), 1);
+        assert!(built[0].children.is_empty());
+        assert!(w.truncated);
+
+        // apply_overrides_to stops past MAX_DEPTH.
+        let mut nodes = tpl.root.children.clone();
+        super::apply_overrides_to(&mut nodes, "f[0]", &ov, super::MAX_DEPTH + 1);
+
+        // page_area_uses ignores a page naming an area absent from the template.
+        let mut doc = Document::new_empty();
+        let mut page = Dict::new();
+        page.set(crate::AREA_KEY.to_vec(), Object::String(pdfcraft_cos::PdfString::text("other")));
+        let page_ref = doc.add(Object::Dict(page));
+        let mut pages = Dict::new();
+        pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+        let pages_ref = doc.add(Object::Dict(pages));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Pages".to_vec(), Object::Ref(pages_ref))).unwrap();
+        assert!(super::page_area_uses(&doc, &tpl).is_empty());
+    }
+
+    #[test]
+    fn rerender_indirect_acroform_kids_cleanup_and_usage_rights_warning() {
+        let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+            <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+                <subform name="f" layout="tb">
+                    <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                    <field name="a" w="60pt" h="14pt"><ui><textEdit/></ui></field>
+                </subform>
+            </template>
+        </xdp:xdp>"#;
+        let (tpl, _) = crate::parse::parse(xdp).unwrap();
+        let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(xdp))).unwrap();
+        let root = doc.root().unwrap();
+
+        // Replace /AcroForm with an indirect dictionary containing an edited generated parent
+        // with a signature kid (skipped) and a non-dict kid (freed), plus /Perms /UR3.
+        let xfa =
+            doc.get(root).as_dict().unwrap().get(b"AcroForm").and_then(|a| doc.resolve(a).as_dict().and_then(|d| d.get(b"XFA").cloned())).unwrap();
+        let mut sig_kid = Dict::new();
+        sig_kid.set(b"FT".to_vec(), Object::name("Sig"));
+        let sig_kid_ref = doc.add(Object::Dict(sig_kid));
+        let null_kid_ref = doc.add(Object::Null);
+        let mut gen_parent = Dict::new();
+        gen_parent.set(crate::pdf::SOM_KEY.to_vec(), Object::String(pdfcraft_cos::PdfString::text("f[0].old[0]")));
+        gen_parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(sig_kid_ref), Object::Ref(null_kid_ref)]));
+        let gen_ref = doc.add(Object::Dict(gen_parent));
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), xfa);
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(gen_ref)]));
+        let af_ref = doc.add(Object::Dict(af));
+        let mut perms = Dict::new();
+        perms.set(b"UR3".to_vec(), Object::Dict(Dict::new()));
+        doc.update_dict(root, |c| {
+            c.set(b"AcroForm".to_vec(), Object::Ref(af_ref));
+            c.set(b"Perms".to_vec(), Object::Dict(perms));
+        })
+        .unwrap();
+
+        let rep = super::rerender(&mut doc, &tpl).unwrap();
+        assert_eq!(rep.pages, 1);
+        assert!(rep.warnings.iter().any(|w| w == crate::pdf::USAGE_RIGHTS_REMOVED));
+    }
+
+    #[test]
+    fn refresh_value_deep_areas_non_field_child_and_area_shadowed_field() {
+        // Area and Field sharing name "x": template_field resolves x[1], while data_path maps "x"
+        // to the area and returns only [("f", 0)], exercising empty rest -> None.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <area name="x"/>
+                <field name="x" w="40pt" h="12pt"><ui><textEdit/></ui></field>
+                <field name="target" w="40pt" h="12pt"><ui><textEdit/></ui></field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        let mut live = form_tree(&tpl, None, &Overrides::default());
+        assert_eq!(refresh_value(&mut live.root, &tpl, None, "f[0].x[1]"), None);
+
+        // Bound child that is not a Field forces a rebuild (returns None).
+        live.root.children.iter_mut().find(|c| c.name == "target").unwrap().kind = Some(super::NodeKind::ExclGroup);
+        assert_eq!(refresh_value(&mut live.root, &tpl, None, "f[0].target[0]"), None);
+
+        // Chain of transparent areas deeper than MAX_DEPTH stops cleanly.
+        let mut deep_area = super::FormNode { name: "a".into(), kind: Some(super::NodeKind::Area), ..Default::default() };
+        for _ in 0..=super::MAX_DEPTH + 1 {
+            deep_area = super::FormNode { name: "a".into(), kind: Some(super::NodeKind::Area), children: vec![deep_area], ..Default::default() };
+        }
+        let mut deep_root =
+            super::FormNode { name: "f".into(), kind: Some(super::NodeKind::Subform), children: vec![deep_area], ..Default::default() };
+        assert_eq!(refresh_value(&mut deep_root, &tpl, None, "f[0].target[0]"), Some(false));
     }
 }

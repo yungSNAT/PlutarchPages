@@ -20,6 +20,8 @@ use crate::js::Request;
 const MAX_SCRIPTS_PER_EVENT: usize = 2_000;
 /// Most times the form is laid out again for one event (a script adding rows in a loop).
 const MAX_RELAYOUTS_PER_EVENT: usize = 50;
+/// Most times `xfa.host.resetData` scans the form for one event.
+const MAX_RESETS_PER_EVENT: usize = 100;
 /// Most message boxes, console lines and errors kept for one event.
 const MAX_ALERTS_PER_EVENT: usize = 100;
 const MAX_CONSOLE_PER_EVENT: usize = 1_000;
@@ -508,6 +510,8 @@ struct Runner<'a, 'b> {
     skipped: usize,
     relayouts: usize,
     relayouts_skipped: bool,
+    resets: usize,
+    resets_skipped: bool,
     /// Lay the form out once, when the event ends, rather than after every script that changed
     /// its structure (opening: see [`on_open`]).
     defer_relayout: bool,
@@ -561,6 +565,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             skipped: 0,
             relayouts: 0,
             relayouts_skipped: false,
+            resets: 0,
+            resets_skipped: false,
             defer_relayout: false,
             relayout_owed: false,
             dropped_output: 0,
@@ -823,7 +829,22 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(())
     }
 
+    /// Apply a coalesced `xfa.host.resetData` scan unless the event has reached
+    /// [`MAX_RESETS_PER_EVENT`].
+    fn apply_reset(&mut self, names: &[String]) -> Result<(), String> {
+        if self.resets >= MAX_RESETS_PER_EVENT {
+            if !self.resets_skipped {
+                self.resets_skipped = true;
+                self.error(format!("The form's scripts asked to reset the form more than {MAX_RESETS_PER_EVENT} times; later resets were skipped"));
+            }
+            return Ok(());
+        }
+        self.resets += 1;
+        self.reset(names)
+    }
+
     /// `xfa.host.resetData`: the fields back to their defaults, in the form and the data.
+    /// Call through [`Self::apply_reset`] so the event's reset cap applies.
     fn reset(&mut self, names: &[String]) -> Result<(), String> {
         self.flush()?;
         let by_som = self.by_som().clone();
@@ -1011,7 +1032,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     pending_reset.get_or_insert_with(ResetRun::default).add(names);
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
-                        self.reset(run.names())?;
+                        self.apply_reset(run.names())?;
                     }
                 }
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
@@ -1958,5 +1979,46 @@ mod tests {
         assert!(collected.is_empty());
         collect_fields(&container, &mut collected, 64);
         assert!(collected.is_empty());
+    }
+
+    #[test]
+    fn xfa_depth_button_set_access_dedup_unindexed_remove_and_void_calculate_are_covered() {
+        // 258-deep FormNode chain hits the `depth <= 256` boundary in `to_js::trees`.
+        let mut deep = FormNode { som: "leaf".into(), ..FormNode::default() };
+        for i in 0..258 {
+            deep = FormNode { som: format!("n{i}"), children: vec![deep], ..FormNode::default() };
+        }
+        let empty_tpl = Template::default();
+        let js_tree = to_js(&deep, &empty_tpl);
+        assert_eq!(js_tree.som, "n257");
+
+        // Scripted XFA template with a click script that writes to a PushButton (`hello.rawValue`),
+        // sets `qty.access` twice to the same value, and a calculate script returning `undefined`.
+        let template = pdfcraft_xfa::fixtures::scripted_template()
+            .replace(
+                r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+                r#"hello.rawValue = "ignored"; qty.access = "readOnly"; qty.access = "readOnly";"#,
+            )
+            .replace(
+                r#"<field name="total""#,
+                r#"<field name="noop_calc" w="1in" h="0.2in"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">var tmp = 1;</script></calculate></field><field name="total""#,
+            );
+        let mut s = crate::Session::new();
+        let id = s.open("xfa_cov.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let _ = s.take_js_output(id);
+        let out = s.run_javascript(id, "", Some("hello")).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+
+        // `RemoveInstance` with an unindexed SOM (`form.row` without `[0]`) hits the `None` branch of `indexed_som_tail`,
+        // and `flush` on a doc without an XFA entry leaves `r.stream == None`.
+        let (tpl, _) = pdfcraft_xfa::parse(&template).unwrap();
+        let mut bare = pdfcraft_cos::Document::new_empty();
+        let mut js_out = crate::js::JsOutput::default();
+        let mut run = XfaRun { page_count: 1, out: &mut js_out, datasets: None, ran_away: false, highlight: false, time_scale: 1 };
+        let mut runner = Runner::new(&mut bare, &tpl, &mut run, 5_000);
+        let ev = ScriptEvent { som: "form[0].hello[0]".into(), activity: "click".into(), script: String::new(), formcalc: false, message: None };
+        let dup_access = XfaEffect::SetAccess { som: "form[0].qty[0]".into(), access: "readOnly".into() };
+        assert!(runner.apply_effects(&ev, &[dup_access.clone(), dup_access, XfaEffect::RemoveInstance { som: "form.row".into() }]).unwrap());
+        runner.flush().unwrap();
     }
 }

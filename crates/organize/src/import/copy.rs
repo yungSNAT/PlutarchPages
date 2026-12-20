@@ -340,3 +340,21 @@ mod tests {
         assert_eq!(dst.get(annot_ref).as_dict().unwrap().get(b"A"), Some(&Object::Int(42)));
     }
 }
+
+#[cfg(test)]
+mod copy_cov_tests {
+    use super::Copier;
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+    use std::collections::HashMap;
+
+    #[test]
+    fn map_dest_resolves_indirect_destination_array() {
+        let mut src = Document::new_empty();
+        let src_page = src.add(Object::Dict(Dict::new()));
+        let dst_page = ObjRef::new(55, 0);
+        let dest_ref = src.add(Object::Array(vec![Object::Ref(src_page), Object::name("Fit")]));
+
+        let copier = Copier::new(&src, HashMap::new(), HashMap::from([(src_page, dst_page)]));
+        assert_eq!(copier.map_dest(&Object::Ref(dest_ref)), Some(Object::Array(vec![Object::Ref(dst_page), Object::name("Fit")])));
+    }
+}

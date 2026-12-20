@@ -455,3 +455,32 @@ mod tests {
         assert!(err.to_string().contains("checked out"), "{err:#}");
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{Pin, STAMP, capture, git, init_with, manifest, run, run_cmd_in};
+
+    #[test]
+    fn update_pin_reuses_existing_git_checkout_without_reinitializing() {
+        let dir = crate::gates::PrivateDir::new("corpus-update-existing").expect("temp dir");
+        let upstream = dir.path().join("upstream");
+        std::fs::create_dir_all(upstream.join("test/pdfs")).expect("upstream dir");
+        run(git(&upstream).args(["init", "-q", "-b", "main"]), "init upstream").expect("init");
+        run(git(&upstream).args(["config", "user.name", "Corpus Fixture"]), "user.name").expect("name");
+        run(git(&upstream).args(["config", "user.email", "fixture@example.invalid"]), "user.email").expect("email");
+        run(git(&upstream).args(["config", "uploadpack.allowFilter", "true"]), "allowFilter").expect("allowFilter");
+        std::fs::write(upstream.join("test/pdfs/a.pdf"), b"%PDF-1.7\n").expect("a.pdf");
+        run(git(&upstream).args(["add", "test/pdfs/a.pdf"]), "add pdf").expect("add pdf");
+        run(git(&upstream).args(["commit", "-qm", "add pdf"]), "commit").expect("commit");
+        let commit = capture(git(&upstream).args(["rev-parse", "HEAD"]), "rev-parse").expect("rev");
+        let (digest, files) = manifest(&upstream.join("test/pdfs")).expect("manifest");
+        let origin = crate::demo_pdf::file_url(&upstream);
+        let pin = Pin { origin: &origin, commit: &commit, manifest_sha256: &digest, files };
+
+        let upd = dir.path().join("existing");
+        std::fs::create_dir_all(&upd).expect("existing dir");
+        init_with(&upd, &origin).expect("pre-init git repo");
+        run_cmd_in(&upd, &pin, &["--update-pin".into()]).expect("update-pin on existing checkout");
+        assert!(upd.join(STAMP).is_file());
+    }
+}

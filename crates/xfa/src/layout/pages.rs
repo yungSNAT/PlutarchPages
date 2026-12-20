@@ -422,5 +422,39 @@ mod cov_tests {
             held: false,
         };
         l.finish_frame(f).unwrap();
+
+        // insert_border with no pages returns Ok(()) cleanly.
+        l.items = 0;
+        let vis_border = Border::default();
+        l.insert_border(&vis_border, Rect::new(0.0, 0.0, 10.0, 10.0), 0, 0).unwrap();
+
+        // new_page_of when uses is shorter than areas skips incrementing uses safely.
+        l.areas = Rc::new(vec![crate::model::PageArea {
+            name: None,
+            width: 100.0,
+            height: 100.0,
+            content: vec![Rect::new(0.0, 0.0, 100.0, 100.0)],
+            items: Vec::new(),
+            occur_max: None,
+            occur_min: 0,
+        }]);
+        l.new_page_of(0).unwrap();
+        assert_eq!(l.pages.len(), 1);
+
+        // insert_border targeting an out-of-bounds page index skips splice cleanly.
+        l.insert_border(&vis_border, Rect::new(0.0, 0.0, 10.0, 10.0), 5, 0).unwrap();
+
+        // finish_frame on the current area with no items and held == false skips pushing a part.
+        let empty_frame = Frame {
+            x: 0.0,
+            w: 100.0,
+            margin: Margin::default(),
+            border: Some(vis_border),
+            part: l.flow_mark().unwrap(),
+            parts: Vec::new(),
+            lost: false,
+            held: false,
+        };
+        l.finish_frame(empty_frame).unwrap();
     }
 }

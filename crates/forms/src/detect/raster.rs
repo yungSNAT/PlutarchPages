@@ -549,3 +549,58 @@ mod tests {
         assert!(s.boxes.is_empty(), "{s:?}");
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{MAX_SHAPES, shapes};
+
+    fn fill(px: &mut [u8], w: usize, x0: usize, y0: usize, x1: usize, y1: usize) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * w + x) * 4;
+                px[i..i + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn small_box_with_interior_dot_returns_no_writing_area() {
+        let (w, h) = (120usize, 100usize);
+        let mut px = vec![255u8; w * h * 4];
+        // 30x30 px frame at 2 px/pt (15x15 pt <= 24 pt) with a 4x4 px interior dot (< MIN_LINE=8 px).
+        fill(&mut px, w, 20, 20, 50, 22);
+        fill(&mut px, w, 20, 48, 50, 50);
+        fill(&mut px, w, 20, 20, 22, 50);
+        fill(&mut px, w, 48, 20, 50, 50);
+        fill(&mut px, w, 33, 33, 37, 37);
+        let out = shapes(&px, w as u32, h as u32, 2.0);
+        assert!(out.boxes.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn shapes_caps_boxes_and_rules_at_max_shapes() {
+        // 65x65 = 4225 empty grid boxes at 1 px/pt (stride 8 px -> 5x5 interior after 1-px dilation).
+        let (gw, gh) = (530usize, 530usize);
+        let mut grid = vec![255u8; gw * gh * 4];
+        for i in 0..=65 {
+            let p = 4 + i * 8;
+            fill(&mut grid, gw, 4, p, 4 + 65 * 8 + 1, p + 1);
+            fill(&mut grid, gw, p, 4, p + 1, 4 + 65 * 8 + 1);
+        }
+        let box_shapes = shapes(&grid, gw as u32, gh as u32, 1.0);
+        assert_eq!(box_shapes.boxes.len(), MAX_SHAPES);
+
+        // 65x65 = 4225 unattached 11-px horizontal rules at 0.5 px/pt (MIN_RULE=10 px, MAX_THICKNESS=1.5 px).
+        let (rw, rh) = (918usize, 138usize);
+        let mut rules_px = vec![255u8; rw * rh * 4];
+        for row in 0..65 {
+            let y = 4 + row * 2;
+            for col in 0..65 {
+                let x = 4 + col * 14;
+                fill(&mut rules_px, rw, x, y, x + 11, y + 1);
+            }
+        }
+        let rule_shapes = shapes(&rules_px, rw as u32, rh as u32, 0.5);
+        assert_eq!(rule_shapes.rules.len(), MAX_SHAPES);
+    }
+}

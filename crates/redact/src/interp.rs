@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
+//!   paints inside the regions;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -33,7 +33,8 @@ mod prune;
 use layers::strip_hidden_layers;
 use prune::{clip_out, extgstate_font, prune_form_resources};
 pub(crate) use prune::{
-    prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn,
+    expand_accepted_refs, prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns,
+    unlink_undrawn,
 };
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
@@ -49,6 +50,10 @@ pub(crate) const MAX_DEPTH: usize = 50;
 // A form a reader still shows must be walkable here, or a redaction removes content that is
 // visible; the build says so rather than a test, so the two limits cannot drift apart.
 const _: () = assert!(MAX_DEPTH >= pdfcraft_edit::text::MAX_FORM_DEPTH);
+/// Most graphics states saved at once (`q` not yet restored) across a page and the forms it
+/// draws, matching [`crate::verify::limits::MAX_GS_STACK`] and the renderer. Past this, an
+/// adversarial run of `q` would multiply cloned graphics states without bound.
+pub(crate) const MAX_SAVED_STATES: usize = crate::verify::limits::MAX_GS_STACK;
 /// Bounds on the removed text collected for the metadata check (#2448).
 const MAX_RUNS: usize = 100_000;
 const MAX_RUN_BYTES: usize = 64 * 1024;
@@ -269,6 +274,8 @@ pub(crate) struct Scope<'a> {
     fonts: HashMap<Vec<u8>, Rc<Metrics>>,
     used_names: Vec<Vec<u8>>,
     depth: usize,
+    /// Graphics states currently saved across this page and active nested forms.
+    saved_states: usize,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
     /// level.
@@ -303,6 +310,7 @@ impl<'a> Scope<'a> {
             fonts: HashMap::new(),
             used_names: Vec::new(),
             depth: 0,
+            saved_states: 0,
             budget,
         }
     }
@@ -510,17 +518,10 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
         }
     }
     let (pieces, rewrite) = split_into_pieces(&joined, parsed.ops, streams.len(), forced_change);
-    let mut processed = Vec::new();
-    for (piece, changed) in pieces.into_iter().zip(rewrite) {
-        let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
-        for op in piece {
-            walk.step(doc, scope, resources, op, &mut done);
-        }
-        if !walk.path.is_empty() {
-            done.ops.append(&mut walk.path);
-            done.ops.append(&mut walk.pending);
-        }
-        processed.push((done.ops, done.changed));
+    let mut processed = walk.run_pieces(doc, scope, resources, pieces, rewrite);
+    scope.saved_states = scope.saved_states.saturating_sub(walk.stack.len());
+    if walk.aborted {
+        return walk.out;
     }
     settle_images(scope, &mut walk.out, &walk.xobjects, &mut processed);
     if scope.mode == Mode::Apply {
@@ -685,6 +686,12 @@ struct Walk {
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
     clipped: HashSet<usize>,
+    /// Clipping glyphs removed and retained across all shows in the current text object.
+    clip_removed: bool,
+    clip_kept: bool,
+    /// Whether this scope hit a fail-closed limit (such as saved graphics-state depth) and must
+    /// stop interpreting further operators.
+    aborted: bool,
     out: Output,
 }
 
@@ -705,8 +712,35 @@ impl Walk {
             clip: false,
             pending: Vec::new(),
             clipped: HashSet::new(),
+            clip_removed: false,
+            clip_kept: false,
+            aborted: false,
             out: Output::default(),
         }
+    }
+
+    fn run_pieces(
+        &mut self,
+        doc: &mut Document,
+        scope: &mut Scope<'_>,
+        resources: &Dict,
+        pieces: Vec<Vec<Op>>,
+        rewrite: Vec<bool>,
+    ) -> Vec<(Vec<Op>, bool)> {
+        let mut processed = Vec::new();
+        for (piece, changed) in pieces.into_iter().zip(rewrite) {
+            let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
+            for op in piece {
+                self.step(doc, scope, resources, op, &mut done);
+                if self.aborted {
+                    return processed;
+                }
+            }
+            done.ops.append(&mut self.path);
+            done.ops.append(&mut self.pending);
+            processed.push((done.ops, done.changed));
+        }
+        processed
     }
 
     /// Interprets one operator, writing what replaces it to `piece`.
@@ -747,6 +781,24 @@ impl Walk {
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
+                Some(op)
+            }
+            b"ET" => {
+                // An empty text show does not intersect the clip; preserve the empty mask
+                // for the remainder of the original graphics-state scope.
+                let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                self.clip_removed = false;
+                self.clip_kept = false;
+                if needs_empty_clip {
+                    piece.ops.push(op);
+                    // A move-only subpath has no segments to scan-convert. A closed
+                    // zero-area rectangle can retain the pixel at the transformed origin.
+                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+                    piece.ops.push(Op::new("W", vec![]));
+                    piece.ops.push(Op::new("n", vec![]));
+                    piece.changed = true;
+                    return;
+                }
                 Some(op)
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
@@ -879,15 +931,36 @@ impl Walk {
         // behind clipping (F-008). Refuse partial clip retention and remove the path.
     }
 
+    fn push_graphics_state(&mut self, scope: &mut Scope<'_>) {
+        // Invariant: `scope.saved_states` starts at 0 and increments by 1 only while below
+        // `MAX_SAVED_STATES`, so equality is reached before the stack can exceed the cap.
+        if scope.saved_states == MAX_SAVED_STATES {
+            self.aborted = true;
+            if scope.mode == Mode::Apply {
+                self.out.error = Some(RedactError::Refused(format!("content saves more than {MAX_SAVED_STATES} nested graphics states")));
+            } else if scope.everywhere() {
+                scope.layer_blocks += 1;
+            } else {
+                self.out.residue += 1;
+            }
+            return;
+        }
+        scope.saved_states += 1;
+        self.stack.push((self.gs.clone(), self.tm, self.tlm));
+    }
+
+    fn pop_graphics_state(&mut self, scope: &mut Scope<'_>) {
+        if let Some((g, m, lm)) = self.stack.pop() {
+            scope.saved_states = scope.saved_states.saturating_sub(1);
+            (self.gs, self.tm, self.tlm) = (g, m, lm);
+        }
+    }
+
     fn graphics_state(&mut self, doc: &Document, scope: &mut Scope<'_>, op: &Op) {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
-            b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm)),
-            b"Q" => {
-                if let Some((g, m, lm)) = self.stack.pop() {
-                    (self.gs, self.tm, self.tlm) = (g, m, lm);
-                }
-            }
+            b"q" => self.push_graphics_state(scope),
+            b"Q" => self.pop_graphics_state(scope),
             b"cm" => {
                 if let Some(m) = op.nums::<6>() {
                     self.gs.ctm = Matrix(m).then(&self.gs.ctm);
@@ -942,6 +1015,8 @@ impl Walk {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
             b"BT" => {
+                self.clip_removed = false;
+                self.clip_kept = false;
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
             }
@@ -1024,6 +1099,10 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
+            self.clip_kept |= shows_visible_clip_glyph(&self.gs.font, &new_items);
+        }
         if removed == 0 {
             return Some(op);
         }
@@ -1168,6 +1247,21 @@ impl Walk {
         piece.changed = true;
         Some(Op::new("gs", vec![Object::Name(fresh)]))
     }
+}
+
+/// Whether `items` keeps at least one non-whitespace outline glyph that contributes to the text
+/// clipping path. Type 3 glyphs have no outline clip, and space or whitespace glyphs draw no
+/// contours, so keeping only whitespace after redacting a clipping text run must still emit an
+/// empty clip at `ET`.
+fn shows_visible_clip_glyph(font: &Metrics, items: &[Object]) -> bool {
+    !font.type3
+        && items.iter().any(|item| match item {
+            Object::String(s) => font.codes(&s.bytes).into_iter().any(|(code, len)| match font.text_of(code) {
+                Some(text) => !text.trim().is_empty(),
+                None => !font.is_space(code, len),
+            }),
+            _ => false,
+        })
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
@@ -1644,6 +1738,8 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
     // As for page content streams: the source text of an added item (Edit ▸ Add
     // content) would keep what the rewrite removed.
     dict.remove(b"PCAdded");
+    // Drop any XMP metadata stream attached to the original Form XObject.
+    dict.remove(b"Metadata");
     let mut cleaned_res = res.clone();
     // Install rewritten nested forms before finding live property names: a new form may
     // still inherit its caller's resources, and its new Do name must resolve here.
@@ -1812,5 +1908,22 @@ mod tests {
         let mut scope = Scope::new(&[[100.0, 100.0, 200.0, 200.0]], Mode::Apply, &mut rep, DecodeBudget::page(), &mut images);
         let out = process(&mut doc, &mut scope, &[stream.to_vec()], &res, Matrix::IDENTITY);
         assert!(out.patterns_painted.iter().any(|p| p == b"P1"));
+    }
+}
+
+#[cfg(test)]
+mod split_piece_cov_tests {
+    use pdfcraft_content::{Pieces, parse};
+
+    use super::split_into_pieces;
+
+    #[test]
+    fn split_into_pieces_ignores_ops_whose_piece_index_exceeds_count() {
+        let joined = Pieces::join(&[b"q Q".to_vec()]);
+        let ops = parse(joined.data()).ops;
+        assert_eq!(ops.len(), 2);
+        let (pieces, rewrite) = split_into_pieces(&joined, ops, 0, false);
+        assert!(pieces.is_empty());
+        assert!(rewrite.is_empty());
     }
 }

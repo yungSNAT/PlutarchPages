@@ -329,4 +329,19 @@ mod cov_tests {
         let err = decode(&jpeg).unwrap_err();
         assert!(err.contains("not a PNG"), "{err}");
     }
+
+    #[test]
+    fn png_exceeding_alloc_limit_reports_too_big() {
+        // 4000x4000 16-bit RGBA has 16M pixels (<= MAX_PIXELS) but requires 128 MB (> max_alloc 80 MB),
+        // exercising CodecError::LimitExceeded inside the PNG decoder.
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = 4_000u32.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&4_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[16, 6, 0, 0, 0]);
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &[0x78, 0x01, 0x01, 0, 0, 0xFF, 0xFF, 0, 0, 0, 1]);
+        chunk(&mut out, b"IEND", &[]);
+        let err = decode(&out).unwrap_err();
+        assert!(err.contains("million pixels"), "{err}");
+    }
 }

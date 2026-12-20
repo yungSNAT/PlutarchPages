@@ -2,8 +2,9 @@
 //!
 //! Content is marked for redaction with Redact annotations (§12.5.6.23); `pdfcraft-annot`
 //! creates them. [`apply`] then removes everything under the marks, for good:
-//! - text glyphs (the rest of each line keeps its position), inline images, and paths that the
-//!   marks cover; images and vectors partly under a mark lose the covered part;
+//! - text glyphs (the rest of each line keeps its position), inline images and vector paths
+//!   that intersect a mark are removed; partially covered image XObjects and shadings are clipped
+//!   at the marks;
 //! - content inside form XObjects (rewritten as new objects, so pages sharing them keep theirs);
 //! - comments, links and form fields whose rectangle overlaps a mark;
 //! - the marks themselves, replaced by boxes in their fill colour (with their overlay text)
@@ -1185,6 +1186,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     retired.extend(&doomed_xobjects);
     retired.extend(&gone);
     retired.extend(&gone_payloads);
+    let retired = interp::expand_accepted_refs(doc, retired);
     check_retired(doc, &retired)?;
     // The interpreter can remove a pattern's paint while another use keeps the cell reachable.
     // Inspect the finished selected pages, including rewritten Forms, and all pages if a removed

@@ -14,12 +14,14 @@ fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default()
 }
 
-/// Identifies a font in the document. Only fonts that are indirect objects are cleaned: a Type 3
-/// font held directly in a resource dictionary fails closed (see [`unlink_type3`]), because its
-/// glyph programs could not be told apart or rewritten reliably.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// Identifies a Type 3 font in the document: either an indirect font object (`Ref`) or a direct
+/// font dictionary written inline under a resource holder's `/Font` entry (`Direct`). A direct
+/// Type 3 font written inside an `/ExtGState` `/Font` entry still fails closed in
+/// [`collect_type3_fonts`].
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum FontKey {
     Ref(ObjRef),
+    Direct { holder: ObjRef, name: Vec<u8> },
 }
 
 /// Build the mapping from character code (0..=255) to glyph name in a Type 3 font.
@@ -94,13 +96,18 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
     Ok(map)
 }
 
-fn resolve_font_in_res(doc: &Document, res: &Dict, font_name: &[u8]) -> Option<(FontKey, Dict)> {
+fn resolve_font_in_res(doc: &Document, holder: ObjRef, res: &Dict, font_name: &[u8]) -> Option<(FontKey, Dict)> {
     let fonts = res_dict(doc, res, b"Font");
     let font_obj = fonts.get(font_name)?;
-    // A direct Type 3 font is refused during discovery, so none reaches the scan.
-    let font_ref = font_obj.as_ref()?;
     let dict = doc.resolve(font_obj).as_dict()?.clone();
-    (dict.name(b"Subtype") == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
+    if dict.name(b"Subtype") != Some(b"Type3") {
+        return None;
+    }
+    let key = match font_obj.as_ref() {
+        Some(font_ref) => FontKey::Ref(font_ref),
+        None => FontKey::Direct { holder, name: font_name.to_vec() },
+    };
+    Some((key, dict))
 }
 
 fn resolve_extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<(FontKey, Dict)> {
@@ -314,7 +321,7 @@ fn scan_content_stream(
 
     for op in read.by_ref() {
         match op.op.as_slice() {
-            b"q" => stack.push(current_font),
+            b"q" => stack.push(current_font.clone()),
             b"Q" => {
                 if let Some(saved) = stack.pop() {
                     current_font = saved;
@@ -322,11 +329,11 @@ fn scan_content_stream(
             }
             b"Do" => {
                 if let Some(name) = op.last_name() {
-                    scan_xobject(ctx, res, holder_ref, name, current_font, depth)?;
+                    scan_xobject(ctx, res, holder_ref, name, current_font.clone(), depth)?;
                 }
             }
             b"gs" => {
-                apply_text_op(ctx, res, &op, &mut current_font);
+                apply_text_op(ctx, holder_ref, res, &op, &mut current_font);
                 if let Some(name) = op.last_name() {
                     scan_soft_mask(ctx, res, holder_ref, name, depth)?;
                 }
@@ -336,7 +343,7 @@ fn scan_content_stream(
                     scan_pattern(ctx, res, holder_ref, name, depth)?;
                 }
             }
-            _ => apply_text_op(ctx, res, &op, &mut current_font),
+            _ => apply_text_op(ctx, holder_ref, res, &op, &mut current_font),
         }
     }
     if read.skipped() > 0 {
@@ -347,11 +354,11 @@ fn scan_content_stream(
 
 /// Apply an operator that changes or uses the current font: `Tf`, `gs`, and the text-showing
 /// operators, which record the glyphs they draw.
-fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::Op, current_font: &mut Option<FontKey>) {
+fn apply_text_op(ctx: &mut ScanContext<'_>, holder_ref: ObjRef, res: &Dict, op: &pdfcraft_content::Op, current_font: &mut Option<FontKey>) {
     match op.op.as_slice() {
         b"Tf" => {
             if let Some(name) = op.name_back(1) {
-                *current_font = resolve_font_in_res(ctx.doc, res, name).map(|(k, _)| k);
+                *current_font = resolve_font_in_res(ctx.doc, holder_ref, res, name).map(|(k, _)| k);
             }
         }
         b"gs" => {
@@ -363,14 +370,14 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
         }
         b"Tj" | b"'" | b"\"" => {
             if let Some(s) = op.operands.last().and_then(Object::as_string) {
-                mark_shown(ctx, *current_font, &s.bytes);
+                mark_shown(ctx, current_font.as_ref(), &s.bytes);
             }
         }
         b"TJ" => {
             if let Some(arr) = op.operands.last().and_then(Object::as_array) {
                 for item in arr {
                     if let Some(s) = item.as_string() {
-                        mark_shown(ctx, *current_font, &s.bytes);
+                        mark_shown(ctx, current_font.as_ref(), &s.bytes);
                     }
                 }
             }
@@ -380,12 +387,12 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
 }
 
 /// Record every glyph of `font` that the shown string `bytes` uses.
-fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8]) {
+fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<&FontKey>, bytes: &[u8]) {
     let Some(fk) = font else { return };
-    let Some(map) = ctx.font_maps.get(&fk) else { return };
+    let Some(map) = ctx.font_maps.get(fk) else { return };
     for b in bytes {
         if let Some(g) = &map[*b as usize] {
-            ctx.used_glyphs.entry(fk).or_default().insert(g.clone());
+            ctx.used_glyphs.entry(fk.clone()).or_default().insert(g.clone());
         }
     }
 }
@@ -536,7 +543,7 @@ fn scan_stream_object(
     let Object::Stream(s) = &*obj else { return Ok(()) };
     let own_res = s.dict.get(b"Resources").and_then(|ro| ctx.doc.resolve(ro).as_dict().cloned());
     let through = if own_res.is_some() { r } else { holder_ref };
-    if !ctx.seen_forms.insert((r, current_font, through)) {
+    if !ctx.seen_forms.insert((r, current_font.clone(), through)) {
         return Ok(());
     }
     let data = ctx.doc.with_direct_parms(s).decoded()?;
@@ -699,11 +706,11 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut type3_fonts: HashMap<FontKey, Dict> = HashMap::new();
     for (node, _) in &holders {
         if let Some(res) = doc.get(*node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) {
-            collect_type3_fonts(doc, &res, &mut type3_fonts)?;
+            collect_type3_fonts(doc, *node, &res, &mut type3_fonts)?;
         }
     }
-    for (_, form_res) in &form_holders {
-        collect_type3_fonts(doc, form_res, &mut type3_fonts)?;
+    for (form_ref, form_res) in &form_holders {
+        collect_type3_fonts(doc, *form_ref, form_res, &mut type3_fonts)?;
     }
 
     if type3_fonts.is_empty() {
@@ -714,7 +721,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut font_maps: HashMap<FontKey, [Option<Vec<u8>>; 256]> = HashMap::new();
     for (key, font_dict) in &type3_fonts {
         let map = type3_code_to_glyph(doc, font_dict)?;
-        font_maps.insert(*key, map);
+        font_maps.insert(key.clone(), map);
     }
 
     // Scan all page contents and reachable forms to discover surviving glyph usage.
@@ -726,19 +733,10 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
 
     for (pi, p) in page_list.iter().enumerate() {
         let (_, content) = page_streams(ctx.doc, &p.dict, pi)?;
-        let page_res = p
-            .dict
-            .get(b"Resources")
-            .and_then(|r| ctx.doc.resolve(r).as_dict().cloned())
-            .or_else(|| {
-                holders.iter().find(|(_, users)| users.contains(&p.obj)).and_then(|(h, _)| {
-                    ctx.doc.get(*h).as_dict().and_then(|d| d.get(b"Resources")).and_then(|ro| ctx.doc.resolve(ro).as_dict().cloned())
-                })
-            })
-            .unwrap_or_default();
+        let (res_holder, page_res) = page_resource_holder(ctx.doc, p, &holders);
 
-        scan_content_stream(&mut ctx, &content, p.obj, &page_res, None, 0)
-            .and_then(|()| scan_appearances(&mut ctx, &p.dict, p.obj, &page_res))
+        scan_content_stream(&mut ctx, &content, res_holder, &page_res, None, 0)
+            .and_then(|()| scan_appearances(&mut ctx, &p.dict, res_holder, &page_res))
             .map_err(|e| e.on_page(pi + 1))?;
     }
 
@@ -793,29 +791,103 @@ fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> 
     Ok(form_holders)
 }
 
+/// The resource holder and `/Resources` dictionary active for `page`: the page itself when its
+/// own dictionary carries `/Resources`, otherwise the nearest ancestor `/Pages` holder that
+/// supplies them (note `page.dict` from `pdfcraft_model::pages` already merges inherited keys).
+fn page_resource_holder(doc: &Document, page: &pdfcraft_model::Page, holders: &[(ObjRef, Vec<ObjRef>)]) -> (ObjRef, Dict) {
+    if let Some(res) = doc.get(page.obj).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) {
+        return (page.obj, res);
+    }
+    holders
+        .iter()
+        .find(|(_, users)| users.contains(&page.obj))
+        .and_then(|(h, _)| doc.get(*h).as_dict().and_then(|d| d.get(b"Resources")).and_then(|ro| doc.resolve(ro).as_dict().cloned()).map(|r| (*h, r)))
+        .unwrap_or_else(|| (page.obj, Dict::new()))
+}
+
 /// Record every Type 3 font named by a resource dictionary's `/Font` and `/ExtGState` entries.
-/// A Type 3 font held directly in a resource dictionary can neither be named reliably nor have its
-/// glyph programs rewritten, so redaction fails closed rather than leaving its glyphs unchecked.
-fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>) -> Result<(), RedactError> {
-    let direct = || RedactError::Refused("a Type 3 font is written inside a resource dictionary, not as an object of its own".into());
-    let mut consider = |font_obj: &Object| -> Result<(), RedactError> {
+/// Direct Type 3 fonts inside `/Font` are keyed by `(holder, name)` and cleaned in place on a
+/// private `/Resources` copy; a direct Type 3 font inside `/ExtGState` `/Font` still fails closed.
+fn collect_type3_fonts(doc: &Document, holder: ObjRef, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>) -> Result<(), RedactError> {
+    for (name, font_obj) in res_dict(doc, res, b"Font").iter() {
         if let Some(dict) = doc.resolve(font_obj).as_dict().cloned()
+            && dict.name(b"Subtype") == Some(b"Type3")
+        {
+            let key = match font_obj.as_ref() {
+                Some(font_ref) => FontKey::Ref(font_ref),
+                None => FontKey::Direct { holder, name: name.to_vec() },
+            };
+            t3_fonts.entry(key).or_insert(dict);
+        }
+    }
+    collect_extgstate_type3_fonts(doc, res, t3_fonts)
+}
+
+fn collect_extgstate_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>) -> Result<(), RedactError> {
+    let direct = || RedactError::Refused("a Type 3 font is written inside an ExtGState /Font entry, not as an object of its own".into());
+    for (_, state_obj) in res_dict(doc, res, b"ExtGState").iter() {
+        if let Some(font_obj) = gs_font_object(doc, state_obj)
+            && let Some(dict) = doc.resolve(&font_obj).as_dict().cloned()
             && dict.name(b"Subtype") == Some(b"Type3")
         {
             let font_ref = font_obj.as_ref().ok_or_else(direct)?;
             t3_fonts.entry(FontKey::Ref(font_ref)).or_insert(dict);
         }
-        Ok(())
-    };
-    for (_, font_obj) in res_dict(doc, res, b"Font").iter() {
-        consider(font_obj)?;
-    }
-    for (_, state_obj) in res_dict(doc, res, b"ExtGState").iter() {
-        if let Some(font_obj) = gs_font_object(doc, state_obj) {
-            consider(&font_obj)?;
-        }
     }
     Ok(())
+}
+
+/// Mutate either an indirect Type 3 font object or a direct Type 3 font inside `holder`'s
+/// `/Resources /Font` dictionary (writing a private `/Resources` copy back onto `holder`).
+fn edit_type3_font(doc: &mut Document, font_key: &FontKey, edit: impl FnOnce(&mut Dict)) -> Result<(), RedactError> {
+    match font_key {
+        FontKey::Ref(fr) => doc.update_dict(*fr, edit).map_err(RedactError::from),
+        FontKey::Direct { holder, name } => {
+            let mut res =
+                doc.get(*holder).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+            let mut fonts = res_dict(doc, &res, b"Font");
+            let mut font = fonts.get(name).and_then(|f| doc.resolve(f).as_dict().cloned()).unwrap_or_default();
+            edit(&mut font);
+            fonts.set(name.clone(), Object::Dict(font));
+            res.set(b"Font".to_vec(), Object::Dict(fonts));
+            doc.update_dict(*holder, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+            Ok(())
+        }
+    }
+}
+
+/// Remove a completely unused direct Type 3 font from `holder`'s `/Resources /Font` dictionary.
+fn remove_direct_font(doc: &mut Document, holder: ObjRef, name: &[u8]) -> Result<(), RedactError> {
+    let mut res = doc.get(holder).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+    let mut fonts = res_dict(doc, &res, b"Font");
+    fonts.remove(name);
+    if fonts.is_empty() {
+        res.remove(b"Font");
+    } else {
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+    }
+    doc.update_dict(holder, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(())
+}
+
+/// Remove a Type 3 font whose glyphs were all unlinked, either across holders (indirect) or
+/// from its own holder's `/Resources /Font` dictionary (direct).
+fn clear_empty_type3_font(
+    doc: &mut Document,
+    holders: &[(ObjRef, Vec<ObjRef>)],
+    form_holders: &[(ObjRef, Dict)],
+    font_key: &FontKey,
+) -> Result<(), RedactError> {
+    match font_key {
+        FontKey::Ref(fr) => {
+            doc.update_dict(*fr, |d| {
+                d.remove(b"CharProcs");
+                d.remove(b"Resources");
+            })?;
+            remove_font_from_holders(doc, holders, form_holders, *fr)
+        }
+        FontKey::Direct { holder, name } => remove_direct_font(doc, *holder, name),
+    }
 }
 
 /// Unlink the glyph programs of one Type 3 font that no longer draw, then either remove the font
@@ -844,21 +916,14 @@ fn clean_type3_font(
         }
     }
 
-    let FontKey::Ref(fr) = font_key;
     if char_procs.is_empty() {
-        // The font has no surviving glyphs: clear its own glyph programs and resources, then
-        // remove font from /Font across all holders.
-        doc.update_dict(*fr, |d| {
-            d.remove(b"CharProcs");
-            d.remove(b"Resources");
-        })?;
-        return remove_font_from_holders(doc, holders, form_holders, font_key);
+        return clear_empty_type3_font(doc, holders, form_holders, font_key);
     }
 
     // A CharProcs object can be shared with another Type 3 font, so never rewrite it in place:
     // give this font its own filtered dictionary instead.
     if procs_changed {
-        doc.update_dict(*fr, |d| {
+        edit_type3_font(doc, font_key, |d| {
             d.set(b"CharProcs".to_vec(), Object::Dict(char_procs.clone()));
         })?;
     }
@@ -895,7 +960,7 @@ fn clean_type3_font(
     if prune_type3_font_resources(doc, &mut f_res, &used_in_glyphs) {
         // The pruned dictionary goes into the font object: a font's /Resources object is
         // often the page's own, and rewriting that would strip the page of its resources.
-        doc.update_dict(*fr, |d| {
+        edit_type3_font(doc, font_key, |d| {
             if f_res.is_empty() {
                 d.remove(b"Resources");
             } else {
@@ -911,7 +976,7 @@ fn remove_font_from_holders(
     doc: &mut Document,
     holders: &[(ObjRef, Vec<ObjRef>)],
     form_holders: &[(ObjRef, Dict)],
-    target_key: &FontKey,
+    target_ref: ObjRef,
 ) -> Result<(), RedactError> {
     let clean_res = |doc: &Document, res: &mut Dict| -> bool {
         let mut fonts = res_dict(doc, res, b"Font");
@@ -919,7 +984,7 @@ fn remove_font_from_holders(
         let names: Vec<Vec<u8>> = fonts.iter().map(|(n, _)| n.to_vec()).collect();
         for n in names {
             if let Some(val) = fonts.get(&n)
-                && val.as_ref().map(FontKey::Ref) == Some(*target_key)
+                && val.as_ref() == Some(target_ref)
             {
                 fonts.remove(&n);
                 changed = true;
@@ -1057,16 +1122,30 @@ mod tests {
         .unwrap();
         assert!(unlink_type3(&mut doc).is_ok());
 
-        // collect_type3_fonts refuses direct Type 3 font and Type 3 font missing /CharProcs.
-        let direct_t3 = Dict::from_iter([(
-            b"Font".to_vec(),
-            Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))])))])),
-        )]);
-        assert!(collect_type3_fonts(&doc, &direct_t3, &mut HashMap::new()).is_err());
-
+        // clean_type3_font refuses a Type 3 font missing /CharProcs.
         let no_cp_dict = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))]);
         let no_cp = doc.add(Object::Dict(no_cp_dict.clone()));
         let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
         assert!(clean_type3_font(&mut doc, &[], &[], &FontKey::Ref(no_cp), &no_cp_dict, &HashSet::new(), &mut reads).is_err());
+    }
+
+    #[test]
+    fn collect_type3_fonts_accepts_direct_font_and_refuses_direct_extgstate_font() {
+        let doc = Document::new_empty();
+        let holder = ObjRef::new(3, 0);
+        let inline_t3 = Object::Dict(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3"))]));
+        let direct_font_res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), inline_t3.clone())])))]);
+        let mut found = HashMap::new();
+        collect_type3_fonts(&doc, holder, &direct_font_res, &mut found).unwrap();
+        assert!(found.contains_key(&FontKey::Direct { holder, name: b"F1".to_vec() }), "direct /Font Type 3 entry must be discovered");
+
+        let direct_gs_res = Dict::from_iter([(
+            b"ExtGState".to_vec(),
+            Object::Dict(Dict::from_iter([(
+                b"GS1".to_vec(),
+                Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Array(vec![inline_t3, Object::Int(12)]))])),
+            )])),
+        )]);
+        assert!(collect_type3_fonts(&doc, holder, &direct_gs_res, &mut HashMap::new()).is_err(), "direct ExtGState Type 3 font must refuse");
     }
 }

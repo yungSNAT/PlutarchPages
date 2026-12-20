@@ -342,4 +342,43 @@ mod cov_tests {
         assert!(rep.written);
         assert!(datasets_stream_ref(&doc).is_some());
     }
+
+    #[test]
+    fn rewrite_refuses_unreadable_oversized_packet_across_all_xfa_shapes() {
+        let huge = "a".repeat(super::MAX_PACKET_WRITE);
+        let want = Want { som: "f".into(), path: vec![("f".into(), 0)], text: huge, ensure: false };
+        let ops = [Op::Values(std::slice::from_ref(&want))];
+
+        // 1. Array /XFA with existing datasets packet refuses an oversized rewrite.
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let ds = doc.add(Object::Stream(Stream::flate(
+            Dict::new(),
+            b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f/></xfa:data></xfa:datasets>",
+        )));
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Ref(ds)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        let r1 = rewrite(&mut doc, &ops, None).unwrap();
+        assert!(!r1.written && !r1.warnings.is_empty());
+
+        // 2. Array /XFA without datasets packet refuses fresh datasets past MAX_PACKET_WRITE.
+        let tpl = doc.add(Object::Stream(Stream::flate(Dict::new(), b"<template/>")));
+        let mut af2 = Dict::new();
+        af2.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("template")), Object::Ref(tpl)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af2))).unwrap();
+        let r2 = rewrite(&mut doc, &ops, None).unwrap();
+        assert!(!r2.written && !r2.warnings.is_empty());
+
+        // 3. Single-stream /XFA refuses an oversized rewrite.
+        let xdp = doc.add(Object::Stream(Stream::flate(
+            Dict::new(),
+            b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f/></xfa:data></xfa:datasets></xdp:xdp>",
+        )));
+        let mut af3 = Dict::new();
+        af3.set(b"XFA".to_vec(), Object::Ref(xdp));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af3))).unwrap();
+        let r3 = rewrite(&mut doc, &ops, None).unwrap();
+        assert!(!r3.written && !r3.warnings.is_empty());
+    }
 }

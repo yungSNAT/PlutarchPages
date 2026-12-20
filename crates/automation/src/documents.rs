@@ -15,6 +15,18 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
+/// A failed reopen on a later attempt leaves the earlier, readable copy available.
+fn smaller_copy(
+    best: usize,
+    candidate: std::result::Result<pdfcraft_engine::optimizer::Optimized, pdfcraft_engine::EditError>,
+) -> Result<Option<pdfcraft_engine::optimizer::Optimized>> {
+    match candidate {
+        Ok(copy) => Ok((copy.0.len() < best).then_some(copy)),
+        Err(pdfcraft_engine::EditError::Reopen(_)) => Ok(None),
+        Err(err) => Err(failed(err)),
+    }
+}
+
 impl Automation {
     // ---- documents ---------------------------------------------------------------------------
 
@@ -469,10 +481,10 @@ impl Automation {
                 if tried.contains(&s) {
                     continue;
                 }
-                let (b2, r2) = self.session.optimized_bytes(id, &s, &discard).map_err(failed)?;
+                let candidate = self.session.optimized_bytes(id, &s, &discard);
                 tried.push(s);
                 attempts += 1;
-                if b2.len() < bytes.len() {
+                if let Some((b2, r2)) = smaller_copy(bytes.len(), candidate)? {
                     (bytes, r, step_used) = (b2, r2, k + 1);
                 }
             }
@@ -840,6 +852,16 @@ impl Automation {
     }
 }
 
+#[test]
+fn optimization_retries_keep_the_smallest_readable_copy() {
+    use pdfcraft_engine::EditError;
+    let copy = |n| Ok((std::sync::Arc::new(vec![0; n]), Default::default()));
+    assert_eq!(smaller_copy(3, copy(2)).unwrap().unwrap().0.len(), 2);
+    assert!(smaller_copy(3, copy(3)).unwrap().is_none());
+    assert!(smaller_copy(3, Err(EditError::Reopen("unreadable".into()))).unwrap().is_none());
+    assert!(smaller_copy(3, Err(EditError::Cancelled)).is_err());
+}
+
 #[cfg(test)]
 mod export_dpi_tests {
     use super::*;
@@ -940,5 +962,69 @@ mod export_dpi_tests {
         }
         assert!(a.doc_protect(&Args(&json!({ "doc": doc.0, "permissions_password": "pw", "printing": "bogus" }))).is_err());
         assert!(a.doc_protect(&Args(&json!({ "doc": doc.0, "permissions_password": "pw", "changes": "bogus" }))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, file_access};
+
+    fn simple_pdf() -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build()
+    }
+
+    #[test]
+    fn doc_rename_both_roots_doc_optimize_branches_and_export_write_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().canonicalize().unwrap();
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+
+        // Case 1: root is inside write_root (`r.starts_with(w)` true).
+        let f1 = inner.join("a.pdf");
+        std::fs::write(&f1, simple_pdf()).unwrap();
+        let roots1 = file_access::AutomationRoots::new(Some(&outer), Some(&outer)).unwrap();
+        let mut a1 = Automation::new().with_root(&inner).unwrap().with_automation_roots(roots1);
+        let d1 = a1.session.open("a.pdf", Some(f1.to_string_lossy().into_owned()), Arc::new(simple_pdf()), None).unwrap();
+        let r1 = a1.doc_rename(&Args(&json!({ "doc": d1.0, "name": "a_renamed.pdf" }))).unwrap();
+        assert_eq!(r1["name"], "a_renamed.pdf");
+
+        // Case 2: write_root is inside root (`r.starts_with(w)` false).
+        let f2 = inner.join("b.pdf");
+        std::fs::write(&f2, simple_pdf()).unwrap();
+        let roots2 = file_access::AutomationRoots::new(Some(&inner), Some(&inner)).unwrap();
+        let mut a2 = Automation::new().with_root(&outer).unwrap().with_automation_roots(roots2);
+        let d2 = a2.session.open("b.pdf", Some(f2.to_string_lossy().into_owned()), Arc::new(simple_pdf()), None).unwrap();
+        let r2 = a2.doc_rename(&Args(&json!({ "doc": d2.0, "name": "b_renamed.pdf" }))).unwrap();
+        assert_eq!(r2["name"], "b_renamed.pdf");
+
+        // doc_optimize: color without compression, mono ccitt_g4, and target_bytes ladder with no smaller candidate.
+        let mut a = Automation::new();
+        let doc = a.session.open("opt.pdf", None, Arc::new(simple_pdf()), None).unwrap();
+        let opt_path = dir.path().join("opt_out.pdf");
+        let opt = a
+            .doc_optimize(&Args(&json!({
+                "doc": doc.0,
+                "path": opt_path.to_string_lossy(),
+                "color": { "downsample": false },
+                "mono": { "compression": "ccitt_g4" },
+                "target_bytes": 1
+            })))
+            .unwrap();
+        assert_eq!(opt["target_reached"], false);
+
+        // doc_export_images: pre-create target filename as a directory so write_atomic fails in callback.
+        let exp_dir = dir.path().join("export_fail");
+        std::fs::create_dir_all(exp_dir.join("opt_page_1.png")).unwrap();
+        let err = a.export("doc_export_images", &Args(&json!({ "doc": doc.0, "folder": exp_dir.to_string_lossy(), "dpi": 72.0 }))).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 }

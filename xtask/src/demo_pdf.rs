@@ -318,3 +318,19 @@ mod tests {
         assert!(err.to_string().contains("embeds fonts that are not in ATTRIBUTION.toml"), "{err:#}");
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use std::path::Path;
+
+    use super::run_in;
+
+    #[test]
+    fn run_in_skips_parent_creation_for_root_output_path() {
+        let dir = crate::gates::PrivateDir::new("demo-pdf-root-out").expect("temp dir");
+        let chrome = dir.path().join("chrome-stub");
+        std::fs::write(&chrome, b"").expect("chrome stub");
+        let err = run_in(dir.path(), Some(&chrome), Some(Path::new("/"))).expect_err("missing ATTRIBUTION.toml");
+        assert!(err.to_string().contains("ATTRIBUTION.toml"), "{err:#}");
+    }
+}

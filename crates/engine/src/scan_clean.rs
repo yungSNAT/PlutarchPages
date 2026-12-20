@@ -337,4 +337,68 @@ mod coverage_tests {
         let dummy = Stream::from_raw(pdfcraft_cos::Dict::new(), Vec::new());
         assert!(write_back(&mut cos, &[(ObjRef::new(1, 0), dummy)]).is_err());
     }
+
+    #[test]
+    fn scan_clean_covers_subthreshold_forms_repeat_draws_inline_and_noop_image() {
+        // Page 1: image covers 0.45 (< 0.5) + two small scan-holding Forms covering 0.06 each (< PART_OF_SCAN 0.1).
+        // Total covered is 0.57 >= 0.5, own_scan is false, and all forms are filtered out -> not_scanned.
+        let white_100 = vec![255u8; 100 * 100];
+        let sub_forms_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 4 0 R /Fm0 5 0 R >> >> /Contents 6 0 R >>")
+                .stream("/Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8", &white_100)
+                .stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im0 4 0 R >> >>",
+                    b"q 100 0 0 100 0 0 cm /Im0 Do Q",
+                )
+                .stream("", b"q 100 0 0 180 0 0 cm /Im0 Do Q q 0.6 0 0 0.4 100 0 cm /Fm0 Do Q q 0.6 0 0 0.4 100 50 cm /Fm0 Do Q")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("subforms.pdf", None, sub_forms_pdf, None).unwrap();
+        let job = s.scan_clean_job(id, &[0], ScanCleanSettings::default()).unwrap();
+        assert_eq!(job.report.not_scanned, vec![0]);
+
+        // Repeated Form XObject + repeated pure-white indirect image on the same page, plus inline image on page 2.
+        let repeat_and_inline_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 4 0 R /Fm0 5 0 R >> >> /Contents 6 0 R >>")
+                .stream("/Type /XObject /Subtype /Image /Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8", &white_100)
+                .stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Im0 4 0 R >> >>",
+                    b"q 100 0 0 100 0 0 cm /Im0 Do Q",
+                )
+                .stream(
+                    "",
+                    b"q 1 0 0 1.2 0 0 cm /Fm0 Do Q q 1 0 0 1.2 100 0 cm /Fm0 Do Q q 100 0 0 120 0 0 cm /Im0 Do Q q 100 0 0 120 100 0 cm /Im0 Do Q",
+                )
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 8 0 R >>")
+                .stream("", b"q 200 0 0 200 0 0 cm /ImDirect Do Q")
+                .build(),
+        );
+        let id2 = s.open("repeat_inline.pdf", None, repeat_and_inline_pdf, None).unwrap();
+        let cos = &mut s.doc_mut(id2).unwrap().editor.as_mut().unwrap().cos;
+        let page1 = pdfcraft_model::pages(cos)[1].obj;
+        let mut img_dict = pdfcraft_cos::Dict::new();
+        img_dict.set(b"Type".to_vec(), pdfcraft_cos::Object::name("XObject"));
+        img_dict.set(b"Subtype".to_vec(), pdfcraft_cos::Object::name("Image"));
+        img_dict.set(b"Width".to_vec(), pdfcraft_cos::Object::Int(100));
+        img_dict.set(b"Height".to_vec(), pdfcraft_cos::Object::Int(100));
+        img_dict.set(b"ColorSpace".to_vec(), pdfcraft_cos::Object::name("DeviceGray"));
+        img_dict.set(b"BitsPerComponent".to_vec(), pdfcraft_cos::Object::Int(8));
+        let mut xobj = pdfcraft_cos::Dict::new();
+        xobj.set(b"ImDirect".to_vec(), pdfcraft_cos::Object::Stream(Stream::from_raw(img_dict, white_100)));
+        let mut res = pdfcraft_cos::Dict::new();
+        res.set(b"XObject".to_vec(), pdfcraft_cos::Object::Dict(xobj));
+        cos.update_dict(page1, |d| d.set(b"Resources".to_vec(), pdfcraft_cos::Object::Dict(res))).unwrap();
+        let report = s.enhance_scanned_pages(id2, &[], ScanCleanSettings::at(50)).unwrap();
+        assert_eq!(report.images, 0);
+        assert!(report.skipped.iter().any(|sk| sk.pages == vec![0] && sk.reason.contains("form XObject")));
+        assert!(report.skipped.iter().any(|sk| sk.pages == vec![0] && sk.reason.contains("already clean")));
+        assert!(report.skipped.iter().any(|sk| sk.pages == vec![1] && sk.reason.contains("page's resources")));
+    }
 }

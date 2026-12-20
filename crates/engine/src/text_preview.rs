@@ -201,5 +201,19 @@ mod tests {
         assert!(unmarked.render_page(0, f32::NAN).is_err());
         assert!(render_one(&bad, &RenderConfig::default(), 0, -1.0).is_err());
         assert!(render_one(&bad, &RenderConfig::default(), 0, 1.0).is_err());
+
+        // Cached marker scan reporting a watermark that is absent from COS hits the `== 0` return in `without_marks`.
+        let pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("nomark.pdf", None, pdf, None).unwrap();
+        let doc = s.doc_mut(id).unwrap();
+        doc.marker_scan.set(pdfcraft_edit::MarkerScan { marks: vec![crate::MarkKind::Watermark], added: Vec::new() }).ok();
+        assert!(doc.without_marks(crate::MarkKind::Watermark).unwrap().is_none());
     }
 }

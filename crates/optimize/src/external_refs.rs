@@ -513,3 +513,19 @@ mod tests {
         assert!(matches!(discard(&mut doc3, &[]), Err(OptimizeError::ExternalRefLimit(_))));
     }
 }
+
+#[cfg(test)]
+mod external_refs_cov_tests {
+    use super::discard;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn direct_outlines_without_external_refs_leaves_catalog_unchanged() {
+        let mut doc = Document::new_empty();
+        let mut direct_outlines = Dict::new();
+        direct_outlines.set(b"Count".to_vec(), Object::Int(0));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Outlines".to_vec(), Object::Dict(direct_outlines))).unwrap();
+        assert_eq!(discard(&mut doc, &[]).unwrap(), (0, 0));
+    }
+}

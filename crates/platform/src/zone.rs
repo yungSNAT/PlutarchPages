@@ -148,3 +148,16 @@ mod tests {
         assert_eq!(read_zone(&target).unwrap(), INTERNET_ZONE.as_bytes());
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::mark_from;
+
+    #[test]
+    fn mark_from_succeeds_cross_platform_for_existing_temp_file() {
+        let path = std::env::temp_dir().join(format!("pdfcraft-zone-cross-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"payload").unwrap();
+        assert!(mark_from(&path, None).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+}

@@ -682,4 +682,38 @@ mod tests {
         let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
         assert!(matches!(greyed(Arc::new(bytes)), Some(Some(_))));
     }
+
+    #[test]
+    fn sheet_picture_rejects_bad_scale_missing_page_and_zero_budget() {
+        let bytes = Arc::new(pdf_of(|doc| vec![soft_masked_page(doc)]));
+        let doc = Document::open(bytes.clone()).unwrap();
+        let first_page = &pdfcraft_model::pages(&doc)[0];
+        let mut renderer = PageRenderer::new(bytes, RenderConfig { for_print: true, ..RenderConfig::default() });
+        let mut budget = MAX_FLATTENED_BYTES;
+        assert!(sheet_picture(&doc, &mut renderer, first_page, 0, 0.0, &mut budget).is_none());
+        assert!(sheet_picture(&doc, &mut renderer, first_page, 99, 72.0, &mut budget).is_none());
+        let mut zero = 0usize;
+        assert!(sheet_picture(&doc, &mut renderer, first_page, 0, 72.0, &mut zero).is_none());
+
+        // `page_images` skips non-image XObjects (Form XObject).
+        let form_bytes = pdf_of(|d| {
+            let fm = d.add(Object::Stream(Stream::from_raw(
+                {
+                    let mut dict = Dict::new();
+                    dict.set("Type", Object::name("XObject"));
+                    dict.set("Subtype", Object::name("Form"));
+                    dict.set("BBox", Object::Array([0, 0, 10, 10].map(Object::Int).to_vec()));
+                    dict
+                },
+                Vec::new(),
+            )));
+            let mut xobj = Dict::new();
+            xobj.set("Fm", Object::Ref(fm));
+            let mut res = Dict::new();
+            res.set("XObject", Object::Dict(xobj));
+            vec![page(d, res, b"/Fm Do")]
+        });
+        let form_doc = Document::open(Arc::new(form_bytes)).unwrap();
+        assert!(page_images(&form_doc, 0).is_empty());
+    }
 }

@@ -1858,7 +1858,9 @@ mod dimension_tests {
         let mut code = |g: &mut Vec<Held>| count += std::mem::take(g).len();
         hold_in(&mut group, held(4), 8, &mut code);
         hold_in(&mut group, held(4), 8, &mut code);
-        assert_eq!((count, group.len()), (0, 2));
+        assert_eq!(group.len(), 2);
+        hold_in(&mut group, held(1), 8, &mut code);
+        assert_eq!((count, group.len()), (2, 1));
         let (mut count, mut group) = (0, Vec::new());
         for _ in 0..SHARED_IMAGES {
             hold_in(&mut group, held(1), usize::MAX, |g| count += std::mem::take(g).len());
@@ -2938,5 +2940,146 @@ mod coverage_tests {
             &mut ImageBudget::with_work(u64::MAX),
         );
         assert!(matches!(cancelled, Err(OptimizeError::Cancelled)));
+    }
+}
+
+#[cfg(test)]
+mod images_cov_tests {
+    use super::{Held, MIN_FOR_THREADS, jpeg_samples, run, share};
+    use crate::{OptimizeError, Report, Settings, Stage};
+    use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
+
+    fn jpeg_segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+        out.extend([0xFF, marker]);
+        out.extend(((payload.len() + 2) as u16).to_be_bytes());
+        out.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn jpeg_samples_rejects_twelve_bit_u16_output() {
+        let mut stream = vec![0xFF, 0xD8];
+        let mut dqt = vec![0u8];
+        dqt.extend([1u8; 64]);
+        jpeg_segment(&mut stream, 0xDB, &dqt);
+        jpeg_segment(&mut stream, 0xC1, &[12, 0, 8, 0, 8, 1, 1, 0x11, 0]);
+        let mut dht = vec![0x00, 1];
+        dht.extend([0u8; 15]);
+        dht.push(13);
+        dht.extend([0x10, 1]);
+        dht.extend([0u8; 15]);
+        dht.push(0x00);
+        jpeg_segment(&mut stream, 0xC4, &dht);
+        jpeg_segment(&mut stream, 0xDA, &[1, 1, 0x00, 0, 63, 0]);
+        let word: u16 = (7616 << 2) | 1;
+        stream.extend(word.to_be_bytes());
+        stream.extend([0xFF, 0xD9]);
+
+        let decoded = craft_jpeg::decode(&stream, &craft_jpeg::Limits::default(), Some(0)).unwrap();
+        assert!(matches!(decoded.samples, craft_jpeg::Samples::U16(_)));
+        assert_eq!(jpeg_samples(&stream, 8, 8, 1, false), None);
+    }
+
+    #[test]
+    fn share_skips_image_that_does_not_shrink_with_globals() {
+        let mut doc = Document::new_empty();
+        // Repeating 1-bit glyph boxes on a 512x192 canvas so shared JBIG2 symbol coding succeeds.
+        let (w, h) = (512u32, 192u32);
+        let row_bytes = (w / 8) as usize;
+        let mut bits = vec![0xFFu8; row_bytes * h as usize];
+        for row_band in 0..8usize {
+            for col in 0..24usize {
+                let y0 = row_band * 24 + 4;
+                let byte_x = col * 2 + 1;
+                let mid = if col % 2 == 0 { 0xBD } else { 0x81 };
+                bits[y0 * row_bytes + byte_x] = 0x81;
+                for dy in 1..11usize {
+                    bits[(y0 + dy) * row_bytes + byte_x] = mid;
+                }
+                bits[(y0 + 11) * row_bytes + byte_x] = 0x81;
+            }
+        }
+        let mut d1 = Dict::new();
+        d1.set(b"Subtype".to_vec(), Object::name("Image"));
+        d1.set(b"Width".to_vec(), Object::Int(i64::from(w)));
+        d1.set(b"Height".to_vec(), Object::Int(i64::from(h)));
+        d1.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d1.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+        d1.set(b"Filter".to_vec(), Object::name("JBIG2Decode"));
+        let r1 = doc.add(Object::Stream(Stream::from_raw(d1.clone(), vec![0u8; 4096])));
+        let r2 = doc.add(Object::Stream(Stream::from_raw(d1, vec![0u8; 1])));
+
+        let mut group = vec![Held { image: r1, bits: bits.clone(), width: w, height: h }, Held { image: r2, bits, width: w, height: h }];
+        let mut report = Report::default();
+        share(&mut doc, &mut group, &mut report);
+        assert!(group.is_empty());
+        let obj1 = doc.get(r1);
+        assert!(matches!(&*obj1, Object::Stream(s1) if s1.dict.contains(b"DecodeParms")));
+        let obj2 = doc.get(r2);
+        assert!(matches!(&*obj2, Object::Stream(s2) if s2.raw.len() == 1 && !s2.dict.contains(b"DecodeParms")));
+    }
+
+    #[test]
+    fn run_processes_mask_batches_in_parallel_and_honours_cancel_in_both_passes() {
+        let mut doc = Document::new_empty();
+        let mut xobjects = Dict::new();
+        let mut content = String::new();
+        for i in 0..MIN_FOR_THREADS {
+            let mut sm_d = Dict::new();
+            sm_d.set(b"Subtype".to_vec(), Object::name("Image"));
+            sm_d.set(b"Width".to_vec(), Object::Int(8));
+            sm_d.set(b"Height".to_vec(), Object::Int(8));
+            sm_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            sm_d.set(b"BitsPerComponent".to_vec(), Object::Int(1));
+            let sm_ref = doc.add(Object::Stream(Stream::from_raw(sm_d, vec![0xAA; 8])));
+
+            let mut im_d = Dict::new();
+            im_d.set(b"Subtype".to_vec(), Object::name("Image"));
+            im_d.set(b"Width".to_vec(), Object::Int(8));
+            im_d.set(b"Height".to_vec(), Object::Int(8));
+            im_d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            im_d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            im_d.set(b"SMask".to_vec(), Object::Ref(sm_ref));
+            let im_ref = doc.add(Object::Stream(Stream::from_raw(im_d, vec![120; 64])));
+
+            let name = format!("I{i}");
+            xobjects.set(name.as_bytes().to_vec(), Object::Ref(im_ref));
+            content.push_str(&format!("q 72 0 0 72 0 0 cm /{name} Do Q\n"));
+        }
+        let content_ref = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.into_bytes())));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Contents".to_vec(), Object::Ref(content_ref));
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        let page_ref = doc.add(Object::Dict(page));
+
+        let settings = Settings { workers: Some(2), ..Settings::default() };
+
+        // Full multi-threaded run covering both pictures and masks batch closures.
+        run(&mut doc.clone(), &[page_ref], &settings, &mut Report::default(), &mut |_| true, &mut ImageBudget::with_work(u64::MAX)).unwrap();
+
+        // Cancel inside multi-threaded pictures pool::map.
+        let cancelled_pictures = run(
+            &mut doc.clone(),
+            &[page_ref],
+            &settings,
+            &mut Report::default(),
+            &mut |s| !matches!(s, Stage::Images { .. }),
+            &mut ImageBudget::with_work(u64::MAX),
+        );
+        assert!(matches!(cancelled_pictures, Err(OptimizeError::Cancelled)));
+
+        // Cancel inside masks pass (single worker ensures pictures only tick 0..MIN_FOR_THREADS).
+        let single_worker = Settings { workers: Some(1), ..Settings::default() };
+        let cancelled_masks = run(
+            &mut doc,
+            &[page_ref],
+            &single_worker,
+            &mut Report::default(),
+            &mut |s| !matches!(s, Stage::Images { done, .. } if done >= MIN_FOR_THREADS),
+            &mut ImageBudget::with_work(u64::MAX),
+        );
+        assert!(matches!(cancelled_masks, Err(OptimizeError::Cancelled)));
     }
 }

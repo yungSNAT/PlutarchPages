@@ -474,3 +474,125 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation};
+
+    fn xfa_field_name(a: &Automation, doc: pdfcraft_engine::DocId, suffix: &str) -> String {
+        a.session.get(doc).unwrap().form.iter().find(|f| f.name == suffix || f.name.ends_with(&format!(".{suffix}[0]"))).unwrap().name.clone()
+    }
+
+    #[test]
+    fn sign_list_reports_disallowed_modifications_after_certification() {
+        let dir = tempfile::tempdir().unwrap();
+        let p12 = dir.path().join("id.p12");
+        let pw = ["test", "passphrase", "123"].join("-");
+        let mut a = Automation::new();
+        a.sign_id_create(&Args(&json!({ "name": "Certifier", "path": p12.to_string_lossy(), "key": "p256", "password": pw }))).unwrap();
+
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("base.pdf", None, Arc::new(bytes), None).unwrap();
+        let certified = dir.path().join("certified.pdf");
+        a.sign_document(&Args(&json!({
+            "doc": doc.0,
+            "certify": "no_changes",
+            "id": p12.to_string_lossy(),
+            "password": pw,
+            "out": certified.to_string_lossy()
+        })))
+        .unwrap();
+
+        a.call("page_add_text", &json!({ "doc": doc.0, "page": 1, "text": "Tampered", "rect": [10, 10, 120, 40] })).unwrap();
+        let modified = dir.path().join("modified.pdf");
+        a.call("doc_save", &json!({ "doc": doc.0, "path": modified.to_string_lossy(), "full": false })).unwrap();
+
+        let reopened = a.session.open("modified.pdf", None, Arc::new(std::fs::read(&modified).unwrap()), None).unwrap();
+        let sigs = a.sign_list(&Args(&json!({ "doc": reopened.0 }))).unwrap();
+        assert_eq!(sigs["signatures"][0]["modification"], "disallowed", "{sigs}");
+    }
+
+    #[test]
+    fn sign_id_create_supports_rsa3072_and_rsa4096() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw = ["test", "passphrase", "123"].join("-");
+        let mut a = Automation::new();
+        for key in ["rsa3072", "rsa4096"] {
+            let p12 = dir.path().join(format!("{key}.p12"));
+            let out = a.sign_id_create(&Args(&json!({ "name": "RSA Test", "path": p12.to_string_lossy(), "key": key, "password": pw }))).unwrap();
+            assert_eq!(out["path"], p12.to_string_lossy().as_ref());
+        }
+    }
+
+    #[test]
+    fn sign_document_reverts_presign_on_sign_error_and_reports_postsign_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let p12 = dir.path().join("id.p12");
+        let pw = ["test", "passphrase", "123"].join("-");
+        let mut a = Automation::new();
+        a.sign_id_create(&Args(&json!({ "name": "Signer", "path": p12.to_string_lossy(), "key": "p256", "password": pw }))).unwrap();
+
+        // Sign once without scripts, then attempt to sign the already-signed field with scripts so sign() fails after preSign runs.
+        let bytes = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::signing_events_template());
+        let doc = a.session.open("events.pdf", None, Arc::new(bytes), None).unwrap();
+        let sig_field = xfa_field_name(&a, doc, "sign");
+        let first_out = dir.path().join("first.pdf");
+        a.sign_document(&Args(&json!({
+            "doc": doc.0,
+            "field": sig_field,
+            "id": p12.to_string_lossy(),
+            "password": pw,
+            "out": first_out.to_string_lossy()
+        })))
+        .unwrap();
+        let second_out = dir.path().join("second.pdf");
+        assert!(
+            a.sign_document(&Args(&json!({
+                "doc": doc.0,
+                "field": sig_field,
+                "id": p12.to_string_lossy(),
+                "password": pw,
+                "out": second_out.to_string_lossy(),
+                "run_form_scripts": true
+            })))
+            .is_err()
+        );
+        let when_field = xfa_field_name(&a, doc, "when");
+        let when = a.session.get(doc).unwrap().form.iter().find(|f| f.name == when_field).unwrap();
+        assert!(when.value.is_empty(), "preSign edit should be undone when signing fails: {:?}", when.value);
+
+        // A postSign script that reveals a subform exceeding the 500-page XFA layout limit causes
+        // rerender() to fail; signing still succeeds and records the postSign error.
+        let huge_fields: String =
+            (0..4).map(|i| format!(r#"<field name="n{i}" w="7in" minH="100000in"><ui><textEdit multiLine="1"/></ui></field>"#)).collect();
+        let bad_post =
+            pdfcraft_xfa::fixtures::signing_events_template().replace(r#"after.rawValue = "done";"#, r#"overflow.presence = "visible";"#).replace(
+                r#"<field name="plain""#,
+                &format!(r#"<subform name="overflow" presence="hidden" layout="tb">{huge_fields}</subform><field name="plain""#),
+            );
+        let post_bytes = pdfcraft_xfa::fixtures::shell(&bad_post);
+        let post_doc = a.session.open("bad_post.pdf", None, Arc::new(post_bytes), None).unwrap();
+        let post_sig = xfa_field_name(&a, post_doc, "sign");
+        let post_out = dir.path().join("post_signed.pdf");
+        let res = a
+            .sign_document(&Args(&json!({
+                "doc": post_doc.0,
+                "field": post_sig,
+                "id": p12.to_string_lossy(),
+                "password": pw,
+                "out": post_out.to_string_lossy(),
+                "run_form_scripts": true
+            })))
+            .unwrap();
+        let errors = res["form_scripts"]["errors"].as_array().unwrap();
+        assert!(errors.iter().any(|e| e.as_str().is_some_and(|s| s.contains("postSign step couldn't finish"))), "{res}");
+    }
+}

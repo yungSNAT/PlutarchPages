@@ -455,9 +455,8 @@ pub type Runtime = std::sync::Arc<std::sync::Mutex<pdfcraft_js::session::ScriptS
 
 /// Invalidate pending results while retaining the document's native worker reservation.
 pub(crate) fn replace_runtime(runtime: &mut Runtime) {
-    let Ok(mut old) = runtime.lock() else { return };
-    let next = old.fresh_realm();
-    drop(old);
+    // A failed callback can poison the lock. Only take the worker reservation into the fresh realm.
+    let next = runtime.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fresh_realm();
     *runtime = std::sync::Arc::new(std::sync::Mutex::new(next));
 }
 
@@ -1973,6 +1972,78 @@ mod snapshot_review_tests {
     use super::*;
 
     #[test]
+    fn scripted_borders_survive_saving_and_undo_as_one_edit() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("borders.pdf", None, bytes, None).unwrap();
+        for (name, y) in [("price", 20.0), ("tax", 60.0)] {
+            session
+                .apply(
+                    id,
+                    Edit::AddField {
+                        page: 0,
+                        rect: [20.0, y, 100.0, y + 20.0],
+                        kind: crate::NewField::Text { multiline: false },
+                        name: Some(name.into()),
+                    },
+                )
+                .unwrap();
+        }
+        let read = "[getField('price').borderStyle, getField('tax').borderStyle].join('/');";
+        let before = session.run_javascript(id, read, None).unwrap().result.unwrap();
+        let out = session.run_javascript(id, "getField('price').borderStyle = 'beveled'; getField('tax').borderStyle = 'inset';", None).unwrap();
+        assert_eq!(out.error, None);
+        let saved = session.save_bytes(id).unwrap();
+        let reopened = session.open("saved.pdf", None, saved, None).unwrap();
+        assert_eq!(session.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("beveled/inset"));
+        session.undo(id).unwrap();
+        assert_eq!(session.run_javascript(id, read, None).unwrap().result, Some(before));
+        session.redo(id).unwrap();
+        assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("beveled/inset"));
+    }
+
+    #[test]
+    fn taking_the_last_highlight_keeps_other_viewer_requests_in_order() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 2).unwrap();
+        let id = session.open("highlight.pdf", None, bytes, None).unwrap();
+        session.doc_mut(id).unwrap().js_output.requests =
+            vec![Request::Highlight(true), Request::GoToPage(1), Request::Highlight(false), Request::Print];
+        assert_eq!(session.take_js_highlight(id), Some(false));
+        assert_eq!(session.take_js_highlight(id), None);
+        assert_eq!(session.take_js_output(id).requests, [Request::GoToPage(1), Request::Print]);
+    }
+
+    #[test]
+    fn callback_snapshots_keep_fields_beyond_the_cache_limit() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("large.pdf", None, bytes, None).unwrap();
+        session
+            .apply(id, Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind: crate::NewField::Text { multiline: false }, name: None })
+            .unwrap();
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let template = pdfcraft_forms::fields(cos).pop().unwrap();
+        let mut fields = vec![template; 4097];
+        for (i, field) in fields.iter_mut().enumerate() {
+            field.obj.num += i as u32;
+            field.name = format!("item.{i}");
+        }
+        fields[4096].value = vec!["first".into()];
+        let mut runner = JsRunner::new(cos, "large.pdf", false);
+        let first = runner.callback_fields(cos, &fields);
+        assert_eq!(runner.snapshot_fields.len(), 4096);
+        assert!(!runner.snapshot_fields.contains_key(&fields[4096].obj));
+        assert_eq!(first[4096].name, "item.4096");
+        assert_eq!(first[4096].object_id, Some(field_object_id(fields[4096].obj)));
+        fields[4096].value = vec!["next".into()];
+        let next = runner.callback_fields(cos, &fields);
+        assert_eq!(first[4096].value, ["first"]);
+        assert_eq!(next[4096].value, ["next"]);
+        assert_eq!(next[4096].instance_id, first[4096].instance_id);
+    }
+
+    #[test]
     fn document_actions_use_the_document_realm_and_obey_javascript_setting() {
         let mut session = Session::new();
         let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
@@ -2145,6 +2216,48 @@ mod snapshot_review_tests {
         assert_eq!(copied[1].value, ["7"]);
         // Instance tokens are stamped before dispatch, so the worker does not copy it again.
         assert!(copied.iter().all(|f| f.instance_id != 0));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), panic = "unwind"))]
+    #[test]
+    fn invalidating_a_poisoned_runtime_restores_scripts_without_old_globals() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("reset.pdf", None, bytes, None).unwrap();
+        let field = Edit::AddField { page: 0, rect: [20.0, 20.0, 100.0, 40.0], kind: crate::NewField::Text { multiline: false }, name: None };
+        session.apply(id, field).unwrap();
+        session.run_javascript(id, "var beforeReset = 41;", None).unwrap();
+        assert_eq!(session.run_javascript(id, "beforeReset", None).unwrap().result.as_deref(), Some("41"));
+        let runtime = session.get(id).unwrap().js_runtime.clone();
+        let failure = crate::guard(|| {
+            let _lock = runtime.lock().unwrap();
+            panic!("interrupted callback");
+        });
+        assert!(failure.is_err() && runtime.is_poisoned());
+
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let fields = pdfcraft_forms::fields(cos);
+        let script = "event.value = 'changed'";
+        for retry in [false, true] {
+            let mut runner = JsRunner::new(cos, "reset.pdf", false);
+            runner.runtime = runtime.clone();
+            if retry {
+                assert!(runner.rerun_with_english_dates(FieldEvent::Format, script, &fields[0], "old", &fields, cos).is_none());
+            } else {
+                let out = runner.run(FieldEvent::Calculate, script, &fields[0], "old", &fields, cos);
+                assert_eq!(out.value, "old");
+                assert!(!out.value_set && out.changes.is_empty());
+            }
+            assert_eq!(runner.refused.as_deref(), Some("document script runtime is unavailable"));
+        }
+        let actions = session.run_actions(id, DocumentScriptEvent::WillSave, &["beforeReset++".into()]);
+        assert_eq!(actions.errors.len(), 1);
+        assert!(actions.errors[0].contains("document script runtime is unavailable"));
+
+        session.invalidate_javascript(id);
+        assert!(runtime.is_poisoned());
+        let after = session.run_javascript(id, "typeof beforeReset", None).unwrap();
+        assert_eq!(after.result.as_deref(), Some("undefined"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -2345,5 +2458,121 @@ mod icon_mixed_review_tests {
         s.set_javascript(true);
         let id = s.open("uri.pdf", None, bytes, None).unwrap();
         assert!(s.link_job(id, 0, 0).is_err());
+    }
+}
+
+#[cfg(test)]
+mod js_cov_tests {
+    use super::{DocId, EditError, Field, FieldFocus, FieldKind, JsOutput, JsRunner, Outcome, Request, Session, info, validate_reset_work};
+    use std::sync::{Arc, Mutex};
+
+    fn poisoned_runtime() -> super::Runtime {
+        let rt = Arc::new(Mutex::new(pdfcraft_js::session::ScriptSession::default()));
+        let rt_clone = Arc::clone(&rt);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = rt_clone.lock().unwrap();
+            panic!("poison runtime");
+        }));
+        rt
+    }
+
+    #[test]
+    fn reset_work_output_dedup_info_and_callback_poison_are_covered() {
+        // Non-Reset request skips the reset arm, and Notation calculate counts source len.
+        assert!(validate_reset_work(&[], &[], &[Request::Beep]).is_ok());
+        let mut field = Field {
+            name: "calc".into(),
+            obj: pdfcraft_cos::ObjRef::new(1, 0),
+            kind: FieldKind::Text,
+            value: Vec::new(),
+            default: Vec::new(),
+            flags: 0,
+            max_len: None,
+            options: Vec::new(),
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            selected: Vec::new(),
+            single_value_is_array: false,
+            widgets: Vec::new(),
+            actions: Default::default(),
+            button: None,
+        };
+        field.actions.calculate = pdfcraft_forms::af::Calculate::Notation("a + b".into());
+        assert!(validate_reset_work(&[field], &[], &[Request::Reset(Vec::new())]).is_ok());
+
+        // Absorbing the same doc_error twice skips the duplicate on the second call.
+        let mut out = JsOutput::default();
+        let outcome = Outcome { doc_errors: vec!["doc err".into()], ..Default::default() };
+        out.absorb(&outcome);
+        out.absorb(&outcome);
+        assert_eq!(out.doc_errors.len(), 1);
+        assert_eq!(out.errors.len(), 1);
+
+        // `with_own_js_output` error path when the document id does not exist.
+        let mut s = Session::new();
+        assert!(matches!(s.with_own_js_output(DocId(999), |_| Err::<(), _>(EditError::NoDocument)), Err(EditError::NoDocument)));
+
+        // `info` skips non-string entries in `/Info`.
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [10 10 80 30] /P 3 0 R >>")
+                .build(),
+        );
+        let mut cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        pdfcraft_organize::set_info(&mut cos, "Title", "Demo").unwrap();
+        let info_ref = cos.trailer().reference(b"Info").unwrap();
+        cos.update_dict(info_ref, |d| d.set("Count", pdfcraft_cos::Object::Int(42))).unwrap();
+        assert_eq!(info(&cos), vec![("title".into(), "Demo".into())]);
+
+        // `callback_fields` cached path handles a poisoned runtime lock cleanly.
+        let fields = pdfcraft_forms::fields(&cos);
+        let mut runner = JsRunner::new(&cos, "demo.pdf", false);
+        let first = runner.callback_fields(&cos, &fields);
+        assert_eq!(first.len(), 1);
+        runner.runtime = poisoned_runtime();
+        let second = runner.callback_fields(&cos, &fields);
+        assert_eq!(second.len(), 1);
+    }
+
+    #[test]
+    fn poisoned_focus_open_scripts_unchanged_reset_and_link_failures_are_covered() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> /Names << /JavaScript << /Names [(init) 5 0 R] >> >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>")
+                .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /Rect [10 10 80 30] /P 3 0 R /AA << /Fo << /S /JavaScript /JS (1 + 1;) >> >> >>")
+                .obj("<< /S /JavaScript /JS (var x = 1;) >>")
+                .obj("<< /Type /Annot /Subtype /Link /Rect [10 50 80 70] /A << /S /JavaScript /JS (for (var i = 0; i < 100; i++) { this.resetForm(); }) >> >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("js.pdf", None, bytes.clone(), None).unwrap();
+
+        // Opening reset with nothing changed (reset == 0 && recalculated == 0) and a FieldState with `object_id: None`.
+        let ghost = pdfcraft_js::FieldState::new("ghost", pdfcraft_js::FieldType::Text, Vec::new());
+        let o = Outcome { requests: vec![Request::Reset(Vec::new())], ..Default::default() };
+        s.apply_script_outcome(id, &[ghost], o, true, false).unwrap();
+
+        // Link JS exceeding reset limit errors in `apply_script_outcome` and invalidates the realm.
+        assert!(s.run_link_javascript(id, 0, 1, &[]).is_err());
+
+        // Poisoning `js_runtime` triggers the error paths in `field_focus_target` and `run_open_scripts`.
+        s.doc_mut(id).unwrap().js_runtime = poisoned_runtime();
+        let _ = s.take_js_output(id);
+        assert_eq!(s.field_focus_target(id, "f", None, 0, FieldFocus::Enter), Ok(false));
+        assert!(!s.take_js_output(id).errors.is_empty());
+        s.run_open_scripts(id);
+        assert!(!s.take_js_output(id).errors.is_empty());
+
+        // Read-only doc (`editor: None`) with unparseable bytes fails inside `link_job`.
+        let doc = s.doc_mut(id).unwrap();
+        doc.editor = None;
+        doc.bytes = Arc::new(b"not a pdf".to_vec());
+        assert!(s.link_job(id, 0, 1).is_err());
     }
 }

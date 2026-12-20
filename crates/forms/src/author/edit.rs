@@ -827,3 +827,39 @@ mod cov_tests {
         rename_in_calculations(&mut doc, &all, "old", "new").unwrap();
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{FieldProps, set_props};
+    use crate::author::{NewField, add_field};
+    use crate::read::fields;
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn set_props_writes_button_export_options_alongside_other_properties() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).unwrap();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]));
+        let p0 = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p0)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let cb = add_field(&mut doc, 0, [10.0, 40.0, 26.0, 56.0], &NewField::CheckBox, Some("cb")).unwrap();
+        set_props(
+            &mut doc,
+            &cb,
+            &FieldProps { export_value: Some((0, "CustomOn".into())), tooltip: Some("Check me".into()), ..FieldProps::default() },
+        )
+        .unwrap();
+        let updated = fields(&doc).into_iter().find(|f| f.name == cb).unwrap();
+        assert_eq!(updated.tooltip.as_deref(), Some("Check me"));
+        assert_eq!(updated.export_of(0), Some("CustomOn"));
+    }
+}

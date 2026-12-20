@@ -611,3 +611,19 @@ mod cov_tests {
         assert_eq!(page.line_of, [0, 0, 1]);
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{Run, Seg, put_on_line};
+
+    #[test]
+    fn put_on_line_ignores_out_of_bounds_space_before_slot_when_joining() {
+        let prev = Seg::new(Run { start: 0, end: 1 }, [0.0, 0.0, 10.0, 10.0], 10.0, 10.0);
+        let seg = Seg::new(Run { start: 1, end: 2 }, [30.0, 0.0, 40.0, 10.0], 10.0, 40.0);
+        let mut line_of = vec![0];
+        let mut space_before = Vec::new();
+        let next = put_on_line(&mut line_of, &mut space_before, 1..2, 1, &seg, Some(&prev));
+        assert_eq!(next, 1);
+        assert_eq!(line_of, [0, 0]);
+    }
+}

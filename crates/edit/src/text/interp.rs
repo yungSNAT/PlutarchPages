@@ -1493,4 +1493,43 @@ mod cov_tests {
         ];
         assert!(interpret(&doc, &gap_ops, &res, None, &mut HashMap::new(), &mut carry, None, None).is_err());
     }
+
+    #[test]
+    fn interpret_vertical_small_tj_adjustment_keeps_word() {
+        let mut doc = Document::new_empty();
+        let desc = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("CIDFontType2")),
+            (b"BaseFont".to_vec(), Object::name("VertTest")),
+        ])));
+        let tu = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange 2 beginbfchar <0041> <0041> <0042> <0042> endbfchar endcmap end end".to_vec(),
+        )));
+        let vfont = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type0")),
+            (b"BaseFont".to_vec(), Object::name("VertTest")),
+            (b"Encoding".to_vec(), Object::name("Identity-V")),
+            (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(desc)])),
+            (b"ToUnicode".to_vec(), Object::Ref(tu)),
+        ]);
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"FV".to_vec(), Object::Dict(vfont))])))]);
+        let ops = vec![
+            Op::new("BT", Vec::new()),
+            Op::new("Tf", vec![Object::name("FV"), Object::Int(12)]),
+            Op::new(
+                "TJ",
+                vec![Object::Array(vec![
+                    Object::String(pdfcraft_cos::PdfString::literal(vec![0, 0x41])),
+                    Object::Int(10),
+                    Object::String(pdfcraft_cos::PdfString::literal(vec![0, 0x42])),
+                ])],
+            ),
+            Op::new("ET", Vec::new()),
+        ];
+        let shown = interpret(&doc, &ops, &res, None, &mut HashMap::new(), &mut Carry::new(), None, None).expect("vertical");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].text, "AB");
+    }
 }

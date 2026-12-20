@@ -151,6 +151,59 @@ fn executable(path: &Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Use a private CUPS command directory in a child process so parallel tests keep their own PATH.
+#[cfg(target_os = "linux")]
+#[test]
+fn printer_tools_submit_the_selected_queue_and_driver_option() {
+    const QUEUE: &str = "Fixture_Printer";
+    if std::env::var_os("PDFCRAFT_TEST_PRINT_CHILD").is_none() {
+        let dir = workdir("print-tools");
+        executable(
+            &dir.join("lpstat"),
+            "#!/bin/sh\nif [ \"$1\" = -e ]; then echo Fixture_Default; echo Fixture_Printer; else echo 'printer Fixture_Default is idle.'; echo 'printer Fixture_Printer is idle.'; echo 'system default destination: Fixture_Default'; fi\n",
+        );
+        executable(&dir.join("lpoptions"), "#!/bin/sh\necho 'InputSlot/Paper tray: *Auto Tray2'\n");
+        executable(
+            &dir.join("lp"),
+            "#!/bin/sh\nn=1\nif [ -f 1.pdf ]; then n=2; fi\nprintf '%s\\n' \"$@\" > \"$n.args\"\n/bin/cat > \"$n.pdf\"\necho \"request id is $2-42 (0 file(s))\"\n",
+        );
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "automation::fork_tests::printer_tools_submit_the_selected_queue_and_driver_option"])
+            .current_dir(&dir)
+            .env("PDFCRAFT_TEST_PRINT_CHILD", "1")
+            .env("PATH", &dir)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for (n, queue) in [(1, "Fixture_Default"), (2, QUEUE)] {
+            let args = std::fs::read_to_string(dir.join(format!("{n}.args"))).unwrap();
+            assert!(args.contains(&format!("-d\n{queue}\n")), "{args}");
+            assert!(args.contains("-o\nInputSlot=Tray2\n"), "{args}");
+            assert!(std::fs::read(dir.join(format!("{n}.pdf"))).unwrap().starts_with(b"%PDF-"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+
+    let dir = std::env::current_dir().unwrap();
+    assert_eq!(std::env::var_os("PATH").as_deref(), Some(dir.as_os_str()));
+    let mut a = auto(&dir);
+    let printers = ok(&mut a, "printers", json!({}));
+    assert_eq!(printers["count"], 2);
+    assert_eq!(printers["printers"][0]["name"], "Fixture_Default");
+    assert_eq!(printers["printers"][0]["default"], true);
+    let options = ok(&mut a, "printer_options", json!({"printer": QUEUE}));
+    let tray = &options["options"][0];
+    assert_eq!(tray["key"], "InputSlot");
+    assert_eq!(tray["default"], "Auto");
+    assert_eq!(tray["choices"][1]["value"], "Tray2");
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].clone();
+    for (printer, queue) in [("default", "Fixture_Default"), (QUEUE, QUEUE)] {
+        let job = ok(&mut a, "doc_print", json!({"doc": doc, "printer": printer, "options": {"InputSlot": "Tray2"}}));
+        assert_eq!(job["job"], format!("request id is {queue}-42"));
+    }
+}
+
 /// External converters (PDF-XChange's Office2PDF and browser-to-PDF): off by default; when turned
 /// on, the configured program converts and the result opens. A fake browser stands in for Chrome
 /// and "prints" a prepared PDF to its --print-to-pdf target.
@@ -468,6 +521,84 @@ fn measurement_snap_enforces_the_advertised_tolerance() {
     }
     for value in [0, 10_000] {
         assert!(ok(&mut a, "measure_snap", args(value))["snap"].is_null());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Adapted from upstream #4656. Removing a clipping title must preserve pixels outside the mark, including
+/// content after Q. Exercise the public tools and render the saved, reopened document.
+#[test]
+fn redacting_clipping_titles_does_not_flood_the_page() {
+    let dir = workdir("redact-clipping-title");
+    let mut a = auto(&dir);
+    let glyph = "500 0 0 0 500 700 d1\n0 0 500 700 re f\n";
+    let glyph_stream = format!("<< /Length {} >>\nstream\n{glyph}endstream", glyph.len());
+    // Partial redaction clears the portion of the shading under the mark.
+    for (mode, translated, suffix) in [
+        (0, false, ""),
+        (4, false, ""),
+        (5, false, ""),
+        (6, false, ""),
+        (7, false, ""),
+        (7, true, ""),
+        (7, false, "(MASK) Tj"),
+        (7, false, "( ) Tj"),
+        (7, false, "/T3 48 Tf (X) Tj"),
+    ] {
+        let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
+        let body = format!(
+            "q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj 1 0 0 1 280 660 Tm {suffix} ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET"
+        );
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /T3 6 0 R >> /Shading << /Blue << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 612 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >> >> >>",
+            &stream,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /Type3 /Name /Box /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 88 /LastChar 88 /Widths [500] /Encoding << /Differences [88 /Box] >> /CharProcs << /Box 7 0 R >> /Resources << >> >>",
+            &glyph_stream,
+        ]);
+        std::fs::write(dir.join("title.pdf"), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({"path": "title.pdf"}))["doc"].as_u64().unwrap();
+        let (w, h, before) = a.render_pixels(doc, 1, 1.0).unwrap();
+        assert!(
+            before.as_ref().as_chunks::<4>().0.iter().any(|pixel| pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80),
+            "mode {mode}, translated {translated}, suffix {suffix:?}: the original page must show the blue shading"
+        );
+        ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, 90, 200, 140]}));
+        ok(&mut a, "redact_apply", json!({"doc": doc, "pages": [1]}));
+        let path = format!("redacted-{mode}-{translated}.pdf");
+        ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
+        ok(&mut a, "doc_close", json!({"doc": doc}));
+        let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let (after_w, after_h, after) = a.render_pixels(reopened, 1, 1.0).unwrap();
+        assert_eq!((after_w, after_h), (w, h));
+        let mut mask_interior = 0;
+        for (i, (old, new)) in before.as_ref().as_chunks::<4>().0.iter().zip(after.as_ref().as_chunks::<4>().0.iter()).enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            if (59..=201).contains(&x) && (89..=141).contains(&y) {
+                continue;
+            }
+            if suffix == "(MASK) Tj" {
+                // A rewritten shading can change antialiasing on the edge of a surviving
+                // outline. Check the opaque interior and that the clip admits no new artwork.
+                if *old == [0, 0, 255, 255] {
+                    assert!(new[0] < 80 && new[1] < 80 && new[2] > 180, "the mask interior disappeared at ({x}, {y})");
+                    mask_interior += 1;
+                } else if *old == [255; 4] {
+                    assert!(new[0] > 245 && new[1] > 245, "shading escaped the mask at ({x}, {y})");
+                }
+            } else {
+                assert_eq!(old, new, "mode {mode}, translated {translated}, suffix {suffix:?}, pixel ({x}, {y}) outside the mark changed");
+            }
+        }
+        if suffix == "(MASK) Tj" {
+            assert!(mask_interior > 0, "the fixture must render the surviving mask outside the mark");
+        }
+        let text = page_text(&mut a, reopened);
+        assert!(text[0].contains("Body text") && !text[0].contains("Title"), "{text:?}");
+        ok(&mut a, "doc_close", json!({"doc": reopened}));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

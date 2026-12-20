@@ -304,6 +304,64 @@ mod cov_tests {
     }
 
     #[test]
+    fn a_waiting_group_needs_the_same_inherited_resource_before_it_can_open() {
+        for shared in [false, true] {
+            let mut doc = make_doc(Object::Null, None);
+            let font = doc.add(Object::Dict(Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Font")),
+                (b"Subtype".to_vec(), Object::name("Type1")),
+                (b"BaseFont".to_vec(), Object::name("Helvetica")),
+            ])));
+            let fonts = Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))]));
+            let form = |resources: Option<Dict>, body: &[u8]| {
+                let mut dict = Dict::from_iter([
+                    (b"Type".to_vec(), Object::name("XObject")),
+                    (b"Subtype".to_vec(), Object::name("Form")),
+                    (b"BBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+                ]);
+                if let Some(res) = resources {
+                    dict.set(b"Resources".to_vec(), Object::Dict(res));
+                }
+                Object::Stream(Stream::from_raw(dict, body.to_vec()))
+            };
+            // Selecting an inherited font makes the resource name matter, even though this child
+            // draws no text. A shape alone would let the first group open immediately.
+            let child = doc.add(form(None, b"BT /F1 8 Tf ET"));
+            let other = if shared { child } else { doc.add(form(None, b"0 0 10 10 re f")) };
+            let names = |key: &[u8], value| {
+                Dict::from_iter([
+                    (b"Font".to_vec(), fonts.clone()),
+                    (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(key.to_vec(), Object::Ref(value))]))),
+                ])
+            };
+            let first = doc.add(form(Some(names(b"PCUg1", child)), b"BT /F1 12 Tf 10 90 Td (first) Tj ET /PCUg1 Do"));
+            // Merging this form gives the page /PCUg1. The name alone is insufficient.
+            let second = doc.add(form(Some(names(b"Other", other)), b"BT /F1 12 Tf 10 50 Td (second) Tj ET"));
+            let mut resources = Dict::from_iter([(b"Font".to_vec(), fonts)]);
+            resources
+                .set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"A".to_vec(), Object::Ref(first)), (b"B".to_vec(), Object::Ref(second))])));
+            let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/A Do /B Do".to_vec())));
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            doc.update_dict(page, |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(resources));
+            })
+            .unwrap();
+            let result = prepare(&mut doc, 0).unwrap();
+            assert_eq!(result.expanded, if shared { 2 } else { 1 }, "{result:?}");
+            if shared {
+                assert!(result.refused.is_empty(), "{result:?}");
+            } else {
+                assert_eq!(result.refused.len(), 1, "{result:?}");
+                assert!(result.refused[0].starts_with("A:"), "{result:?}");
+            }
+            let blocks = crate::text::text_blocks(&doc, 0).unwrap();
+            assert!(blocks.iter().any(|b| b.text == "second"), "{blocks:?}");
+            assert_eq!(blocks.iter().any(|b| b.text == "first"), shared, "{blocks:?}");
+        }
+    }
+
+    #[test]
     fn prepare_and_grouped_text_at_cover_skipped_unreadable_visits_and_thai_cap() {
         // Unreadable content stream.
         let mut bad_d = Dict::new();
@@ -365,5 +423,64 @@ mod cov_tests {
         res_thai.set(b"Font".to_vec(), Object::Dict(fonts));
         let mut doc_thai = make_doc(Object::Array(Vec::new()), Some(res_thai));
         assert!(repair_thai_fonts(&mut doc_thai, 0).is_err());
+    }
+
+    #[test]
+    fn prepare_refuses_recursive_form_and_serialized_budget_overflow() {
+        // Recursive non-group form yields shows_text == None.
+        let mut doc_rec = make_doc(Object::Null, None);
+        let form_dict = |res: Dict| {
+            Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"BBox".to_vec(), Object::Array([0, 0, 100, 100].into_iter().map(Object::Int).collect())),
+                (b"Resources".to_vec(), Object::Dict(res)),
+            ])
+        };
+        let f_ref = doc_rec.add(Object::Stream(Stream::from_raw(form_dict(Dict::new()), b"/F Do".to_vec())));
+        let self_xo = Dict::from_iter([(b"F".to_vec(), Object::Ref(f_ref))]);
+        let self_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(self_xo))]);
+        doc_rec.set(f_ref, Object::Stream(Stream::from_raw(form_dict(self_res.clone()), b"/F Do".to_vec())));
+        let c_ref = doc_rec.add(Object::Stream(Stream::from_raw(Dict::new(), b"/F Do".to_vec())));
+        let p_ref = pdfcraft_model::pages(&doc_rec)[0].obj;
+        doc_rec
+            .update_dict(p_ref, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(c_ref));
+                d.set(b"Resources".to_vec(), Object::Dict(self_res));
+            })
+            .expect("rec page");
+        let prep = prepare(&mut doc_rec, 0).expect("rec prepare");
+        assert_eq!(prep.expanded, 0);
+        assert_eq!(prep.refused.len(), 1);
+        assert!(prep.refused[0].contains("recursive forms"));
+
+        // Serialized form expansion exceeds MAX_PREPARED_BYTES while staying under decode budget.
+        let mut doc_big = make_doc(Object::Null, None);
+        let font = doc_big.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ])));
+        let fonts = Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))]));
+        let mut big_content = Vec::with_capacity((9 << 20) + 32);
+        big_content.extend_from_slice(b"BT /F1 12 Tf (");
+        big_content.resize(big_content.len() + (9 << 20), b'\t');
+        big_content.extend_from_slice(b")Tj ET");
+        let big_res = Dict::from_iter([(b"Font".to_vec(), fonts.clone())]);
+        let big_form = doc_big.add(Object::Stream(Stream::flate(form_dict(big_res), &big_content)));
+        let page_res = Dict::from_iter([
+            (b"Font".to_vec(), fonts),
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Big".to_vec(), Object::Ref(big_form))]))),
+        ]);
+        let c_big = doc_big.add(Object::Stream(Stream::from_raw(Dict::new(), b"/Big Do".to_vec())));
+        let p_big = pdfcraft_model::pages(&doc_big)[0].obj;
+        doc_big
+            .update_dict(p_big, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(c_big));
+                d.set(b"Resources".to_vec(), Object::Dict(page_res));
+            })
+            .expect("big page");
+        let err = prepare(&mut doc_big, 0).unwrap_err();
+        assert!(err.to_string().contains("16 MiB"));
     }
 }

@@ -283,6 +283,16 @@ impl ImageState {
     }
 }
 
+/// A Form box can name either pair of opposite corners. Resolve exactly four finite
+/// coordinates before ordering them, so a malformed entry cannot become a valid clip.
+pub(crate) fn form_bounds(doc: &Document, dict: &Dict) -> Option<[f64; 4]> {
+    let bbox = doc.resolve(dict.get(b"BBox")?);
+    let [a, b, c, d] = bbox.as_array()?.as_slice() else { return None };
+    let [x0, y0, x1, y1] = [a, b, c, d].map(|v| doc.resolve(v).as_f64().filter(|n| n.is_finite()));
+    let (x0, y0, x1, y1) = (x0?, y0?, x1?, y1?);
+    Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+}
+
 /// The images and Form artwork page `page` (0-based) draws, in drawing order.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
@@ -302,20 +312,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Object::Stream(s) = &*obj else { continue };
             let is_form = s.dict.name(b"Subtype") == Some(b"Form");
             let (matrix, bounds) = if is_form {
-                let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
-                    v.as_array().and_then(|a| {
-                        if a.len() != 4 {
-                            return None;
-                        }
-                        let mut b = [0.0; 4];
-                        for (n, v) in b.iter_mut().zip(a) {
-                            *n = v.as_f64()?;
-                        }
-                        Some(b)
-                    })
-                }) else {
-                    continue;
-                };
+                let Some(bounds) = form_bounds(doc, &s.dict) else { continue };
                 let matrix = match s.dict.get(b"Matrix") {
                     Some(v) => {
                         let v = doc.resolve(v);
@@ -400,12 +397,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let drawn = xo.and_then(|xo| xo.get(name));
                 if let Some(form) = crate::text::form_call(doc, resources, name, ctm, &forms.path, &mut forms.budget) {
                     forms.path.push(form.obj);
-                    let bounds =
-                        drawn.map(|o| doc.resolve(o)).and_then(|o| o.as_dict().and_then(|d| d.get(b"BBox")).map(|b| doc.resolve(b))).and_then(|b| {
-                            let a = b.as_array()?;
-                            let [x0, y0, x1, y1] = a.as_slice() else { return None };
-                            Some(form.ctm.bbox([x0.as_f64()?, y0.as_f64()?, x1.as_f64()?, y1.as_f64()?]))
-                        });
+                    let bounds = form.bounds.map(|b| form.ctm.bbox(b));
                     let clip = bounds.map_or(st.placement.clip, |b| intersection(st.placement.clip, b).unwrap_or([0.0; 4]));
                     let mut inner = ImageState::new(form.ctm, clip, st.placement.clips.clone());
                     let piece = stream(op);
@@ -2071,6 +2063,117 @@ mod cov_tests {
     }
 
     #[test]
+    fn rearranging_a_picture_preserves_only_clips_that_escape_its_scope() {
+        for clip in ["W", "W*"] {
+            let content = format!("q 1 2 3 4 re W n Q 10 20 30 40 re {clip} n /I Do");
+            let ops = super::parse(content.as_bytes()).ops;
+            let (leaked, clipped) = scan_leaking_ops(&ops, 0, ops.len());
+            assert!(clipped);
+            assert_eq!(leaked, ops[5..8]);
+            let (leaked, clipped) = scan_leaking_ops(&ops, 0, 5);
+            assert!(!clipped && leaked.is_empty());
+        }
+    }
+
+    #[test]
+    fn artwork_and_export_agree_on_rotated_form_bounds() {
+        for corners in [[10, 20, 30, 50], [10, 50, 30, 20], [30, 20, 10, 50], [30, 50, 10, 20]] {
+            for indirect in [false, true] {
+                let mut doc = placed_image(b"1 0 0 1 7 3 cm /F Do");
+                let mut coords = corners.map(Object::Int);
+                if indirect {
+                    coords[0] = Object::Ref(doc.add(coords[0].clone()));
+                }
+                let mut bbox = Object::Array(coords.to_vec());
+                if indirect {
+                    bbox = Object::Ref(doc.add(bbox));
+                }
+                let page = &pdfcraft_model::pages(&doc)[0];
+                let dict = Dict::from_iter([
+                    (b"Subtype".to_vec(), Object::name("Form")),
+                    (b"BBox".to_vec(), bbox),
+                    (b"Matrix".to_vec(), Object::Array([0, 1, -1, 0, 100, 5].map(Object::Int).to_vec())),
+                    (b"Resources".to_vec(), page.dict.get(b"Resources").unwrap().clone()),
+                ]);
+                let form = doc.add(Object::Stream(Stream::from_raw(dict, b"100 0 0 100 0 0 cm /I Do".to_vec())));
+                let objects = Dict::from_iter([(b"F".to_vec(), Object::Ref(form))]);
+                let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(objects))]);
+                doc.update_dict(page.obj, |p| p.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+
+                let expected = [57.0, 18.0, 87.0, 38.0];
+                let artwork = page_images(&doc, 0).unwrap();
+                assert_eq!(artwork.len(), 1, "corners {corners:?}, indirect {indirect}");
+                assert!(artwork[0].is_form);
+                assert_eq!(artwork[0].rect, expected);
+                let images = super::reading_images(&doc, 0).unwrap();
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0].visible_rect, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn form_bounds_reject_malformed_coordinates() {
+        let doc = Document::new_empty();
+        for coords in [
+            vec![Object::Int(1); 3],
+            vec![Object::Int(1); 5],
+            vec![Object::name("x"), Object::Int(0), Object::Int(10), Object::Int(20)],
+            vec![Object::Real(f64::NAN), Object::Int(0), Object::Int(10), Object::Int(20)],
+        ] {
+            let dict = Dict::from_iter([(b"BBox".to_vec(), Object::Array(coords))]);
+            assert_eq!(super::form_bounds(&doc, &dict), None);
+        }
+    }
+
+    fn placed_image(content: &[u8]) -> Document {
+        let mut doc = image_doc(content, Dict::new());
+        let image = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(1)),
+                (b"Height".to_vec(), Object::Int(1)),
+                (b"ColorSpace".to_vec(), Object::name("DeviceGray")),
+                (b"BitsPerComponent".to_vec(), Object::Int(8)),
+            ]),
+            vec![0],
+        )));
+        let xobjects = Dict::from_iter([(b"I".to_vec(), Object::Ref(image))]);
+        let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xobjects))]);
+        doc.update_dict(pdfcraft_model::pages(&doc)[0].obj, |page| page.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+        doc
+    }
+
+    #[test]
+    fn oversized_local_image_moves_leave_the_page_intact() {
+        for (clip, expected) in [("", [5.0, 0.0, 25.0, 20.0]), ("200000 2 1200000 15 re W n ", [7.0, 2.0, 19.0, 17.0])] {
+            let content = format!("0.00001 0 0 1 0 0 cm q {clip}2000000 0 0 20 0 0 cm /I Do Q");
+            let mut doc = placed_image(content.as_bytes());
+            let objects = crate::editable_objects(&doc, 0).unwrap();
+            assert_eq!(objects.len(), 1);
+            assert_eq!(objects[0].target.kind, crate::ObjectKind::Image);
+            let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+            let err = crate::move_objects(&mut doc, 0, &[objects[0].target], [1e8, 0.0]).unwrap_err();
+            assert!(matches!(err, crate::EditError::Invalid(ref message) if message == "the image move is too large"), "{err}");
+            assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+            crate::move_objects(&mut doc, 0, &[objects[0].target], [5.0, 0.0]).unwrap();
+            let moved = crate::editable_objects(&doc, 0).unwrap();
+            for (edge, want) in moved[0].rect.into_iter().zip(expected) {
+                assert!((edge - want).abs() < 1e-6, "{clip} gave {:?}", moved[0].rect);
+            }
+        }
+    }
+
+    #[test]
+    fn bringing_an_image_to_a_singular_destination_refuses_without_editing() {
+        let mut doc = placed_image(b"/Artifact BMC 1 1 2 2 re f EMC q 20 0 0 20 10 10 cm /I Do Q 0 0 0 0 0 0 cm 1 1 2 2 re f");
+        let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let err = change_image(&mut doc, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).unwrap_err();
+        assert!(matches!(err, crate::EditError::Invalid(ref message) if message.contains("non-invertible CTM")), "{err}");
+        assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+    }
+
+    #[test]
     fn images_helpers_cover_state_trackers_clips_scopes_crop_and_translate() {
         let mut st = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
         st.apply(&Op::new("m", vec![Object::Int(0), Object::Int(0)])).expect("m");
@@ -2248,6 +2351,124 @@ mod cov_tests {
             })
             .expect("res");
         assert!(translate_images(&mut doc_bt, 0, &[0], [5.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn images_edge_helpers_cover_invalid_ops_limits_and_subnormal_ctms() {
+        let mut st = ImageState::new(Matrix::IDENTITY, [0.0, 0.0, 200.0, 200.0], Vec::new());
+        st.apply(&Op::new("m", vec![Object::Int(0)])).expect("short m");
+        assert!(st.current_point().is_none());
+
+        let mut many_body = b"10 0 0 10 0 0 cm ".to_vec();
+        many_body.extend_from_slice(&b"/I Do ".repeat(super::MAX_PAGE_IMAGES + 1));
+        let doc_many = placed_image(&many_body);
+        assert!(page_images(&doc_many, 0).is_err());
+
+        let doc = Document::new_empty();
+        let mut eg = EffectiveGState::default();
+        let bm_empty = Arc::new(Object::Dict(Dict::from_iter([(b"BM".to_vec(), Object::Array(Vec::new()))])));
+        eg.merge_shared(&bm_empty, &doc, Matrix::IDENTITY);
+        assert!(eg.bm.is_none());
+
+        assert!(determine_arrange_spans(&[Op::new("q", Vec::new())], 1, &(1..1), false, false).is_err());
+        assert!(!scan_leaking_ops(&[Op::new("W", Vec::new())], 0, 1).1);
+
+        let two = Matrix([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let near_two = Matrix([2.0, 0.0, 0.0, 2.0, f64::from_bits(1), 0.0]);
+        let ext_empty = ExtractedScopeState { clip_ops: Vec::new(), state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        let subnormal = build_relocated_unit_ops(None, &[(Op::new("gs", vec![Object::name("G")]), near_two)], &[], ext_empty, two, near_two.0, false)
+            .expect("subnormal");
+        assert!(!subnormal.iter().any(|op| op.is("cm")));
+
+        let ext_clip =
+            ExtractedScopeState { clip_ops: vec![Op::new("n", Vec::new())], state_ops: Vec::new(), do_op: Op::new("Do", vec![Object::name("I")]) };
+        let clipped_id = build_relocated_unit_ops(None, &[], &[], ext_clip, Matrix::IDENTITY, Matrix::IDENTITY.0, false).expect("identity clip");
+        assert!(!clipped_id.iter().any(|op| op.is("cm")));
+
+        let mut doc_op = placed_image(b"10 0 0 10 0 0 cm /I Do");
+        let page = pdfcraft_model::pages(&doc_op)[0].clone();
+        let streams = super::content_streams(&doc_op, &page.dict).expect("streams");
+        let mut img = page_images(&doc_op, 0).expect("imgs").remove(0);
+        img.op = 0;
+        assert!(super::transform_image(&mut doc_op, &page, &streams, &img, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).is_err());
+        assert!(super::crop_image_impl(&mut doc_op, &page, &streams, &img, [0.0, 0.0, 5.0, 5.0]).is_err());
+    }
+
+    #[test]
+    fn arrange_image_covers_added_stream_gs_font_clips_and_leaking_ctm() {
+        // Arranging inside an added item's stream is refused.
+        let mut doc_added = placed_image(b"q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_added = pdfcraft_model::pages(&doc_added)[0].clone();
+        let c_ref = p_added.dict.get(b"Contents").and_then(Object::as_ref).expect("ref");
+        doc_added.update_dict(c_ref, |d| d.set(b"PCAdded".to_vec(), Object::Dict(Dict::new()))).expect("tag");
+        assert!(change_image(&mut doc_added, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).is_err());
+
+        // ExtGState with /Font clears older direct Tf during arrange scan.
+        let mut doc_gs = placed_image(b"BT /F1 12 Tf ET /G1 gs q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let gs = Dict::from_iter([(b"Font".to_vec(), Object::Array(vec![Object::name("F1"), Object::Int(12)]))]);
+        let p_gs = pdfcraft_model::pages(&doc_gs)[0].clone();
+        let mut res_gs = p_gs.dict.get(b"Resources").and_then(Object::as_dict).cloned().expect("res");
+        res_gs.set(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])));
+        res_gs.set(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"G1".to_vec(), Object::Dict(gs))])));
+        doc_gs.update_dict(p_gs.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res_gs))).expect("res");
+        change_image(&mut doc_gs, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).expect("arrange gs font");
+
+        // Empty-path clip cannot be re-emitted cleanly.
+        let mut doc_empty_clip = placed_image(b"W n q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        assert!(change_image(&mut doc_empty_clip, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).is_err());
+
+        // Rotated outer CTM produces a 1-ULP non-identity leaking matrix with no leaking cm op.
+        let mut doc_rot = placed_image(b"0.3 0.7 -0.7 0.3 10 20 cm q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        change_image(&mut doc_rot, 0, 0, &ImageChange::Arrange(super::ArrangeOrder::BringToFront)).expect("arrange rot");
+
+        // Mismatched outer clip prefix refuses arrange.
+        let mut doc_prefix = placed_image(b"0 0 100 100 re W n q 0 0 50 50 re W n 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_pref = pdfcraft_model::pages(&doc_prefix)[0].clone();
+        let s_pref = super::content_streams(&doc_prefix, &p_pref.dict).expect("s");
+        let mut img_pref = page_images(&doc_prefix, 0).expect("imgs").remove(0);
+        img_pref.clips.clear();
+        assert!(super::arrange_image(&mut doc_prefix, &p_pref, &s_pref, &img_pref, super::ArrangeOrder::BringToFront).is_err());
+
+        // Quadratic Bezier clip path fails clip_path_to_ops during arrange.
+        let mut doc_quad = placed_image(b"q 20 0 0 20 0 0 cm /I Do Q q 20 0 0 20 30 0 cm /I Do Q");
+        let p_quad = pdfcraft_model::pages(&doc_quad)[0].clone();
+        let s_quad = super::content_streams(&doc_quad, &p_quad.dict).expect("s");
+        let mut img_quad = page_images(&doc_quad, 0).expect("imgs").remove(0);
+        let mut qpath = BezPath::new();
+        qpath.move_to(Point::new(0.0, 0.0));
+        qpath.quad_to(Point::new(1.0, 1.0), Point::new(2.0, 0.0));
+        img_quad.clips.push(ClipPath { path: Arc::new(qpath), even_odd: false, app_crop: false });
+        assert!(super::arrange_image(&mut doc_quad, &p_quad, &s_quad, &img_quad, super::ArrangeOrder::BringToFront).is_err());
+
+        // Single owned /PCAdded stream whose whole unit wraps the image takes the single-object list path.
+        let mut doc_one = placed_image(b"BT (x) Tj 10 0 0 10 0 0 cm /I Do ET");
+        let p_one = pdfcraft_model::pages(&doc_one)[0].clone();
+        let c_one = p_one.dict.get(b"Contents").and_then(Object::as_ref).expect("ref");
+        doc_one.update_dict(c_one, |d| d.set(b"PCAdded".to_vec(), Object::Dict(Dict::new()))).expect("tag");
+        let s_one = super::content_streams(&doc_one, &p_one.dict).expect("s");
+        let mut img_one = page_images(&doc_one, 0).expect("imgs").remove(0);
+        img_one.stream = 1;
+        super::arrange_image(&mut doc_one, &p_one, &s_one, &img_one, super::ArrangeOrder::BringToFront).expect("single stream owned");
+    }
+
+    #[test]
+    fn crop_and_translate_cover_overflow_and_unscoped_editor_crop() {
+        let mut doc_crop = placed_image(b"1e-5 0 0 1e-5 0 0 cm /I Do");
+        assert!(change_image(&mut doc_crop, 0, 0, &ImageChange::Crop([0.0, 0.0, 1e8, 1e8])).is_err());
+
+        let mut doc_unscoped = placed_image(b"/PdfCraftImageCrop MP 0 0 100 100 re W n 50 0 0 50 0 0 cm /I Do");
+        assert!(translate_images(&mut doc_unscoped, 0, &[0], [5.0, 0.0]).is_err());
+
+        let mut doc_local_ov = placed_image(b"1e-6 0 0 1e-6 0 0 cm q /PdfCraftImageCrop MP 0 0 1e8 1e8 re W n 1e8 0 0 1e8 0 0 cm /I Do Q");
+        assert!(translate_images(&mut doc_local_ov, 0, &[0], [1e7, 0.0]).is_err());
+
+        let mut doc_fold_ov = placed_image(b"q 1 0 0 1 6e11 0 cm /PdfCraftImageCrop MP 0 0 10 10 re W n 10 0 0 10 0 0 cm /I Do Q");
+        assert!(translate_images(&mut doc_fold_ov, 0, &[0], [5e11, 0.0]).is_err());
     }
 }
 

@@ -390,4 +390,67 @@ mod tests {
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
         assert!(strip(&mut doc).unwrap().packets.is_empty());
     }
+
+    #[test]
+    fn strip_edges_duplicate_groups_bare_array_direct_stream_deep_data_perms_and_warnings() {
+        // earlier_groups skips an OCG without RELEVANT_KEY and ignores a duplicate Screen OCG.
+        let mut doc = Document::new_empty();
+        let plain_ocg = doc.add(Object::Dict(Dict::new()));
+        let mut scr = Dict::new();
+        scr.set(RELEVANT_KEY.to_vec(), Object::name("Screen"));
+        let scr1 = doc.add(Object::Dict(scr.clone()));
+        let scr2 = doc.add(Object::Dict(scr));
+        let mut oc = Dict::new();
+        oc.set(b"OCGs".to_vec(), Object::Array(vec![Object::Ref(plain_ocg), Object::Ref(scr1), Object::Ref(scr2)]));
+        let mut cat = Dict::new();
+        cat.set(b"OCProperties".to_vec(), Object::Dict(oc));
+        assert_eq!(earlier_groups(&doc, &cat), [Some(scr1), None]);
+
+        // existing_layout reads string warnings from LAYOUT_KEY.
+        let mut mark = Dict::new();
+        mark.set(b"Pages".to_vec(), Object::Int(1));
+        mark.set(b"Fields".to_vec(), Object::Int(0));
+        mark.set(b"Warnings".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("note"))]));
+        let mut af_mark = Dict::new();
+        af_mark.set(LAYOUT_KEY.to_vec(), Object::Dict(mark));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af_mark))).unwrap();
+        assert_eq!(existing_layout(&doc).unwrap().warnings, vec!["note"]);
+
+        // /XFA array with unnamed stream ref and named non-ref item, duplicate field ref in /Fields,
+        // and direct /Perms holding both /UR3 and /DocMDP.
+        let s_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"<template/>")));
+        let f_ref = doc.add(Object::Dict(Dict::new()));
+        let mut af = Dict::new();
+        af.set(b"XFA".to_vec(), Object::Array(vec![Object::Ref(s_ref), Object::String(pdfcraft_cos::PdfString::text("inline")), Object::Int(0)]));
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(f_ref), Object::Ref(f_ref)]));
+        let mut perms = Dict::new();
+        perms.set(b"UR3".to_vec(), Object::Dict(Dict::new()));
+        perms.set(b"DocMDP".to_vec(), Object::Dict(Dict::new()));
+        doc.update_dict(root, |c| {
+            c.set(b"AcroForm".to_vec(), Object::Dict(af));
+            c.set(b"Perms".to_vec(), Object::Dict(perms));
+        })
+        .unwrap();
+        let res = strip(&mut doc).unwrap();
+        assert!(res.usage_rights);
+        assert_eq!(res.packets, vec!["inline"]);
+        let root_obj = doc.get(root);
+        let kept_perms = root_obj.as_dict().unwrap().get(b"Perms").unwrap().as_dict().unwrap();
+        assert!(kept_perms.contains(b"DocMDP") && !kept_perms.contains(b"UR3"));
+
+        // Direct (non-indirect) /XFA stream holding a template and deep datasets strips cleanly.
+        let deep_data = format!("{}{}", "<a>".repeat(67), "</a>".repeat(67));
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+                <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="f"/></template>
+                <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{deep_data}</xfa:data></xfa:datasets>
+            </xdp:xdp>"#
+        );
+        let mut af_dir = Dict::new();
+        af_dir.set(b"XFA".to_vec(), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), xdp.as_bytes())));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af_dir))).unwrap();
+        let res_dir = strip(&mut doc).unwrap();
+        assert_eq!(res_dir.unbound_data, Some(0));
+    }
 }

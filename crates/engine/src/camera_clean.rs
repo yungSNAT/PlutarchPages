@@ -559,4 +559,21 @@ mod tests {
         assert_eq!(out[30 * w + 50], 30, "the middle is untouched");
         assert_eq!(out[30 * w + 30], 200);
     }
+
+    #[test]
+    fn internal_helpers_tolerate_truncated_buffers_and_extra_channels() {
+        // Truncated buffer (198 of 200 bytes for 10x20 grey) with darker right column (19 of 20 rows present):
+        // hits both read and write bounds guards while lightening the shadowed edge.
+        let mut short = vec![200u8; 198];
+        for y in 0..19 {
+            short[y * 10 + 9] = 100;
+        }
+        even_edges(&mut short, 1, 10, 20);
+        assert_eq!(short.len(), 198);
+        assert!(short[9] > 100, "shadowed right column in truncated slice is lightened: {}", short[9]);
+
+        // `n = 4` exceeds the 3-channel histogram array, and 4 bytes is shorter than 8*8*4.
+        let bg = background(&[100, 120, 140, 160], 4, 8, 8);
+        assert_eq!(bg.cols, 1);
+    }
 }

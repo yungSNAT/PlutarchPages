@@ -97,8 +97,6 @@ pub(super) struct Shared {
     pub(super) busy_publish_gate: Mutex<Option<BusyPublishGate>>,
     #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(super) parser_stage_entries: Mutex<Vec<RenderRequest>>,
-    #[cfg(all(test, not(target_arch = "wasm32")))]
-    shared_render_delay: Mutex<Option<std::time::Duration>>,
 }
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -114,6 +112,11 @@ pub(super) fn same_request(a: RenderRequest, b: RenderRequest) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Shared {
+    /// The watchdog can take the request first. Its replacement then owns the work.
+    fn release_request(&self, id: usize) -> bool {
+        lock(&self.busy).get_mut(id).and_then(Option::take).is_some()
+    }
+
     fn cancel_in_flight(&self, obsolete: &[RenderRequest]) {
         let busy = lock(&self.busy);
         for busy in busy.iter().flatten() {
@@ -589,7 +592,7 @@ pub(super) fn worker(
                     });
                 }
                 if shared.queue.cancel_obsolete(req) {
-                    if lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none()) {
+                    if !shared.release_request(id) {
                         return;
                     }
                     continue;
@@ -599,7 +602,9 @@ pub(super) fn worker(
                 // A request cancelled while it waited for the parser must not leave its abort
                 // behind as this worker's parse: every later request would then fail as unparsable.
                 let aborted = || request_cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire);
-                if parsed.get().is_none() {
+                let (pdf, cache, shared_generation) = if let Some(current) = parsed.get() {
+                    current
+                } else {
                     let init = {
                         let load = || {
                             #[cfg(test)]
@@ -640,21 +645,14 @@ pub(super) fn worker(
                         }
                     };
                     if aborted() {
-                        if lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none()) {
+                        if !shared.release_request(id) {
                             return;
                         }
                         // Release the active key, retrying if demand returned during parsing.
                         shared.queue.retry(req);
                         continue;
                     }
-                    let _ = parsed.set(init);
-                }
-                // Set just above when it was empty.
-                let Some((pdf, cache, shared_generation)) = parsed.get() else {
-                    if lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none()) {
-                        return;
-                    }
-                    continue;
+                    parsed.get_or_init(|| init)
                 };
                 // Acquisition may have waited or parsed privately after shared
                 // fallback. Retire before any render work if the watchdog gave
@@ -664,13 +662,13 @@ pub(super) fn worker(
                     return;
                 }
                 if shared.queue.cancel_obsolete(req) {
-                    if lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none()) {
+                    if !shared.release_request(id) {
                         return;
                     }
                     continue;
                 }
                 if *shared_generation && !shared.parser.valid.load(Ordering::Acquire) {
-                    if lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none()) {
+                    if !shared.release_request(id) {
                         return;
                     }
                     break Some((
@@ -681,10 +679,6 @@ pub(super) fn worker(
                 #[cfg(test)]
                 {
                     shared.render_started.fetch_add(1, Ordering::Relaxed);
-                    let shared_delay = *lock(&shared.shared_render_delay);
-                    if *shared_generation && let Some(delay) = shared_delay {
-                        std::thread::sleep(delay);
-                    }
                     // Copy out first: a guard held in the `if let` would block the other workers.
                     let slow = *lock(&shared.slow_page);
                     if let Some((page, delay)) = slow
@@ -726,8 +720,7 @@ pub(super) fn worker(
                 let request_warnings = take_warnings(&warnings);
                 // If the watchdog cleared our slot meanwhile, it already answered for this request
                 // and started a replacement: drop the late result and retire.
-                let abandoned = lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none());
-                if abandoned {
+                if !shared.release_request(id) {
                     #[cfg(all(test, not(target_arch = "wasm32")))]
                     if let Some(gate) = render_gate {
                         gate.finished.wait();
@@ -801,5 +794,74 @@ mod cov_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert_eq!(page.error.as_deref(), Some("the document could not be parsed"));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tail_cov_tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc::{channel, sync_channel};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use super::{Busy, BusyPublishGate, BusyStage, RenderConfig, RenderPool, RenderRequest, RequestKind, Shared, lock, worker};
+
+    fn sample_request() -> RenderRequest {
+        RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }
+    }
+
+    #[test]
+    fn watchdog_handles_extra_busy_slot_without_matching_stop_flag() {
+        let mut pool = RenderPool::new(Arc::new(b"not a pdf".to_vec()), 1, RenderConfig::default());
+        pool.set_stuck_after(Duration::ZERO);
+        let req = sample_request();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let valid = Arc::new(AtomicBool::new(true));
+        {
+            let mut busy = lock(&pool.shared.busy);
+            busy.push(Some(Busy {
+                request: req,
+                since: Instant::now() - Duration::from_secs(1),
+                stage: BusyStage::Private,
+                cancelled: cancelled.clone(),
+                valid: valid.clone(),
+            }));
+        }
+        pool.watchdog();
+        assert!(cancelled.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!valid.load(std::sync::atomic::Ordering::Acquire));
+        assert!(*lock(&pool.retired_workers) >= 1);
+    }
+
+    #[test]
+    fn worker_exits_when_obsolete_or_aborted_without_busy_slot() {
+        let req = sample_request();
+        let bytes = Arc::new(b"not a pdf".to_vec());
+
+        // 1. Worker pauses at busy_publish_gate with an empty busy table while the request turns
+        // obsolete: busy.get_mut(0) is None and release_request(0) returns false.
+        let shared = Arc::new(Shared::default());
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel();
+        *lock(&shared.busy_publish_gate) = Some(BusyPublishGate { request: req, entered: entered_tx, release: Arc::new(Mutex::new(release_rx)) });
+        shared.queue.replace(vec![req]);
+        let (_wtx, wrx) = sync_channel::<()>(1);
+        let out = shared.queue.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_shared = shared.clone();
+        let worker_bytes = bytes.clone();
+        let handle = std::thread::spawn(move || worker(0, worker_bytes, RenderConfig::default(), worker_shared, wrx, out, stop));
+        entered_rx.recv_timeout(Duration::from_secs(5)).expect("worker entered publish gate");
+        shared.queue.replace(Vec::new());
+        release_tx.send(()).expect("release worker");
+        handle.join().expect("worker exits cleanly on obsolete release");
+
+        // 2. Worker with pre-set stop flag and empty busy table hits aborted() + !release_request(0).
+        let aborted_shared = Arc::new(Shared::default());
+        aborted_shared.queue.replace(vec![req]);
+        let (_wtx2, wrx2) = sync_channel::<()>(1);
+        let out2 = aborted_shared.queue.clone();
+        let stop2 = Arc::new(AtomicBool::new(true));
+        worker(0, bytes, RenderConfig::default(), aborted_shared, wrx2, out2, stop2);
     }
 }

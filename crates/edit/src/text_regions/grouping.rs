@@ -490,7 +490,9 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{TextBlock, reflow_text};
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    use super::{TextBlock, group_reading_blocks, reflow_text};
 
     #[test]
     fn reflow_text_returns_editor_text_when_row_count_mismatches() {
@@ -511,5 +513,43 @@ mod cov_tests {
             invisible: false,
         };
         assert_eq!(reflow_text(&block, &[]), "a\nb");
+    }
+
+    #[test]
+    fn group_reading_blocks_keeps_size_when_invisible_sizes_are_non_positive() {
+        let mut doc = Document::new_empty();
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 3 Tr 10 100 Td (a) Tj ET".to_vec())));
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let mut first = crate::text::text_lines(&doc, 0).expect("lines").remove(0);
+        first.size = 0.0;
+        let mut second = first.clone();
+        second.origin.baseline -= 1.0;
+        second.rect[1] -= 1.0;
+        second.rect[3] -= 1.0;
+        second.frame[1] -= 1.0;
+        second.frame[3] -= 1.0;
+        let blocks = group_reading_blocks(&[first, second]);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].lines.len(), 2);
+        assert_eq!(blocks[0].size, 0.0);
     }
 }

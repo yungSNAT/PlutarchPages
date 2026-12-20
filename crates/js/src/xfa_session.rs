@@ -250,6 +250,29 @@ mod native {
         }
 
         #[test]
+        fn formcalc_deadline_retires_the_worker_before_the_session_wait_expires() {
+            let (to, inbox) = mpsc::channel();
+            let (reply, from) = mpsc::channel();
+            let mut session = XfaSession::new(XfaDoc::default());
+            session.worker = Some(Worker { to, from });
+            let deadline = XfaOutcome { abandoned: true, error: Some("FormCalc deadline".into()), ..Default::default() };
+            reply.send(Reply::Started).unwrap();
+            reply.send(Reply::Outcome(Box::new(deadline))).unwrap();
+
+            let outcome = session.run(dummy_script(Duration::from_secs(1)));
+            assert!(outcome.abandoned);
+            assert_eq!(outcome.error.as_deref(), Some("FormCalc deadline"));
+            assert_eq!(session.dead(), Some("FormCalc deadline"));
+            assert!(session.worker.is_none());
+            assert!(inbox.try_recv().is_ok());
+
+            let next = session.run(dummy_script(Duration::from_secs(1)));
+            assert!(next.abandoned);
+            assert_eq!(next.error, outcome.error);
+            assert!(session.worker.is_none());
+        }
+
+        #[test]
         fn wait_ready_and_session_worker_error_paths() {
             // wait_ready: Ready, unexpected reply, Timeout, Disconnected (lines 144, 146, 148)
             let (tx, rx) = mpsc::channel();

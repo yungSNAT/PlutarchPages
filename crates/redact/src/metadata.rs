@@ -38,6 +38,12 @@ const MAX_WORK: usize = 1 << 28;
 /// counts as matching. Ordinary text barely changes length; a few compatibility characters
 /// (U+FDFA, the square katakana words) decompose to many.
 const MAX_GROWTH: usize = 4;
+const XMP_BASIC_NS: &str = "http://ns.adobe.com/xap/1.0/";
+const XMP_BASIC_NS_NO_SLASH: &str = "http://ns.adobe.com/xap/1.0";
+const XMP_GIMG_NS: &str = "http://ns.adobe.com/xap/1.0/g/img/";
+const XMP_GIMG_NS_NO_SLASH: &str = "http://ns.adobe.com/xap/1.0/g/img";
+const MAX_XMP_EQUALS: usize = 4096;
+const MAX_XMP_NODES: usize = 100_000;
 
 /// `s` in Unicode compatibility form (NFKC), lower case, every run of whitespace made one space,
 /// trimmed: "Mu\u{308}ller" (decomposed), "ＭÜＬＬＥＲ" (full width) and "Müller" are all
@@ -679,11 +685,96 @@ pub(crate) struct Scrubbed {
     pub(crate) identification: crate::Identification,
 }
 
+fn is_thumbnail_qname(name: &str) -> bool {
+    name == "xmp:Thumbnails" || name.starts_with("xmpGImg:")
+}
+
+/// Whether the XML packet `text` carries an embedded XMP page thumbnail (`xmp:Thumbnails` or any
+/// `xmpGImg:*` element/attribute, matched by namespace regardless of prefix), or cannot be parsed
+/// safely (fail-closed).
+fn xml_has_thumbnail(text: &str) -> bool {
+    if text.bytes().filter(|&b| b == b'=').count() > MAX_XMP_EQUALS {
+        return true;
+    }
+    const CANON: craft_xml::Canonical<'_> = craft_xml::Canonical::new(&[
+        ("xmp", XMP_BASIC_NS),
+        ("xmp", XMP_BASIC_NS_NO_SLASH),
+        ("xmpGImg", XMP_GIMG_NS),
+        ("xmpGImg", XMP_GIMG_NS_NO_SLASH),
+    ]);
+    let mut opts = craft_xml::Options::canonical(&CANON).strict().with_limits(craft_xml::Limits { max_nodes: MAX_XMP_NODES, ..Default::default() });
+    opts.doctype = craft_xml::Doctype::Reject;
+    let Ok(xml) = opts.parse(text.as_bytes()) else {
+        return true;
+    };
+    std::iter::once(&xml).chain(xml.descendants()).any(|node| is_thumbnail_qname(&node.name) || node.attrs.iter().any(|(k, _)| is_thumbnail_qname(k)))
+}
+
+/// Whether the XMP stream `o` carries an embedded page thumbnail (`xmp:Thumbnails` or `xmpGImg:*`)
+/// or cannot be decoded/parsed cleanly (fail-closed). Non-stream entries hold no XMP packet.
+pub(crate) fn xmp_has_thumbnail(doc: &Document, o: &Object) -> bool {
+    if !matches!(&*doc.resolve(o), Object::Stream(_)) {
+        return false;
+    }
+    let Some(text) = xmp_text(doc, o) else {
+        return true;
+    };
+    xml_has_thumbnail(&text)
+}
+
+/// Remove matching string entries from the trailer `/Info` dictionary (direct or indirect).
+fn scrub_info(doc: &mut Document, search: &Search) -> Result<usize, pdfcraft_cos::CosError> {
+    let info_obj = doc.trailer().get(b"Info").cloned();
+    let Some(info) = info_obj.as_ref().and_then(|i| doc.resolve(i).as_dict().cloned()) else {
+        return Ok(0);
+    };
+    let doomed: Vec<Vec<u8>> =
+        info.iter().filter(|(_, v)| doc.resolve(v).as_string().is_some_and(|s| search.text(&text_string(s)))).map(|(k, _)| k.to_vec()).collect();
+    if doomed.is_empty() {
+        return Ok(0);
+    }
+    let mut kept = info;
+    for k in &doomed {
+        kept.remove(k);
+    }
+    match info_obj.as_ref().and_then(Object::as_ref) {
+        Some(r) => doc.update_dict(r, |d| *d = kept)?,
+        None => doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(kept)),
+    }
+    Ok(doomed.len())
+}
+
+/// Remove an XMP packet from `holder`, preserving valid PDF/A and PDF/UA identification on the
+/// catalog packet in a clean replacement stream.
+fn replace_xmp_metadata(
+    doc: &mut Document,
+    holder: ObjRef,
+    is_root: bool,
+    xmp: &Object,
+    search: &Search,
+    identification: &mut crate::Identification,
+) -> Result<(), pdfcraft_cos::CosError> {
+    let replacement = if is_root {
+        let (id, packet) = crate::identification::keep(doc, xmp, search);
+        *identification = id;
+        packet.map(|p| doc.add(Object::Stream(p)))
+    } else {
+        None
+    };
+    doc.update_dict(holder, |d| match replacement {
+        Some(r) => d.set(b"Metadata".to_vec(), Object::Ref(r)),
+        None => {
+            d.remove(b"Metadata");
+        }
+    })
+}
+
 /// Remove the metadata that still holds `removed` text: matching `/Info` entries, and the
-/// catalog's and pages' XMP streams that mention it. `complete` is false when the collection of
-/// removed text was cut short; then, as when the terms themselves exceed their limits, every
-/// `/Info` string and every XMP stream goes. A removed catalog packet's PDF/A and PDF/UA
-/// identification is written back in a packet of its own ([`crate::identification`]).
+/// catalog's and pages' XMP streams that mention it or carry embedded page thumbnails
+/// (`xmp:Thumbnails`, `xmpGImg:*`). `complete` is false when the collection of removed text was
+/// cut short; then, as when the terms themselves exceed their limits, every `/Info` string and
+/// every XMP stream goes. A removed catalog packet's PDF/A and PDF/UA identification is written
+/// back in a packet of its own ([`crate::identification`]).
 pub(crate) fn scrub(doc: &mut Document, removed: &[String], complete: bool) -> Result<Scrubbed, pdfcraft_cos::CosError> {
     scrub_within(doc, removed, complete, MAX_WORK)
 }
@@ -692,49 +783,19 @@ pub(crate) fn scrub(doc: &mut Document, removed: &[String], complete: bool) -> R
 pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: bool, limit: usize) -> Result<Scrubbed, pdfcraft_cos::CosError> {
     let search = Search::new(removed, complete, limit);
     let mut out = Scrubbed::default();
-    if search.is_nothing() {
-        return Ok(out);
-    }
     let mut n = 0;
 
-    // The information dictionary, direct in the trailer or an object of its own.
-    let info_obj = doc.trailer().get(b"Info").cloned();
-    if let Some(info) = info_obj.as_ref().and_then(|i| doc.resolve(i).as_dict().cloned()) {
-        let doomed: Vec<Vec<u8>> =
-            info.iter().filter(|(_, v)| doc.resolve(v).as_string().is_some_and(|s| search.text(&text_string(s)))).map(|(k, _)| k.to_vec()).collect();
-        if !doomed.is_empty() {
-            n += doomed.len();
-            let mut kept = info.clone();
-            for k in &doomed {
-                kept.remove(k);
-            }
-            match info_obj.as_ref().and_then(Object::as_ref) {
-                Some(r) => doc.update_dict(r, |d| *d = kept)?,
-                None => doc.trailer_mut().set(b"Info".to_vec(), Object::Dict(kept)),
-            }
-        }
+    if !search.is_nothing() {
+        n += scrub_info(doc, &search)?;
     }
 
-    // XMP on the catalog and on every page.
+    // XMP on the catalog and on every page: strip packets that match the removed text, contain
+    // pre-redaction page thumbnails, or cannot be read cleanly.
     let root = doc.root();
     for holder in catalog_and_pages(doc) {
         let Some(xmp) = doc.get(holder).as_dict().and_then(|d| d.get(b"Metadata").cloned()) else { continue };
-        if search.xmp(doc, &xmp) {
-            // The catalog's packet says whether the file conforms to PDF/A or PDF/UA: that much
-            // is written back, in a packet of its own.
-            let replacement = if Some(holder) == root {
-                let (id, packet) = crate::identification::keep(doc, &xmp, &search);
-                out.identification = id;
-                packet.map(|p| doc.add(Object::Stream(p)))
-            } else {
-                None
-            };
-            doc.update_dict(holder, |d| match replacement {
-                Some(r) => d.set(b"Metadata".to_vec(), Object::Ref(r)),
-                None => {
-                    d.remove(b"Metadata");
-                }
-            })?;
+        if search.xmp(doc, &xmp) || xmp_has_thumbnail(doc, &xmp) {
+            replace_xmp_metadata(doc, holder, Some(holder) == root, &xmp, &search, &mut out.identification)?;
             n += 1;
         }
     }

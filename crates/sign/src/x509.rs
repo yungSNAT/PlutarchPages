@@ -824,3 +824,19 @@ mod shared_certificate_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{Extensions, SignError, Tlv};
+    use crate::der::{self, tag};
+
+    #[test]
+    fn aia_extension_ignores_non_ocsp_access_descriptions() -> Result<(), SignError> {
+        let mut ext = Extensions::default();
+        let aia =
+            der::octets(&der::seq(&[&der::seq(&[&der::oid("1.3.6.1.5.5.7.48.2"), &der::tlv(tag::ctx_prim(6), b"http://ca.example/issuer.crt")])]));
+        ext.read("1.3.6.1.5.5.7.1.1", &Tlv::parse_all(&aia)?);
+        assert!(ext.ocsp_urls.is_empty());
+        Ok(())
+    }
+}

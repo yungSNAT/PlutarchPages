@@ -409,3 +409,93 @@ mod tests {
         assert!(a.link_delete(&Args(&json!({ "doc": doc.0, "page": 1, "index": 1 }))).is_err());
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation};
+
+    #[test]
+    fn link_list_edge_cases_blocked_text_url_and_unconfined_link_open() {
+        let mut a = Automation::new();
+
+        // Sharing an indirect /Annots array of inline Link dicts across two pages causes Inspector
+        // to skip page 2 while doc.links() still lists its URI and Page links (link == None).
+        // An unknown destination fit yields DestView::Top, and an invalid port blocks a text link.
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /URI << /Base (https://example.com/dir/) >> >>")
+            .obj("<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> /Annots 7 0 R >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots 7 0 R >>")
+            .stream("", "BT /F1 12 Tf 20 350 Td (https://example.com:99999) Tj ET")
+            .obj(
+                "[<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /A << /S /URI /URI (sub.html) >> >> \
+                  << /Type /Annot /Subtype /Link /Rect [10 40 80 60] /Dest [4 0 R /Fit] >> \
+                  << /Type /Annot /Subtype /Link /Rect [10 70 80 90] /Dest [4 0 R /Unknown] >>]",
+            )
+            .build();
+        let doc = a.session.open("links.pdf", None, Arc::new(bytes), None).unwrap();
+        let list = a.link_list(&Args(&json!({ "doc": doc.0, "text_links": true }))).unwrap();
+        let links = list["links"].as_array().unwrap();
+        assert_eq!(links.len(), 6, "{list}");
+        assert_eq!(links[2]["to_page"], 1, "{list}");
+        assert!(links[2].get("destination").is_none(), "{list}");
+        assert_eq!(links[3]["page"], 2, "{list}");
+        assert_eq!(links[3]["resolved_url"], "https://example.com/dir/sub.html", "{list}");
+        assert_eq!(links[4]["page"], 2, "{list}");
+        assert_eq!(links[4]["to_page"], 1, "{list}");
+        assert_eq!(links[4]["zoom"], "fit_page", "{list}");
+        let text_links = list["text_links"].as_array().unwrap();
+        assert!(text_links.iter().any(|l| l.get("blocked").is_some()), "{list}");
+
+        // Exhaust Inspector's 16 MiB link/outline text budget in the outline so the page's URI
+        // link becomes LinkTarget::Other("URI") in DocInfo while doc.links() keeps LinkAction::Uri.
+        let meg = "a".repeat(1_000_000);
+        let tail = "b".repeat(777_200);
+        let mut pdf = pdfcraft_testkit::Pdf::new();
+        pdf = pdf
+            .obj("<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [24 0 R] >>")
+            .obj("<< /Type /Outlines /First 7 0 R /Last 23 0 R /Count 17 >>")
+            .obj(format!("({meg})"))
+            .obj(format!("({tail})"));
+        for i in 0..17 {
+            let obj_id = 7 + i;
+            let uri_ref = if i < 16 { 5 } else { 6 };
+            let next = if i < 16 { format!(" /Next {} 0 R", obj_id + 1) } else { String::new() };
+            pdf = pdf.obj(format!("<< /Title () /Parent 4 0 R{next} /A << /S /URI /URI {uri_ref} 0 R >> >>"));
+        }
+        let budget_pdf = pdf
+            .obj("<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /A << /S /URI /URI (https://example.com/past-inspector-budget) >> >>")
+            .build();
+        let budget_doc = a.session.open("budget.pdf", None, Arc::new(budget_pdf), None).unwrap();
+        let budget_list = a.link_list(&Args(&json!({ "doc": budget_doc.0 }))).unwrap();
+        assert_eq!(budget_list["links"][0]["url"], "https://example.com/past-inspector-budget");
+
+        // link_open without --root leaves display_path absolute.
+        let dir = tempfile::tempdir().unwrap();
+        let target_path = dir.path().join("target.pdf");
+        let target_bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        std::fs::write(&target_path, target_bytes).unwrap();
+        let source_path = dir.path().join("source.pdf");
+        let source_bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /A << /S /GoToR /F (target.pdf) /D [0 /Fit] >> >>")
+            .build();
+        std::fs::write(&source_path, &source_bytes).unwrap();
+        let src_doc = a.session.open("source.pdf", Some(source_path.to_string_lossy().into_owned()), Arc::new(source_bytes), None).unwrap();
+        let opened = a.link_open(&Args(&json!({ "doc": src_doc.0, "page": 1, "index": 1 }))).unwrap();
+        assert_eq!(opened["path"], target_path.to_string_lossy().as_ref());
+    }
+}

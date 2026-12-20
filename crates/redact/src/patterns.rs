@@ -633,6 +633,73 @@ fn iban_length(country: &str) -> Option<usize> {
     IBAN_LENGTHS.iter().find(|(code, _)| *code == country).map(|&(_, len)| len)
 }
 
+/// Whether `c` is a Unicode hyphen or dash variant that folds to ASCII `-` between digits or
+/// brackets during numeric pattern matching.
+fn is_dash_variant(c: char) -> bool {
+    matches!(c, '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{FE58}' | '\u{FE63}' | '\u{FF0D}')
+}
+
+/// Fold full-width (`U+FF10..=U+FF19`), mathematical and segmented decimal digits to ASCII
+/// `'0'..='9'` one-for-one, preserving every character index into the original text.
+fn fold_digit(c: char) -> char {
+    let code = u32::from(c);
+    let digit = match code {
+        0xFF10..=0xFF19 => code - 0xFF10,
+        0x1D7CE..=0x1D7FF => (code - 0x1D7CE) % 10,
+        0x1FBF0..=0x1FBF9 => code - 0x1FBF0,
+        _ => return c,
+    };
+    (b'0' + digit as u8) as char
+}
+
+/// Fold dash variants in `digits` (already digit-folded) to ASCII `-` only when immediately
+/// joining two digit or bracket groups (`digit` or `')'` before, `digit` or `'('` after), so a
+/// typographic dash set off by spaces stays a separator between unrelated numbers.
+fn fold_dashes(digits: &[char]) -> Vec<char> {
+    digits
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| {
+            if is_dash_variant(c)
+                && i.checked_sub(1).and_then(|p| digits.get(p)).is_some_and(|p| p.is_ascii_digit() || *p == ')')
+                && digits.get(i + 1).is_some_and(|n| n.is_ascii_digit() || *n == '(')
+            {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Whether a phone match recovered without dash folding has the shape of a whole phone number
+/// rather than a citation fragment such as `43 (1995) 1987` before `–1999`.
+fn whole_phone(s: &[char]) -> bool {
+    if s.first() == Some(&'+') {
+        return true;
+    }
+    if s.iter().find(|c| c.is_ascii_digit()) == Some(&'0') && !s.iter().skip(1).any(|&c| c == '(') {
+        return true;
+    }
+    let groups: Vec<usize> = s.split(|c| !c.is_ascii_digit()).filter(|g| !g.is_empty()).map(<[char]>::len).collect();
+    matches!(groups.as_slice(), [3, 3, 4] | [1, 3, 3, 4] | [3, 7] | [1, 3, 7] | [10])
+}
+
+fn scan(f: fn(&[char], usize) -> Option<usize>, text: &[char]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        match f(text, i) {
+            Some(n) if n > 0 => {
+                out.push(i..i + n);
+                i += n;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 /// Character ranges of `text` matching `pattern`.
 pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
     let f: fn(&[char], usize) -> Option<usize> = match pattern {
@@ -645,16 +712,28 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
         Pattern::Tfn => tfn,
         Pattern::Abn => abn,
     };
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < text.len() {
-        match f(text, i) {
-            Some(n) if n > 0 => {
-                out.push(i..i + n);
-                i += n;
+    if matches!(pattern, Pattern::Email | Pattern::Iban) {
+        return scan(f, text);
+    }
+    let digits: Vec<char> = text.iter().copied().map(fold_digit).collect();
+    if !digits.iter().any(|&c| is_dash_variant(c)) {
+        return scan(f, &digits);
+    }
+    let folded = fold_dashes(&digits);
+    let (mut out, secondary) = match pattern {
+        Pattern::CreditCard => (scan(f, &digits), Some(scan(f, &folded))),
+        Pattern::Phone => (scan(f, &folded), Some(scan(f, &digits))),
+        _ => (scan(f, &folded), None),
+    };
+    if let Some(extra) = secondary {
+        for r in extra {
+            if !out.iter().any(|m| m.start < r.end && r.start < m.end)
+                && (pattern != Pattern::Phone || digits.get(r.clone()).is_some_and(whole_phone))
+            {
+                out.push(r);
             }
-            _ => i += 1,
         }
+        out.sort_unstable_by_key(|r| r.start);
     }
     out
 }
@@ -1112,5 +1191,137 @@ mod tests {
 
         // Grouped digits with non-digit in a later group returns None.
         assert!(found(Pattern::Tfn, "123 45a 789").is_empty());
+    }
+
+    fn found_utf8_spans(p: Pattern, s: &str) -> Vec<(Range<usize>, &str)> {
+        let starts: Vec<usize> = s.char_indices().map(|(b, _)| b).chain(std::iter::once(s.len())).collect();
+        let chars: Vec<char> = s.chars().collect();
+        find(p, &chars)
+            .into_iter()
+            .map(|r| {
+                let bytes = starts[r.start]..starts[r.end];
+                assert!(s.is_char_boundary(bytes.start) && s.is_char_boundary(bytes.end));
+                (bytes.clone(), &s[bytes])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unicode_dashes_match_across_numeric_patterns_with_exact_utf8_spans() {
+        let dashes = ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE58}', '\u{FE63}', '\u{FF0D}'];
+        for d in dashes {
+            for (pattern, needle) in [
+                (Pattern::Phone, format!("555{d}123{d}4567")),
+                (Pattern::Ssn, format!("123{d}45{d}6789")),
+                (Pattern::CreditCard, format!("4111{d}1111{d}1111{d}1111")),
+                (Pattern::Tfn, format!("123{d}456{d}782")),
+                (Pattern::Date, format!("2026{d}10{d}01")),
+            ] {
+                let prefix = "🧾 Ref: ";
+                let text = format!("{prefix}{needle}。");
+                let expected_range = prefix.len()..prefix.len() + needle.len();
+                assert_eq!(found_utf8_spans(pattern, &text), vec![(expected_range, needle.as_str())], "{pattern:?} with U+{:04X}", u32::from(d));
+            }
+        }
+        // Bracket-adjacent and international Unicode dashes match whole phone numbers.
+        assert_eq!(
+            found(
+                Pattern::Phone,
+                "(555)\u{2013}123\u{2013}4567, +49\u{2013}(0)\u{2013}2151\u{2013}123456, +61\u{2011}412\u{2011}345\u{2011}678, 02\u{2013}9374\u{2013}4000"
+            ),
+            [
+                "(555)\u{2013}123\u{2013}4567",
+                "+49\u{2013}(0)\u{2013}2151\u{2013}123456",
+                "+61\u{2011}412\u{2011}345\u{2011}678",
+                "02\u{2013}9374\u{2013}4000"
+            ]
+        );
+        // ABN still rejects hyphen/dash separators and dash-extended numbers, matching ASCII rules.
+        assert_eq!(
+            found(Pattern::Abn, "51\u{2013}824\u{2013}753\u{2013}556, 51824753556\u{2013}7, 7\u{2013}51824753556, 51 824 753 556\u{2013}7"),
+            Vec::<String>::new()
+        );
+        // TFN still rejects mixed separators and dash-extended runs.
+        assert_eq!(found(Pattern::Tfn, "123\u{2013}456\u{2013}782\u{2013}99, 123 456\u{2013}782, 123456789\u{2013}0"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn full_width_and_unicode_digits_match_with_exact_utf8_spans() {
+        let tfn_text = "税番: １２３ ４５６ ７８２、８７６－５４３－２１０、４５９５９９２３０。";
+        assert_eq!(
+            found_utf8_spans(Pattern::Tfn, tfn_text),
+            vec![(8..37, "１２３ ４５６ ７８２"), (40..73, "８７６－５４３－２１０"), (76..103, "４５９５９９２３０")]
+        );
+        let abn_text = "商番: ５１ ８２４ ７５３ ５５６ (５１８２４７５３５５６)";
+        assert_eq!(found_utf8_spans(Pattern::Abn, abn_text), vec![(8..44, "５１ ８２４ ７５３ ５５６"), (46..79, "５１８２４７５３５５６")]);
+        assert_eq!(
+            found(Pattern::Phone, "Call ５５５－１２３－４５６７, +６１ ４１２ ３４５ ６７８, ０２ ９３７４ ４０００"),
+            ["５５５－１２３－４５６７", "+６１ ４１２ ３４５ ６７８", "０２ ９３７４ ４０００"]
+        );
+        assert_eq!(found(Pattern::CreditCard, "Card ４１１１ １１１１ １１１１ １１１１"), ["４１１１ １１１１ １１１１ １１１１"]);
+        assert_eq!(found(Pattern::Date, "日付 ２０２６－１０－０１ と ５ January ２０２４"), ["２０２６－１０－０１", "５ January ２０２４"]);
+        // Full-width, mathematical bold and segmented digits all fold cleanly to ASCII digits.
+        assert_eq!(
+            found(
+                Pattern::Ssn,
+                "１２３－４５－６７８９, \u{1D7CF}\u{1D7D0}\u{1D7D1}-\u{1D7D2}\u{1D7D3}-\u{1D7D4}\u{1D7D5}\u{1D7D6}\u{1D7D7}, \u{1FBF1}\u{1FBF2}\u{1FBF3}-\u{1FBF4}\u{1FBF5}-\u{1FBF6}\u{1FBF7}\u{1FBF8}\u{1FBF9}"
+            ),
+            [
+                "１２３－４５－６７８９",
+                "\u{1D7CF}\u{1D7D0}\u{1D7D1}-\u{1D7D2}\u{1D7D3}-\u{1D7D4}\u{1D7D5}\u{1D7D6}\u{1D7D7}",
+                "\u{1FBF1}\u{1FBF2}\u{1FBF3}-\u{1FBF4}\u{1FBF5}-\u{1FBF6}\u{1FBF7}\u{1FBF8}\u{1FBF9}"
+            ]
+        );
+    }
+
+    #[test]
+    fn unicode_dash_folding_avoids_false_positives_and_preserves_adjacent_numbers() {
+        // Spaced dashes never glue unrelated numbers together.
+        assert_eq!(found(Pattern::Phone, "Tel.: 0761 8852 \u{2013} 0"), ["0761 8852"]);
+        assert_eq!(found(Pattern::Tfn, "TFN 123 456 782 \u{2013} 2025, 2025 \u{2014} 876 543 210"), ["123 456 782", "876 543 210"]);
+        assert_eq!(found(Pattern::Abn, "ABN 51 824 753 556 \u{2014} 2026"), ["51 824 753 556"]);
+
+        // Citations, double dashes and day-first en-dash dates are not phone numbers or TFNs.
+        assert_eq!(found(Pattern::Phone, "43 (1995) 1987\u{2013}1999"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Phone, "01 (1995) 1987\u{2013}199900"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Phone, "on 01\u{2013}10\u{2013}2026"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Date, "on 01\u{2013}10\u{2013}2026"), ["01\u{2013}10\u{2013}2026"]);
+        assert_eq!(found(Pattern::Tfn, "123\u{2013}\u{2013}456\u{2013}\u{2013}782"), Vec::<String>::new());
+
+        // Whole numbers directly beside an unspaced dash variant are still matched cleanly.
+        assert_eq!(found(Pattern::Phone, "\u{2013}555-123-4567\u{2013}"), ["555-123-4567"]);
+        assert_eq!(found(Pattern::Phone, "800-851-3420\u{2013}800-851-3421"), ["800-851-3420", "800-851-3421"]);
+        assert_eq!(found(Pattern::Phone, "1-800-851-3420\u{2014}2024"), ["1-800-851-3420"]);
+        assert_eq!(found(Pattern::Phone, "(555) 123-4567\u{2014}2024"), ["(555) 123-4567"]);
+        assert_eq!(found(Pattern::Phone, "cell. 345 1234567\u{2014}2024"), ["345 1234567"]);
+        assert_eq!(found(Pattern::Phone, "345 1234567\u{2013}345 7654321"), ["345 1234567", "345 7654321"]);
+        assert_eq!(found(Pattern::Phone, "1 345 1234567\u{2014}2024"), ["1 345 1234567"]);
+        assert_eq!(found(Pattern::Phone, "cell. 3451234567\u{2014}2024"), ["3451234567"]);
+        assert_eq!(found(Pattern::Phone, "+1 555 222 3333\u{2014}123456"), ["+1 555 222 3333"]);
+        assert_eq!(found(Pattern::Phone, "(02) 9374 4000\u{2014}02 9374 4001"), ["(02) 9374 4000", "02 9374 4001"]);
+        assert_eq!(found(Pattern::Phone, "555-123-4567 and 555\u{2013}987\u{2013}6543"), ["555-123-4567", "555\u{2013}987\u{2013}6543"]);
+        assert_eq!(
+            found(Pattern::CreditCard, "4111 1111 1111 1111\u{2013}4111 1111 1111 1111 and 4111 1111 1111 1111\u{2014}98765"),
+            ["4111 1111 1111 1111", "4111 1111 1111 1111", "4111 1111 1111 1111"]
+        );
+        assert_eq!(found(Pattern::CreditCard, "4111-1111-1111-1111\u{2013}4111-1111-1111-1111"), ["4111-1111-1111-1111", "4111-1111-1111-1111"]);
+        assert_eq!(found(Pattern::CreditCard, "4111\u{2013}1111\u{2013}1111\u{2013}1111\u{2013}0000\u{2013}0000"), Vec::<String>::new());
+        // Credit cards preceded by a space- or line-separated number stay matched (ASCII and Unicode dashes).
+        for (input, expected) in [
+            ("01/07/2025 4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("Invoice 2025 4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("Page 1 4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("Total $49.99 4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("Order 10428 4111 1111 1111 1111", "4111 1111 1111 1111"),
+            ("Card 1 3782-822463-10005", "3782-822463-10005"),
+            ("4111 1111 1111 1111 3782-822463-10005", "3782-822463-10005"),
+            ("2025 4111\u{2013}1111\u{2013}1111\u{2013}1111", "4111\u{2013}1111\u{2013}1111\u{2013}1111"),
+        ] {
+            assert_eq!(found(Pattern::CreditCard, input), [expected], "{input}");
+        }
+
+        // Email and IBAN ignore dash and full-width digit folding.
+        assert_eq!(found(Pattern::Email, "info@example.com\u{2014}contact and 電話０９０taro@example.jp"), ["info@example.com", "taro@example.jp"]);
+        assert_eq!(found(Pattern::Iban, "DE89 3704 0044 0532 0130 00\u{2014}note"), ["DE89 3704 0044 0532 0130 00"]);
     }
 }

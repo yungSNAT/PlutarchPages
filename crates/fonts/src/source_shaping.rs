@@ -3114,3 +3114,111 @@ mod tests {
         assert!(shape(inter, &"a".repeat(65_535)).unwrap_err().contains("budget"));
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use harfrust::{ShaperData, ShaperInstance};
+    use skrifa::{FontRef, GlyphId};
+
+    use super::{ShapedGlyph, ShapedRun, draws_every_glyph, initial_is_isolated};
+
+    /// Build a minimal valid OpenType CFF (`OTTO`) font whose glyph 1 draws a cubic curve
+    /// reaching `x <= 0` and maps both `'A'` and tatweel (`U+0640`).
+    fn minimal_cff_curve_otf() -> Vec<u8> {
+        let mut cff = Vec::new();
+        // Header: major=1, minor=0, hdrSize=4, offSize=1.
+        cff.extend_from_slice(&[1, 0, 4, 1]);
+        // Name INDEX (1 entry: "A").
+        cff.extend_from_slice(&[0, 1, 1, 1, 2, b'A']);
+        // Top DICT INDEX (1 entry: CharStrings at offset 24, Private size 0 offset 0).
+        cff.extend_from_slice(&[0, 1, 1, 1, 6, 163, 17, 139, 139, 18]);
+        // Empty String INDEX and Global Subr INDEX.
+        cff.extend_from_slice(&[0, 0, 0, 0]);
+        // CharStrings INDEX at offset 24: glyph 0 (endchar), glyph 1 (rmoveto + rrcurveto + endchar).
+        cff.extend_from_slice(&[0, 2, 1, 1, 2, 13, 14, 239, 139, 21, 109, 189, 69, 189, 39, 139, 8, 14]);
+
+        let mut cmap = Vec::new();
+        for w in [
+            0u16,
+            1,
+            3,
+            1,
+            0,
+            12, // header + Windows Unicode BMP record at offset 12
+            4,
+            40,
+            0,
+            6,
+            4,
+            1,
+            2, // format 4 subtable: 3 segments
+            0x0041,
+            0x0640,
+            0xFFFF, // endCode
+            0,      // reservedPad
+            0x0041,
+            0x0640,
+            0xFFFF, // startCode
+            1u16.wrapping_sub(0x0041),
+            1u16.wrapping_sub(0x0640),
+            1, // idDelta
+            0,
+            0,
+            0, // idRangeOffset
+        ] {
+            cmap.extend_from_slice(&w.to_be_bytes());
+        }
+
+        let mut head = [0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+
+        let mut hhea = [0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes());
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes());
+
+        let mut hmtx = Vec::with_capacity(8);
+        for w in [500u16, 0, 500, 0] {
+            hmtx.extend_from_slice(&w.to_be_bytes());
+        }
+        let maxp = [0u8, 0, 0x50, 0, 0, 2];
+
+        let tables: [(&[u8; 4], &[u8]); 6] =
+            [(b"CFF ", &cff), (b"cmap", &cmap), (b"head", &head), (b"hhea", &hhea), (b"hmtx", &hmtx), (b"maxp", &maxp)];
+        let mut out = Vec::new();
+        out.extend_from_slice(b"OTTO");
+        for w in [6u16, 64, 2, 32] {
+            out.extend_from_slice(&w.to_be_bytes());
+        }
+        let dir_start = out.len();
+        out.resize(dir_start + tables.len() * 16, 0);
+        for (i, (tag, body)) in tables.into_iter().enumerate() {
+            let off = out.len() as u32;
+            let len = body.len() as u32;
+            out.extend_from_slice(body);
+            let pad = (4 - (out.len() % 4)) % 4;
+            out.resize(out.len() + pad, 0);
+            let rec = dir_start + i * 16;
+            out[rec..rec + 4].copy_from_slice(tag);
+            out[rec + 8..rec + 12].copy_from_slice(&off.to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&len.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn cff_cubic_outline_curves_count_as_ink_and_reach_isolated_left_edge() {
+        let otf = minimal_cff_curve_otf();
+        let face = FontRef::new(&otf).expect("valid CFF OpenType face");
+        let run = ShapedRun { glyphs: vec![ShapedGlyph { id: GlyphId::new(1), position: [0.0, 0.0], text: "A".into() }], advance: 0.5 };
+        assert!(draws_every_glyph(&otf, &run));
+
+        let data = ShaperData::new(&face);
+        let instance = ShaperInstance::from_variations(&face, std::iter::empty::<harfrust::Variation>());
+        let shaper = data.shaper(&face).instance(Some(&instance)).build();
+        assert!(initial_is_isolated(&face, &shaper, "A"));
+    }
+}

@@ -816,8 +816,7 @@ impl FormBudget {
 }
 
 /// A form XObject a page draws: its object, content, resources, its matrix composed with the
-/// CTM at the `Do`, and the clip its `/BBox` makes (page space, under that same matrix, so a
-/// turned form keeps its turned box; a box of no area hides everything) if it has a valid one.
+/// CTM at the point of use and its bounds in the form's own coordinate space.
 pub(crate) struct FormCall {
     pub(crate) obj: pdfcraft_cos::ObjRef,
     pub(crate) data: Vec<u8>,
@@ -826,7 +825,7 @@ pub(crate) struct FormCall {
     form: Arc<Object>,
     own: Option<Arc<Object>>,
     pub(crate) ctm: Matrix,
-    bbox: Option<Clip>,
+    pub(crate) bounds: Option<[f64; 4]>,
 }
 
 impl FormCall {
@@ -903,12 +902,7 @@ pub(crate) fn form_call(
         <[f64; 6]>::try_from(v).ok().filter(|v| v.iter().all(|x| x.is_finite()))
     });
     let own = s.dict.get(b"Resources").filter(|r| matches!(r, Object::Ref(_))).map(|r| doc.resolve(r));
-    // Four finite numbers, or no bound at all: a member that isn't one makes the box unknown, and
-    // reading the numbers around it would invent a clip.
-    let bbox = s.dict.get(b"BBox").map(|b| doc.resolve(b)).and_then(|b| {
-        let values: Vec<f64> = b.as_array()?.iter().map(|x| doc.resolve(x).as_f64().filter(|v| v.is_finite())).collect::<Option<_>>()?;
-        <[f64; 4]>::try_from(values).ok()
-    });
+    let bounds = crate::images::form_bounds(doc, &s.dict);
     let decoded = if budget.strict { budget.decode.decode_strict(doc, s) } else { budget.decode.decode(s) };
     let data = match decoded {
         Ok(data) => data,
@@ -923,7 +917,7 @@ pub(crate) fn form_call(
     };
     budget.visits = budget.visits.saturating_add(1);
     let ctm = m.map_or(ctm, |m| Matrix(m).then(&ctm));
-    Some(FormCall { obj, data, form, own, ctm, bbox: bbox.and_then(|b| region(&ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] }) })
+    Some(FormCall { obj, data, form, own, ctm, bounds })
 }
 
 /// A walk through the form XObjects a page draws, collecting the lines of text they show. Lines
@@ -1028,7 +1022,8 @@ impl<'a> FormWalk<'a> {
         // The form starts with the graphics state at its `Do`, its own matrix applied.
         // Its content is clipped to its `/BBox` within whatever clips the page had in force at the
         // `Do`. It starts with a stack of its own, so no `Q` of its own can lift that clip.
-        let clip = match (&ts.clip, &form.bbox) {
+        let bbox: Option<Clip> = form.bounds.and_then(|b| region(&form.ctm, b)).map(|r| if r.is_empty() { Vec::new() } else { vec![r] });
+        let clip = match (&ts.clip, &bbox) {
             (Some(outer), Some(own)) => Some(clip_within(outer, own)),
             (outer, own) => outer.clone().or_else(|| own.clone()),
         };
@@ -1163,5 +1158,50 @@ mod cov_tests {
         doc2.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
         assert!(!text_lines(&doc2, 0).expect("tl").is_empty());
         assert!(!reading_lines(&doc2, 0).expect("rl").0.is_empty());
+    }
+
+    #[test]
+    fn form_call_non_stream_and_unchanged_visual_indic_reading_lines() {
+        let non_stream = super::FormCall {
+            obj: super::ObjRef::new(1, 0),
+            data: Vec::new(),
+            form: super::Arc::new(Object::Null),
+            own: None,
+            ctm: Matrix::IDENTITY,
+            bounds: None,
+        };
+        assert!(non_stream.own_resources().is_none());
+
+        let mut doc = Document::new_empty();
+        let tu = doc.add(Object::Stream(Stream::from_raw(
+            Dict::new(),
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <0915> endbfchar endcmap end end".to_vec(),
+        )));
+        let indic = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("KrutiDev010")),
+            (b"ToUnicode".to_vec(), Object::Ref(tu)),
+        ]);
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 10 100 Td (A) Tj ET".to_vec())));
+        let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(indic))])))]);
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), Object::Ref(s)),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        let (lines, _) = reading_lines(&doc, 0).expect("reading");
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].visual_order);
+        assert_eq!(lines[0].text, "\u{0915}");
     }
 }

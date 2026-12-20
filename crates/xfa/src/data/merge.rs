@@ -266,27 +266,31 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     if edits.is_empty() {
         return Merged::Unchanged;
     }
-    // Apply from the end, so earlier positions stay valid; overlapping edits (two fields bound
-    // to one node) keep the first.
+    // Copy each untouched span once. Two fields writing the same empty element have
+    // identical zero-length ranges, so an overlap test alone would concatenate them.
     edits.sort_by_key(|e| (e.start, e.end));
-    let mut kept: Vec<Edit> = Vec::with_capacity(edits.len());
-    for e in edits {
-        if kept.last().is_some_and(|k| e.start < k.end) {
-            if kept.last().is_some_and(|k| k.text != e.text) && !warnings.iter().any(|w| w == CONFLICT) {
+    let mut out = String::with_capacity(src.len());
+    let mut last: Option<&Edit> = None;
+    let mut at = 0;
+    for e in &edits {
+        if let Some(k) = last
+            && (e.start < k.end || (e.start, e.end) == (k.start, k.end))
+        {
+            if k.text != e.text && !warnings.iter().any(|w| w == CONFLICT) {
                 warnings.push(CONFLICT.into());
             }
             continue;
         }
-        kept.push(e);
-    }
-    let mut out = src.to_string();
-    for e in kept.iter().rev() {
-        if out.get(e.start..e.end).is_none() {
+        if src.get(e.start..e.end).is_none() {
             warnings.push("The XFA data could not be updated; the field values were not written to it".into());
             return Merged::Failed;
         }
-        out.replace_range(e.start..e.end, &e.text);
+        out.push_str(&src[at..e.start]);
+        out.push_str(&e.text);
+        at = e.end;
+        last = Some(e);
     }
+    out.push_str(&src[at..]);
     if shift > 0 {
         match out.get(shift..out.len().saturating_sub(WRAP_CLOSE.len())) {
             Some(inner) => out = inner.to_string(),
@@ -506,6 +510,26 @@ mod cov_tests {
     use crate::data::import::ImportNode;
 
     #[test]
+    fn fields_sharing_an_empty_data_node_write_one_value_and_report_conflicts_once() {
+        let want = |name: &str, text: &str| Want { som: name.into(), path: vec![(name.into(), 0)], text: text.into(), ensure: false };
+        for node in ["<a></a>", "<a/>", "<a>old</a>"] {
+            let xml = format!("<datasets><data><b>長い</b>{node}<!--keep--><c>x</c></data></datasets>");
+            for other in ["é & 1", "second"] {
+                let wants = [want("a", "é & 1"), want("c", "長い"), want("a", other), want("b", "y"), want("a", other)];
+                let mut warnings = Vec::new();
+                let result = merge(&xml, Within::Packet, Op::Values(&wants), &mut warnings);
+                let expected = "<datasets><data><b>y</b><a>é &amp; 1</a><!--keep--><c>長い</c></data></datasets>";
+                assert!(matches!(result, Merged::Changed(s) if s == expected), "{node} and {other}");
+                if other == "second" {
+                    assert_eq!(warnings, [super::CONFLICT]);
+                } else {
+                    assert!(warnings.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn merge_edge_cases_missing_elements_conflicts_and_readable() {
         assert_eq!(start_tag_end("<unclosed", &(0..9)), None);
 
@@ -558,5 +582,32 @@ mod cov_tests {
         let big = "a".repeat(MAX_PACKET_WRITE + 1);
         assert!(!readable(&big, Within::Packet, &mut w_big));
         assert!(!readable("<broken", Within::Xdp, &mut w_big));
+    }
+
+    #[test]
+    fn value_group_control_char_and_mismatched_source_warnings() {
+        // Control character in a multi-select value group emits CONTROL warning.
+        let xml = "<datasets><data><pick><value>a</value></pick></data></datasets>";
+        let want = Want { som: "pick".into(), path: vec![("pick".into(), 0)], text: "b\u{0007}".into(), ensure: false };
+        let mut warnings = Vec::new();
+        let res = merge(xml, Within::Packet, Op::Values(&[want]), &mut warnings);
+        assert!(matches!(res, Merged::Changed(_)));
+        assert!(warnings.iter().any(|w| w.contains(super::CONTROL)));
+
+        // merge_values with a truncated source reports unrewritable value group, leaf, and new nodes.
+        let full = "<datasets><data><grp><value>a</value></grp><leaf>old</leaf></data></datasets>";
+        let doc = crate::xml::Document::parse(full).unwrap();
+        let data = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "data").unwrap();
+        let wants = [
+            Want { som: "grp".into(), path: vec![("grp".into(), 0)], text: "b".into(), ensure: false },
+            Want { som: "leaf".into(), path: vec![("leaf".into(), 0)], text: "new".into(), ensure: false },
+            Want { som: "added".into(), path: vec![("added".into(), 0)], text: "val".into(), ensure: false },
+        ];
+        let mut edits = Vec::new();
+        let mut bad_warnings = Vec::new();
+        super::merge_values("<datasets>", data, &wants, &mut edits, &mut bad_warnings);
+        assert!(edits.is_empty());
+        assert!(bad_warnings.iter().any(|w| w.contains(super::STRUCTURED)));
+        assert!(bad_warnings.iter().any(|w| w.contains("could not be added")));
     }
 }

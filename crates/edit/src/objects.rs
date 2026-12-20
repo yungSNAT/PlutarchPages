@@ -389,6 +389,32 @@ mod cov_tests {
     }
 
     #[test]
+    fn object_kind_names_distinguish_added_items_from_source_text_and_images() {
+        assert_eq!([ObjectKind::Added, ObjectKind::Text, ObjectKind::Image].map(ObjectKind::as_str), ["added", "text", "image"]);
+    }
+
+    #[test]
+    fn repeated_moves_keep_the_added_items_original_coordinate_space() {
+        let mut doc = make_doc(None);
+        let placed = added_stream(b"q 2 0 0 3 10 20 cm Q", [1.0, 2.0, 11.0, 12.0], None);
+        let stream = doc.add(Object::Stream(placed));
+        doc.update_dict(pdfcraft_model::pages(&doc)[0].obj, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+        let target = ObjectTarget { kind: ObjectKind::Added, index: 0 };
+        for step in 0..=2 {
+            let items = editable_objects(&doc, 0).unwrap();
+            assert_eq!(items.len(), 1);
+            let item = &items[0];
+            assert_eq!(item.target, target);
+            assert_eq!(item.text.as_deref(), Some("hi"));
+            let (x, y) = (12.0 + 4.0 * f64::from(step), 26.0 + 6.0 * f64::from(step));
+            assert_eq!(item.rect, [x, y, x + 20.0, y + 30.0]);
+            if step < 2 {
+                move_objects(&mut doc, 0, &[target], [4.0, 6.0]).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn editable_objects_and_move_objects_cover_malformed_and_edge_cases() {
         // Page without /Contents.
         assert!(editable_objects(&make_doc(None), 0).expect("empty").is_empty());
@@ -452,5 +478,76 @@ mod cov_tests {
         let p3 = pdfcraft_model::pages(&doc_tiny)[0].obj;
         doc_tiny.update_dict(p3, |d| d.set(b"Contents".to_vec(), Object::Ref(s3))).expect("c");
         assert!(move_objects(&mut doc_tiny, 0, &[ObjectTarget { kind: ObjectKind::Added, index: 0 }], [1e6, 0.0]).is_err());
+    }
+
+    #[test]
+    fn editable_objects_rejects_excess_count_out_of_range_indirect_rect_and_joined_nesting() {
+        // Too many total objects in one content stream.
+        let mut doc_many = make_doc(None);
+        let img = doc_many.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Subtype".to_vec(), Object::name("Image")),
+                (b"Width".to_vec(), Object::Int(1)),
+                (b"Height".to_vec(), Object::Int(1)),
+            ]),
+            Vec::new(),
+        )));
+        let mut body = b"10 0 0 10 0 0 cm ".to_vec();
+        body.extend_from_slice(&b"/I Do ".repeat(MAX_PAGE_OBJECTS + 1));
+        let cs = doc_many.add(Object::Stream(Stream::flate(Dict::new(), &body)));
+        let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"I".to_vec(), Object::Ref(img))])))]);
+        let p = pdfcraft_model::pages(&doc_many)[0].obj;
+        doc_many
+            .update_dict(p, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(cs));
+                d.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .expect("many");
+        assert!(editable_objects(&doc_many, 0).is_err());
+
+        // Object outside valid coordinate bounds.
+        let mut doc_far = make_doc(None);
+        let font = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Font")),
+            (b"Subtype".to_vec(), Object::name("Type1")),
+            (b"BaseFont".to_vec(), Object::name("Helvetica")),
+        ]);
+        let cs_far = doc_far.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 2000000000 0 Td (hi) Tj ET".to_vec())));
+        let res_far = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])))]);
+        let p_far = pdfcraft_model::pages(&doc_far)[0].obj;
+        doc_far
+            .update_dict(p_far, |d| {
+                d.set(b"Contents".to_vec(), Object::Ref(cs_far));
+                d.set(b"Resources".to_vec(), Object::Dict(res_far));
+            })
+            .expect("far");
+        assert!(editable_objects(&doc_far, 0).is_err());
+
+        // Added item whose /Rect holds four numbers plus a trailing non-numeric entry.
+        let mut doc_ind = make_doc(None);
+        let mut params = Dict::new();
+        params.set(b"Kind".to_vec(), Object::name("Text"));
+        params.set(b"Text".to_vec(), pdfcraft_cos::PdfString::text("hi"));
+        params.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(50), Object::Int(20), Object::name("extra")]));
+        let mut sd = Dict::new();
+        sd.set(b"PCMark".to_vec(), Object::name("Added"));
+        sd.set(b"PCAdded".to_vec(), Object::Dict(params));
+        let s_ind = doc_ind.add(Object::Stream(Stream::flate(sd, b"q 1 0 0 1 0 0 cm Q")));
+        let p_ind = pdfcraft_model::pages(&doc_ind)[0].obj;
+        doc_ind.update_dict(p_ind, |d| d.set(b"Contents".to_vec(), Object::Ref(s_ind))).expect("ind");
+        assert!(editable_objects(&doc_ind, 0).is_err());
+
+        // Cross-stream string literal hides Q when streams join, exceeding added_geometry's q cap.
+        let mut doc_nest = make_doc(None);
+        let mut s0_bytes = b"q ".repeat(1023);
+        s0_bytes.push(b'(');
+        let s0 = doc_nest.add(Object::Stream(Stream::flate(Dict::new(), &s0_bytes)));
+        let s1 = doc_nest.add(Object::Stream(Stream::from_raw(Dict::new(), b"Q) q q Q".to_vec())));
+        let s2 = doc_nest.add(Object::Stream(added_stream(b"q 1 0 0 1 0 0 cm Q", [10.0, 10.0, 50.0, 30.0], None)));
+        let p_nest = pdfcraft_model::pages(&doc_nest)[0].obj;
+        doc_nest
+            .update_dict(p_nest, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(s0), Object::Ref(s1), Object::Ref(s2)])))
+            .expect("nest");
+        assert!(editable_objects(&doc_nest, 0).is_err());
     }
 }

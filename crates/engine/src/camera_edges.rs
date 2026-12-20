@@ -513,4 +513,57 @@ mod tests {
         let sparse = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]];
         assert!(refine(sparse, &vec![None; 100], 10, 10).is_none());
     }
+
+    #[test]
+    fn shrink_hough_and_refine_guard_branches_are_covered() {
+        // Short RGBA buffer hits the None branch in `shrink`.
+        let g = shrink(&[], 4, 4);
+        assert_eq!(g.v.len(), 16);
+
+        // Oversized edge slice pushes `r` past `rows`, and a corner peak at (w-1, h-1) clips the clear window.
+        let mut extra = vec![None; 100];
+        extra[99] = Some(Edge { mag: 100.0, dir: 0.0 });
+        assert!(!hough(&extra, 2, 2).is_empty());
+
+        let mut corner = vec![None; 16 * 16];
+        corner[15 * 16 + 15] = Some(Edge { mag: 100.0, dir: std::f32::consts::FRAC_PI_4 });
+        assert!(!hough(&corner, 16, 16).is_empty());
+
+        let q = [[10.0, 10.0], [90.0, 10.0], [90.0, 90.0], [10.0, 90.0]];
+        let make_box = || {
+            let mut e = vec![None; 100 * 100];
+            for x in 20..80 {
+                e[10 * 100 + x] = Some(Edge { mag: 50.0, dir: std::f32::consts::FRAC_PI_2 });
+                e[90 * 100 + x] = Some(Edge { mag: 50.0, dir: std::f32::consts::FRAC_PI_2 });
+            }
+            for y in 20..80 {
+                e[y * 100 + 10] = Some(Edge { mag: 50.0, dir: 0.0 });
+            }
+            e
+        };
+
+        // Side 1 points arranged horizontally within ±3 px of x=90 fit a horizontal line parallel to side 0 -> det ~ 0.
+        let mut parallel = make_box();
+        for x in 87..=93 {
+            parallel[50 * 100 + x] = Some(Edge { mag: 50.0, dir: 0.0 });
+            parallel[51 * 100 + x] = Some(Edge { mag: 50.0, dir: 0.0 });
+        }
+        assert!(refine(q, &parallel, 100, 100).is_none());
+
+        // Side 0 tilted within ±3 px shifts corners 0 and 1 by > 6 px -> `moved` rejects refinement.
+        let mut tilted = vec![None; 100 * 100];
+        for i in 0..15 {
+            let x = 36 + i * 2;
+            let y = (7.0 + (i as f64) * (6.0 / 14.0)).round() as usize;
+            tilted[y * 100 + x] = Some(Edge { mag: 50.0, dir: std::f32::consts::FRAC_PI_2 });
+        }
+        for x in 20..80 {
+            tilted[90 * 100 + x] = Some(Edge { mag: 50.0, dir: std::f32::consts::FRAC_PI_2 });
+        }
+        for y in 20..80 {
+            tilted[y * 100 + 10] = Some(Edge { mag: 50.0, dir: 0.0 });
+            tilted[y * 100 + 90] = Some(Edge { mag: 50.0, dir: 0.0 });
+        }
+        assert!(refine(q, &tilted, 100, 100).is_none());
+    }
 }

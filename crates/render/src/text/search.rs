@@ -489,3 +489,14 @@ mod cov_tests {
         assert_eq!(hits, vec![0..12]);
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::search;
+
+    #[test]
+    fn search_skips_match_whose_owner_end_would_overflow_usize() {
+        let hits = search(&[('a', usize::MAX)], &[false], &['a'], &[0], false, 10);
+        assert!(hits.is_empty());
+    }
+}

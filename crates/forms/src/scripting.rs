@@ -987,3 +987,43 @@ mod tests {
         assert!(!document_action_scripts(&doc, DocumentTrigger::WillSave).is_empty());
     }
 }
+
+#[cfg(test)]
+mod cov_gap_tests {
+    use super::{FieldChange, apply_script_changes};
+    use crate::{NewField, NoScripts, add_field, fields};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn protect_other_mk_owners_skips_already_detached_widget() {
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        add_field(&mut doc, 0, [10.0, 10.0, 80.0, 30.0], &NewField::Text { multiline: false }, Some("a")).unwrap();
+        add_field(&mut doc, 0, [10.0, 40.0, 80.0, 60.0], &NewField::Text { multiline: false }, Some("b")).unwrap();
+        let all = fields(&doc);
+        let wa = all.iter().find(|f| f.name == "a").unwrap().widgets[0].obj;
+        let wb = all.iter().find(|f| f.name == "b").unwrap().widgets[0].obj;
+        let shared_mk = doc.add(Object::Dict(Dict::new()));
+        doc.update_dict(wa, |d| d.set(b"MK".to_vec(), Object::Ref(shared_mk))).unwrap();
+        doc.update_dict(wb, |d| d.set(b"MK".to_vec(), Object::Ref(shared_mk))).unwrap();
+
+        let changes = [
+            FieldChange { name: "a".into(), fill_color: Some(vec!["RGB".into(), "1".into(), "0".into(), "0".into()]), ..Default::default() },
+            FieldChange { name: "a".into(), stroke_color: Some(vec!["RGB".into(), "0".into(), "1".into(), "0".into()]), ..Default::default() },
+        ];
+        apply_script_changes(&mut doc, &changes, &mut NoScripts).unwrap();
+        assert!(doc.get(wb).as_dict().and_then(|d| d.get(b"MK")).and_then(Object::as_dict).is_some());
+    }
+}

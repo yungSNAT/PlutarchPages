@@ -1199,3 +1199,59 @@ mod remediation_probes {
         assert!(out.last().and_then(|f| f.value.as_deref()).is_some_and(|v| v.contains("Opt1, …")));
     }
 }
+
+#[cfg(test)]
+mod tail_cov_tests {
+    use super::{DocInfo, FieldWalk, Inspector, Object};
+    use lopdf::{Document, dictionary};
+
+    #[test]
+    fn shared_quad_points_stop_at_retained_annotation_budget_and_first_dropped_choice_shows_ellipsis() {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let mut quad_nums = Vec::with_capacity(40_000);
+        for _ in 0..5_000 {
+            for v in [0, 0, 10, 0, 10, 10, 0, 10] {
+                quad_nums.push(Object::Integer(v));
+            }
+        }
+        let shared_quads = doc.add_object(Object::Array(quad_nums));
+        let annots: Vec<Object> = (0..420)
+            .map(|_| {
+                Object::Dictionary(dictionary! {
+                    "Subtype" => "Highlight",
+                    "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                    "QuadPoints" => shared_quads,
+                })
+            })
+            .collect();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Annots" => annots,
+        });
+        doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }.into());
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", root);
+
+        let insp = Inspector::new(&doc);
+        let mut info = DocInfo::default();
+        let mut text_budget = super::MAX_LINK_ATTACHMENT_TEXT_BYTES;
+        insp.annotations(&mut info, &mut text_budget);
+        assert!(!info.annotations.is_empty() && info.annotations.len() < 420, "{}", info.annotations.len());
+
+        // When the very first selected value in a choice array does not fit the remaining field
+        // text budget, the value starts directly with an ellipsis without a leading separator.
+        insp.field_text.set(2);
+        let mut out = Vec::new();
+        let mut walk = FieldWalk::default();
+        let field = Object::Dictionary(dictionary! {
+            "T" => Object::string_literal("f"),
+            "FT" => "Ch",
+            "V" => vec![Object::string_literal("exceeds_remaining_budget")],
+        });
+        insp.field(&field, None, &mut out, &mut walk, 0);
+        assert_eq!(out.last().and_then(|f| f.value.as_deref()), Some("…"));
+    }
+}

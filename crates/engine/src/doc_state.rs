@@ -106,6 +106,19 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     })
 }
 
+/// A rewritten copy must open in both readers. Optimisation preserves the source page
+/// count. Printing may put several pages on a sheet, so count the output sheets instead.
+pub(crate) fn check_copy(bytes: &Arc<Vec<u8>>, reopen: Option<&str>, render: Option<&str>, expected: usize) -> Result<(), String> {
+    guard(|| {
+        let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), reopen).map_err(|e| e.to_string())?;
+        let pages = pdfcraft_organize::page_count(&doc).map_err(|e| e.to_string())?;
+        if pages != expected {
+            return Err(format!("the copy changed the page count from {expected} to {pages}"));
+        }
+        pdfcraft_render::check_pages(bytes.clone(), render, expected).map_err(|e| e.to_string())
+    })?
+}
+
 /// Validate the signature fields of `cos` (written as `bytes`).
 pub(crate) fn signatures_of(
     cos: &pdfcraft_cos::Document,
@@ -124,4 +137,27 @@ pub struct OptimizeReport {
     pub merged: usize,
     /// Remove Hidden Information categories discarded, with counts.
     pub discarded: Vec<(Hidden, usize)>,
+}
+
+#[cfg(test)]
+mod doc_state_cov_tests {
+    use super::{Arc, writable};
+
+    #[test]
+    fn writable_clears_xfa_only_password_without_acroform_password() {
+        let xdp = b"<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form\"><field name=\"pw\"><ui><passwordEdit/></ui></field></subform></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><form><pw>topsecret</pw></form></xfa:data></xfa:datasets></xdp:xdp>";
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /XFA 4 0 R >> >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .stream("", xdp)
+                .build(),
+        );
+        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+        assert!(!pdfcraft_forms::has_password_values(&cos));
+        assert!(pdfcraft_xfa::has_password_values(&cos));
+        let out = writable(&cos).unwrap();
+        assert!(!pdfcraft_xfa::has_password_values(&out));
+    }
 }

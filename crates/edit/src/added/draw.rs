@@ -309,7 +309,7 @@ pub(crate) fn outline_glyph_resources(
 #[cfg(test)]
 mod tests {
     use super::super::types::{AddedImage, AddedText, Family};
-    use super::{Content, Dict, Document, ShapedScript, draw, draw_laid_shaped, outline_glyph_resources, shaped_glyph};
+    use super::{Content, Dict, Document, Object, ShapedScript, draw, draw_laid_shaped, outline_glyph_resources, shaped_glyph};
     use pdfcraft_cos::ObjRef;
 
     #[test]
@@ -341,5 +341,18 @@ mod tests {
         let mut out = Vec::new();
         draw_laid_shaped(&mut doc, &spaced, &[], &Dict::new(), &mut fonts, &mut out, shaped_glyph).expect("laid shaped");
         assert!(String::from_utf8_lossy(&out).contains("1.5 Tc"));
+    }
+
+    #[test]
+    fn outline_glyph_resources_disambiguates_existing_font_name() {
+        let mut doc = Document::new_empty();
+        let mut fonts = Dict::new();
+        for n in 1..=16 {
+            fonts.set(format!("PCLatinShaped{n}").into_bytes(), Object::Null);
+        }
+        let shaped = pdfcraft_fonts::source_shaping::shape(pdfcraft_fonts::INTER_REGULAR, "a").expect("shape");
+        let mapped = outline_glyph_resources(&mut doc, &mut fonts, &shaped, ShapedScript::Latin).expect("mapped");
+        assert_eq!(mapped.len(), 1);
+        assert!(mapped[0].0.ends_with('_'));
     }
 }

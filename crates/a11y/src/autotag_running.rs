@@ -547,3 +547,29 @@ mod tests {
         assert_eq!(found, [[None, None], [None, None]]);
     }
 }
+
+#[cfg(test)]
+mod autotag_running_cov_tests {
+    use super::{Frame, Member, PageText, clusters, find};
+    use crate::autotag_roles::Evidence;
+
+    #[test]
+    fn groups_skips_empty_normalised_key_and_clusters_handles_nan_distance() {
+        let frame = Frame { rotation: 0, crop: [0.0, 0.0, 612.0, 792.0] };
+        let blank_with_chars = Evidence {
+            size: 10.0,
+            lines: 1,
+            chars: 3,
+            letters: false,
+            text: "   ".into(),
+            extent: Some([72.0, 750.0, 72.0, 760.0]),
+            ..Evidence::default()
+        };
+        let objects = vec![blank_with_chars];
+        let pages = [PageText { frame, objects: &objects }, PageText { frame, objects: &objects }];
+        assert_eq!(find(&pages, None), [[None], [None]]);
+
+        let member = Member { page: 0, object: 0, distance: f64::NAN, evidence: &objects[0] };
+        assert!(clusters(&[member], 2).is_empty());
+    }
+}

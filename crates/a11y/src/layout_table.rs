@@ -387,3 +387,34 @@ mod tests {
         assert_eq!(retag.convert_kids(&Object::Int(0), MAX_DEPTH + 1), Err(LayoutTableError::TooLarge));
     }
 }
+
+#[cfg(test)]
+mod layout_table_cov_tests {
+    use super::{LayoutTableError, MAX_ELEMENTS, layout_table_to_blocks};
+    use pdfcraft_cos::{Dict, Document, Object};
+
+    #[test]
+    fn layout_table_exceeding_max_elements_returns_too_large() {
+        let mut doc = Document::new_empty();
+        let mut tr = Dict::new();
+        tr.set(b"S".to_vec(), Object::name("TR"));
+        let mut kids = Vec::with_capacity(MAX_ELEMENTS);
+        for _ in 0..MAX_ELEMENTS {
+            let r = doc.add(Object::Dict(tr.clone()));
+            kids.push(Object::Ref(r));
+        }
+        let mut table = Dict::new();
+        table.set(b"S".to_vec(), Object::name("Table"));
+        table.set(b"K".to_vec(), Object::Array(kids));
+        let table_ref = doc.add(Object::Dict(table));
+
+        let mut struct_root = Dict::new();
+        struct_root.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
+        struct_root.set(b"K".to_vec(), Object::Ref(table_ref));
+        let struct_root_ref = doc.add(Object::Dict(struct_root));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"StructTreeRoot".to_vec(), Object::Ref(struct_root_ref))).unwrap();
+
+        assert_eq!(layout_table_to_blocks(&mut doc, table_ref), Err(LayoutTableError::TooLarge));
+    }
+}

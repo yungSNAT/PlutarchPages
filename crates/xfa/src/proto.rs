@@ -568,4 +568,57 @@ mod cov_tests {
         assert!(res.is_none());
         assert!(!warnings.is_empty());
     }
+
+    #[test]
+    fn proto_layer_cap_step_depth_ns0_collision_and_shared_child_active_count() {
+        // Chain longer than MAX_LAYERS (32) cuts at MAX_LAYERS and emits warning.
+        let mut chain = String::from("<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><proto><field id=\"p0\" w=\"10pt\"/>");
+        for i in 1..=super::MAX_LAYERS {
+            chain.push_str(&format!("<field id=\"p{i}\" use=\"#p{}\"/>", i - 1));
+        }
+        chain.push_str(&format!("</proto><subform><field use=\"#p{}\"/></subform></template>", super::MAX_LAYERS));
+        let doc_chain = crate::xml::Document::parse(&chain).unwrap();
+        let (out_chain, warns_chain) = expand(doc_chain.root_element());
+        assert!(out_chain.is_some());
+        assert!(warns_chain.iter().any(|w| w.contains("longer than")));
+
+        // SOM step through > MAX_DEPTH transparent nameless subforms inside <proto> hits step()
+        // depth guard without failing element() depth limit.
+        let deep_som = format!(
+            "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><proto>{}{}</proto><field use=\"missing\"/></template>",
+            "<subform>".repeat(MAX_DEPTH + 2),
+            "</subform>".repeat(MAX_DEPTH + 2),
+        );
+        let doc_som = crate::xml::Document::parse(&deep_som).unwrap();
+        let (_, warns_som) = expand(doc_som.root_element());
+        assert!(warns_som.iter().any(|w| w.contains("names nothing")));
+
+        // Prefix collision with xmlns:ns0 already in scope skips ns0 to ns1.
+        let ns_xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <proto>
+                <field id="pf" xmlns:a="http://proto.example" a:x="1"/>
+            </proto>
+            <subform>
+                <field use="#pf" xmlns:a="http://elem.example" xmlns:ns0="http://taken.example" a:y="2"/>
+            </subform>
+        </template>"##;
+        let doc_ns = crate::xml::Document::parse(ns_xml).unwrap();
+        let (out_ns, _) = expand(doc_ns.root_element());
+        let expanded_ns = out_ns.unwrap();
+        assert!(expanded_ns.contains("xmlns:ns1=\"http://proto.example\""), "{expanded_ns}");
+
+        // Both outer prototype's child and instance's child inherit #f: #f appears twice in layers,
+        // so active count decrements from 2 -> 1 before reaching 0.
+        let shared = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <proto>
+                <field id="f" w="20pt"/>
+                <subform id="outer"><field use="#f"/></subform>
+            </proto>
+            <subform use="#outer"><field use="#f"/></subform>
+        </template>"##;
+        let doc_shared = crate::xml::Document::parse(shared).unwrap();
+        let (out_shared, warns_shared) = expand(doc_shared.root_element());
+        assert!(out_shared.is_some());
+        assert!(warns_shared.is_empty(), "{warns_shared:?}");
+    }
 }

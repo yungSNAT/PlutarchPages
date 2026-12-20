@@ -629,3 +629,53 @@ mod tests {
         assert_eq!(split["files"].as_array().unwrap().len(), 2);
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use crate::{Args, Automation, ToolError};
+
+    #[test]
+    fn insert_blank_bounds_and_extract_separate_cleanup_and_existing_file() {
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        let err = a.insert_blank(&Args(&json!({ "doc": doc.0, "at": 1, "width": 0.0, "height": 100.0 }))).unwrap_err();
+        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("between 1 and 14400")), "{err:?}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let existing_out = dir.path().join("existing");
+        std::fs::create_dir_all(&existing_out).unwrap();
+        let pre = existing_out.join("doc-page1.pdf");
+        std::fs::write(&pre, b"old").unwrap();
+        let files = a.extract_separate(doc, &[0], &existing_out.to_string_lossy(), "doc").unwrap();
+        assert_eq!(files.len(), 1);
+
+        // Failing on a second page removes newly created files and the newly created directory.
+        let new_dir = dir.path().join("fresh_dir");
+        assert!(a.extract_separate(doc, &[0, 99], &new_dir.to_string_lossy(), "doc").is_err());
+        assert!(!new_dir.exists());
+
+        // Failing in a pre-existing directory removes created files without removing the directory.
+        let kept_dir = dir.path().join("kept_dir");
+        std::fs::create_dir_all(&kept_dir).unwrap();
+        assert!(a.extract_separate(doc, &[0, 99], &kept_dir.to_string_lossy(), "doc").is_err());
+        assert!(kept_dir.exists());
+        assert!(!kept_dir.join("doc-page1.pdf").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_source_rejects_stream_exceeding_max_source() {
+        let err = super::read_source(std::path::Path::new("/dev/zero")).unwrap_err();
+        assert!(err.to_string().contains("larger than"), "{err}");
+    }
+}

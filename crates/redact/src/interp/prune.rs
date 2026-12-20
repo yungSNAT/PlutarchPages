@@ -305,6 +305,42 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
     (found, fonts)
 }
 
+/// Every generation alias accepted by `doc` for `r`: when `r` itself resolves against the
+/// slot's accepted generations (including repaired xref/header mismatches), return all accepted
+/// generations for `r.num`; otherwise keep only exact `r` so a dangling generation never aliases
+/// an unrelated live object.
+fn accepted_aliases(doc: &Document, r: ObjRef) -> impl Iterator<Item = ObjRef> {
+    let accepted = doc.accepted_generations(r.num);
+    let generations = if accepted.contains(&r.generation) { accepted } else { vec![r.generation] };
+    generations.into_iter().map(move |generation| ObjRef::new(r.num, generation))
+}
+
+/// Expand `refs` across every generation `doc` accepts for each referenced object slot.
+pub(crate) fn expand_accepted_refs(doc: &Document, refs: impl IntoIterator<Item = ObjRef>) -> HashSet<ObjRef> {
+    refs.into_iter().flat_map(|r| accepted_aliases(doc, r)).collect()
+}
+
+/// Expand indirect references in `retired` across accepted generations, keeping direct property
+/// dictionaries as written.
+fn expand_retired_properties(doc: &Document, retired: &[Object]) -> Vec<Object> {
+    let mut expanded = Vec::with_capacity(retired.len());
+    let mut push_unique = |obj: Object| {
+        if !expanded.contains(&obj) {
+            expanded.push(obj);
+        }
+    };
+    for value in retired {
+        if let Some(r) = value.as_ref() {
+            for alias in accepted_aliases(doc, r) {
+                push_unique(Object::Ref(alias));
+            }
+        } else {
+            push_unique(value.clone());
+        }
+    }
+    expanded
+}
+
 /// Unlink the XObjects a rewrite dropped or replaced (`doomed`) from every page-tree resource
 /// dictionary that still names them. The rewritten page has its own pruned /Resources, but the
 /// originals stay reachable, and so stay in a full-rewrite save, when:
@@ -322,7 +358,8 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     if doomed.is_empty() && retired_properties.is_empty() {
         return Ok(());
     }
-    let doomed: HashSet<ObjRef> = doomed.iter().copied().collect();
+    let doomed = expand_accepted_refs(doc, doomed.iter().copied());
+    let retired_properties = expand_retired_properties(doc, retired_properties);
     let (holders, _) = resource_holders(doc);
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
@@ -383,7 +420,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     // A surviving form can own the same old resource dictionary as a rewritten page. Its
     // unused descriptions and doomed XObjects remain reachable too, even after every page
     // holder is cleaned.
-    unlink_from_forms(doc, &holder_nodes, &doomed, retired_properties)?;
+    unlink_from_forms(doc, &holder_nodes, &doomed, &retired_properties)?;
     Ok(())
 }
 
@@ -758,7 +795,7 @@ pub(crate) fn unlink_pruned_patterns(doc: &mut Document, pruned: &[ObjRef]) -> R
     if pruned.is_empty() {
         return Ok(());
     }
-    let pruned: HashSet<ObjRef> = pruned.iter().copied().collect();
+    let pruned = expand_accepted_refs(doc, pruned.iter().copied());
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else { return Ok(()) };
     // Every node with a /Resources of its own, and whether any page inherits from it (it is the
     // nearest holder above a page, or the page itself). Cycles are cut as in `unlink_doomed`.
@@ -942,5 +979,36 @@ mod tests {
         res.set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Bad".to_vec(), Object::Ref(bad_form))])));
         assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[Some(0)]).is_err());
         assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[None]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod unlink_forms_cov_tests {
+    use std::collections::HashSet;
+
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object};
+
+    use super::unlink_from_forms;
+    use crate::RedactError;
+
+    #[test]
+    fn unlink_from_forms_refuses_when_reachable_forms_exceed_limit() {
+        const HOLDERS: usize = 20_001;
+        let mut doc = Document::new_empty();
+        let keys: Vec<Vec<u8>> = (b'A'..=b'Z').chain(b'a'..=b'x').map(|b| vec![b]).collect();
+        let mut next_ref = 100_000u32;
+        let mut holders = Vec::with_capacity(HOLDERS);
+        for _ in 0..HOLDERS {
+            let xobjects = Dict::from_iter(keys.iter().map(|key| {
+                let r = ObjRef::new(next_ref, 0);
+                next_ref += 1;
+                (key.clone(), Object::Ref(r))
+            }));
+            let res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xobjects))]);
+            holders.push(doc.add(Object::Dict(Dict::from_iter([(b"Resources".to_vec(), Object::Dict(res))]))));
+        }
+        let doomed = HashSet::from([ObjRef::new(1, 0)]);
+        let err = unlink_from_forms(&mut doc, &holders, &doomed, &[]).unwrap_err();
+        assert_eq!(err, RedactError::Refused("the forms the document's resources draw are more than can be followed".into()));
     }
 }

@@ -533,3 +533,40 @@ mod tests {
         assert!(err.to_string().contains("same output path"));
     }
 }
+
+#[cfg(test)]
+mod cov_automation_tests {
+    use super::{check_unique_outputs, publish_new};
+
+    #[test]
+    fn unique_outputs_and_publish_new_surface_non_collision_io_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let too_long = format!("{}.pdf", "a".repeat(300));
+        let targets = vec![("long.pdf".into(), dir.path().join(&too_long)), ("ok.pdf".into(), dir.path().join("ok.pdf"))];
+        let err = check_unique_outputs(&targets, false).unwrap_err();
+        assert!(err.to_string().contains("could not validate output path"), "{err}");
+
+        let not_a_dir = dir.path().join("regular_file");
+        std::fs::write(&not_a_dir, b"x").unwrap();
+        let bad_parent = vec![("a.pdf".into(), not_a_dir.join("a.pdf")), ("b.pdf".into(), not_a_dir.join("b.pdf"))];
+        assert!(check_unique_outputs(&bad_parent, false).is_err());
+
+        let err = publish_new(&dir.path().join(&too_long), b"%PDF-1.4\n").unwrap_err();
+        assert!(!err.to_string().contains("refusing to replace it"), "{err}");
+    }
+
+    #[test]
+    fn bates_multi_rejects_oversized_input_by_metadata_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = dir.path().join("huge.pdf");
+        let file = std::fs::File::create(&huge).unwrap();
+        file.set_len(512 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        let out = dir.path().join("out.pdf");
+        let mut auto = crate::Automation::new();
+        let err = auto
+            .call("doc_bates_multi", &serde_json::json!({ "files": [{ "input": huge.to_string_lossy(), "output": out.to_string_lossy() }] }))
+            .unwrap_err();
+        assert!(err.to_string().contains("512 MiB safety limit"), "{err}");
+    }
+}

@@ -286,4 +286,24 @@ mod tests {
         assert_eq!(label.said("Plain text"), "Plain text");
         assert_eq!(label.said("Reversed }{"), "Reversed }{");
     }
+
+    #[test]
+    fn page_text_works_when_cache_lock_is_poisoned() {
+        let bytes = std::sync::Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("hist.pdf", None, bytes, None).unwrap();
+        let editor = s.doc_mut(id).unwrap().editor.as_mut().unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = editor.page_text.0.lock().unwrap();
+            panic!("poison page text cache");
+        }));
+        let (lines, blocks) = editor.page_text(0).unwrap();
+        assert!(lines.is_empty() && blocks.is_empty());
+    }
 }
