@@ -1369,5 +1369,5 @@ fn many_marks_over_a_large_image_stop_at_the_runs_allowance() {
     let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(allowance));
     assert_eq!(refused.err(), Some(RedactError::ImagesPastAllowance));
     assert_eq!(content(&doc, 0), before);
-    assert_eq!(named_stream(&doc, 0, b"Im").map(|s| s.raw), Some(coded));
+    assert_eq!(named_stream(&doc, 0, b"Im").map(|s| s.raw.to_vec()), Some(coded));
 }
