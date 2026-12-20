@@ -1189,3 +1189,120 @@ fn an_invisible_text_layer_under_a_box_is_removed() {
     assert!(lines.iter().any(|line| line.text.contains("PUBLIC")), "{lines:?}");
     assert!(!lines.iter().any(|line| line.text.contains("SECRET")), "the covered word is extractable: {lines:?}");
 }
+
+/// A 256 × 64 one-bit picture like a scanned page: sixteen strokes 2 to 6 pixels wide, each edge
+/// wandering a pixel from row to row. Group 4 and JBIG2 code each row from the one above in a few
+/// bits an edge, where Flate finds few repeats, so its cleared copy is stored with them.
+fn scan() -> Vec<u8> {
+    let mut bits = vec![0xFFu8; 32 * 64];
+    let mut seed = 7u32;
+    let mut step = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % 3
+    };
+    let mut strokes: Vec<(usize, usize)> = (0..16).map(|k| (k * 16 + 4, 3)).collect();
+    for row in bits.chunks_mut(32) {
+        for (x, width) in &mut strokes {
+            *x = (*x + step()).saturating_sub(1).clamp(1, 240);
+            *width = (*width + step()).saturating_sub(1).clamp(2, 6);
+            for p in *x..*x + *width {
+                row[p / 8] &= !(0x80 >> (p % 8));
+            }
+        }
+    }
+    bits
+}
+
+/// [`scan`] stored as Group 4 and as JBIG2: each filter and its data.
+fn coded_scans() -> [(String, Vec<u8>); 2] {
+    let bits = scan();
+    [
+        ("/CCITTFaxDecode /DecodeParms << /K -1 /Columns 256 /Rows 64 >>".to_string(), pdfcraft_filters::encode_g4(&bits, 256, 64).unwrap()),
+        ("/JBIG2Decode".to_string(), pdfcraft_filters::encode_jbig2(&bits, 256, 64).unwrap()),
+    ]
+}
+
+/// A page drawing a [`coded_scans`] image with `content`, marked over `rect`.
+fn marked_scan(filter: &str, coded: &[u8], content: &[u8], rect: [f64; 4]) -> Document {
+    let dict = format!("/Type /XObject /Subtype /Image /Width 256 /Height 64 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter {filter}");
+    let mut doc = one_page(content, "/XObject << /Im 7 0 R >>", vec![stream(&dict, coded)]);
+    mark(&mut doc, 0, &[rect], "");
+    doc
+}
+
+/// [`apply`] with the copy coded from the original samples, as by an encoder that ignored the
+/// clearing.
+fn apply_ignoring_the_clearing(doc: &mut Document) -> Result<Report, RedactError> {
+    crate::image::IGNORE_CLEARING.with(|c| c.set(true));
+    let result = apply(doc, None);
+    crate::image::IGNORE_CLEARING.with(|c| c.set(false));
+    result
+}
+
+/// A scan drawn upright, mirrored, upside down or turned a quarter has the pixels the mark
+/// touches cleared where the page shows them, rounded outward, and its copy, decoded again as
+/// Group 4 or JBIG2, passes the check that maps pixels the same way. A copy coded from the
+/// original samples instead fails it: the run is refused, naming the page and the image, and the
+/// document stays as it was. The pixels expected are worked out here from where each placement
+/// puts them, one point a pixel.
+#[test]
+fn a_flipped_or_turned_scan_is_cleared_and_a_copy_that_isnt_is_refused() {
+    let rect = [0.5, 40.5, 60.5, 60.5];
+    type Place = fn(f64, f64) -> [f64; 4];
+    let placements: [(&[u8], Place); 4] = [
+        (b"q 256 0 0 64 0 0 cm /Im Do Q", |i, j| [i, 63.0 - j, i + 1.0, 64.0 - j]),
+        (b"q -256 0 0 64 256 0 cm /Im Do Q", |i, j| [255.0 - i, 63.0 - j, 256.0 - i, 64.0 - j]),
+        (b"q 256 0 0 -64 0 64 cm /Im Do Q", |i, j| [i, j, i + 1.0, j + 1.0]),
+        (b"q 0 256 -64 0 64 0 cm /Im Do Q", |i, j| [j, i, j + 1.0, i + 1.0]),
+    ];
+    for (content, place) in placements {
+        let mut want = scan();
+        for j in 0..64 {
+            for i in 0..256 {
+                if pdfcraft_content::overlaps(rect, place(i as f64, j as f64), 0.0) {
+                    want[j * 32 + i / 8] &= !(0x80 >> (i % 8));
+                }
+            }
+        }
+        assert_ne!(want, scan(), "the mark covers ink");
+        for (filter, coded) in coded_scans() {
+            let mut doc = marked_scan(&filter, &coded, content, rect);
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{filter}");
+            let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+            let copy = named_stream(&saved, 0, b"PCRedacted1").unwrap();
+            // Only a copy so stored is decoded again.
+            assert!(matches!(copy.dict.name(b"Filter"), Some(b"CCITTFaxDecode" | b"JBIG2Decode")), "{filter}: {:?}", copy.dict.get(b"Filter"));
+            assert_eq!(named_image(&saved, 0, b"PCRedacted1"), Some(want.clone()), "{filter}");
+
+            let mut doc = marked_scan(&filter, &coded, content, rect);
+            let refused = apply_ignoring_the_clearing(&mut doc);
+            assert_eq!(refused.err(), Some(RedactError::ImageUnproven { page: 1, image: ObjRef::new(7, 0) }), "{filter}");
+            assert_eq!(named_image(&doc, 0, b"Im"), Some(scan()), "{filter}: the document is as it was");
+        }
+    }
+}
+
+/// A cleared copy is decoded again through the run's allowance, like any image. With the
+/// allowance used up by the original, the copy can't be read back: the image is treated as one
+/// the allowance can't decode, and the run stops for want of allowance, not as unproven.
+#[test]
+fn a_copy_past_the_runs_allowance_stops_the_run_for_the_allowance() {
+    let (content, rect) = (b"q 256 0 0 64 0 0 cm /Im Do Q".as_slice(), [0.5, 40.5, 60.5, 60.5]);
+    for (filter, coded) in coded_scans() {
+        let doc = marked_scan(&filter, &coded, content, rect);
+        let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
+        // What decoding the original costs, and so all the allowance it leaves the copy.
+        let mut probe = pdfcraft_cos::ImageBudget::with_work(u64::MAX);
+        probe.decode(&doc, s, 1 << 20).unwrap();
+        let original = u64::MAX - probe.work_left();
+        let ctm = pdfcraft_content::Matrix([256.0, 0.0, 0.0, 64.0, 0.0, 0.0]);
+        let mut budget = pdfcraft_cos::ImageBudget::with_work(original);
+        let cleared = crate::image::clear(&doc, s, &ctm, &[rect], &mut budget);
+        assert_eq!((cleared.err(), budget.refused()), (Some(crate::image::Refusal::Remove), 1), "{filter}");
+        let mut budget = pdfcraft_cos::ImageBudget::with_work(u64::MAX);
+        assert!(matches!(crate::image::clear(&doc, s, &ctm, &[rect], &mut budget), Ok(Some(_))), "{filter}");
+        let refused = crate::apply_within(&mut marked_scan(&filter, &coded, content, rect), None, pdfcraft_cos::ImageBudget::with_work(original));
+        assert_eq!(refused.err(), Some(RedactError::ImagesPastAllowance), "{filter}");
+    }
+}

@@ -5,7 +5,9 @@
 //! CCITT fax and JBIG2 images decode through `ImageBudget::decode`, but for Group 3 on
 //! bytes, which PdfCraft's renderer may draw as other rows, and a JBIG2 page of other rows than the
 //! image's. Images whose codec PdfCraft can't decode (DCT, JPX), and those, return `None`, and the
-//! caller removes the whole image instead; that is fail-closed.
+//! caller removes the whole image instead; that is fail-closed. A copy stored as Group 4 or JBIG2
+//! is decoded again, as a reader decodes it, and must give every pixel cleared that was to be and
+//! every other as the original had it; one that doesn't stops the redaction ([`Refusal::Unproven`]).
 
 use pdfcraft_content::{Matrix, overlaps};
 use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
@@ -38,14 +40,125 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
     })
 }
 
-/// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
-/// `Err(())` when the image can't be cleared (the caller removes it).
-#[allow(clippy::result_unit_err)]
-pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
-    decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
+/// Why [`clear`] gives no copy.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The image can't be cleared: the caller removes it whole.
+    Remove,
+    /// Its copy, stored as Group 4 or JBIG2, doesn't decode to the original with exactly the
+    /// covered pixels cleared, or can't be decoded again: nothing shows the redaction worked.
+    Unproven,
 }
 
-fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
+/// What clearing an image that can be cleared comes to.
+enum Cleared {
+    /// No pixel intersects a region.
+    Untouched,
+    /// The copy with the covered pixels cleared.
+    Copy(Stream),
+    /// A copy that doesn't read back as cleared ([`Refusal::Unproven`]).
+    Unproven,
+}
+
+/// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects.
+pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, Refusal> {
+    match decode_and_clear(doc, s, ctm, rects, budget) {
+        None => Err(Refusal::Remove),
+        Some(Cleared::Untouched) => Ok(None),
+        Some(Cleared::Copy(copy)) => Ok(Some(copy)),
+        Some(Cleared::Unproven) => Err(Refusal::Unproven),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by tests to stand in an encoder that ignores the clearing: the copy is coded from the
+    /// original samples.
+    pub(crate) static IGNORE_CLEARING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The pixels of a `w` × `h` image drawn with `ctm` that `rects` touch: those [`clear`] clears and
+/// [`reads_back`] checks.
+struct Footprint<'a> {
+    ctm: &'a Matrix,
+    rects: &'a [[f64; 4]],
+    w: usize,
+    h: usize,
+}
+
+impl Footprint<'_> {
+    /// Row `j`'s bounds in image space, which has its origin at the bottom left (row 0 is at the
+    /// top), when a region touches the row.
+    fn row(&self, j: usize) -> Option<(f64, f64)> {
+        let (v0, v1) = (1.0 - (j + 1) as f64 / self.h as f64, 1.0 - j as f64 / self.h as f64);
+        let row_box = self.ctm.bbox([0.0, v0, 1.0, v1]);
+        self.rects.iter().any(|r| overlaps(*r, row_box, 0.0)).then_some((v0, v1))
+    }
+
+    /// Whether a region touches pixel `i` of the row [`Footprint::row`] bounds by `(v0, v1)`. The
+    /// bounding box may cover extra pixels for a rotated or skewed image; that conservative
+    /// over-clear prevents a touched sample surviving in the file.
+    fn pixel(&self, i: usize, (v0, v1): (f64, f64)) -> bool {
+        let (u0, u1) = (i as f64 / self.w as f64, (i + 1) as f64 / self.w as f64);
+        let pixel_box = self.ctm.bbox([u0, v0, u1, v1]);
+        self.rects.iter().any(|r| overlaps(*r, pixel_box, 0.0))
+    }
+
+    /// Sets each sample bit of every pixel a region touches in `data` (rows `row_bits` apart,
+    /// pixels `bits_per_pixel` wide) to `clear_bit`. Gives the pixels cleared, or `None` when one
+    /// lies past `data`. The caller checks that `data`'s size in bits fits, so no index overflows.
+    fn clear(&self, data: &mut [u8], row_bits: usize, bits_per_pixel: usize, clear_bit: bool) -> Option<usize> {
+        let mut cleared = 0usize;
+        for j in 0..self.h {
+            let Some(v) = self.row(j) else { continue };
+            for i in 0..self.w {
+                if !self.pixel(i, v) {
+                    continue;
+                }
+                cleared += 1;
+                let start = j * row_bits + i * bits_per_pixel;
+                for bit in start..start + bits_per_pixel {
+                    let (byte, shift) = (bit / 8, 7 - bit % 8);
+                    let b = data.get_mut(byte)?;
+                    if clear_bit {
+                        *b |= 1 << shift;
+                    } else {
+                        *b &= !(1 << shift);
+                    }
+                }
+            }
+        }
+        Some(cleared)
+    }
+}
+
+/// Whether `copy`, decoded as a reader decodes it (within `allowance` and the run's `budget`),
+/// gives the one-bit `original` with every pixel `area` touches set to `clear_bit` and every other
+/// unchanged. A copy that can't be decoded, or decodes to fewer rows, doesn't.
+fn reads_back(
+    doc: &Document,
+    copy: &Stream,
+    original: &[u8],
+    area: &Footprint<'_>,
+    clear_bit: bool,
+    allowance: usize,
+    budget: &mut ImageBudget,
+) -> bool {
+    let Ok(decoded) = budget.decode(doc, copy, allowance) else { return false };
+    let row = area.w.div_ceil(8);
+    (0..area.h).all(|j| {
+        let touched = area.row(j);
+        (0..area.w).all(|i| {
+            // Below the raster's size, which the caller checked fits.
+            let (byte, shift) = (j * row + i / 8, 7 - i % 8);
+            let (Some(got), Some(was)) = (decoded.get(byte), original.get(byte)) else { return false };
+            let want = if touched.is_some_and(|v| area.pixel(i, v)) { clear_bit } else { (was >> shift) & 1 == 1 };
+            (got >> shift) & 1 == u8::from(want)
+        })
+    })
+}
+
+fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Cleared> {
     // Separate masks can retain the original image data.
     if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
         return None;
@@ -136,40 +249,13 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     } else {
         false
     };
-    let mut cleared = 0usize;
-    for j in 0..h {
-        // Image space has its origin at the bottom left; row 0 is at the top.
-        let v0 = 1.0 - (j + 1) as f64 / h as f64;
-        let v1 = 1.0 - j as f64 / h as f64;
-        let row_box = ctm.bbox([0.0, v0, 1.0, v1]);
-        if !rects.iter().any(|r| overlaps(*r, row_box, 0.0)) {
-            continue;
-        }
-        for i in 0..w {
-            let u0 = i as f64 / w as f64;
-            let u1 = (i + 1) as f64 / w as f64;
-            // The bounding box may cover extra pixels for a rotated or skewed image; that
-            // conservative over-clear prevents a touched sample surviving in the file.
-            let pixel_box = ctm.bbox([u0, v0, u1, v1]);
-            if !rects.iter().any(|r| overlaps(*r, pixel_box, 0.0)) {
-                continue;
-            }
-            cleared += 1;
-            // `bytes * 8` fits, and every bit index is below it, so this arithmetic can't overflow.
-            let start = j * row_bits + i * bits_per_pixel;
-            for bit in start..start + bits_per_pixel {
-                let (byte, shift) = (bit / 8, 7 - bit % 8);
-                let b = data.get_mut(byte)?;
-                if clear_bit {
-                    *b |= 1 << shift;
-                } else {
-                    *b &= !(1 << shift);
-                }
-            }
-        }
-    }
-    if cleared == 0 {
-        return Some(None);
+    let bilevel = ncomp == 1 && bpc == 1;
+    // What a copy stored as Group 4 or JBIG2 is checked against.
+    let original = bilevel.then(|| data.clone());
+    let area = Footprint { ctm, rects, w, h };
+    // `bytes * 8` fits, and every bit index is below it.
+    if area.clear(&mut data, row_bits, bits_per_pixel, clear_bit)? == 0 {
+        return Some(Cleared::Untouched);
     }
     let mut dict = s.dict.clone();
     // `/Metadata` holds the original image's XMP packet and must not carry over onto a
@@ -182,7 +268,23 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
         dict.remove(b"FFilter");
         dict.remove(b"FDecodeParms");
     }
-    Some(Some(smallest(dict, &data, w, h, ncomp == 1 && bpc == 1, is_jbig2)))
+    #[cfg(test)]
+    let data = if IGNORE_CLEARING.with(std::cell::Cell::get) { original.clone().unwrap_or(data) } else { data };
+    let copy = smallest(dict, &data, w, h, bilevel, is_jbig2);
+    // The encoders aren't trusted to have kept to the cleared samples: a copy they made is read
+    // back through the decoders a reader uses.
+    let coded = matches!(copy.dict.name(b"Filter"), Some(b"CCITTFaxDecode" | b"JBIG2Decode"));
+    let Some(original) = original.filter(|_| coded) else { return Some(Cleared::Copy(copy)) };
+    let refused = budget.refused();
+    if reads_back(doc, &copy, &original, &area, clear_bit, allowance, budget) {
+        Some(Cleared::Copy(copy))
+    } else if budget.refused() > refused {
+        // Past the run's allowance, as an image the allowance can't decode is: removed, and
+        // `apply` then refuses the run for want of allowance.
+        None
+    } else {
+        Some(Cleared::Unproven)
+    }
 }
 
 /// Whether `s`'s data is in another file, which a reader may draw instead of what is here: a `/F`
@@ -231,6 +333,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    mod fork_tests;
 
     fn empty_doc() -> Document {
         let bytes = pdfcraft_testkit::Pdf::new().objs(vec![b"<< /Type /Catalog >>".to_vec()]).build();

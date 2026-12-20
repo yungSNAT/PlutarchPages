@@ -1785,7 +1785,7 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
     let half = [[0.0, 0.0, 0.5, 1.0]];
     let clear = |work| crate::image::clear(&doc, &image, &pdfcraft_content::Matrix::IDENTITY, &half, &mut pdfcraft_cos::ImageBudget::with_work(work));
     assert!(matches!(clear(u64::MAX), Ok(Some(_))), "cleared in a copy");
-    assert!(matches!(clear(0), Err(())), "it can't be cleared");
+    assert!(matches!(clear(0), Err(crate::image::Refusal::Remove)), "it can't be cleared");
 
     let coded = pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap();
     let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode";

@@ -1458,7 +1458,7 @@ fn redact_image(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, s: &Stream
     // Partly covered: clear this draw's pixels in the document's cleared copy of the image
     // (made from the original at its first such draw), which every draw of it then uses.
     let cleared = if scope.covered(b) {
-        Err(())
+        Err(image::Refusal::Remove)
     } else {
         image::clear(doc, scope.shared.images.get(&r).map_or(s, |c| &c.stream), &gs.ctm, &scope.rects, &mut *scope.images)
     };
@@ -1486,9 +1486,15 @@ fn redact_image(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, s: &Stream
             };
             Some(Some(Op::new("Do", vec![Object::Name(n)])))
         }
+        // Its copy doesn't decode back as cleared: the redaction fails verification, and `apply`
+        // leaves the document as it was.
+        Err(image::Refusal::Unproven) => {
+            out.error = Some(RedactError::ImageUnproven { page: scope.page + 1, image: r });
+            None
+        }
         // Wholly covered, or can't be cleared: this draw goes, `settle_images` removes the
         // image's other draws in this scope, and `apply` blanks its copy elsewhere.
-        Err(()) => {
+        Err(image::Refusal::Remove) => {
             scope.report.images_removed += 1;
             out.gone.insert(r);
             scope.shared.gone.insert(r);
