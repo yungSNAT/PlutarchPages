@@ -197,18 +197,18 @@ fn each_region_against_each_pixel_is_paid_for() {
 /// `clear` exercises the `reads_back` verification pass on both codecs.
 fn compressible_scan() -> Vec<u8> {
     let mut bits = vec![0xFFu8; 32 * 64];
-    let mut seed = 7u32;
-    let mut step = || {
-        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-        (seed >> 16) as usize % 3
-    };
-    let mut strokes: Vec<(usize, usize)> = (0..16).map(|k| (k * 16 + 4, 3)).collect();
+    let mut prng = 0x2468_ACE1u32;
+    let mut xs = [4usize, 20, 36, 52, 68, 84, 100, 116, 132, 148, 164, 180, 196, 212, 228, 240];
+    let mut ws = [3usize; 16];
     for row in bits.chunks_mut(32) {
-        for (x, width) in &mut strokes {
-            *x = (*x + step()).saturating_sub(1).clamp(1, 240);
-            *width = (*width + step()).saturating_sub(1).clamp(2, 6);
-            for p in *x..*x + *width {
-                row[p / 8] &= !(0x80 >> (p % 8));
+        for (x, w) in xs.iter_mut().zip(&mut ws) {
+            prng ^= prng << 13;
+            prng ^= prng >> 17;
+            prng ^= prng << 5;
+            *x = (*x + (prng as usize % 3)).saturating_sub(1).clamp(1, 240);
+            *w = (*w + ((prng >> 8) as usize % 3)).saturating_sub(1).clamp(2, 6);
+            for bit in *x..*x + *w {
+                row[bit >> 3] &= !(0x80 >> (bit & 7));
             }
         }
     }
