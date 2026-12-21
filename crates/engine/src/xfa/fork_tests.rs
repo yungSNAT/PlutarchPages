@@ -275,3 +275,85 @@ fn a_click_script_alternating_resets_and_writes_is_capped() {
     assert_eq!(price, [expected], "resets past the per-event cap must not revert later writes");
     assert!(session.take_js_output(id).errors.is_empty(), "run_javascript already surfaced the diagnostic");
 }
+
+#[test]
+fn xfa_inactive_containers_skip_events_until_reactivated() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)
+        .replace(
+            r#"<subform name="details" layout="tb" presence="hidden">"#,
+            r#"<field name="hiddenControl" presence="hidden"><ui><textEdit/></ui>
+               <calculate><script contentType="application/x-javascript">console.println("hidden calculation"); 1</script></calculate></field>
+            <subform presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed inactive initialize");</script></event>
+              <subform><event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed descendant initialize");</script></event></subform>
+              <field name="inactiveChild"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">console.println("unnamed inactive calculation"); 1</script></calculate></field>
+            </subform>
+            <subform name="details" layout="tb" presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive container initialize");</script></event>"#,
+        )
+        .replace(
+            r#"<value><text>Note</text></value></caption></field>"#,
+            r#"<value><text>Note</text></value></caption>
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
+              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
+              <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
+              <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
+              <validate><script contentType="application/x-javascript">console.println("details validate"); false</script><message><text name="scriptTest">Inactive details must not validate</text></message></validate>
+            </field>"#,
+        );
+    let mut s = crate::Session::new();
+    let id = s.open("activity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let open = s.take_js_output(id);
+    assert!(open.console.iter().any(|line| line.contains("hidden calculation")), "hidden fields still calculate: {open:?}");
+    assert!(
+        !open.console.iter().any(|line| line.contains("inactive") || line.contains("unnamed descendant") || line.contains("details calculation")),
+        "{open:?}"
+    );
+
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let tpl = doc.xfa_template.as_deref().unwrap();
+    let note_som = "form[0].page1[0].details[0].note[0]";
+    assert!(!has_event(cos, tpl, note_som, "exit"), "inactive container hides note exit event");
+    assert!(!has_event(cos, tpl, "form[0].page1[0].qty[0]", "click"), "active field without click returns false");
+
+    s.apply(id, crate::Edit::SetFieldValue { name: "more".into(), value: pdfcraft_forms::FieldValue::Check(true) }).unwrap();
+    let activated = s.take_js_output(id);
+    assert!(activated.console.iter().any(|line| line.contains("details calculation")), "{activated:?}");
+    let doc_active = s.get(id).unwrap();
+    let cos_active = &doc_active.editor.as_ref().unwrap().cos;
+    let tpl_active = doc_active.xfa_template.as_deref().unwrap();
+    let note_field = doc_active.form.iter().find(|f| f.name == "note").unwrap().clone();
+    assert_eq!(note_field.value, ["4"]);
+    assert!(has_event(cos_active, tpl_active, note_som, "exit"), "reactivated container restores note exit event");
+    assert_eq!(scripted_som(cos_active, tpl_active, &note_field, "exit").as_deref(), Some(note_som));
+
+    // The first change handler makes its container inactive; later handlers and validation skip it.
+    s.apply(id, crate::Edit::SetFieldValue { name: "note".into(), value: pdfcraft_forms::FieldValue::Text("manual".into()) }).unwrap();
+    let deactivated = s.take_js_output(id);
+    assert!(!deactivated.console.iter().any(|line| line.contains("details")), "{deactivated:?}");
+    assert!(!deactivated.alerts.iter().any(|a| a.text.contains("Inactive details")), "{deactivated:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.form.iter().any(|f| f.name == "note"));
+    let cos_after = &doc.editor.as_ref().unwrap().cos;
+    let tpl_after = doc.xfa_template.as_deref().unwrap();
+    assert!(!has_event(cos_after, tpl_after, note_som, "exit"));
+    assert_eq!(scripted_som(cos_after, tpl_after, &note_field, "exit"), None);
+    let data = pdfcraft_xfa::data_of(cos_after).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(note_som)), Some("manual"));
+}
+
+#[test]
+fn has_active_node_enforces_depth_limit() {
+    let build = |depth: usize| {
+        let mut node = FormNode { name: "leaf".into(), som: "leaf".into(), presence: "visible".into(), ..Default::default() };
+        for i in 0..depth {
+            node = FormNode { name: format!("n{i}"), som: format!("n{i}"), presence: "visible".into(), children: vec![node], ..Default::default() };
+        }
+        node
+    };
+    assert!(has_active_node(&build(64), "leaf", 0));
+    assert!(!has_active_node(&build(65), "leaf", 0));
+}
