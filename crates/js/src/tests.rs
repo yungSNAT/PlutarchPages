@@ -1725,6 +1725,112 @@ s"#
         assert!(o.error.unwrap().contains("endif"));
     }
 
+    #[test]
+    fn string_date_and_financial_builtins_preserve_null() {
+        for script in [
+            "At(total, \"x\")",
+            "At(\"abc\", null)",
+            "Concat()",
+            "Concat(total, null)",
+            "Left(null, 2)",
+            "Left(\"abc\", total)",
+            "Right(total, 2)",
+            "Right(\"abc\", null)",
+            "Len(total)",
+            "Lower(null)",
+            "Upper(total)",
+            "Ltrim(total)",
+            "Rtrim(null)",
+            "Space(total)",
+            "Str(total, 6, 2)",
+            "Substr(null, 2, 1)",
+            "Substr(\"abc\", total, 1)",
+            "Substr(\"abc\", 2, null)",
+            "Stuff(total, 2, 1, \"x\")",
+            "Stuff(\"abc\", null, 1, \"x\")",
+            "Stuff(\"abc\", 2, null, \"x\")",
+            "Replace(total, \"b\", \"x\")",
+            "Replace(\"abc\", null, \"x\")",
+            "Date2Num(total)",
+            "IsoDate2Num(null)",
+            "Num2Date(total)",
+            "Time2Num(null)",
+            "IsoTime2Num(total)",
+            "Num2Time(null)",
+            "Num2GMTime(total)",
+            "Date2Num(\"2024-02-29\", null)",
+            "Date2Num(\"2024-02-29\", \"YYYY-MM-DD\", total)",
+            "Num2Date(1, null)",
+            "Num2Date(1, \"YYYY-MM-DD\", null)",
+            "Time2Num(\"01:00:00\", null)",
+            "Time2Num(\"01:00:00\", \"HH:MM:SS\", total)",
+            "Num2Time(1000, null)",
+            "Num2Time(1000, \"HH:MM:SS\", null)",
+            "Num2GMTime(1000, null)",
+            "Num2GMTime(1000, \"HH:MM:SS\", total)",
+            "LocalDateFmt(null)",
+            "LocalDateFmt(1, total)",
+            "TimeFmt(total)",
+            "TimeFmt(1, null)",
+            "LocalTimeFmt(null)",
+            "LocalTimeFmt(1, total)",
+        ] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"Concat(null, "", total) == null"#), "0");
+        assert_eq!(calc(r#"Concat("a", null, total, "b")"#), "ab");
+        assert_eq!(calc(r#"Len("")"#), "0");
+        assert_eq!(calc(r#"Left("", 1) == null"#), "0");
+        assert_eq!(calc(r#"At("abc", "")"#), "1");
+        assert_eq!(calc(r#"Stuff("abc", 2, 1, null)"#), "ac");
+        assert_eq!(calc(r#"Replace("abc", "b", null)"#), "ac");
+        assert_eq!(calc(r#"var n = 0 func Inc() do n = n + 1 1 endfunc Left(null, Inc()) n"#), "1");
+        assert_eq!(calc(r#"Date2Num("") == null"#), "0");
+        assert_eq!(calc(r#"IsoDate2Num("bad date")"#), "0");
+        assert_eq!(calc("DateFmt(null) == DateFmt()"), "1");
+        assert_eq!(calc("DateFmt(null) == null"), "0");
+        assert_eq!(calc("LocalDateFmt() == null"), "0");
+        assert_eq!(calc("TimeFmt() == null"), "0");
+        assert_eq!(calc("LocalTimeFmt() == null"), "0");
+        assert_eq!(calc("Num2Time(0)"), "00:00:00");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 \"YYYY-MM-DD\" endfunc Date2Num(null, Inc(), Inc()) n"), "2");
+    }
+
+    #[test]
+    fn financial_builtins_preserve_null() {
+        for (name, args) in [
+            ("FV", &["100", "0.01", "12"][..]),
+            ("PV", &["100", "0.01", "12"][..]),
+            ("Pmt", &["10000", "0.01", "12"][..]),
+            ("Rate", &["200", "100", "12"][..]),
+            ("Term", &["100", "0.01", "2000"][..]),
+            ("CTerm", &["0.01", "200", "100"][..]),
+            ("Apr", &["10000", "900", "12"][..]),
+            ("IPmt", &["10000", "0.01", "900", "1", "2"][..]),
+            ("PPmt", &["10000", "0.01", "900", "1", "2"][..]),
+            ("NPV", &["0.1", "100", "50"][..]),
+        ] {
+            for index in 0..args.len() {
+                let mut missing = args.to_vec();
+                missing[index] = if index % 2 == 0 { "null" } else { "total" };
+                let script = format!("{name}({}) == null", missing.join(", "));
+                assert_eq!(calc(&script), "1", "{script}");
+            }
+        }
+        assert_eq!(calc("NPV(0.1) == null"), "1");
+        assert_eq!(calc("Round(NPV(0.1, table.row[*].amount), 2)"), "13.22");
+        assert_eq!(calc(r#"Avg(xfa.resolveNodes("$form..missing[*]")) == null"#), "1");
+        assert_eq!(calc(r#"Count(xfa.resolveNodes("$form..missing[*]"))"#), "0");
+        assert_eq!(calc("NPV(0.1, table.row[0].amount, null, table.row[1].amount) == null"), "1");
+        assert_eq!(calc("table.row[1].amount = null\nNPV(0.1, table.row[*].amount) == null"), "1");
+        assert_eq!(calc(r#"NPV(0.1, xfa.resolveNodes("$form..missing[*]")) == null"#), "1");
+        assert_eq!(calc(r#"NPV(0.1, 100, xfa.resolveNodes("$form..missing[*]")) == null"#), "1");
+        assert_eq!(calc("Round(NPV(0.1, 100, 0, 100), 2)"), "166.04");
+        assert_eq!(calc("FV(100, 0, 12)"), "1200");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc Pmt(null, Inc(), Inc()) n"), "2");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc NPV(null, Inc(), Inc()) n"), "2");
+    }
+
     /// FormCalc resolves form objects, assigns to them and records the effects.
     #[test]
     fn form_objects_resolve_assign_and_record_effects() {
