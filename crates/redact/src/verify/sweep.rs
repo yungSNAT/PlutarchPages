@@ -930,5 +930,13 @@ mod tests {
         let pdf_stm = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"%PDF-1.4\n".to_vec())));
         sweep_attachments(&needles, &doc, &BTreeSet::from([pdf_stm.num]), MAX_NESTING, "", &mut acc2);
         assert!(!acc2.reps.get(&Surface::EmbeddedFiles).unwrap().problems.is_empty());
+
+        // Plain-text attachment with no redacted needle scans cleanly with zero survivors.
+        let clean_txt = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"ordinary public note".to_vec())));
+        let mut acc3 = Acc::new(Ctx::new(HashSet::new()));
+        sweep_attachments(&needles, &doc, &BTreeSet::from([clean_txt.num]), 0, "", &mut acc3);
+        let clean_rep = acc3.reps.get(&Surface::EmbeddedFiles).unwrap();
+        assert!(clean_rep.problems.is_empty(), "{:?}", clean_rep.problems);
+        assert_eq!((clean_rep.scanned, clean_rep.survivors), (1, 0));
     }
 }
