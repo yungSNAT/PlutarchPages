@@ -732,3 +732,106 @@ fn block_glyph_run_with_mismatched_word_and_ink_counts() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].covered_text, "SECRET");
 }
+
+/// Text inside an ExtGState `/SMask << /G ... >>` transparency group fails closed in both
+/// `audit_redactions` and `audit_document` (direct text, nested Form XObject with own resources,
+/// inherited caller resources and indirect `/ExtGState` / `/SMask`), whilst graphic-only,
+/// `/SMask /None`, missing `/G` and non-stream `/G` entries audit cleanly and repeat uses walk the
+/// group once per resource owner.
+#[test]
+fn text_in_a_soft_mask_group_fails_the_audit() {
+    let group_dict = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency /CS /DeviceGray >>";
+    let objects = [
+        // 6: direct text inside soft-mask group (reproduces #7884)
+        stream(&format!("{group_dict} {F1}"), "1 g BT /F1 40 Tf 100 600 Td (SMASKSECRET 4471) Tj ET"),
+        // 7: nested form with text drawn via the group's own /Resources
+        stream(&format!("{group_dict} /Resources << /XObject << /Inner 10 0 R >> >>"), "/Inner Do"),
+        // 8: soft-mask group without own /Resources inheriting the page's /XObject
+        stream(group_dict, "/PageForm Do"),
+        // 9: graphic-only soft-mask group (no text)
+        stream(group_dict, "0.5 g 0 0 100 100 re f"),
+        // 10: form holding text
+        appearance("0 0 100 100", FORM_SECRET),
+        // 11: indirect /SMask dictionary pointing to 6 0 R
+        "<< /Type /Mask /S /Luminosity /G 6 0 R >>".to_string(),
+        // 12: indirect ExtGState dictionary pointing to 11 0 R
+        "<< /Type /ExtGState /SMask 11 0 R >>".to_string(),
+        // 13: undecodable soft-mask group stream
+        stream(&format!("{group_dict} /Filter /UnsupportedForTest"), "OPAQUE"),
+        // 14: form selecting inherited group 8 0 R without /PageForm in its own /Resources
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /ExtGState << /Use << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>",
+            "/Use gs",
+        ),
+        // 15: form selecting the same inherited group 8 0 R with /PageForm -> 10 0 R (text)
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /PageForm 10 0 R >> /ExtGState << /Use << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>",
+            "/Use gs",
+        ),
+    ];
+    let resources = concat!(
+        "/Resources << /XObject << /PageForm 10 0 R /CleanOwner 14 0 R /TextOwner 15 0 R >> /ExtGState << ",
+        "/Direct << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> ",
+        "/Nested << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> ",
+        "/Inherited << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >> ",
+        "/Indirect 12 0 R ",
+        "/Graphic << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> ",
+        "/NoneMask << /Type /ExtGState /SMask /None >> ",
+        "/NoGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity >> >> ",
+        "/BadGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 99 0 R >> >> ",
+        "/NonStreamGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 123 >> >> ",
+        "/Undecodable << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >> ",
+        ">> >>",
+    );
+    let doc_for = |gs: &str| page_with(resources, &format!("q /{gs} gs 0 0 0.6 rg 0 0 612 792 re f Q"), &objects);
+
+    for gs in ["Direct", "Nested", "Inherited", "Indirect"] {
+        let doc = doc_for(gs);
+        let err = audit_redactions(&doc).expect_err(&format!("{gs}: must fail closed"));
+        assert!(matches!(err, crate::AuditError::UncheckedText(0, "a soft-mask group")), "{gs}: {err:?}");
+        assert_eq!(err.to_string(), "page 1: a soft-mask group shows text, which the audit does not read");
+        assert!(matches!(crate::audit_document(&doc), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))), "{gs}");
+    }
+    for gs in ["Graphic", "NoneMask", "NoGroup", "BadGroup", "NonStreamGroup"] {
+        assert!(audit_redactions(&doc_for(gs)).expect("must audit cleanly").is_empty(), "{gs}");
+    }
+    assert!(matches!(audit_redactions(&doc_for("Undecodable")), Err(crate::AuditError::Cos(_))));
+    // The same resource-less soft-mask group walked from a clean form must still be walked again
+    // under a second form whose own `/Resources` resolves `/PageForm` to text.
+    let two_owners = page_with(resources, "/CleanOwner Do /TextOwner Do", &objects);
+    assert!(matches!(audit_redactions(&two_owners), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))));
+    // Selecting a graphic soft-mask repeatedly walks it once: 600,000 calls would otherwise hit form/op limits.
+    let repeated = page_with(resources, &"/Graphic gs ".repeat(600_000), &objects);
+    assert!(audit_redactions(&repeated).expect("repeat graphic soft-mask must succeed").is_empty());
+}
+
+/// Nested soft-mask groups fail closed at the depth bound, and a self-referencing soft-mask group
+/// terminates cleanly (failing closed if it shows text, succeeding if graphic-only).
+#[test]
+fn nested_and_cyclic_soft_mask_groups_are_bounded() {
+    let group_dict = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>";
+    let chain: Vec<String> = (6..46)
+        .map(|i| {
+            stream(
+                &format!("{group_dict} /Resources << /ExtGState << /N << /SMask << /S /Luminosity /G {} 0 R >> >> >> >>", i + 1),
+                "/N gs 0 0 9 9 re f",
+            )
+        })
+        .collect();
+    let deep = page_with("/Resources << /ExtGState << /N << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/N gs", &chain);
+    assert!(matches!(audit_redactions(&deep), Err(crate::AuditError::TooDeep)));
+
+    // Self-cyclic graphic-only group terminates without looping.
+    let cyclic_clean =
+        stream(&format!("{group_dict} /Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>"), "/S gs 0 0 10 10 re f");
+    let doc = page_with("/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/S gs", &[cyclic_clean]);
+    assert!(audit_redactions(&doc).expect("cyclic graphic soft-mask must terminate").is_empty());
+
+    // Self-cyclic group that also shows text still fails closed.
+    let cyclic_text = stream(
+        &format!("{group_dict} /Resources << /Font << /F1 5 0 R >> /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>"),
+        "/S gs BT /F1 12 Tf (LEAK) Tj ET",
+    );
+    let doc = page_with("/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/S gs", &[cyclic_text]);
+    assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))));
+}

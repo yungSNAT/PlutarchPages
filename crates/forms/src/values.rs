@@ -1259,6 +1259,14 @@ mod cov_gap_tests {
         assert!(doc.get(t2_ref).as_dict().and_then(|d| d.get(b"V")).is_none());
         set_value(&mut doc, "twin_rg", &FieldValue::Radio(Some("Yes".into()))).unwrap();
         assert_eq!(doc.get(r2_ref).as_dict().and_then(|d| d.name(b"V")), Some(&b"Yes"[..]));
+        // Clearing a radio group sets `/V` to `/Off` across twin radio groups.
+        set_value(&mut doc, "twin_rg", &FieldValue::Radio(None)).unwrap();
+        assert_eq!(doc.get(r2_ref).as_dict().and_then(|d| d.name(b"V")), Some(&b"Off"[..]));
+
+        // Passing a non-choice/non-text value to a choice field returns `FormError::Invalid`.
+        add_field(&mut doc, 0, [10.0, 150.0, 90.0, 170.0], &NewField::Combo { options: vec!["A".into()], editable: false }, Some("ch")).unwrap();
+        let err = set_value(&mut doc, "ch", &FieldValue::Check(true)).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(ref m) if m.contains("can't take")), "{err:?}");
 
         // Reset fails with non-ReadOnly error when /DV exceeds /MaxLen.
         let tx_obj = fields(&doc).into_iter().find(|f| f.name == "tx").unwrap().obj;

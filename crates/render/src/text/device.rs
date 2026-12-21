@@ -1149,5 +1149,64 @@ mod cov_tests {
         let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
         let (text, _) = extract_page_hidden(&pdf, 0, &InterpreterSettings::default()).unwrap();
         assert!(text.plain_text().contains("Side"));
+
+        // Invisible (`3 Tr`) unmapped + control glyphs, overflowing-CTM image inside `/ActualText`,
+        // and a rotated inline line whose position sorts after the last main horizontal line.
+        let non_unicode_cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+            /CMapName /Empty def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange \
+            1 beginbfchar <42> <0001> endbfchar endcmap CMapName currentdict /CMap defineresource pop end end";
+        let content2 = b"BT /F2 12 Tf 3 Tr 50 350 Td (B) Tj /F3 12 Tf 50 330 Td (A) Tj 0 Tr ET \
+            /Span << /ActualText (Img) >> BDC q 1e308 0 0 1e308 0 0 cm /Im1 Do Q EMC \
+            BT /F1 12 Tf 1 0 0 1 50 300 Tm (First horizontal line of main body text) Tj \
+            1 0 0 1 50 100 Tm (Second horizontal line of main body text) Tj \
+            0 1 -1 0 150 20 Tm (Tail) Tj ET";
+        let bytes2 = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R \
+                 /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 8 0 R >> /XObject << /Im1 9 0 R >> >> >>",
+            )
+            .stream("", content2)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 7 0 R >>")
+            .stream("", non_unicode_cmap)
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [65 /.notdef] >> >>")
+            .stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\x80")
+            .build();
+        let pdf2 = Pdf::new(std::sync::Arc::new(bytes2)).unwrap();
+        let (text2, _) = extract_page_hidden(&pdf2, 0, &InterpreterSettings::default()).unwrap();
+        assert_eq!(
+            text2.plain_text().lines().collect::<Vec<_>>(),
+            ["First horizontal line of main body text", "Second horizontal line of main body text", "Tail", "Img"]
+        );
+    }
+
+    #[test]
+    fn text_debug_env_logs_mapped_and_unmapped_glyphs() {
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>")
+            .stream("", b"BT /F1 12 Tf 20 100 Td (Hi) Tj /F2 12 Tf 20 80 Td (A) Tj ET")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [65 /.notdef] >> >>")
+            .build();
+        if std::env::var_os("PDFCRAFT_TEXT_DEBUG").is_some() {
+            let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+            let (text, _) = extract_page_hidden(&pdf, 0, &InterpreterSettings::default()).unwrap();
+            assert!(text.plain_text().contains("Hi"));
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "text::device::cov_tests::text_debug_env_logs_mapped_and_unmapped_glyphs", "--nocapture"])
+            .env("PDFCRAFT_TEXT_DEBUG", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("NOUNICODE"), "{stderr}");
+        assert!(stderr.contains("ol \"H\""), "{stderr}");
     }
 }
