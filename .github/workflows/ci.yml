@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   # Whether a push to main changed only Markdown that no build or test reads. Such a push skips the
-  # gate's Windows leg and the coverage job. The gate's Linux leg, which runs every test and
+  # gate's Windows leg. The gate's Linux leg, which runs every test and
   # repository check, still runs, so release.yml still finds a passing run for the commit. vendor/
   # is not docs: a test reads vendor/README.md and lopdf's README is its crate documentation. Nor
   # is ATTRIBUTION.md, which `cargo xtask assets` checks.
@@ -140,14 +140,11 @@ jobs:
         cargo test --workspace --locked
 
   # The gate's tests run inside the pinned shared workflow, which keeps no report, so the Linux
-  # tests run once more here under instrumentation for Codecov. Not part of the gate. It runs on
-  # every pull request, so Codecov reports patch and project coverage before a merge, and on every
-  # push to main that is not docs-only.
+  # tests run once more here under instrumentation for Codecov and SonarCloud.
+  # The SonarCloud reader expects coverage-rust on every successful push to main,
+  # including a push that changes only Markdown.
   coverage:
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.outputs.docs_only != 'true'
-      && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') }}
     name: Test coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 60
