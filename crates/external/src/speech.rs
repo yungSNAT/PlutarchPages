@@ -228,12 +228,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_does_not_hang_on_a_helper_holding_the_input() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("espeak-ng");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 60 <&0 &\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let backend = SpeechBackend::EspeakNg(fake);
+        let backend = fake_backend(dir.path(), "#!/bin/sh\nsleep 60 <&0 &\nexit 0\n");
         let mut s = Speech::default();
         s.start(&backend, &"word ".repeat(200_000)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -248,15 +244,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_ends_the_writer_when_a_helper_escapes_the_group() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("helper.pid");
-        let fake = dir.path().join("espeak-ng");
-        let script = format!("#!/bin/sh\nsetsid sh -c 'echo $$ > \"{}\"; exec sleep 60' <&0 &\nsleep 0.3\nexit 0\n", pid_file.display());
-        std::fs::write(&fake, script).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = "#!/bin/sh\nsetsid sh -c 'echo $$ > \"$1\"; exec sleep 60' sh \"${0%/*}/helper.pid\" <&0 &\nsleep 0.3\nexit 0\n";
         let mut s = Speech::default();
-        s.start(&SpeechBackend::EspeakNg(fake), &"word ".repeat(200_000)).unwrap();
+        s.start(&fake_backend(dir.path(), script), &"word ".repeat(200_000)).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(600));
         s.stop();
         let ended = (0..100).any(|_| {
@@ -274,13 +266,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stop_ends_a_program_that_never_finishes() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("espeak-ng");
         // Reads its input, then keeps "speaking".
-        std::fs::write(&fake, "#!/bin/sh\ncat > /dev/null\nsleep 30\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let backend = SpeechBackend::EspeakNg(fake);
+        let backend = fake_backend(dir.path(), "#!/bin/sh\ncat > /dev/null\nsleep 30\n");
         let mut s = Speech::default();
         s.start(&backend, "hello, friend").unwrap();
         assert!(s.speaking());
@@ -294,12 +282,12 @@ mod tests {
         assert!(s.speaking());
     }
 
-    /// A fake `espeak-ng` that copies its input to `heard` in `dir`.
+    /// A fake `espeak-ng` with a fixed script, independent of the temporary directory name.
     #[cfg(unix)]
-    fn copying_backend(dir: &std::path::Path) -> SpeechBackend {
+    fn fake_backend(dir: &std::path::Path, script: &str) -> SpeechBackend {
         use std::os::unix::fs::PermissionsExt;
         let fake = dir.join("espeak-ng");
-        std::fs::write(&fake, format!("#!/bin/sh\ncat > \"{}\"\n", dir.join("heard").display())).unwrap();
+        std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         SpeechBackend::EspeakNg(fake)
     }
@@ -321,7 +309,7 @@ mod tests {
     #[test]
     fn the_program_reads_the_text_cut_at_a_character_boundary() {
         let dir = tempfile::tempdir().unwrap();
-        let backend = copying_backend(dir.path());
+        let backend = fake_backend(dir.path(), "#!/bin/sh\ncat > \"${0%/*}/heard\"\n");
         let mut s = Speech::default();
         s.start(&backend, "hello, friend").unwrap();
         assert_eq!(heard(&mut s, dir.path()), b"hello, friend");
@@ -339,42 +327,55 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dropping_the_speech_ends_the_program() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let fake = dir.path().join("espeak-ng");
-        std::fs::write(&fake, "#!/bin/sh\ncat > /dev/null\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = fake_backend(dir.path(), "#!/bin/sh\nexec sleep 15\n");
         let mut s = Speech::default();
-        s.start(&SpeechBackend::EspeakNg(fake), "hello").unwrap();
-        let pid = s.child.as_ref().and_then(|c| rustix::process::Pid::from_raw(i32::try_from(c.id()).unwrap())).unwrap();
+        let started = std::time::Instant::now();
+        s.start(&backend, "hello").unwrap();
+        let id = s.child.as_ref().unwrap().id();
+        let pid = rustix::process::Pid::from_raw(i32::try_from(id).unwrap()).unwrap();
         drop(s);
-        let gone = rustix::process::test_kill_process(pid).is_err();
-        if !gone {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-        assert!(gone, "the program outlived the speech");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "waited for the program to finish");
+        // Drop has reaped the child. Its pid could be reused, so never send a signal to it.
+        assert_eq!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH));
     }
 
-    /// The pipe is made non-blocking: once stopped, the writer gives up on a reader that never
-    /// reads instead of blocking on the full pipe.
+    /// A stopped writer must finish even when the reader leaves the pipe full.
     #[cfg(unix)]
     #[test]
     fn the_writer_gives_up_on_a_full_pipe_once_stopped() {
-        let mut reader = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().unwrap();
-        let pipe = reader.stdin.take().unwrap();
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        use std::os::fd::OwnedFd;
+
+        // Fill to the actual capacity, then restore the blocking mode of a new child's stdin.
+        let (reader, mut pipe) = std::io::pipe().unwrap();
+        let flags = fcntl_getfl(&pipe).unwrap();
+        fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).unwrap();
+        let block = [0; 4096];
+        loop {
+            if let Err(e) = pipe.write_all(&block) {
+                assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+                break;
+            }
+        }
+        fcntl_setfl(&pipe, flags).unwrap();
+        let probe = pipe.try_clone().unwrap();
+        let pipe = std::process::ChildStdin::from(OwnedFd::from(pipe));
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let input = vec![b'a'; 1 << 20];
-        let writer = std::thread::spawn(move || write_until_stopped(pipe, &input, &flag));
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!writer.is_finished(), "the reader never reads, so the writer waits");
+        let writer = std::thread::spawn(move || write_until_stopped(pipe, &block, &flag));
+        let waiting = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            fcntl_getfl(&probe).unwrap().contains(OFlags::NONBLOCK)
+        }) && !writer.is_finished();
         stop.store(true, Ordering::Relaxed);
         let ended = (0..100).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
             writer.is_finished()
         });
-        let _ = reader.kill();
-        let _ = reader.wait();
+        drop(reader);
+        writer.join().unwrap();
+        assert!(waiting, "the writer should be waiting for space in non-blocking mode");
         assert!(ended, "the writer is still blocked on the full pipe");
     }
 
