@@ -44,9 +44,9 @@
 //!
 //! The audit fails closed: any content that cannot be read (an undecodable content stream,
 //! malformed annotations, form XObjects nested deeper than 32 or in a cycle, a form whose text
-//! can't be read, an appearance without a box, text in a tiling pattern or a Type 3 glyph, which
-//! it does not read, more than 4,096 graphics states saved at once) is an error, never an empty
-//! finding list.
+//! can't be read, an appearance without a box, text in a tiling pattern, Type 3 glyph or
+//! soft-mask transparency group, which it does not read, more than 4,096 graphics states saved at
+//! once) is an error, never an empty finding list.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -136,8 +136,9 @@ pub enum AuditError {
     /// the text reader's form limits. It could be text a cover hides.
     #[error("page {}: the text of a form XObject could not be read", .0 + 1)]
     UnreadForms(usize),
-    /// A tiling pattern's cell or a Type 3 font's glyph procedure shows text. The audit doesn't
-    /// place what they draw, so it can't say whether a cover hides it.
+    /// A tiling pattern's cell, a Type 3 font's glyph procedure or an ExtGState soft-mask
+    /// transparency group shows text. The audit doesn't place what they draw, so it can't say
+    /// whether a cover hides it.
     #[error("page {}: {} shows text, which the audit does not read", .0 + 1, .1)]
     UncheckedText(usize, &'static str),
     /// An annotation's appearance has no usable `/BBox`, so where it draws can't be worked out.
@@ -319,9 +320,9 @@ struct Limits {
 }
 
 impl Limits {
-    /// Every cover is compared with every line of its page, and each finding repeats the text
-    /// it covers, so both grow with the square of the content: a few megabytes of covers over
-    /// one long line would otherwise take hours and gigabytes.
+    /// In the worst case every cover is compared with every line of its page, and each finding
+    /// repeats the text it covers, so both grow with the square of the content: a few megabytes of
+    /// covers over one long line would otherwise take hours and gigabytes.
     const DEFAULT: Limits = Limits { comparisons: 50_000_000, covered_text: 64 << 20 };
 }
 
@@ -329,8 +330,11 @@ impl Limits {
 struct Budget {
     limits: Limits,
     comparisons: usize,
-    /// What comparing one cover with every line of the current page costs.
+    /// What comparing one area of a cover with every line of the current page costs.
     page_cost: usize,
+    /// Union of every box checked by [`covers`] and [`Painted::paint_over`]. `None` disables the
+    /// shortcut.
+    text_bounds: Option<[f64; 4]>,
     covered_text: usize,
 }
 
@@ -340,14 +344,35 @@ impl Budget {
     /// covered text walks the runs, which can draw no words at all (`( ) Tj`).
     fn start_page(&mut self, lines: &[Painted]) {
         self.comparisons = 0;
+        // A word can reach beyond its line. If any coordinate is unusable, keep the ordinary checks
+        // for the whole page so this filter cannot hide a finding.
+        self.text_bounds = (!lines.is_empty())
+            .then(|| {
+                lines
+                    .iter()
+                    .flat_map(|Painted { line, .. }| std::iter::once(&line.rect).chain(&line.ink))
+                    .try_fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, r| {
+                        r.iter().all(|v| v.is_finite()).then(|| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])
+                    })
+            })
+            .flatten();
         self.page_cost = lines.iter().fold(0, |n, Painted { line, .. }| n.saturating_add(line.ink.len().max(line.runs().count()).max(1)));
+    }
+
+    /// Whether every box in `areas` has finite coordinates and lies wholly outside
+    /// [`Self::text_bounds`] with zero area of overlap. Non-finite coordinates return `false` so
+    /// the shortcut fails closed.
+    fn outside_text(&self, areas: &[[f64; 4]]) -> bool {
+        self.text_bounds
+            .is_some_and(|b| areas.iter().all(|r| r.iter().all(|v| v.is_finite()) && (r[2] <= b[0] || r[3] <= b[1] || r[0] >= b[2] || r[1] >= b[3])))
     }
 
     /// The text `areas` hide in the `lines` that `hides` ([`covered_words`]), joined with single
     /// spaces, or `None` when they show no text but blocks ([`shows_text`]). Without `copying` the
     /// text is empty and never assembled: one long line under many covers would otherwise be
-    /// copied once per cover, outside both bounds. Every area is compared with every line, so each
-    /// one costs the page.
+    /// copied once per cover, outside both bounds. A cover wholly outside the page's text costs
+    /// one box check per area; if any area might touch text, charge the full comparison cost for
+    /// all its areas.
     fn hidden_text(
         &mut self,
         lines: &[Painted],
@@ -355,6 +380,13 @@ impl Budget {
         areas: &[[f64; 4]],
         hides: impl Fn(&Painted) -> bool,
     ) -> Result<Option<String>, AuditError> {
+        if lines.is_empty() || areas.is_empty() {
+            return Ok(None);
+        }
+        if self.outside_text(areas) {
+            self.spend(areas.len())?;
+            return Ok(None);
+        }
         self.spend(self.page_cost.saturating_mul(areas.len()))?;
         if !copying {
             let mut hidden = false;
@@ -411,7 +443,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
 
 fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
-    let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
+    let mut budget = Budget { limits, comparisons: 0, page_cost: 0, text_bounds: None, covered_text: 0 };
     let mut out = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
         let annotations = annots(doc, &page.dict, n)?;
@@ -466,8 +498,11 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
                     out.push(AuditFinding { page: n, kind: FindingKind::RetainedAdvance, rect: r.rect, covered_text });
                 }
             }
-            // One step per line, within what `hidden_text` charged for this cover.
-            lines.iter().for_each(|p| p.paint_over(r));
+            // One step per line, within what `hidden_text` charged for this cover. A cover outside
+            // `text_bounds` has zero overlap with every line box, so `paint_over` would be a no-op.
+            if !budget.outside_text(std::slice::from_ref(&r.rect)) {
+                lines.iter().for_each(|p| p.paint_over(r));
+            }
         }
         // 2. Annotation covers over extractable text. A Square is checked by its interior colour,
         // after the page and the annotations before it, where a viewer paints it: when it has no
@@ -491,13 +526,15 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
                 continue;
             }
             let own = if drawn { painted_by.get(&a.layer).map_or(&[][..], Vec::as_slice) } else { &[] };
-            // Each line is also compared with each of those rectangles.
-            budget.spend(budget.page_cost.saturating_mul(own.len()))?;
             let (kind, rect, areas) = match annot {
                 AnnotationCover::Redact(rect) => (FindingKind::UnappliedMark, *rect, std::slice::from_ref(rect)),
                 AnnotationCover::Square { rect, rgb, .. } => (cover_kind(Some(*rgb)), *rect, std::slice::from_ref(rect)),
                 AnnotationCover::Highlight { rect, areas, .. } => (FindingKind::CoveredText, *rect, areas.as_slice()),
             };
+            // Each line is also compared with each of those rectangles when `areas` can touch text.
+            if !own.is_empty() && !budget.outside_text(areas) {
+                budget.spend(budget.page_cost.saturating_mul(own.len()))?;
+            }
             if let Some(covered) = budget.hidden_text(&lines, copying, areas, |p| match annot {
                 AnnotationCover::Redact(rect) => p.layer != a.layer && covers(rect, &p.line),
                 AnnotationCover::Square { rect, rgb, opaque } => {

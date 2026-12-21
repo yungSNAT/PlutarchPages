@@ -236,7 +236,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         ObjectInitializer::new(ctx).function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4).build();
     let event_object = |ctx: &mut Context, target: JsValue| {
         ObjectInitializer::new(ctx)
-            .property(js_string!("name"), s(&event.activity), Attribute::all())
+            .property(js_string!("name"), s(event.script_name()), Attribute::all())
             .property(js_string!("newText"), s(&event.new_text), Attribute::all())
             .property(js_string!("prevText"), s(&event.prev_text), Attribute::all())
             .property(js_string!("fullText"), s(&event.new_text), Attribute::all())

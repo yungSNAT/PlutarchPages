@@ -1,6 +1,6 @@
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{data_date_letters, data_to_iso, fields_with_ids, pattern_to_iso};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -38,8 +38,20 @@ impl EmbedSource {
         match (data, &self.date) {
             (Some(v), Some((pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
-            (None, _) => self.default.clone(),
+            // Template defaults are canonical dates (extended or basic ISO form), regardless of
+            // how the field binds dates to its data node.
+            (None, Some((pattern, _))) => canonical_date_in(&self.default, pattern),
+            (None, None) => self.default.clone(),
         }
+    }
+}
+
+/// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
+/// `pattern`; anything else as it is.
+fn canonical_date_in(v: &str, pattern: &str) -> String {
+    match ["yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| pattern_to_iso(v, p)) {
+        Some(iso) => iso_to_pattern(&iso, pattern),
+        None => v.to_string(),
     }
 }
 
@@ -434,5 +446,18 @@ mod tests {
         assert_eq!(button_action(&[mk_script("app.execMenuItem(\"SaveAs\");")]), Some(Action::SaveAs));
         assert_eq!(button_action(&[mk_script("xfa.host.launchURL('https://example.com');")]), Some(Action::Url("https://example.com".into())));
         assert_eq!(button_action(&[mk_script("   ")]), None);
+
+        // Embedded date defaults (extended and basic ISO) render through their display picture,
+        // whilst non-date text passes through unchanged.
+        let mk_src = |default: &str, date: Option<(&str, Option<&str>)>| EmbedSource {
+            path: Vec::new(),
+            default: default.into(),
+            value: String::new(),
+            date: date.map(|(disp, bind)| (disp.into(), bind.map(str::to_string))),
+        };
+        assert_eq!(mk_src("20261109", Some(("MM/DD/YYYY", Some("DD/MM/YYYY")))).shown(None), "11/09/2026");
+        assert_eq!(mk_src("2026-11-09", Some(("MM/DD/YYYY", Some("DD/MM/YYYY")))).shown(None), "11/09/2026");
+        assert_eq!(mk_src("TBD", Some(("MM/DD/YYYY", Some("DD/MM/YYYY")))).shown(None), "TBD");
+        assert_eq!(mk_src("20261109", None).shown(None), "20261109");
     }
 }

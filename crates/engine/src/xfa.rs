@@ -311,8 +311,9 @@ fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a Fo
     n.children.iter().find_map(|c| find_container(c, som, depth + 1))
 }
 
-fn has_node(n: &FormNode, som: &str, depth: usize) -> bool {
-    depth <= 64 && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
+/// Whether the node and every container above it are eligible for event processing.
+fn has_active_node(n: &FormNode, som: &str, depth: usize) -> bool {
+    depth <= 64 && n.presence != "inactive" && (n.som == som || n.children.iter().any(|c| has_active_node(c, som, depth + 1)))
 }
 
 fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
@@ -1066,10 +1067,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.skipped += 1;
             return Ok(None);
         }
-        // An event listed before a script relaid the form out can name an object that is gone
-        // (a page the form no longer fills, a row removed): it isn't run, rather than run with
-        // `this` at some other object.
-        if !has_node(&self.live().root, &ev.som, 0) {
+        // A preceding script can remove the object or make it or an ancestor inactive.
+        // Check the current tree when firing each event, including queued calculations.
+        if !has_active_node(&self.live().root, &ev.som, 0) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1484,7 +1484,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.
@@ -1497,9 +1497,7 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
     // The field's own SOM path: each page-master copy has one of its own (`master[1]…`).
     let object = doc.get(field.obj);
     let som = object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string()?.to_text();
-    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
-    let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
+    has_event(doc, tpl, &som, activity).then_some(som)
 }
 
 /// The parsed template of a laid-out XFA form, kept for the document's life, when it has

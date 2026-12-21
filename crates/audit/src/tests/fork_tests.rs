@@ -732,3 +732,252 @@ fn block_glyph_run_with_mismatched_word_and_ink_counts() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].covered_text, "SECRET");
 }
+
+/// Text inside an ExtGState `/SMask << /G ... >>` transparency group fails closed in both
+/// `audit_redactions` and `audit_document` (direct text, nested Form XObject with own resources,
+/// inherited caller resources and indirect `/ExtGState` / `/SMask`), whilst graphic-only,
+/// `/SMask /None`, missing `/G` and non-stream `/G` entries audit cleanly and repeat uses walk the
+/// group once per resource owner.
+#[test]
+fn text_in_a_soft_mask_group_fails_the_audit() {
+    let group_dict = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency /CS /DeviceGray >>";
+    let objects = [
+        // 6: direct text inside soft-mask group (reproduces #7884)
+        stream(&format!("{group_dict} {F1}"), "1 g BT /F1 40 Tf 100 600 Td (SMASKSECRET 4471) Tj ET"),
+        // 7: nested form with text drawn via the group's own /Resources
+        stream(&format!("{group_dict} /Resources << /XObject << /Inner 10 0 R >> >>"), "/Inner Do"),
+        // 8: soft-mask group without own /Resources inheriting the page's /XObject
+        stream(group_dict, "/PageForm Do"),
+        // 9: graphic-only soft-mask group (no text)
+        stream(group_dict, "0.5 g 0 0 100 100 re f"),
+        // 10: form holding text
+        appearance("0 0 100 100", FORM_SECRET),
+        // 11: indirect /SMask dictionary pointing to 6 0 R
+        "<< /Type /Mask /S /Luminosity /G 6 0 R >>".to_string(),
+        // 12: indirect ExtGState dictionary pointing to 11 0 R
+        "<< /Type /ExtGState /SMask 11 0 R >>".to_string(),
+        // 13: undecodable soft-mask group stream
+        stream(&format!("{group_dict} /Filter /UnsupportedForTest"), "OPAQUE"),
+        // 14: form selecting inherited group 8 0 R without /PageForm in its own /Resources
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /ExtGState << /Use << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>",
+            "/Use gs",
+        ),
+        // 15: form selecting the same inherited group 8 0 R with /PageForm -> 10 0 R (text)
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /PageForm 10 0 R >> /ExtGState << /Use << /SMask << /S /Luminosity /G 8 0 R >> >> >> >>",
+            "/Use gs",
+        ),
+    ];
+    let resources = concat!(
+        "/Resources << /XObject << /PageForm 10 0 R /CleanOwner 14 0 R /TextOwner 15 0 R >> /ExtGState << ",
+        "/Direct << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> ",
+        "/Nested << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 7 0 R >> >> ",
+        "/Inherited << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 8 0 R >> >> ",
+        "/Indirect 12 0 R ",
+        "/Graphic << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> ",
+        "/NoneMask << /Type /ExtGState /SMask /None >> ",
+        "/NoGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity >> >> ",
+        "/BadGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 99 0 R >> >> ",
+        "/NonStreamGroup << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 123 >> >> ",
+        "/Undecodable << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >> ",
+        ">> >>",
+    );
+    let doc_for = |gs: &str| page_with(resources, &format!("q /{gs} gs 0 0 0.6 rg 0 0 612 792 re f Q"), &objects);
+
+    for gs in ["Direct", "Nested", "Inherited", "Indirect"] {
+        let doc = doc_for(gs);
+        let err = audit_redactions(&doc).expect_err(&format!("{gs}: must fail closed"));
+        assert!(matches!(err, crate::AuditError::UncheckedText(0, "a soft-mask group")), "{gs}: {err:?}");
+        assert_eq!(err.to_string(), "page 1: a soft-mask group shows text, which the audit does not read");
+        assert!(matches!(crate::audit_document(&doc), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))), "{gs}");
+    }
+    for gs in ["Graphic", "NoneMask", "NoGroup", "BadGroup", "NonStreamGroup"] {
+        assert!(audit_redactions(&doc_for(gs)).expect("must audit cleanly").is_empty(), "{gs}");
+    }
+    assert!(matches!(audit_redactions(&doc_for("Undecodable")), Err(crate::AuditError::Cos(_))));
+    // The same resource-less soft-mask group walked from a clean form must still be walked again
+    // under a second form whose own `/Resources` resolves `/PageForm` to text.
+    let two_owners = page_with(resources, "/CleanOwner Do /TextOwner Do", &objects);
+    assert!(matches!(audit_redactions(&two_owners), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))));
+    // Selecting a graphic soft-mask repeatedly walks it once: 600,000 calls would otherwise hit form/op limits.
+    let repeated = page_with(resources, &"/Graphic gs ".repeat(600_000), &objects);
+    assert!(audit_redactions(&repeated).expect("repeat graphic soft-mask must succeed").is_empty());
+}
+
+/// Nested soft-mask groups fail closed at the depth bound, and a self-referencing soft-mask group
+/// terminates cleanly (failing closed if it shows text, succeeding if graphic-only).
+#[test]
+fn nested_and_cyclic_soft_mask_groups_are_bounded() {
+    let group_dict = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>";
+    let chain: Vec<String> = (6..46)
+        .map(|i| {
+            stream(
+                &format!("{group_dict} /Resources << /ExtGState << /N << /SMask << /S /Luminosity /G {} 0 R >> >> >> >>", i + 1),
+                "/N gs 0 0 9 9 re f",
+            )
+        })
+        .collect();
+    let deep = page_with("/Resources << /ExtGState << /N << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/N gs", &chain);
+    assert!(matches!(audit_redactions(&deep), Err(crate::AuditError::TooDeep)));
+
+    // Self-cyclic graphic-only group terminates without looping.
+    let cyclic_clean =
+        stream(&format!("{group_dict} /Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>"), "/S gs 0 0 10 10 re f");
+    let doc = page_with("/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/S gs", &[cyclic_clean]);
+    assert!(audit_redactions(&doc).expect("cyclic graphic soft-mask must terminate").is_empty());
+
+    // Self-cyclic group that also shows text still fails closed.
+    let cyclic_text = stream(
+        &format!("{group_dict} /Resources << /Font << /F1 5 0 R >> /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>"),
+        "/S gs BT /F1 12 Tf (LEAK) Tj ET",
+    );
+    let doc = page_with("/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/S gs", &[cyclic_text]);
+    assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))));
+}
+
+/// Distant covers outside the page's text bounds cost one comparison per area instead of walking
+/// every line, leaving budget for covers that touch text, whilst still charging each distant check.
+#[test]
+fn distant_covers_use_text_bounds_shortcut_and_annotations_skip_own_cost() {
+    let mut distant_only = b"BT /F1 12 Tf 72 700 Td (SECRET VALUE) Tj ET\n".to_vec();
+    distant_only.extend_from_slice(&b"0 g 0 0 10 10 re f\n".repeat(20));
+    let distant_doc = open(one_page(&distant_only, ""));
+    assert!(crate::audit(&distant_doc, crate::Limits { comparisons: 20, covered_text: usize::MAX }).unwrap().is_empty());
+    assert!(matches!(
+        crate::audit(&distant_doc, crate::Limits { comparisons: 19, covered_text: usize::MAX }),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
+
+    let mut content = distant_only;
+    content.extend_from_slice(b"0 g 70 690 120 30 re f\n");
+    let doc = open(one_page(&content, ""));
+    let limits = crate::Limits { comparisons: 22, covered_text: usize::MAX };
+    let findings = crate::audit(&doc, limits).expect("20 bounds checks plus 2 words");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].covered_text, "SECRET VALUE");
+    assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 21, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
+
+    // A page with no text spends 0 comparisons even when filled rectangles exist.
+    let blank = open(one_page(&b"0 g 0 0 10 10 re f\n".repeat(5), ""));
+    assert!(crate::audit(&blank, crate::Limits { comparisons: 0, covered_text: usize::MAX }).unwrap().is_empty());
+
+    // A shaped Square annotation outside the page's text bounds skips per-line `own` comparisons;
+    // the same shaped annotation overlapping text charges its appearance rect (20) + `own` (20) +
+    // Square check (20) = 60.
+    let mut text_block = Vec::new();
+    for i in 0..10 {
+        text_block.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
+    }
+    let shaped_annot = |rect: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(&text_block);
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Square /Rect [{rect}] /IC [0 0 0] /AP << /N 7 0 R >> >>"));
+        // Appearance draws 1 rectangle + 1 non-rectangular triangle (`shaped`), so Square stays active with `own.len() == 1`.
+        b.add_stream_with(b"0 g 0 0 10 10 re f 0 0 m 5 10 l 10 0 l f", "/Type /XObject /Subtype /Form /BBox [0 0 10 10]");
+        open(b.build())
+    };
+    let distant_sq = shaped_annot("0 0 10 10");
+    // 1 distant appearance rect (1) + 1 distant Square check (1) = 2; full `own` cost would be 20+.
+    assert!(crate::audit(&distant_sq, crate::Limits { comparisons: 2, covered_text: usize::MAX }).unwrap().is_empty());
+    let over_text_sq = shaped_annot("72 560 120 715");
+    // Appearance rect over text (20) + `own` per-line check (20) + Square check (20) = 60, plus covered text bytes.
+    let over_findings = crate::audit(&over_text_sq, crate::Limits { comparisons: 200, covered_text: usize::MAX }).unwrap();
+    assert!(!over_findings.is_empty());
+    assert!(matches!(
+        crate::audit(&over_text_sq, crate::Limits { comparisons: 59, covered_text: usize::MAX }),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
+}
+
+/// Direct `Budget::text_bounds` tests covering `line.rect` + protruding `line.ink`, all 4
+/// edge-touching and barely-overlapping boundaries, empty/multi-area slices, and non-finite guards.
+#[test]
+fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
+    let doc = open(one_page(b"BT /F1 12 Tf 100 700 Td (Alpha Beta) Tj ET\n", ""));
+    let mut base_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    assert_eq!(base_lines.len(), 1);
+    // `line.rect` owns the leftmost edge (90.0) whilst `line.ink` protrudes on the other 3 sides,
+    // so both `line.rect` and `line.ink` contribute to the union `[90, 698, 150, 715]`.
+    base_lines[0].rect = [90.0, 700.0, 140.0, 712.0];
+    base_lines[0].ink = vec![[100.0, 698.0, 120.0, 710.0], [122.0, 701.0, 150.0, 715.0]];
+    let lines: Vec<_> = base_lines.into_iter().map(|line| crate::Painted::new(0, line)).collect();
+
+    let mut budget = crate::Budget {
+        limits: crate::Limits { comparisons: 100, covered_text: usize::MAX },
+        comparisons: 0,
+        page_cost: 0,
+        text_bounds: None,
+        covered_text: 0,
+    };
+    // Empty page leaves `text_bounds` as `None`.
+    budget.start_page(&[]);
+    assert_eq!(budget.text_bounds, None);
+
+    budget.start_page(&lines);
+    assert_eq!(budget.text_bounds, Some([90.0, 698.0, 150.0, 715.0]));
+    assert!(budget.page_cost >= 2);
+
+    // Exact edge-touching on each of the 4 sides (overlapping the perpendicular axis) is outside.
+    for edge in [
+        [80.0, 700.0, 90.0, 710.0],   // r[2] == b[0] (left edge from line.rect)
+        [100.0, 680.0, 120.0, 698.0], // r[3] == b[1] (bottom edge from line.ink)
+        [150.0, 700.0, 170.0, 710.0], // r[0] == b[2] (right edge from line.ink)
+        [100.0, 715.0, 120.0, 730.0], // r[1] == b[3] (top edge from line.ink)
+    ] {
+        budget.comparisons = 0;
+        assert!(budget.outside_text(&[edge]), "{edge:?}");
+        assert_eq!(budget.hidden_text(&lines, true, &[edge], |_| true).unwrap(), None);
+        assert_eq!(budget.comparisons, 1, "{edge:?}");
+    }
+
+    // Crossing each of the 4 union boundaries by 1 pt disables the shortcut.
+    for inside in [
+        [80.0, 700.0, 91.0, 710.0],   // overlaps line.rect left edge (90..100)
+        [100.0, 680.0, 120.0, 699.0], // overlaps protruding bottom ink (698..700)
+        [149.0, 700.0, 170.0, 710.0], // overlaps protruding right ink (140..150)
+        [100.0, 714.0, 120.0, 730.0], // overlaps protruding top ink (712..715)
+    ] {
+        budget.comparisons = 0;
+        assert!(!budget.outside_text(&[inside]), "{inside:?}");
+        assert!(budget.hidden_text(&lines, true, &[inside], |_| true).unwrap().is_some());
+        assert!(budget.comparisons >= budget.page_cost, "{inside:?}");
+    }
+
+    // Multi-area: both outside spends 2; one outside + one inside spends `page_cost * 2`.
+    let out_a = [0.0, 0.0, 10.0, 10.0];
+    let out_b = [200.0, 200.0, 210.0, 210.0];
+    let hit = [100.0, 700.0, 140.0, 712.0];
+    budget.comparisons = 0;
+    assert_eq!(budget.hidden_text(&lines, true, &[out_a, out_b], |_| true).unwrap(), None);
+    assert_eq!(budget.comparisons, 2);
+    budget.comparisons = 0;
+    assert!(budget.hidden_text(&lines, true, &[out_a, hit], |_| true).unwrap().is_some());
+    assert!(budget.comparisons >= budget.page_cost * 2);
+
+    // Non-finite cover coordinate fails closed even when another coordinate would otherwise appear outside.
+    for non_finite in
+        [[f64::NAN, 0.0, 10.0, 10.0], [f64::NAN, 700.0, 120.0, 710.0], [f64::INFINITY, 700.0, 120.0, 710.0], [100.0, 700.0, f64::NEG_INFINITY, 710.0]]
+    {
+        assert!(!budget.outside_text(&[non_finite]), "{non_finite:?}");
+    }
+
+    // Non-finite text coordinate disables `text_bounds` for the whole page (fail closed).
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut bad_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+        bad_lines[0].ink = vec![[bad, 0.0, 10.0, 10.0]];
+        let painted: Vec<_> = bad_lines.into_iter().map(|line| crate::Painted::new(0, line)).collect();
+        budget.start_page(&painted);
+        assert_eq!(budget.text_bounds, None);
+        assert!(!budget.outside_text(&[out_a]));
+    }
+
+    // Empty `areas` short-circuits before calling `hides` even when `text_bounds` is `None`.
+    budget.comparisons = 0;
+    assert_eq!(budget.hidden_text(&lines, true, &[], |_| true).unwrap(), None);
+    assert_eq!(budget.comparisons, 0);
+}
