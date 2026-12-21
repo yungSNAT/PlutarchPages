@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::Limits;
+use crate::formcalc::run_formcalc;
 use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps, run_xfa};
 
 fn sample_form() -> XfaNode {
@@ -79,10 +80,124 @@ fn direct_node_index_and_descendants_cover_error_and_gone_paths() {
 
     let mut h = XHost::new(Arc::new(sample_form()), false, "form1[0]", &XfaDoc::default());
     assert!(descendants_named(&h, 0, "f", MAX_DEPTH + 1).is_empty());
+    assert!(descendant_instances(&h, 0, "f", MAX_DEPTH + 1).is_empty());
     if let Some(last) = h.nodes.last_mut() {
         last.gone = true;
     }
     assert!(descendants_named(&h, 0, "f", 0).is_empty());
+    assert!(descendant_instances(&h, 0, "f", 0).is_empty());
+    // A gone ancestor container must not be descended through to a live child (`!node.gone`).
+    let row0 = h.nodes.iter().position(|n| &*n.name == "row" && n.index == 0).unwrap();
+    assert!(!descendant_instances(&h, 0, "border", 0).is_empty());
+    h.nodes[row0].gone = true;
+    assert!(descendant_instances(&h, 0, "border", 0).is_empty());
+    // Leading period starts unescaped (`let mut backslash = false`).
+    assert_eq!(som_segments(".border", false).collect::<Vec<_>>(), vec!["", "border"]);
+
+    // Exact recursion-depth boundary from depth 0: kills both `> -> >=` and `+ -> *` in
+    // `descendant_instances`. `depth_to_parent` places the leaf's parent at that exact depth.
+    let make_chain = |depth_to_parent: usize| {
+        let mut h = XHost::new(Arc::new(XfaNode::default()), false, "", &XfaDoc::default());
+        let proto = h.nodes[0].clone();
+        h.nodes.clear();
+        for i in 0..=depth_to_parent {
+            h.nodes.push(HNode { name: format!("w{i}").into(), parent: i.checked_sub(1), children: Arc::from([i + 1]), ..proto.clone() });
+        }
+        h.nodes.push(HNode { name: "leaf".into(), parent: Some(depth_to_parent), children: Arc::from([]), ..proto });
+        h
+    };
+    assert_eq!(descendant_instances(&make_chain(MAX_DEPTH), 0, "leaf", 0).len(), 1);
+    assert!(descendant_instances(&make_chain(MAX_DEPTH + 1), 0, "leaf", 0).is_empty());
+}
+
+#[test]
+fn som_descendant_indices_stay_with_the_first_matching_branch() {
+    let field = |name: &str, som: &str, value: &str, index: usize| XfaNode {
+        name: name.into(),
+        som: som.into(),
+        kind: Some(XfaKind::Field),
+        value: value.into(),
+        numeric: true,
+        index,
+        repeatable: true,
+        ..Default::default()
+    };
+    let row = |idx: usize, amounts: Vec<XfaNode>| XfaNode {
+        name: "row".into(),
+        som: format!("form1[0].table[0].row[{idx}]"),
+        kind: Some(XfaKind::Subform),
+        index: idx,
+        repeatable: true,
+        children: amounts,
+        ..Default::default()
+    };
+    let mut root = XfaNode {
+        name: "form1".into(),
+        som: "form1[0]".into(),
+        kind: Some(XfaKind::Subform),
+        children: vec![
+            XfaNode {
+                name: "table".into(),
+                som: "form1[0].table[0]".into(),
+                kind: Some(XfaKind::Subform),
+                children: vec![
+                    row(0, vec![field("amount", "form1[0].table[0].row[0].amount[0]", "10", 0)]),
+                    row(1, vec![field("amount", "form1[0].table[0].row[1].amount[0]", "5", 0)]),
+                ],
+                ..Default::default()
+            },
+            field("total", "form1[0].total[0]", "", 0),
+        ],
+        ..Default::default()
+    };
+    let event = XfaEvent { activity: "calculate".into(), target: "form1[0].total[0]".into(), ..Default::default() };
+    let run = |root: &XfaNode, js: &str, calc: &str, expected: &str| {
+        let doc = XfaDoc::default();
+        let a = run_xfa(js, &event, &doc, root, Limits::default());
+        assert_eq!(a.error, None, "{a:?}");
+        assert_eq!(a.result.as_deref(), Some(expected), "{js}");
+        let b = run_formcalc(calc, &event, &doc, root, Limits::default());
+        assert_eq!(b.error, None, "{b:?}");
+        assert_eq!(b.result.as_deref(), Some(expected), "{calc}");
+    };
+    run(
+        &root,
+        r#"[xfa.resolveNode('$form..amount').rawValue, Number(xfa.resolveNode('$form..amount[1]') === null), xfa.resolveNodes('$form..amount[*]').length].join('|')"#,
+        r#"Concat(xfa.resolveNode("$form..amount").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[1]")), "|", Count(xfa.resolveNodes("$form..amount[*]")))"#,
+        "10|1|1",
+    );
+
+    root.children[0].children[0].children.push(field("amount", "form1[0].table[0].row[0].amount[1]", "11", 1));
+    run(
+        &root,
+        r#"var l = xfa.resolveNodes('$form..amount[*]'); [xfa.resolveNode('$form..amount[1]').rawValue, Number(xfa.resolveNode('$form..amount[2]') === null), l.length, l.item(0).rawValue + l.item(1).rawValue].join('|')"#,
+        r#"Concat(xfa.resolveNode("$form..amount[1]").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[2]")), "|", Count(xfa.resolveNodes("$form..amount[*]")), "|", Sum(xfa.resolveNodes("$form..amount[*]")))"#,
+        "11|1|2|21",
+    );
+    let result = run_xfa(
+        "xfa.resolveNode('$form..amount[1].border').className + '|' + (xfa.resolveNode('$form..amount[2].border') === null)",
+        &event,
+        &XfaDoc::default(),
+        &root,
+        Limits::default(),
+    );
+    assert_eq!(result.error, None, "{result:?}");
+    assert_eq!(result.result.as_deref(), Some("border|true"));
+}
+
+#[test]
+fn both_ready_events_expose_the_same_script_visible_name() {
+    let doc = XfaDoc { page_count: 3, ..Default::default() };
+    let root = sample_form();
+    for (activity, name) in [("ready", "ready"), ("layoutReady", "ready"), ("docReady", "docReady")] {
+        let event = XfaEvent { activity: activity.into(), target: "form1[0].f[0]".into(), ..Default::default() };
+        let js = run_xfa("xfa.event.name + '|' + event.name + '|' + xfa.event.target.name", &event, &doc, &root, Limits::default());
+        assert_eq!(js.error, None, "{activity}: {js:?}");
+        assert_eq!(js.result.as_deref(), Some(format!("{name}|{name}|f").as_str()));
+        let fc = run_formcalc(r#"Concat($event.name, "|", xfa.event.name)"#, &event, &doc, &root, Limits::default());
+        assert_eq!(fc.error, None, "{activity}: {fc:?}");
+        assert_eq!(fc.result.as_deref(), Some(format!("{name}|{name}").as_str()));
+    }
 }
 
 #[test]
