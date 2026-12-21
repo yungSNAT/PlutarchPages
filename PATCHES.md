@@ -318,6 +318,9 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
 - `windows-it-nextest.yml` is this fork's own: on demand, and on a pull request that changes it, it
   runs ui-egui's `it` tests 6 times under nextest on a GPU-less `windows-latest`, so a test that
   crashes its process fails by name.
+- `pr-mutation.yml` is this fork's own: on a pull request that changes Rust code, it runs
+  cargo-mutants on the changed lines of each changed workspace package, one job per package, and
+  never saves a Rust cache.
 - SonarCloud: `.sonarcloud.properties` excludes `vendor/` for the automatic analysis, and 7 hash lines
   carry `NOSONAR` for rust:S4790: 6 MD5 lines in `vendor/craft-pdf/src/crypt.rs` and the RIPEMD-160 line in
   `crates/sign/src/keys.rs`. A merge that changes those lines drops the marker, so add it back.
