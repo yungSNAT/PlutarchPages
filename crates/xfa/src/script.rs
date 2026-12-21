@@ -182,6 +182,9 @@ struct Walker<'a> {
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
     events: Vec<ScriptEvent>,
+    /// An unnamed inactive template container cannot be reactivated through a SOM override:
+    /// it shares its parent's path. Its scripts must not be recorded against that parent.
+    suppress_events: bool,
     /// Bytes of script the events hold.
     script_bytes: usize,
     /// Objects built so far.
@@ -205,6 +208,9 @@ impl Walker<'_> {
     /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
     /// marked truncated.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+        if self.suppress_events {
+            return;
+        }
         let all = scripts
             .iter()
             .map(|s| (s, s.activity.as_str(), None))
@@ -325,8 +331,11 @@ impl Walker<'_> {
                         }
                         let index = sib + k;
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
+                        let suppress = self.suppress_events;
+                        self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
                         self.push_events(&som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
+                        self.suppress_events = suppress;
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
@@ -347,7 +356,10 @@ impl Walker<'_> {
                 }
                 Node::Area(a) => {
                     let som = child_som(parent_som, a.common.name.as_deref(), sib);
+                    let suppress = self.suppress_events;
+                    self.suppress_events |= a.common.name.is_none() && a.common.presence == Presence::Inactive;
                     let children = self.children(&a.children, &som, depth + 1);
+                    self.suppress_events = suppress;
                     out.push(FormNode {
                         name: a.common.name.clone().unwrap_or_else(|| "#area".into()),
                         som: som.clone(),
@@ -426,7 +438,7 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
+    let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, script_bytes: 0, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
@@ -1023,8 +1035,16 @@ mod cov_tests {
         )
         .unwrap();
         let ov = Overrides::default();
-        let mut w =
-            super::Walker { tpl: &tpl, data: None, ov: &ov, events: Vec::new(), script_bytes: 0, nodes: super::MAX_FORM_NODES - 1, truncated: false };
+        let mut w = super::Walker {
+            tpl: &tpl,
+            data: None,
+            ov: &ov,
+            events: Vec::new(),
+            suppress_events: false,
+            script_bytes: 0,
+            nodes: super::MAX_FORM_NODES - 1,
+            truncated: false,
+        };
         assert!(w.children(&tpl.root.children, "f[0]", super::MAX_DEPTH + 1).is_empty());
         let built = w.children(&tpl.root.children, "f[0]", 0);
         assert_eq!(built.len(), 1);
@@ -1119,5 +1139,56 @@ mod cov_tests {
         let mut deep_root =
             super::FormNode { name: "f".into(), kind: Some(super::NodeKind::Subform), children: vec![deep_area], ..Default::default() };
         assert_eq!(refresh_value(&mut deep_root, &tpl, None, "f[0].target[0]"), Some(false));
+    }
+
+    #[test]
+    fn unnamed_inactive_subforms_and_areas_suppress_descendant_events() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <subform presence="inactive">
+                    <event activity="initialize"><script>suppress_sub_self</script></event>
+                    <subform presence="inactive">
+                        <field name="nestedSub" w="20pt" h="10pt"><ui><textEdit/></ui>
+                            <event activity="initialize"><script>suppress_sub_nested</script></event></field>
+                    </subform>
+                </subform>
+                <subform>
+                    <field name="activeUnnamedSub" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_active_unnamed_sub</script></event></field>
+                </subform>
+                <subform name="namedInactiveSub" presence="inactive">
+                    <field name="namedSubChild" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_named_inactive_sub</script></event></field>
+                </subform>
+                <area presence="inactive">
+                    <area presence="inactive">
+                        <field name="nestedArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                            <event activity="initialize"><script>suppress_area_nested</script></event></field>
+                    </area>
+                    <field name="directArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>suppress_area_direct</script></event></field>
+                </area>
+                <area>
+                    <field name="activeUnnamedArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_active_unnamed_area</script></event></field>
+                </area>
+                <area name="namedInactiveArea" presence="inactive">
+                    <field name="namedAreaChild" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_named_inactive_area</script></event></field>
+                </area>
+                <field name="afterAll" w="20pt" h="10pt"><ui><textEdit/></ui>
+                    <event activity="initialize"><script>keep_after_all</script></event></field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        let live = form_tree(&tpl, None, &Overrides::default());
+        let scripts: Vec<&str> = live.events.iter().map(|e| e.script.as_str()).collect();
+        for suppressed in ["suppress_sub_self", "suppress_sub_nested", "suppress_area_nested", "suppress_area_direct"] {
+            assert!(!scripts.contains(&suppressed), "unexpected suppressed script {suppressed}: {scripts:?}");
+        }
+        for kept in ["keep_active_unnamed_sub", "keep_named_inactive_sub", "keep_active_unnamed_area", "keep_named_inactive_area", "keep_after_all"] {
+            assert!(scripts.contains(&kept), "missing expected script {kept}: {scripts:?}");
+        }
     }
 }
