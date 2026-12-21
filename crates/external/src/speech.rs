@@ -116,11 +116,7 @@ impl Speech {
     /// [`MAX_SPEECH`] bytes is cut at a character boundary.
     pub fn start(&mut self, backend: &SpeechBackend, text: &str) -> Result<(), ExternalError> {
         self.stop();
-        let mut cut = text.len().min(MAX_SPEECH);
-        while !text.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        let text = text.get(..cut).unwrap_or_default();
+        let text = text.get(..text.floor_char_boundary(MAX_SPEECH)).unwrap_or_default();
         if text.trim().is_empty() {
             return Err(ExternalError::InvalidInput("there is no text to read".into()));
         }
@@ -296,10 +292,90 @@ mod tests {
         s.start(&backend, "one").unwrap();
         s.start(&backend, "two").unwrap();
         assert!(s.speaking());
-        // Over-length text with a multibyte character straddling MAX_SPEECH cuts cleanly.
+    }
+
+    /// A fake `espeak-ng` that copies its input to `heard` in `dir`.
+    #[cfg(unix)]
+    fn copying_backend(dir: &std::path::Path) -> SpeechBackend {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = dir.join("espeak-ng");
+        std::fs::write(&fake, format!("#!/bin/sh\ncat > \"{}\"\n", dir.join("heard").display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        SpeechBackend::EspeakNg(fake)
+    }
+
+    /// What the program read once it has finished.
+    #[cfg(unix)]
+    fn heard(s: &mut Speech, dir: &std::path::Path) -> Vec<u8> {
+        let finished = (0..250).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            !s.speaking()
+        });
+        assert!(finished, "still speaking");
+        std::fs::read(dir.join("heard")).unwrap()
+    }
+
+    /// The whole text reaches the program, and over-length text is cut before a character that
+    /// straddles MAX_SPEECH.
+    #[cfg(unix)]
+    #[test]
+    fn the_program_reads_the_text_cut_at_a_character_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = copying_backend(dir.path());
+        let mut s = Speech::default();
+        s.start(&backend, "hello, friend").unwrap();
+        assert_eq!(heard(&mut s, dir.path()), b"hello, friend");
         let mut long = "a".repeat(MAX_SPEECH - 1);
         long.push('é');
         s.start(&backend, &long).unwrap();
+        assert_eq!(heard(&mut s, dir.path()), long.as_bytes().get(..MAX_SPEECH - 1).unwrap());
+        long.truncate(MAX_SPEECH - 1);
+        long.push_str("bc");
+        s.start(&backend, &long).unwrap();
+        assert_eq!(heard(&mut s, dir.path()), long.as_bytes().get(..MAX_SPEECH).unwrap());
+    }
+
+    /// Dropping the speech ends a program that is still speaking.
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_speech_ends_the_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("espeak-ng");
+        std::fs::write(&fake, "#!/bin/sh\ncat > /dev/null\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = Speech::default();
+        s.start(&SpeechBackend::EspeakNg(fake), "hello").unwrap();
+        let pid = s.child.as_ref().and_then(|c| rustix::process::Pid::from_raw(i32::try_from(c.id()).unwrap())).unwrap();
+        drop(s);
+        let gone = rustix::process::test_kill_process(pid).is_err();
+        if !gone {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+        assert!(gone, "the program outlived the speech");
+    }
+
+    /// The pipe is made non-blocking: once stopped, the writer gives up on a reader that never
+    /// reads instead of blocking on the full pipe.
+    #[cfg(unix)]
+    #[test]
+    fn the_writer_gives_up_on_a_full_pipe_once_stopped() {
+        let mut reader = Command::new("sleep").arg("60").stdin(Stdio::piped()).spawn().unwrap();
+        let pipe = reader.stdin.take().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let input = vec![b'a'; 1 << 20];
+        let writer = std::thread::spawn(move || write_until_stopped(pipe, &input, &flag));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!writer.is_finished(), "the reader never reads, so the writer waits");
+        stop.store(true, Ordering::Relaxed);
+        let ended = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            writer.is_finished()
+        });
+        let _ = reader.kill();
+        let _ = reader.wait();
+        assert!(ended, "the writer is still blocked on the full pipe");
     }
 
     #[test]
@@ -374,7 +450,7 @@ mod tests {
     }
 
     #[test]
-    fn speech_retries_an_interruption_but_stops_on_zero_or_a_broken_pipe() {
+    fn speech_retries_an_interruption_or_a_full_pipe_but_stops_on_zero_a_broken_pipe_or_stop() {
         use std::io::{BufWriter, ErrorKind, Result};
 
         struct Writer {
@@ -392,12 +468,22 @@ mod tests {
         }
 
         let text = b"Hello, friend.";
-        for (first, expected) in [(Err(ErrorKind::Interrupted.into()), text.as_slice()), (Ok(0), &[]), (Err(ErrorKind::BrokenPipe.into()), &[])] {
+        for (first, expected) in [
+            (Err(ErrorKind::Interrupted.into()), text.as_slice()),
+            (Err(ErrorKind::WouldBlock.into()), text),
+            (Ok(0), &[]),
+            (Err(ErrorKind::BrokenPipe.into()), &[]),
+        ] {
             let mut pipe = Writer { first: Some(first), output: BufWriter::new(Vec::new()) };
             write_all_until_stopped(&mut pipe, text, &AtomicBool::new(false));
             assert!(pipe.first.is_none());
             pipe.flush().unwrap();
             assert_eq!(pipe.output.get_ref(), expected);
         }
+        // Once stopped, nothing more is written.
+        let mut pipe = Writer { first: None, output: BufWriter::new(Vec::new()) };
+        write_all_until_stopped(&mut pipe, text, &AtomicBool::new(true));
+        pipe.flush().unwrap();
+        assert!(pipe.output.get_ref().is_empty());
     }
 }
