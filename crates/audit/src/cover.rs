@@ -33,9 +33,10 @@
 //! reported.
 //!
 //! The walk also reads the glyph procedures of the Type 3 fonts the content selects (with `Tf`,
-//! or an ExtGState's `/Font`) and the cells of the tiling patterns it paints with, once for each
-//! set of resources they read. Placing what those draw would mean painting each glyph or tile
-//! where it lands, so the audit reads no text there: one that shows text fails it.
+//! or an ExtGState's `/Font`), the cells of the tiling patterns it paints with and the
+//! transparency groups of ExtGState soft masks (`/SMask << /G ... >>`), once for each set of
+//! resources they read. Placing what those draw would mean painting each glyph, tile or mask where
+//! it lands, so the audit reads no text there: one that shows text fails it.
 //!
 //! Paint order: a page's content streams are one stream in pieces (ISO 32000-2 §7.8.2), so they
 //! are parsed joined and walked once with a single graphics state — state set in an earlier
@@ -104,6 +105,7 @@ pub struct Appearance {
 enum Unplaced {
     Pattern,
     Glyph,
+    SoftMask,
 }
 
 impl Unplaced {
@@ -111,6 +113,7 @@ impl Unplaced {
         match self {
             Unplaced::Pattern => "a tiling pattern",
             Unplaced::Glyph => "a Type 3 glyph",
+            Unplaced::SoftMask => "a soft-mask group",
         }
     }
 }
@@ -408,11 +411,12 @@ struct Walker<'a> {
     page: usize,
     /// The layer being walked (see [`FilledRect::pos`]).
     layer: usize,
-    /// Set inside a glyph procedure or a pattern cell: rectangles there are not covers, and text
-    /// fails the audit.
+    /// Set inside a glyph procedure, pattern cell or soft-mask group: rectangles there are not
+    /// covers, and text fails the audit.
     inside: Option<Unplaced>,
-    /// The fonts and patterns already looked at on this page, with the owner of the resources they
-    /// were read with: a Type 3 font selected on every line is walked once for each set.
+    /// The fonts, patterns and soft-mask groups already looked at on this page, with the owner of
+    /// the resources they were read with: a Type 3 font selected on every line is walked once for
+    /// each set.
     walked: HashSet<(ObjRef, Owner)>,
     /// Graphics states saved and not yet restored, in every stack being walked.
     saved: usize,
@@ -699,6 +703,7 @@ impl<'a> Walker<'a> {
                     gs.blended = set.blended.unwrap_or(gs.blended);
                     gs.masked = set.masked.unwrap_or(gs.masked);
                     gs.font = self.walk_state_font(name, i, res, calls)?.unwrap_or(gs.font);
+                    self.walk_state_smask(name, i, res, calls)?;
                 }
             }
         }
@@ -838,8 +843,8 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
-    /// Walk a stream of its own (a form, a glyph procedure, a pattern cell) with a stack of its
-    /// own: the states it leaves saved are dropped with it.
+    /// Walk a stream of its own (a form, glyph procedure, pattern cell or soft-mask group) with a
+    /// stack of its own: the states it leaves saved are dropped with it.
     fn walk_nested(&mut self, ops: impl Iterator<Item = Op>, gs: &mut Gs, res: Res<'_>, calls: &mut Vec<usize>) -> Result<(), AuditError> {
         let mut stack = Vec::new();
         let walked = self.walk_ops(ops, gs, &mut stack, res, calls);
@@ -859,6 +864,30 @@ impl<'a> Walker<'a> {
             Some(entry) => self.walk_type3(entry, at, res, calls).map(Some),
             None => Ok(None),
         }
+    }
+
+    /// Walk the transparency group an ExtGState's `/SMask` sets (`/SMask << /G ... >>`,
+    /// ISO 32000-2 §11.6.5.2) as unplaced content, once a page for each set of resources it reads.
+    /// `/SMask /None` clears the mask and has no group.
+    fn walk_state_smask(&mut self, name: &[u8], at: usize, res: Res<'_>, calls: &mut Vec<usize>) -> Result<(), AuditError> {
+        let states = res.dict.get(b"ExtGState").map(|o| self.doc.resolve(o));
+        let smask = states
+            .as_deref()
+            .and_then(Object::as_dict)
+            .and_then(|d| d.get(name))
+            .map(|o| self.doc.resolve(o))
+            .and_then(|s| s.as_dict().and_then(|d| d.get(b"SMask")).map(|o| self.doc.resolve(o)));
+        let Some(entry) = smask.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"G")) else {
+            return Ok(());
+        };
+        let group_obj = self.doc.resolve(entry);
+        let Object::Stream(s) = &*group_obj else { return Ok(()) };
+        let own = s.dict.get(b"Resources").map(|o| (o, self.doc.resolve(o)));
+        let group = own_resources(own.as_ref(), entry.as_ref()).unwrap_or(res);
+        if !self.first_walk(entry, group.owner) {
+            return Ok(());
+        }
+        self.walk_unplaced(Unplaced::SoftMask, s, at, group, calls)
     }
 
     /// Walk the glyph procedures of the Type 3 font `entry`, selected at index `at`, as unplaced
@@ -907,8 +936,9 @@ impl<'a> Walker<'a> {
         self.walk_unplaced(Unplaced::Pattern, s, at, cell, calls)
     }
 
-    /// Whether the font or pattern `entry` is yet to be walked with the resources `owner` holds.
-    /// One written in place, or read with resources written in place, is walked each time.
+    /// Whether the font, pattern or soft-mask group `entry` is yet to be walked with the resources
+    /// `owner` holds. One written in place, or read with resources written in place, is walked each
+    /// time.
     fn first_walk(&mut self, entry: &Object, owner: Owner) -> bool {
         match entry.as_ref() {
             Some(r) if owner != Owner::Unnumbered => self.walked.insert((r, owner)),
