@@ -182,8 +182,9 @@ pub struct DataImport {
 
 /// The data a file holds, as the children of `xfa:data`: an XDP or datasets document (Export
 /// Data's output, Designer's), a bare data element, or a data document whose root is the
-/// form's root data node (named `expect_root`, when the caller knows it). Anything else is
-/// refused: a form's data is never replaced by what is not its data.
+/// form's root data node (named `expect_root`, when the caller knows it). A bare XML root
+/// with a namespace is accepted when its local name matches `expect_root`. Other namespaced
+/// documents are refused unless they are recognized XFA data containers.
 pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<ImportNode>, XfaError> {
     if text.len() > MAX_IMPORT {
         return Err(XfaError::TooLarge(format!("the data file is larger than {} MB", MAX_IMPORT >> 20)));
@@ -207,7 +208,7 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
     let in_xfa = |n: &crate::xml::Node| n.tag_name().namespace().is_none_or(|ns| ns == XFA_DATA_NS);
     let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name && in_xfa(n);
     let data = match local {
-        "xdp" => {
+        "xdp" if root.tag_name().namespace().is_none_or(|ns| ns == "http://ns.adobe.com/xdp/") => {
             let ds = root.children().find(|n| is(n, "datasets")).ok_or_else(|| XfaError::Malformed("the XDP holds no datasets".into()))?;
             ds.children().find(|n| is(n, "data")).ok_or_else(|| XfaError::Malformed("the datasets hold no data element".into()))?
         }
@@ -216,13 +217,12 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
         }
         "data" if in_xfa(&root) => root,
         _ => {
-            if root.tag_name().namespace().is_some() {
+            if let Some(want) = expect_root {
+                if local != want {
+                    return Err(XfaError::Malformed(format!("the data file's root is <{local}>; this form's data root is <{want}>")));
+                }
+            } else if root.tag_name().namespace().is_some() {
                 return Err(XfaError::Malformed(format!("<{local}> is not XFA form data")));
-            }
-            if let Some(want) = expect_root
-                && local != want
-            {
-                return Err(XfaError::Malformed(format!("the data file's root is <{local}>; this form's data root is <{want}>")));
             }
             let node = import_node(root, 0, &mut ImportBudget::new())?;
             return Ok(vec![node]);
@@ -447,5 +447,32 @@ mod cov_tests {
         let xml_doc = crate::xml::Document::parse("<a/>").unwrap();
         let mut budget = super::ImportBudget::new();
         assert!(matches!(super::import_node(xml_doc.root_element(), MAX_IMPORT_DEPTH + 1, &mut budget), Err(XfaError::TooLarge(_))));
+    }
+
+    #[test]
+    fn import_accepts_namespaced_root_and_rejects_wrong_xdp_namespace() {
+        // Namespaced bare roots are accepted when their local name matches `expect_root` and
+        // rejected otherwise; foreign-namespace `<xdp>` is treated as bare data, not XDP.
+        for incoming in [
+            r#"<inv:form xmlns:inv="urn:example:invoice"><inv:page1><inv:country>CA</inv:country></inv:page1></inv:form>"#,
+            r#"<form xmlns="urn:example:invoice"><page1><country>CA</country></page1></form>"#,
+        ] {
+            let nodes = parse_data_file(incoming, Some("form")).unwrap();
+            assert_eq!(nodes[0].name, "form");
+            assert_eq!(nodes[0].ns.as_deref(), Some("urn:example:invoice"));
+            assert_eq!(nodes[0].children[0].children[0].text, "CA");
+            assert!(parse_data_file(incoming, Some("another")).is_err());
+            assert!(parse_data_file(incoming, None).is_err());
+        }
+        let foreign_xdp = r#"<d:xdp xmlns:d="urn:example:data"><datasets><data><wrong/></data></datasets></d:xdp>"#;
+        let xdp_nodes = parse_data_file(foreign_xdp, Some("xdp")).unwrap();
+        assert_eq!(xdp_nodes[0].name, "xdp");
+        assert_eq!(xdp_nodes[0].ns.as_deref(), Some("urn:example:data"));
+        assert!(parse_data_file(foreign_xdp, Some("form")).is_err());
+
+        let plain_xdp = "<xdp><datasets><data><form><k>v</k></form></data></datasets></xdp>";
+        let plain_nodes = parse_data_file(plain_xdp, Some("form")).unwrap();
+        assert_eq!(plain_nodes[0].name, "form");
+        assert_eq!(plain_nodes[0].children[0].text, "v");
     }
 }
