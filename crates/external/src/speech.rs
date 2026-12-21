@@ -310,6 +310,61 @@ mod tests {
         assert_eq!(SpeechBackend::EspeakNg(PathBuf::from("espeak-ng")).name(), "eSpeak NG");
     }
 
+    /// Set in a child run of this test binary: the path `detect` should find, or empty for none.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    const EXPECT_ESPEAK: &str = "PDFCRAFT_TEST_SPEECH_EXPECT";
+
+    /// Run by `detect_takes_the_first_espeak_ng_file_in_an_absolute_path_folder` in a child
+    /// process with its own `PATH`; does nothing otherwise.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn detect_in_a_child_process() {
+        let Some(expected) = std::env::var_os(EXPECT_ESPEAK) else { return };
+        let expected = (!expected.is_empty()).then(|| SpeechBackend::EspeakNg(PathBuf::from(expected)));
+        assert_eq!(SpeechBackend::detect(), expected);
+    }
+
+    /// `detect` on Linux, with fake `espeak-ng` files that are never run. Each case runs in a
+    /// child process so that no test changes this process's environment.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn detect_takes_the_first_espeak_ng_file_in_an_absolute_path_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let [empty, first, second, folder, relative] = ["empty", "first", "second", "folder", "relative"].map(|name| root.path().join(name));
+        for dir in [&empty, &first, &second, &folder, &relative] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        for dir in [&first, &second, &relative] {
+            std::fs::write(dir.join("espeak-ng"), "").unwrap();
+        }
+        // A folder named espeak-ng is not a program.
+        std::fs::create_dir(folder.join("espeak-ng")).unwrap();
+        // Found from the child's working folder, `root`, if relative entries counted.
+        let relative = PathBuf::from("relative");
+        let path = |dirs: &[&PathBuf]| Some(std::env::join_paths(dirs).unwrap());
+        let found = first.join("espeak-ng");
+        for (path, expected) in [
+            (None, None),
+            (path(&[]), None),
+            (path(&[&empty]), None),
+            (path(&[&folder]), None),
+            (path(&[&relative, &empty]), None),
+            (path(&[&relative, &empty, &first, &second]), Some(&found)),
+            (path(&[&first, &first]), Some(&found)),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", "speech::tests::detect_in_a_child_process"]).current_dir(root.path());
+            child.env(EXPECT_ESPEAK, expected.map_or(std::ffi::OsStr::new(""), |p| p.as_os_str()));
+            match &path {
+                Some(p) => child.env("PATH", p),
+                None => child.env_remove("PATH"),
+            };
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "PATH {path:?}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"), "PATH {path:?}: {output:?}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn detect_resolves_windows_powershell_under_system_root() {
