@@ -835,3 +835,149 @@ fn nested_and_cyclic_soft_mask_groups_are_bounded() {
     let doc = page_with("/Resources << /ExtGState << /S << /SMask << /S /Luminosity /G 6 0 R >> >> >> >>", "/S gs", &[cyclic_text]);
     assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::UncheckedText(0, "a soft-mask group"))));
 }
+
+/// Distant covers outside the page's text bounds cost one comparison per area instead of walking
+/// every line, leaving budget for covers that touch text, whilst still charging each distant check.
+#[test]
+fn distant_covers_use_text_bounds_shortcut_and_annotations_skip_own_cost() {
+    let mut distant_only = b"BT /F1 12 Tf 72 700 Td (SECRET VALUE) Tj ET\n".to_vec();
+    distant_only.extend_from_slice(&b"0 g 0 0 10 10 re f\n".repeat(20));
+    let distant_doc = open(one_page(&distant_only, ""));
+    assert!(crate::audit(&distant_doc, crate::Limits { comparisons: 20, covered_text: usize::MAX }).unwrap().is_empty());
+    assert!(matches!(
+        crate::audit(&distant_doc, crate::Limits { comparisons: 19, covered_text: usize::MAX }),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
+
+    let mut content = distant_only;
+    content.extend_from_slice(b"0 g 70 690 120 30 re f\n");
+    let doc = open(one_page(&content, ""));
+    let limits = crate::Limits { comparisons: 22, covered_text: usize::MAX };
+    let findings = crate::audit(&doc, limits).expect("20 bounds checks plus 2 words");
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].covered_text, "SECRET VALUE");
+    assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 21, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
+
+    // A page with no text spends 0 comparisons even when filled rectangles exist.
+    let blank = open(one_page(&b"0 g 0 0 10 10 re f\n".repeat(5), ""));
+    assert!(crate::audit(&blank, crate::Limits { comparisons: 0, covered_text: usize::MAX }).unwrap().is_empty());
+
+    // A shaped Square annotation outside the page's text bounds skips per-line `own` comparisons;
+    // the same shaped annotation overlapping text charges its appearance rect (20) + `own` (20) +
+    // Square check (20) = 60.
+    let mut text_block = Vec::new();
+    for i in 0..10 {
+        text_block.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
+    }
+    let shaped_annot = |rect: &str| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(&text_block);
+        b.add(FONT);
+        b.add(&format!("<< /Type /Annot /Subtype /Square /Rect [{rect}] /IC [0 0 0] /AP << /N 7 0 R >> >>"));
+        // Appearance draws 1 rectangle + 1 non-rectangular triangle (`shaped`), so Square stays active with `own.len() == 1`.
+        b.add_stream_with(b"0 g 0 0 10 10 re f 0 0 m 5 10 l 10 0 l f", "/Type /XObject /Subtype /Form /BBox [0 0 10 10]");
+        open(b.build())
+    };
+    let distant_sq = shaped_annot("0 0 10 10");
+    // 1 distant appearance rect (1) + 1 distant Square check (1) = 2; full `own` cost would be 20+.
+    assert!(crate::audit(&distant_sq, crate::Limits { comparisons: 2, covered_text: usize::MAX }).unwrap().is_empty());
+    let over_text_sq = shaped_annot("72 560 120 715");
+    // Appearance rect over text (20) + `own` per-line check (20) + Square check (20) = 60, plus covered text bytes.
+    let over_findings = crate::audit(&over_text_sq, crate::Limits { comparisons: 200, covered_text: usize::MAX }).unwrap();
+    assert!(!over_findings.is_empty());
+    assert!(matches!(
+        crate::audit(&over_text_sq, crate::Limits { comparisons: 59, covered_text: usize::MAX }),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
+}
+
+/// Direct `Budget::text_bounds` tests covering `line.rect` + protruding `line.ink`, all 4
+/// edge-touching and barely-overlapping boundaries, empty/multi-area slices, and non-finite guards.
+#[test]
+fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
+    let doc = open(one_page(b"BT /F1 12 Tf 100 700 Td (Alpha Beta) Tj ET\n", ""));
+    let mut base_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    assert_eq!(base_lines.len(), 1);
+    // `line.rect` owns the leftmost edge (90.0) whilst `line.ink` protrudes on the other 3 sides,
+    // so both `line.rect` and `line.ink` contribute to the union `[90, 698, 150, 715]`.
+    base_lines[0].rect = [90.0, 700.0, 140.0, 712.0];
+    base_lines[0].ink = vec![[100.0, 698.0, 120.0, 710.0], [122.0, 701.0, 150.0, 715.0]];
+    let lines: Vec<_> = base_lines.into_iter().map(|line| crate::Painted::new(0, line)).collect();
+
+    let mut budget = crate::Budget {
+        limits: crate::Limits { comparisons: 100, covered_text: usize::MAX },
+        comparisons: 0,
+        page_cost: 0,
+        text_bounds: None,
+        covered_text: 0,
+    };
+    // Empty page leaves `text_bounds` as `None`.
+    budget.start_page(&[]);
+    assert_eq!(budget.text_bounds, None);
+
+    budget.start_page(&lines);
+    assert_eq!(budget.text_bounds, Some([90.0, 698.0, 150.0, 715.0]));
+    assert!(budget.page_cost >= 2);
+
+    // Exact edge-touching on each of the 4 sides (overlapping the perpendicular axis) is outside.
+    for edge in [
+        [80.0, 700.0, 90.0, 710.0],   // r[2] == b[0] (left edge from line.rect)
+        [100.0, 680.0, 120.0, 698.0], // r[3] == b[1] (bottom edge from line.ink)
+        [150.0, 700.0, 170.0, 710.0], // r[0] == b[2] (right edge from line.ink)
+        [100.0, 715.0, 120.0, 730.0], // r[1] == b[3] (top edge from line.ink)
+    ] {
+        budget.comparisons = 0;
+        assert!(budget.outside_text(&[edge]), "{edge:?}");
+        assert_eq!(budget.hidden_text(&lines, true, &[edge], |_| true).unwrap(), None);
+        assert_eq!(budget.comparisons, 1, "{edge:?}");
+    }
+
+    // Crossing each of the 4 union boundaries by 1 pt disables the shortcut.
+    for inside in [
+        [80.0, 700.0, 91.0, 710.0],   // overlaps line.rect left edge (90..100)
+        [100.0, 680.0, 120.0, 699.0], // overlaps protruding bottom ink (698..700)
+        [149.0, 700.0, 170.0, 710.0], // overlaps protruding right ink (140..150)
+        [100.0, 714.0, 120.0, 730.0], // overlaps protruding top ink (712..715)
+    ] {
+        budget.comparisons = 0;
+        assert!(!budget.outside_text(&[inside]), "{inside:?}");
+        assert!(budget.hidden_text(&lines, true, &[inside], |_| true).unwrap().is_some());
+        assert!(budget.comparisons >= budget.page_cost, "{inside:?}");
+    }
+
+    // Multi-area: both outside spends 2; one outside + one inside spends `page_cost * 2`.
+    let out_a = [0.0, 0.0, 10.0, 10.0];
+    let out_b = [200.0, 200.0, 210.0, 210.0];
+    let hit = [100.0, 700.0, 140.0, 712.0];
+    budget.comparisons = 0;
+    assert_eq!(budget.hidden_text(&lines, true, &[out_a, out_b], |_| true).unwrap(), None);
+    assert_eq!(budget.comparisons, 2);
+    budget.comparisons = 0;
+    assert!(budget.hidden_text(&lines, true, &[out_a, hit], |_| true).unwrap().is_some());
+    assert!(budget.comparisons >= budget.page_cost * 2);
+
+    // Non-finite cover coordinate fails closed even when another coordinate would otherwise appear outside.
+    for non_finite in
+        [[f64::NAN, 0.0, 10.0, 10.0], [f64::NAN, 700.0, 120.0, 710.0], [f64::INFINITY, 700.0, 120.0, 710.0], [100.0, 700.0, f64::NEG_INFINITY, 710.0]]
+    {
+        assert!(!budget.outside_text(&[non_finite]), "{non_finite:?}");
+    }
+
+    // Non-finite text coordinate disables `text_bounds` for the whole page (fail closed).
+    for bad in [f64::NAN, f64::INFINITY] {
+        let mut bad_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+        bad_lines[0].ink = vec![[bad, 0.0, 10.0, 10.0]];
+        let painted: Vec<_> = bad_lines.into_iter().map(|line| crate::Painted::new(0, line)).collect();
+        budget.start_page(&painted);
+        assert_eq!(budget.text_bounds, None);
+        assert!(!budget.outside_text(&[out_a]));
+    }
+
+    // Empty `areas` short-circuits before calling `hides` even when `text_bounds` is `None`.
+    budget.comparisons = 0;
+    assert_eq!(budget.hidden_text(&lines, true, &[], |_| true).unwrap(), None);
+    assert_eq!(budget.comparisons, 0);
+}
