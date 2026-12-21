@@ -349,5 +349,35 @@ mod tests {
         font.set(b"Encoding".to_vec(), Object::Ref(cmap1));
         doc.add(Object::Dict(font));
         assert!(!cid_over_limit(&doc, &crate::objects(&doc)));
+
+        // Exhausting `MAX_CONTENT_BYTES` on page 1 stops before page 2 and before trailing objects.
+        let full_budget_stream = Stream::flate(Dict::new(), &vec![b' '; MAX_CONTENT_BYTES]);
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+            ],
+            "",
+        );
+        doc.add(Object::Stream(full_budget_stream.clone()));
+        doc.add(Object::Stream(Stream::flate(Dict::new(), &all_four_ops())));
+        assert!(!exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
+
+        // Exhausting `MAX_CONTENT_BYTES` on the sole page stops before the second-pass object scan.
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+            ],
+            "",
+        );
+        doc.add(Object::Stream(full_budget_stream));
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        doc.add(Object::Stream(Stream::flate(form, &all_four_ops())));
+        assert!(!exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
     }
 }

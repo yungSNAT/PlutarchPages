@@ -683,5 +683,13 @@ mod tests {
         assert!(uris.contains(&format!("pdfcraft://doc/{}/page/1/image", d50.0).as_str()));
         assert!(uris.contains(&format!("pdfcraft://doc/{}/page/50/image", d50.0).as_str()));
         assert_eq!(uris.iter().filter(|u| u.starts_with(&format!("pdfcraft://doc/{}/page/", d50.0))).count(), 50);
+
+        // `with_compact(true)` limits `tools/list` to the compact core set plus discovery tools.
+        let mut compact = McpServer::new(Automation::new()).with_compact(true);
+        let reply = compact.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        let names: Vec<&str> = parsed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"tool_search") && names.contains(&"tool_call"));
+        assert_eq!(names.len(), super::COMPACT_CORE_TOOLS.len() + 2);
     }
 }
