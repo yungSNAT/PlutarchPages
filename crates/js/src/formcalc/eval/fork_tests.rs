@@ -102,7 +102,7 @@ fn arg_values_keeping_enforces_max_list_cap() {
     let mut interp = interp(&mut host);
     let big = Val::List(vec![Val::Num(1.0); MAX_LIST + 1]);
     interp.declare("big", big);
-    assert_eq!(interp.arg_values_keeping(&[Expr::Ident("big".into())], true), Err(LIST_TOO_LONG.into()));
+    assert_eq!(interp.arg_values_keeping(&[Expr::Ident("big".into())], true, false), Err(LIST_TOO_LONG.into()));
 }
 
 #[test]
