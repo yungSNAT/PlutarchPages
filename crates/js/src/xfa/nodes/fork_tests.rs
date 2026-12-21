@@ -79,10 +79,12 @@ fn direct_node_index_and_descendants_cover_error_and_gone_paths() {
 
     let mut h = XHost::new(Arc::new(sample_form()), false, "form1[0]", &XfaDoc::default());
     assert!(descendants_named(&h, 0, "f", MAX_DEPTH + 1).is_empty());
+    assert!(descendant_instances(&h, 0, "f", MAX_DEPTH + 1).is_empty());
     if let Some(last) = h.nodes.last_mut() {
         last.gone = true;
     }
     assert!(descendants_named(&h, 0, "f", 0).is_empty());
+    assert!(descendant_instances(&h, 0, "f", 0).is_empty());
 }
 
 #[test]
