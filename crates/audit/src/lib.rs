@@ -44,9 +44,9 @@
 //!
 //! The audit fails closed: any content that cannot be read (an undecodable content stream,
 //! malformed annotations, form XObjects nested deeper than 32 or in a cycle, a form whose text
-//! can't be read, an appearance without a box, text in a tiling pattern or a Type 3 glyph, which
-//! it does not read, more than 4,096 graphics states saved at once) is an error, never an empty
-//! finding list.
+//! can't be read, an appearance without a box, text in a tiling pattern, Type 3 glyph or
+//! soft-mask transparency group, which it does not read, more than 4,096 graphics states saved at
+//! once) is an error, never an empty finding list.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -136,8 +136,9 @@ pub enum AuditError {
     /// the text reader's form limits. It could be text a cover hides.
     #[error("page {}: the text of a form XObject could not be read", .0 + 1)]
     UnreadForms(usize),
-    /// A tiling pattern's cell or a Type 3 font's glyph procedure shows text. The audit doesn't
-    /// place what they draw, so it can't say whether a cover hides it.
+    /// A tiling pattern's cell, a Type 3 font's glyph procedure or an ExtGState soft-mask
+    /// transparency group shows text. The audit doesn't place what they draw, so it can't say
+    /// whether a cover hides it.
     #[error("page {}: {} shows text, which the audit does not read", .0 + 1, .1)]
     UncheckedText(usize, &'static str),
     /// An annotation's appearance has no usable `/BBox`, so where it draws can't be worked out.
