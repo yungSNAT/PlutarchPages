@@ -801,6 +801,30 @@ mod tests {
         assert_eq!(subtype(doc, page4[0]), "Text");
     }
 
+    fn assert_palette_appearances(doc: &Document, form_page: ObjectId, fields: &[ObjectId]) {
+        let page = doc.get_dictionary(form_page).unwrap();
+        let body = content_of(doc, page.get(b"Contents").unwrap().as_reference().unwrap());
+        // Print-only panel, from the left margin to x = 250 with 4 pt corners.
+        assert!(body.contains("0.4 0.008 0.235 rg\n65.2 98 m\n246 98 l\n"));
+        let named = |name: &str| fields.iter().map(|&id| doc.get_dictionary(id).unwrap()).find(|d| string(d.get(b"T").unwrap()) == name).unwrap();
+        let appearance =
+            |field: &Dictionary, key: &[u8]| content_of(doc, field.get(b"AP").unwrap().as_dict().unwrap().get(key).unwrap().as_reference().unwrap());
+        let list = appearance(named("interests"), b"N");
+        for row in ["1 29.5 232.8 13.5 re", "1 16 232.8 13.5 re"] {
+            assert!(list.contains(&format!("1 0.827 0.165 rg\n{row}\nf\n")));
+        }
+        for (state, background) in [(b"N", "0 0 0 rg"), (b"D", "0.6 0 0.141 rg")] {
+            let button = appearance(named("hello"), state);
+            assert!(button.starts_with(background));
+            assert!(button.contains("0.898 0.894 0.886 rg\nBT /HeBo 9 Tf 40.135 7.75 Td (Run JavaScript: app.alert) Tj ET"));
+        }
+        let note = refs(page.get(b"Annots").unwrap()).into_iter().find(|&id| subtype(doc, id) == "Text").unwrap();
+        let icon = appearance(doc.get_dictionary(note).unwrap(), b"N");
+        assert!(icon.starts_with("1 0.827 0.165 rg\n0 0 0 RG\n"));
+        assert!(icon.contains("19.5 16.5 l\n"));
+        assert!(icon.contains("3.5 19.5 l\n"));
+    }
+
     fn assert_form_and_catalog(doc: &Document) {
         // The form page is the thirteenth kid, with every field in the AcroForm.
         let catalog = doc.catalog().unwrap();
@@ -810,6 +834,7 @@ mod tests {
         let form_page = refs(root.get(b"Kids").unwrap())[12];
         let acroform = doc.get_dictionary(catalog.get(b"AcroForm").unwrap().as_reference().unwrap()).unwrap();
         assert_eq!(acroform.get(b"Fields").unwrap().as_array().unwrap().len(), 13);
+        assert_palette_appearances(doc, form_page, &refs(acroform.get(b"Fields").unwrap()));
         assert!(!acroform.get(b"NeedAppearances").unwrap().as_bool().unwrap());
         let form_annots = refs(doc.get_dictionary(form_page).unwrap().get(b"Annots").unwrap());
         assert_eq!(form_annots.len(), 18);
