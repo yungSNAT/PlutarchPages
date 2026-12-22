@@ -153,3 +153,117 @@ fn ok_on_an_alert_without_an_ok_button_is_an_invalid_answer() {
     }
     assert_eq!(session.run(job("app.alert('q', 0, 1);"), &[Some("1".into())]).result.as_deref(), Some("1"));
 }
+
+#[test]
+fn export_saves_when_launch_is_missing_or_null_and_opens_for_a_numeric_string() {
+    let out = run(
+        "exportDataObject({ cName: 'a' }); exportDataObject('b', null, null, null); exportDataObject({ cName: 'c', nLaunch: '1' });",
+        &Event::doc("Console"),
+        &DocInfo::default(),
+        &[],
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(
+        out.requests,
+        [
+            Request::OpenAttachment { name: "a".into(), open: false },
+            Request::OpenAttachment { name: "b".into(), open: false },
+            Request::OpenAttachment { name: "c".into(), open: true },
+        ]
+    );
+}
+
+#[test]
+fn export_data_object_notices_ignored_named_and_positional_options() {
+    let eval = |script: &str| run(script, &Event::doc("Console"), &DocInfo::default(), &[], &[], Limits::default());
+
+    let clean = eval(
+        "this.exportDataObject({ cName: 'Guide.pdf', nLaunch: 2 }); \
+         this.exportDataObject({ cName: 'Guide.pdf', cDIPath: undefined, bAllowAuth: null }); \
+         exportDataObject('notes.txt', null, undefined, 1);",
+    );
+    assert_eq!(clean.error, None, "{:?}", clean.error);
+    assert!(clean.console.is_empty(), "{:?}", clean.console);
+
+    let shadowed =
+        eval("var child = Object.create({ cDIPath: '/x' }); child.cName = 'Guide.pdf'; child.cDIPath = undefined; this.exportDataObject(child);");
+    assert_eq!(shadowed.error, None, "{:?}", shadowed.error);
+    assert!(shadowed.console.is_empty(), "{:?}", shadowed.console);
+
+    let named = eval(
+        "this.exportDataObject({ cName: 'a.pdf', cDIPath: '/tmp/a.pdf' }); \
+         this.exportDataObject({ cName: 'b.pdf', bAllowAuth: true }); \
+         this.exportDataObject({ cName: 'c.pdf', cDIPath: '/tmp/c.pdf', bAllowAuth: true });",
+    );
+    assert_eq!(named.error, None, "{:?}", named.error);
+    assert_eq!(named.console.len(), 2, "{:?}", named.console);
+    assert!(named.console.iter().any(|l| l.contains("cDIPath")), "{:?}", named.console);
+    assert!(named.console.iter().any(|l| l.contains("bAllowAuth")), "{:?}", named.console);
+
+    let pos = eval("exportDataObject('notes.txt', '/tmp/n.txt', true, 1);");
+    assert_eq!(pos.error, None, "{:?}", pos.error);
+    assert_eq!(pos.console.len(), 2, "{:?}", pos.console);
+    assert_eq!(pos.requests, [Request::OpenAttachment { name: "notes.txt".into(), open: true }]);
+
+    let arr = eval("exportDataObject(['arr.txt'], '/tmp/arr.txt');");
+    assert_eq!(arr.error, None, "{:?}", arr.error);
+    assert_eq!(arr.console.len(), 1, "{:?}", arr.console);
+    assert!(arr.console.iter().any(|l| l.contains("cDIPath")), "{:?}", arr.console);
+    assert_eq!(arr.requests, [Request::OpenAttachment { name: "arr.txt".into(), open: false }]);
+
+    let callable_pos = eval("exportDataObject(function f() {}, '/tmp/fn.txt');");
+    assert_eq!(callable_pos.error, None, "{:?}", callable_pos.error);
+    assert_eq!(callable_pos.console.len(), 1, "{:?}", callable_pos.console);
+    assert!(callable_pos.console.iter().any(|l| l.contains("cDIPath")), "{:?}", callable_pos.console);
+
+    let callable_prop = eval("var f = function(){}; f.cDIPath = '/x'; exportDataObject(f);");
+    assert_eq!(callable_prop.error, None, "{:?}", callable_prop.error);
+    assert!(callable_prop.console.is_empty(), "{:?}", callable_prop.console);
+}
+
+#[test]
+fn export_data_object_skips_proxy_traps_and_bypasses_console_budget() {
+    let eval = |script: &str| run(script, &Event::doc("Console"), &DocInfo::default(), &[], &[], Limits::default());
+
+    let inherited = eval("var o = Object.create({ cDIPath: '/tmp/x', bAllowAuth: true }); o.cName = 'Guide.pdf'; this.exportDataObject(o);");
+    assert_eq!(inherited.error, None, "{:?}", inherited.error);
+    assert_eq!(inherited.console.len(), 2, "{:?}", inherited.console);
+
+    let getter = eval(
+        "var o = { cName: 'Guide.pdf' }; \
+         Object.defineProperty(o, 'cDIPath', { get() { throw new Error('getter ran'); } }); \
+         this.exportDataObject(o);",
+    );
+    assert_eq!(getter.error, None, "{:?}", getter.error);
+    assert!(getter.console.iter().any(|l| l.contains("cDIPath")), "{:?}", getter.console);
+
+    let proxy = eval(
+        "var trap = { has() { throw new Error('has trap'); }, \
+                      getOwnPropertyDescriptor() { throw new Error('gopd trap'); }, \
+                      getPrototypeOf() { throw new Error('proto trap'); } }; \
+         this.exportDataObject(new Proxy({ cName: 'p1.pdf', cDIPath: '/tmp/x', nLaunch: 2 }, trap)); \
+         var child = Object.create(new Proxy({}, trap)); child.cName = 'p2.pdf'; \
+         this.exportDataObject(child);",
+    );
+    assert_eq!(proxy.error, None, "{:?}", proxy.error);
+    assert!(proxy.console.is_empty(), "{:?}", proxy.console);
+    assert_eq!(
+        proxy.requests,
+        [Request::OpenAttachment { name: "p1.pdf".into(), open: true }, Request::OpenAttachment { name: "p2.pdf".into(), open: false }]
+    );
+
+    let deep =
+        eval("var p = { cDIPath: '/tmp/x' }; for (var i = 0; i < 70; i++) p = Object.create(p); p.cName = 'deep.pdf'; this.exportDataObject(p);");
+    assert_eq!(deep.error, None, "{:?}", deep.error);
+    assert!(deep.console.is_empty(), "{:?}", deep.console);
+
+    let full = eval(
+        "for (var i = 0; i < 1000; i++) console.println('line ' + i); \
+         this.exportDataObject({ cName: 'Guide.pdf', cDIPath: '/tmp/x' });",
+    );
+    assert_eq!(full.error, None, "{:?}", full.error);
+    assert_eq!(full.console.len(), crate::xfa::MAX_CONSOLE + 1);
+    assert!(full.console.last().is_some_and(|l| l.contains("cDIPath")), "{:?}", full.console.last());
+}
