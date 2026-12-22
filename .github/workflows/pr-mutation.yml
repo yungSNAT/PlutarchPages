@@ -120,11 +120,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
-          # Code inside #[cfg(windows)] or #[cfg(target_os = "windows")] items
-          # never compiles on Linux, so its mutants would all be reported as
-          # missed. Only exclude whole modules or unambiguous names. Line
-          # numbers move when a pull request edits the file.
+          # Code inside #[cfg(windows)], #[cfg(target_os = "windows")] or
+          # #[cfg(target_os = "macos")] items never compiles on Linux, so its
+          # mutants would all be reported as missed. Only exclude whole modules
+          # or unambiguous names. Line numbers move when a pull request edits
+          # the file.
           skip=(
+            --exclude apps/pdfcraft/src/apple_events.rs
             --exclude apps/pdfcraft/src/motion.rs
             --exclude crates/sign/src/windows.rs
             -E '^apps/pdfcraft/src/main\.rs:.*(replace | in )(taskbar_icon|install_taskbar_icon|set_taskbar_icon|windows_display_gpus)( |$)'
