@@ -198,19 +198,20 @@ impl Tally {
     }
 }
 
-/// Search all encodings in one bounded pass, including overlapping matches.
-fn pattern_matches<'a>(
-    patterns: impl IntoIterator<Item = (usize, &'a [u8])>,
-    hay: &[u8],
-    ctx: &Ctx,
-    mut found: impl FnMut(usize, usize, usize) -> bool,
-) -> Option<()> {
-    const MAX_PATTERNS: usize = 100_000;
-    const MAX_PATTERN_BYTES: usize = 16 << 20;
-    const MAX_MATCHES: usize = 1 << 20;
-    if !ctx.charge(hay.len()) {
-        return None;
-    }
+const MAX_PATTERNS: usize = 100_000;
+const MAX_PATTERN_BYTES: usize = 16 << 20;
+const MAX_MATCHES: usize = 1 << 20;
+
+/// Patterns and their owners in byte order. Build the automaton only for searches
+/// that cannot be answered by looking up a few exact spans.
+pub(super) struct CompiledPatterns<'a> {
+    patterns: Vec<&'a [u8]>,
+    owners: Vec<Vec<usize>>,
+    min_len: usize,
+    matcher: std::cell::OnceCell<Option<aho_corasick::AhoCorasick>>,
+}
+
+fn compile_patterns<'a>(patterns: impl IntoIterator<Item = (usize, &'a [u8])>, ctx: &Ctx) -> Option<CompiledPatterns<'a>> {
     let mut map: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
     let (mut bytes, mut links) = (0usize, 0usize);
     for (owner, pattern) in patterns {
@@ -235,23 +236,69 @@ fn pattern_matches<'a>(
             owners.push(owner);
         }
     }
-    // A removed line is searched both alone and with a one-byte separator. Charge all
-    // patterns first, then avoid building an automaton when only three spans can match.
-    let Some(last) = hay.len().checked_sub(1) else { return Some(()) };
-    if map.keys().all(|pattern| pattern.len() >= last) {
-        // Same order as overlapping matches: earliest end first, longest first on ties.
-        // Each owner link can match at most twice, so 2 * MAX_PATTERNS < MAX_MATCHES.
-        for (start, end) in [(0, last), (0, hay.len()), (1, hay.len())] {
-            for &owner in map.get(hay.get(start..end)?).into_iter().flatten() {
-                if !ctx.charge(1) || !found(owner, start, end) {
-                    return None;
-                }
+    let min_len = map.keys().map(|p| p.len()).min().unwrap_or(usize::MAX);
+    let (patterns, owners) = map.into_iter().unzip();
+    Some(CompiledPatterns { patterns, owners, min_len, matcher: std::cell::OnceCell::new() })
+}
+
+impl<'a> CompiledPatterns<'a> {
+    pub(super) fn bytes(needles: &'a [Needle], min: usize, ctx: &Ctx) -> Option<Self> {
+        let patterns = needles.iter().enumerate().filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice())));
+        compile_patterns(patterns, ctx)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    pub(super) fn hits(&self, hay: &[u8], ctx: &Ctx) -> Option<Vec<usize>> {
+        let mut found = BTreeSet::new();
+        search_patterns(self, hay, ctx, |i, _, _| {
+            found.insert(i);
+            true
+        })?;
+        Some(found.into_iter().collect())
+    }
+}
+
+/// Search all encodings in one bounded pass, including overlapping matches.
+fn pattern_matches<'a>(
+    patterns: impl IntoIterator<Item = (usize, &'a [u8])>,
+    hay: &[u8],
+    ctx: &Ctx,
+    found: impl FnMut(usize, usize, usize) -> bool,
+) -> Option<()> {
+    search_patterns(&compile_patterns(patterns, ctx)?, hay, ctx, found)
+}
+
+fn search_patterns(compiled: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx, mut found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
+    if !ctx.charge(hay.len()) {
+        return None;
+    }
+    // Removed lines are searched alone and with a one-byte separator. Look up only the
+    // possible spans in overlapping-match order: earliest end, then longest first.
+    let spans: &[(usize, usize)] = match hay.len().checked_sub(compiled.min_len) {
+        None => return Some(()),
+        Some(0) => &[(0, hay.len())],
+        Some(1) => &[(0, compiled.min_len), (0, hay.len()), (1, hay.len())],
+        Some(2..) => return search_overlaps(compiled, hay, ctx, found),
+    };
+    // Each owner link can match at most twice, so 2 * MAX_PATTERNS < MAX_MATCHES.
+    for &(start, end) in spans {
+        let span = hay.get(start..end)?;
+        let Ok(index) = compiled.patterns.binary_search(&span) else { continue };
+        for &owner in &compiled.owners[index] {
+            if !ctx.charge(1) || !found(owner, start, end) {
+                return None;
             }
         }
-        return Some(());
     }
-    let matcher = aho_corasick::AhoCorasick::new(map.keys()).ok()?;
-    let owners: Vec<Vec<usize>> = map.into_values().collect();
+    Some(())
+}
+
+fn search_overlaps(compiled: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx, mut found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
+    let matcher = compiled.matcher.get_or_init(|| aho_corasick::AhoCorasick::new(&compiled.patterns).ok()).as_ref()?;
+    let owners = &compiled.owners;
     let mut matches = 0usize;
     for hit in matcher.find_overlapping_iter(hay) {
         for &owner in owners.get(hit.pattern().as_usize())? {
@@ -272,9 +319,17 @@ pub(super) fn key_counts(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx) ->
 /// [`key_counts`] of the needles at least `min` long, so a one-letter needle can't use up the match
 /// limits of a search it takes no part in.
 fn key_counts_from(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx, min: usize) -> Option<Vec<(usize, usize)>> {
+    count_keys(&compile_keys(needles, raw, min, ctx)?, hay, ctx)
+}
+
+pub(super) fn compile_keys<'a>(needles: &'a [Needle], raw: bool, min: usize, ctx: &Ctx) -> Option<CompiledPatterns<'a>> {
     let patterns = needles.iter().enumerate().filter(|(_, n)| n.raw_view == raw && n.at_least(min)).map(|(i, n)| (i, n.key.as_bytes()));
+    compile_patterns(patterns, ctx)
+}
+
+pub(super) fn count_keys(patterns: &CompiledPatterns<'_>, hay: &str, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
     let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    pattern_matches(patterns, hay.as_bytes(), ctx, |i, a, b| {
+    search_patterns(patterns, hay.as_bytes(), ctx, |i, a, b| {
         let hits = spans.entry(i).or_default();
         if hits.len() >= MAX_COUNTED {
             return false;
@@ -301,22 +356,19 @@ fn key_counts_from(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx, min: usi
 }
 
 pub(super) fn bytes_hits(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<usize>> {
-    let patterns = needles.iter().enumerate().filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice())));
-    let mut found = BTreeSet::new();
-    pattern_matches(patterns, hay, ctx, |i, _, _| {
-        found.insert(i);
-        true
-    })?;
-    Some(found.into_iter().collect())
+    CompiledPatterns::bytes(needles, min, ctx)?.hits(hay, ctx)
 }
 
 /// A larger count is incomplete evidence, never a silently truncated count.
 pub(super) const MAX_COUNTED: usize = 1 << 16;
 
 pub(super) fn bytes_counts(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
-    let patterns = needles.iter().enumerate().filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice())));
+    count_bytes(&CompiledPatterns::bytes(needles, min, ctx)?, hay, ctx)
+}
+
+fn count_bytes(patterns: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
     let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    pattern_matches(patterns, hay, ctx, |i, a, b| {
+    search_patterns(patterns, hay, ctx, |i, a, b| {
         let hits = spans.entry(i).or_default();
         if hits.len() >= MAX_COUNTED {
             return false;
@@ -938,5 +990,75 @@ mod tests {
         let clean_rep = acc3.reps.get(&Surface::EmbeddedFiles).unwrap();
         assert!(clean_rep.problems.is_empty(), "{:?}", clean_rep.problems);
         assert_eq!((clean_rep.scanned, clean_rep.survivors), (1, 0));
+    }
+
+    #[test]
+    fn short_searches_use_exact_spans_before_building_a_reusable_matcher() {
+        let ctx = Ctx::new(HashSet::new());
+        let set = compile_patterns([(0, b"abc".as_slice()), (1, b"abcd"), (2, b"bcd"), (3, b"abc")], &ctx).unwrap();
+        assert!(set.hits(b"ab", &ctx).unwrap().is_empty());
+        assert_eq!(set.hits(b"abc", &ctx).unwrap(), [0, 3]);
+        for (hay, built) in [(b"abcd".as_slice(), false), (b"abcd!", true)] {
+            let mut spans = Vec::new();
+            search_patterns(&set, hay, &ctx, |owner, start, end| {
+                spans.push((owner, start, end));
+                true
+            })
+            .unwrap();
+            assert_eq!(spans, [(0, 0, 3), (3, 0, 3), (1, 0, 4), (2, 1, 4)]);
+            assert_eq!(set.matcher.get().is_some(), built);
+        }
+        assert_eq!(set.hits(b"ababc", &ctx).unwrap(), [0, 3]);
+    }
+
+    #[test]
+    fn repeated_key_counts_pay_for_the_new_text_and_preserve_raw_owners() {
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "SECRET".into(), Some(0));
+        add_needle(&mut needles, false, "SEC".into(), Some(1));
+        add_needle(&mut needles, true, "RAWKEY".into(), Some(2));
+        add_needle(&mut needles, false, "X".into(), Some(3));
+
+        let ctx = Ctx::new(HashSet::new());
+        let keys = compile_keys(&needles, false, MIN_NEEDLE, &ctx).unwrap();
+        assert_eq!(count_keys(&keys, "RAWKEY X xxSECRET xx SECRET", &ctx), Some(vec![(0, 2), (1, 2)]));
+        let after_keys = ctx.work.get();
+        assert_eq!(count_keys(&keys, "nothing", &ctx), Some(Vec::new()));
+        assert_eq!(ctx.work.get(), after_keys + 7);
+        let raw = compile_keys(&needles, true, 0, &ctx).unwrap();
+        assert_eq!(count_keys(&raw, "SECRET RAWKEY", &ctx), Some(vec![(2, 1)]));
+    }
+
+    #[test]
+    fn compiled_pattern_and_match_limits_enforce_exact_boundaries() {
+        let ctx = Ctx::new(HashSet::new());
+
+        // Exact MAX_PATTERN_BYTES (512 * 32_768 == 16 MiB) with a common prefix.
+        let mut pats: Vec<Vec<u8>> = (0u16..512)
+            .map(|i| {
+                let mut p = vec![b'a'; 32_768];
+                p[32_766] = (i >> 8) as u8;
+                p[32_767] = (i & 0xFF) as u8;
+                p
+            })
+            .collect();
+        let exact = pats.iter().enumerate().map(|(i, p)| (i, p.as_slice()));
+        assert!(compile_patterns(exact, &ctx).is_some());
+        pats.push(vec![b'b']);
+        let over = pats.iter().enumerate().map(|(i, p)| (i, p.as_slice()));
+        assert!(compile_patterns(over, &ctx).is_none());
+
+        // Exact MAX_PATTERNS owner links succeed; MAX_PATTERNS + 1 fails.
+        assert!(compile_patterns((0..MAX_PATTERNS).map(|i| (i, b"a".as_slice())), &ctx).is_some());
+        assert!(compile_patterns((0..=MAX_PATTERNS).map(|i| (i, b"a".as_slice())), &ctx).is_none());
+
+        // Exact MAX_MATCHES succeeds; MAX_MATCHES + 1 fails.
+        let single = compile_patterns([(0, b"a".as_slice())], &ctx).unwrap();
+        assert_eq!(single.hits(&vec![b'a'; MAX_MATCHES], &ctx), Some(vec![0]));
+        assert_eq!(single.hits(&vec![b'a'; MAX_MATCHES + 1], &ctx), None);
+
+        // Exact MAX_COUNTED succeeds; MAX_COUNTED + 1 fails.
+        assert_eq!(count_keys(&single, &"a".repeat(MAX_COUNTED), &ctx), Some(vec![(0, MAX_COUNTED)]));
+        assert_eq!(count_keys(&single, &"a".repeat(MAX_COUNTED + 1), &ctx), None);
     }
 }
