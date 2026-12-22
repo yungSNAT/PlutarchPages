@@ -36,9 +36,11 @@ impl AppleEvents {
             inbox
                 .drain()
                 .into_iter()
-                .map(|e| match e {
-                    Event::Open(paths) => OsEvent::Open(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect()),
-                    Event::Quit => OsEvent::Quit,
+                .filter_map(|e| match e {
+                    Event::Open(paths) => Some(OsEvent::Open(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())),
+                    Event::Quit => Some(OsEvent::Quit),
+                    // Ignore unhandled Apple events (such as GetURL) and future non-exhaustive variants.
+                    _ => None,
                 })
                 .collect()
         })
