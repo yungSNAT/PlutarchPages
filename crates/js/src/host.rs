@@ -70,6 +70,13 @@ impl Host {
         }
     }
 
+    /// Record a host notice in the console without charging the script's console or byte budgets.
+    pub(crate) fn notice(&mut self, msg: &'static str) {
+        if !self.console.iter().any(|l| l == msg) {
+            self.console.push(msg.to_string());
+        }
+    }
+
     /// Record `r`, its names and URLs cut to a message's length, up to [`xfa::MAX_EFFECTS`]
     /// requests and the run's byte budget.
     pub(crate) fn request(&mut self, r: Request) -> bool {

@@ -1,3 +1,6 @@
+use boa_engine::builtins::proxy::Proxy;
+use boa_engine::property::PropertyKey;
+
 use super::document::{
     get_field, get_nth_field_name, get_template, noop, num_fields, page_num_get, page_num_set, print, reset_form, spawn_page_from_template,
     submit_form, template_object,
@@ -206,10 +209,59 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
     Ok((name, launch == 1.0 || launch == 2.0))
 }
 
+const IGNORED_DI_PATH: &str = "exportDataObject ignored cDIPath; PdfCraft lets the user choose where to save attached files";
+const IGNORED_ALLOW_AUTH: &str = "exportDataObject ignored bAllowAuth; PdfCraft does not pass script credentials when exporting attached files";
+
+/// Whether `obj` or a plain prototype in its chain defines `key` to a non-nullish value (or as an
+/// accessor), stopping at any `Proxy` so no `has`, `getOwnPropertyDescriptor`, `getPrototypeOf` or
+/// getter runs.
+fn has_plain_key(obj: &JsObject, key: &str) -> bool {
+    const MAX_PROTO_DEPTH: usize = 64;
+    let prop = PropertyKey::from(JsString::from(key));
+    let mut cur = Some(obj.clone());
+    for _ in 0..MAX_PROTO_DEPTH {
+        let Some(next) = cur else { break };
+        if next.is::<Proxy>() {
+            return false;
+        }
+        if let Some(desc) = next.borrow().properties().get(&prop) {
+            return desc.value().is_none_or(|v| !v.is_undefined() && !v.is_null());
+        }
+        cur = next.prototype();
+    }
+    false
+}
+
+/// Notices for ignored `exportDataObject` options (`cDIPath`, `bAllowAuth`) in either named or
+/// positional form, inspected without running getters or `Proxy` traps.
+pub(crate) fn data_object_notices(args: &[JsValue]) -> Vec<&'static str> {
+    let first = arg(args, 0);
+    let set = |i| {
+        let v = arg(args, i);
+        !v.is_undefined() && !v.is_null()
+    };
+    let (has_path, has_auth) = match first.as_object().filter(|o| !o.is_array() && !o.is_callable()) {
+        Some(o) => (has_plain_key(&o, "cDIPath"), has_plain_key(&o, "bAllowAuth")),
+        None => (set(1), set(2)),
+    };
+    let mut notices = Vec::new();
+    if has_path {
+        notices.push(IGNORED_DI_PATH);
+    }
+    if has_auth {
+        notices.push(IGNORED_ALLOW_AUTH);
+    }
+    notices
+}
+
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open) = data_object(args, ctx)?;
-    host(ctx)?.borrow_mut().request(Request::OpenAttachment { name, open });
+    let mut h = host(ctx)?.borrow_mut();
+    for msg in data_object_notices(args) {
+        h.notice(msg);
+    }
+    h.request(Request::OpenAttachment { name, open });
     Ok(JsValue::undefined())
 }
 

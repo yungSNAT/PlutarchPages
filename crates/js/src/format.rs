@@ -1,6 +1,8 @@
+use std::ops::RangeInclusive;
+
 use super::host::{arg, error, s, text};
 use super::run::{MAX_PRINTF_OUTPUT_BYTES, MAX_PRINTF_WIDTH_PRECISION};
-use super::{Context, JsDate, JsResult, JsString, JsValue, formcalc};
+use super::{Context, JsDate, JsObject, JsResult, JsString, JsValue, formcalc};
 
 /// `util.printf(cFormat, …)`: `%[,n][+ 0#][width][.prec](d|f|s|x)`, where `,0` groups
 /// thousands with commas (the default), `,1` doesn't, `,2` uses `.` and `,`, `,3` uses `.`
@@ -33,13 +35,13 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             chars.next();
             sep = chars.next().and_then(|d| d.to_digit(10)).unwrap_or(0) as u8;
         }
-        let (mut plus, mut space, mut zero) = (false, false, false);
+        let (mut plus, mut space, mut zero, mut alternate) = (false, false, false, false);
         while let Some(&f) = chars.peek() {
             match f {
                 '+' => plus = true,
                 ' ' => space = true,
                 '0' => zero = true,
-                '#' => {}
+                '#' => alternate = true,
                 _ => break,
             }
             chars.next();
@@ -70,7 +72,7 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
                 let n = v.to_number(ctx)?;
                 let p = if conv == 'd' { 0 } else { prec.unwrap_or(6) };
                 let n = if conv == 'd' { n.trunc() } else { n };
-                let mut t = group(&format!("{:.*}", p, n.abs()), sep);
+                let mut t = group(&format_decimal(n, conv, p, alternate), sep);
                 if n < 0.0 {
                     t.insert(0, '-');
                 } else if plus {
@@ -102,6 +104,15 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         }
     }
     Ok(s(&out))
+}
+
+/// Format the magnitude of a `%d` or `%f` value, keeping the decimal point for `%#.0f` on finite values.
+fn format_decimal(n: f64, conv: char, p: usize, alternate: bool) -> String {
+    let mut raw = format!("{:.*}", p, n.abs());
+    if alternate && conv == 'f' && p == 0 && n.is_finite() {
+        raw.push('.');
+    }
+    raw
 }
 
 /// Group the integer part of a plain decimal number per `util.printf`'s `,n` flag.
@@ -305,6 +316,18 @@ fn printd_names() -> Names {
     if printd_english() { ENGLISH } else { names() }
 }
 
+/// Read one integer date component from `date`, rejecting non-finite, fractional or out-of-range
+/// values so untrusted `Date` overrides cannot overflow or wrap.
+fn date_part(date: &JsObject, method: &str, range: RangeInclusive<f64>, ctx: &mut Context) -> JsResult<i64> {
+    let func = date.get(JsString::from(method), ctx)?;
+    let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
+    let v = func.call(&JsValue::from(date.clone()), &[], ctx)?.to_number(ctx)?;
+    if !v.is_finite() || v.fract() != 0.0 || !range.contains(&v) {
+        return Err(error("invalid date"));
+    }
+    Ok(v as i64)
+}
+
 /// `util.printd(cFormat, oDate)`: yyyy yy mmmm mmm mm m dddd ddd dd d HH H hh h MM M ss s tt,
 /// and the numeric formats 0 (D:yyyymmddHHMMss), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
 pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -320,17 +343,13 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     };
     let d = arg(args, 1);
     let Some(date) = d.as_object() else { return Err(error("util.printd needs a Date")) };
-    let mut part = |m: &str| -> JsResult<i64> {
-        let func = date.get(JsString::from(m), ctx)?;
-        let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
-        let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
-        if v.is_nan() {
-            return Err(error("invalid date"));
-        }
-        Ok(v as i64)
-    };
-    let (y, mo, day, wd, h, mi, sec) =
-        (part("getFullYear")?, part("getMonth")?, part("getDate")?, part("getDay")?, part("getHours")?, part("getMinutes")?, part("getSeconds")?);
+    let y = date_part(&date, "getFullYear", -271_821.0..=275_760.0, ctx)?;
+    let mo = date_part(&date, "getMonth", 0.0..=11.0, ctx)?;
+    let day = date_part(&date, "getDate", 1.0..=31.0, ctx)?;
+    let wd = date_part(&date, "getDay", 0.0..=6.0, ctx)?;
+    let h = date_part(&date, "getHours", 0.0..=23.0, ctx)?;
+    let mi = date_part(&date, "getMinutes", 0.0..=59.0, ctx)?;
+    let sec = date_part(&date, "getSeconds", 0.0..=59.0, ctx)?;
     let mut out = String::new();
     let (months, months_short, days, days_short) = printd_names();
     let b = fmt.as_bytes();

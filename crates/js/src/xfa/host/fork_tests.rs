@@ -59,3 +59,15 @@ fn long_values_are_cut_effects_past_the_limit_are_dropped_and_console_bytes_are_
     assert!(h.console.is_empty());
     assert!(h.notes().iter().any(|n| n.contains("MiB")), "{:?}", h.notes());
 }
+
+#[test]
+fn xfa_host_notice_bypasses_console_and_byte_budgets_and_deduplicates() {
+    let mut h = one_field_host();
+    h.kept = MAX_PAYLOAD;
+    h.console = vec!["line".into(); MAX_CONSOLE];
+    h.notice("ignored option");
+    h.notice("ignored option");
+    assert_eq!(h.console.len(), MAX_CONSOLE + 1);
+    assert_eq!(h.console.last().map(String::as_str), Some("ignored option"));
+    assert!(h.notes().is_empty(), "{:?}", h.notes());
+}

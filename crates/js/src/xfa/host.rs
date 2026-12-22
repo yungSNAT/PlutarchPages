@@ -266,6 +266,13 @@ impl XHost {
         }
     }
 
+    /// Record a host notice in the console without charging the script's console or byte budgets.
+    pub(crate) fn notice(&mut self, msg: &'static str) {
+        if !self.console.iter().any(|l| l == msg) {
+            self.console.push(msg.to_string());
+        }
+    }
+
     /// What the limits left out.
     pub(crate) fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();

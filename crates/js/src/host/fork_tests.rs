@@ -12,6 +12,17 @@ fn a_console_line_past_the_byte_budget_is_dropped_and_counted() {
 }
 
 #[test]
+fn host_notice_bypasses_console_and_byte_budgets_and_deduplicates() {
+    let mut h = Host { kept: xfa::MAX_PAYLOAD, console: vec!["line".into(); xfa::MAX_CONSOLE], ..bare_host() };
+    h.notice("ignored option");
+    h.notice("ignored option");
+    assert_eq!(h.console.len(), xfa::MAX_CONSOLE + 1);
+    assert_eq!(h.console.last().map(String::as_str), Some("ignored option"));
+    assert_eq!(h.kept, xfa::MAX_PAYLOAD);
+    assert_eq!(h.dropped, 0);
+}
+
+#[test]
 fn a_long_focus_name_is_clipped_before_it_is_kept() {
     let mut h = bare_host();
     assert!(h.request(Request::Focus("f".repeat(5000))));
