@@ -2,7 +2,7 @@
 //!
 //! Checks the object-graph accessibility requirements that can be decided statically:
 //! - PDF 2.0 or later file version (PDF/UA-2);
-//! - XMP metadata identifying `pdfuaid:part` (`1` or `2`) and a non-empty document title
+//! - XMP metadata identifying `pdfuaid:part` (`1` or `2`), the 2024 revision for PDF/UA-2 and a non-empty document title
 //!   (XMP `dc:title` is mandatory in PDF/UA-2);
 //! - `/MarkInfo << /Marked true >>`, `/ViewerPreferences << /DisplayDocTitle true >>`,
 //!   and catalog `/Lang`;
@@ -131,10 +131,6 @@ fn dict_bool_true(doc: &Document, dict: &Dict, key: &[u8]) -> bool {
     dict.get(key).is_some_and(|v| matches!(&*doc.resolve(v), Object::Bool(true)))
 }
 
-fn namespace_uri(doc: &Document, ns_obj: &Object) -> Option<String> {
-    doc.resolve(ns_obj).as_dict().and_then(|d| dict_text(doc, d, b"NS"))
-}
-
 fn is_valid_struct_type(doc: &Document, dict: &Dict) -> bool {
     dict.get(b"Type").is_none_or(|v| doc.resolve(v).as_name() == Some(b"StructElem"))
 }
@@ -160,6 +156,9 @@ fn check_xmp(doc: &Document, part: UaPart, out: &mut Vec<Issue>) {
             }
         }
         UaPart::Ua2 => {
+            if xmp::identifier(&x, xmp::PDFUA_ID, "rev").as_deref() != Some("2024") {
+                out.push(ua_issue("5", "The PDF/UA-2 metadata must identify pdfuaid:rev as 2024"));
+            }
             if xmp::title_x_default(&x).is_none_or(|t| t.is_empty()) {
                 out.push(ua_issue("8.10.2", "The PDF/UA-2 document has no XMP dc:title"));
             }
@@ -190,6 +189,8 @@ fn check_catalog(doc: &Document, cat: &Dict, part: UaPart, out: &mut Vec<Issue>)
 
 struct WalkState<'a> {
     part: UaPart,
+    /// Check PDF/UA-2 element references until the first unregistered namespace is reported.
+    namespaces: Option<HashSet<ObjRef>>,
     visited: HashSet<ObjRef>,
     nodes: usize,
     struct_elems: usize,
@@ -267,11 +268,9 @@ fn is_pdf2_standard_role(role: &[u8]) -> bool {
     (STANDARD_ROLES.contains(&role) && !PDF17_ONLY_ROLES.contains(&role)) || PDF2_ONLY_ROLES.contains(&role) || heading_level(role).is_some()
 }
 
-fn has_pdf2_namespace(doc: &Document, root_dict: &Dict) -> bool {
-    root_dict
-        .get(b"Namespaces")
-        .and_then(|o| doc.resolve(o).as_array().cloned())
-        .is_some_and(|arr| arr.iter().any(|entry| namespace_uri(doc, entry).as_deref() == Some(PDF2_SSN)))
+fn declared_namespaces(doc: &Document, root: &Dict) -> HashSet<ObjRef> {
+    let array = root.get(b"Namespaces").map(|o| doc.resolve(o));
+    array.as_deref().and_then(Object::as_array).into_iter().flatten().filter_map(Object::as_ref).collect()
 }
 
 fn is_pdf2_document_elem(doc: &Document, dict: &Dict, role_map: Option<&Dict>) -> bool {
@@ -299,8 +298,9 @@ fn check_struct_tree(doc: &Document, cat: &Dict, part: UaPart, out: &mut Vec<Iss
         out.push(ua_issue(struct_clause, "The document has no structure tree (/StructTreeRoot)"));
         return;
     };
-    if part == UaPart::Ua2 && !has_pdf2_namespace(doc, root_dict) {
-        out.push(ua_issue("8.2.2", "The structure tree does not declare the PDF 2.0 standard structure namespace (http://iso.org/pdf2/ssn)"));
+    let namespaces = (part == UaPart::Ua2).then(|| declared_namespaces(doc, root_dict));
+    if namespaces.as_ref().is_some_and(HashSet::is_empty) {
+        out.push(ua_issue("8.2.2", "The structure tree has no registered namespaces in /Namespaces"));
     }
     let Some(kids) = root_dict.get(b"K") else {
         out.push(ua_issue(struct_clause, "The structure tree (/StructTreeRoot) has no children"));
@@ -313,6 +313,7 @@ fn check_struct_tree(doc: &Document, cat: &Dict, part: UaPart, out: &mut Vec<Iss
     }
     let mut state = WalkState {
         part,
+        namespaces,
         visited: HashSet::new(),
         nodes: 0,
         struct_elems: 0,
@@ -365,13 +366,13 @@ fn walk_kids(doc: &Document, obj: &Object, depth: usize, state: &mut WalkState<'
     }
 }
 
-fn resolve_role(doc: &Document, role_map: Option<&Dict>, raw: &[u8]) -> Vec<u8> {
+fn resolve_role(doc: &Document, role_map: Option<&Dict>, raw: &[u8], hops: usize) -> Vec<u8> {
     let mut current = raw.to_vec();
     let Some(map) = role_map else {
         return current;
     };
     let mut seen: HashSet<Vec<u8>> = HashSet::new();
-    for _ in 0..MAX_ROLE_MAP_HOPS {
+    for _ in 0..hops {
         if !seen.insert(current.clone()) {
             break;
         }
@@ -383,8 +384,8 @@ fn resolve_role(doc: &Document, role_map: Option<&Dict>, raw: &[u8]) -> Vec<u8> 
     current
 }
 
-fn resolve_pdf17_role(doc: &Document, role_map: Option<&Dict>, raw_role: &[u8]) -> Option<Vec<u8>> {
-    let role = resolve_role(doc, role_map, raw_role);
+fn resolve_pdf17_role(doc: &Document, role_map: Option<&Dict>, raw_role: &[u8], hops: usize) -> Option<Vec<u8>> {
+    let role = resolve_role(doc, role_map, raw_role, hops);
     is_standard_role(&role).then_some(role)
 }
 
@@ -392,22 +393,25 @@ fn resolve_in_ns(doc: &Document, ns_obj: &Object, raw_role: &[u8], role_map: Opt
     let mut current_ns = doc.resolve(ns_obj);
     let mut current_role = raw_role.to_vec();
     let mut seen: HashSet<(String, Vec<u8>)> = HashSet::new();
-    for _ in 0..MAX_ROLE_MAP_HOPS {
+    let mut remaining = MAX_ROLE_MAP_HOPS;
+    loop {
         let ns_dict = current_ns.as_dict()?;
         let uri = dict_text(doc, ns_dict, b"NS")?;
         if uri == PDF2_SSN {
             return is_pdf2_standard_role(&current_role).then_some((current_role, StandardNs::Pdf2));
         }
         if uri == PDF17_SSN {
-            return resolve_pdf17_role(doc, role_map, &current_role).map(|r| (r, StandardNs::Pdf17));
+            return resolve_pdf17_role(doc, role_map, &current_role, remaining).map(|r| (r, StandardNs::Pdf17));
         }
+        // Only a mapping consumes a hop. Its final standard namespace is still readable.
+        remaining = remaining.checked_sub(1)?;
         if !seen.insert((uri, current_role.clone())) {
             return None;
         }
         let map = ns_dict.get(b"RoleMapNS").map(|o| doc.resolve(o))?;
         let target = map.as_dict()?.get(&current_role)?;
         match &*doc.resolve(target) {
-            Object::Name(name) => return resolve_pdf17_role(doc, role_map, name).map(|r| (r, StandardNs::Pdf17)),
+            Object::Name(name) => return resolve_pdf17_role(doc, role_map, name, remaining).map(|r| (r, StandardNs::Pdf17)),
             Object::Array(arr) => {
                 let [role_obj, next_ns] = arr.as_slice() else { return None };
                 current_role = doc.resolve(role_obj).as_name()?.to_vec();
@@ -416,19 +420,25 @@ fn resolve_in_ns(doc: &Document, ns_obj: &Object, raw_role: &[u8], role_map: Opt
             _ => return None,
         }
     }
-    None
 }
 
 fn resolve_ua2_role(doc: &Document, dict: &Dict, raw_role: &[u8], role_map: Option<&Dict>) -> Option<(Vec<u8>, StandardNs)> {
     let Some(ns_obj) = dict.get(b"NS") else {
-        return resolve_pdf17_role(doc, role_map, raw_role).map(|r| (r, StandardNs::Pdf17));
+        return resolve_pdf17_role(doc, role_map, raw_role, MAX_ROLE_MAP_HOPS).map(|r| (r, StandardNs::Pdf17));
     };
     resolve_in_ns(doc, ns_obj, raw_role, role_map)
 }
 
 fn inspect_struct_elem(doc: &Document, dict: &Dict, raw_role: &[u8], state: &mut WalkState<'_>, out: &mut Vec<Issue>) {
+    // ISO 32000-2 Tables 354 and 355 require the element's own NS reference in Namespaces.
+    if let (Some(ids), Some(ns)) = (&state.namespaces, dict.get(b"NS"))
+        && ns.as_ref().is_none_or(|id| !ids.contains(&id))
+    {
+        out.push(ua_issue("8.2.2", "A structure element references a namespace missing from /Namespaces"));
+        state.namespaces = None;
+    }
     let resolved = match state.part {
-        UaPart::Ua1 => resolve_pdf17_role(doc, state.role_map, raw_role),
+        UaPart::Ua1 => resolve_pdf17_role(doc, state.role_map, raw_role, MAX_ROLE_MAP_HOPS),
         UaPart::Ua2 => resolve_ua2_role(doc, dict, raw_role, state.role_map).map(|(role, _)| role),
     };
     let Some(role) = resolved else {
