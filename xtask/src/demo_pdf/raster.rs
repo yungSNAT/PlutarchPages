@@ -8,15 +8,8 @@ const CY: f64 = 0.131_825_904;
 const SPAN: f64 = 0.018;
 const MAX_ITER: u32 = 700;
 
-/// Gradient stops for the smooth escape-time colouring, matching the showcase palette.
-const STOPS: &[(f64, [f64; 3])] = &[
-    (0.00, [15.0, 24.0, 48.0]),
-    (0.18, [42.0, 111.0, 219.0]),
-    (0.38, [26.0, 158.0, 143.0]),
-    (0.58, [242.0, 193.0, 78.0]),
-    (0.78, [228.0, 87.0, 46.0]),
-    (1.00, [251.0, 248.0, 242.0]),
-];
+/// The showcase palette from black to platinum. Choose a single entry after supersampling.
+const PALETTE: [[u8; 3]; 7] = [[0, 0, 0], [102, 2, 60], [112, 41, 99], [0, 94, 184], [155, 119, 53], [255, 211, 42], [229, 228, 226]];
 
 /// Render the Mandelbrot set (2×2 supersampled) and encode it as an RGB PNG.
 pub fn mandelbrot_png(size: u32) -> Result<Vec<u8>> {
@@ -24,16 +17,13 @@ pub fn mandelbrot_png(size: u32) -> Result<Vec<u8>> {
     let step = SPAN / f64::from(size);
     for py in 0..size {
         for px in 0..size {
-            let mut acc = [0.0f64; 3];
+            let mut shade = 0.0;
             for (sx, sy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
                 let re = CX + (f64::from(px) + sx - f64::from(size) / 2.0) * step;
                 let im = CY - (f64::from(py) + sy - f64::from(size) / 2.0) * step;
-                let c = colour(escape(re, im));
-                for (a, v) in acc.iter_mut().zip(c) {
-                    *a += v / 4.0;
-                }
+                shade += tone(escape(re, im)) / 4.0;
             }
-            rgb.extend(acc.map(|v| v.round().clamp(0.0, 255.0) as u8));
+            rgb.extend(colour(shade));
         }
     }
 
@@ -58,21 +48,17 @@ fn escape(re: f64, im: f64) -> Option<f64> {
     None
 }
 
-fn colour(mu: Option<f64>) -> [f64; 3] {
+fn tone(mu: Option<f64>) -> f64 {
     let Some(mu) = mu else {
-        return [11.0, 18.0, 38.0];
+        return 0.0;
     };
     // Cycle the palette on a log scale so detail shows at every depth.
     let t = (mu.max(1.0).ln() * 0.9).fract();
-    let t = if t < 0.5 { t * 2.0 } else { 2.0 - t * 2.0 };
-    for pair in STOPS.windows(2) {
-        let ((t0, c0), (t1, c1)) = (pair[0], pair[1]);
-        if t <= t1 {
-            let f = (t - t0) / (t1 - t0);
-            return [0, 1, 2].map(|i| c0[i] + (c1[i] - c0[i]) * f);
-        }
-    }
-    STOPS[STOPS.len() - 1].1
+    1.0 - (2.0 * t - 1.0).abs()
+}
+
+fn colour(shade: f64) -> [u8; 3] {
+    PALETTE[(shade * (PALETTE.len() - 1) as f64).round() as usize]
 }
 
 /// Standard base64 (RFC 4648) with padding, for `data:` URIs.
@@ -107,14 +93,21 @@ mod tests {
     fn mandelbrot_png_and_colour_helpers_render_valid_png() {
         assert!(super::escape(0.0, 0.0).is_none());
         assert!(super::escape(2.0, 2.0).is_some());
-        assert_eq!(super::colour(None), [11.0, 18.0, 38.0]);
-        let low = super::colour(Some(1.0));
-        let mid = super::colour(Some(10.0));
-        let fallback = super::colour(Some(f64::INFINITY));
-        assert!(low[0] >= 0.0 && mid[0] >= 0.0);
-        assert_eq!(fallback, super::STOPS[super::STOPS.len() - 1].1);
+        assert_eq!(super::colour(super::tone(None)), [0, 0, 0]);
+        assert_eq!(super::colour(super::tone(Some(1.0))), [0, 0, 0]);
+        assert_eq!(super::colour(super::tone(Some(10.0))), [102, 2, 60]);
+        assert_eq!(super::colour(super::tone(Some(f64::INFINITY))), [0, 0, 0]);
+        assert_eq!(super::colour(super::tone(Some(2.0))), [255, 211, 42]);
+        assert_eq!(super::colour(0.5), [0, 94, 184]);
+        assert_eq!(super::colour(1.0), [229, 228, 226]);
 
         let png = super::mandelbrot_png(8).unwrap();
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let image = craft_image_codecs::decode(&png).unwrap();
+        let pixels = image.as_u8().unwrap().as_chunks::<3>().0;
+        assert_eq!(pixels.len(), 64);
+        assert!(pixels.iter().all(|rgb| super::PALETTE.contains(rgb)));
+        assert_eq!(pixels[0], [112, 41, 99]);
+        assert_eq!(pixels[2], [102, 2, 60]);
     }
 }
