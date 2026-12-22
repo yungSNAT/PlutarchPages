@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, whole_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendant_instances, instances,
     resolve_som,
 };
 
@@ -110,13 +110,18 @@ impl Interp<'_> {
         }
     }
 
+    /// First non-null element of a list, used when a list is coerced to a single value.
+    fn first_non_null<'a>(&self, items: &'a [Val]) -> Option<&'a Val> {
+        items.iter().find(|x| !self.is_null(x))
+    }
+
     pub(super) fn to_num(&self, v: &Val) -> f64 {
         match v {
             Val::Null => 0.0,
             Val::Num(n) => *n,
             Val::Str(s) => whole_num(s).unwrap_or(0.0),
             Val::Node(i) => self.to_num(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(0.0, |x| self.to_num(x)),
+            Val::List(items) => self.first_non_null(items).map_or(0.0, |x| self.to_num(x)),
             _ => 0.0,
         }
     }
@@ -127,7 +132,7 @@ impl Interp<'_> {
             Val::Num(n) => num_text(*n),
             Val::Str(s) => s.clone(),
             Val::Node(i) => self.to_str(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(String::new(), |x| self.to_str(x)),
+            Val::List(items) => self.first_non_null(items).map_or(String::new(), |x| self.to_str(x)),
             Val::Host => "host".into(),
             Val::Layout => "layout".into(),
             Val::Event => "event".into(),
@@ -146,7 +151,7 @@ impl Interp<'_> {
                 let d = self.node_value(*i);
                 self.truthy(&d)
             }
-            Val::List(items) => !items.is_empty(),
+            Val::List(items) => self.first_non_null(items).is_some_and(|x| self.truthy(x)),
             _ => true,
         }
     }
@@ -155,7 +160,7 @@ impl Interp<'_> {
         match v {
             Val::Null => true,
             Val::Node(i) => self.node(*i).is_none_or(|n| n.value.is_empty()),
-            Val::List(items) => items.is_empty(),
+            Val::List(items) => self.first_non_null(items).is_none(),
             _ => false,
         }
     }
@@ -429,7 +434,7 @@ impl Interp<'_> {
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
                 }
             }
             other => {

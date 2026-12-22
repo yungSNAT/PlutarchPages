@@ -7766,8 +7766,67 @@ fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
     assert_eq!(got, [(None, "page_open();"), (Some("anim"), "start();"), (Some("anim"), "start();"), (None, "screen();")]);
     let close = page_scripts(&doc, 0, PageEvent::Close);
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
-    assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
+    assert_eq!(got, [(Some("anim"), "stop();"), (None, "close()")], "annotations close before the page; a URI action is not a script");
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
+}
+
+#[test]
+fn page_close_runs_annotations_before_page_and_open_runs_page_first() {
+    let collect = |doc: &Document, event: PageEvent| -> Vec<(Option<String>, String)> {
+        page_scripts(doc, 0, event).into_iter().map(|s| (s.field, s.script)).collect()
+    };
+
+    // Full page with own /O and /C plus two annotations with distinct /PO, /PV, /PC and /PI scripts.
+    let full = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (page_o) >> /C << /S /JavaScript /JS (page_c) >> >> /Annots [4 0 R 5 0 R] >>"
+            .into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [0 0 50 20] /P 3 0 R /AA << /PO << /S /JavaScript /JS (w_po) >> /PV << /S /JavaScript /JS (w_pv) >> /PC << /S /JavaScript /JS (w_pc) >> /PI << /S /JavaScript /JS (w_pi) >> >> >>"
+            .into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [60 0 80 20] /AA << /PO << /S /JavaScript /JS (s_po) >> /PV << /S /JavaScript /JS (s_pv) >> /PC << /S /JavaScript /JS (s_pc) >> /PI << /S /JavaScript /JS (s_pi) >> >> >>"
+            .into(),
+    ]);
+    assert_eq!(
+        collect(&full, PageEvent::Open),
+        vec![
+            (None, "page_o".into()),
+            (Some("first".into()), "w_po".into()),
+            (Some("first".into()), "w_pv".into()),
+            (None, "s_po".into()),
+            (None, "s_pv".into()),
+        ],
+    );
+    assert_eq!(
+        collect(&full, PageEvent::Close),
+        vec![
+            (Some("first".into()), "w_pc".into()),
+            (Some("first".into()), "w_pi".into()),
+            (None, "s_pc".into()),
+            (None, "s_pi".into()),
+            (None, "page_c".into()),
+        ],
+    );
+
+    // Page-only /O and /C with no /Annots.
+    let page_only = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (only_o) >> /C << /S /JavaScript /JS (only_c) >> >> >>".into(),
+    ]);
+    assert_eq!(collect(&page_only, PageEvent::Open), vec![(None, "only_o".into())]);
+    assert_eq!(collect(&page_only, PageEvent::Close), vec![(None, "only_c".into())]);
+
+    // Annotations-only /PO, /PV, /PC and /PI with no page /AA.
+    let annots_only = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (only_w) /Rect [0 0 50 20] /P 3 0 R /AA << /PO << /S /JavaScript /JS (w_po) >> /PV << /S /JavaScript /JS (w_pv) >> /PC << /S /JavaScript /JS (w_pc) >> /PI << /S /JavaScript /JS (w_pi) >> >> >>"
+            .into(),
+    ]);
+    assert_eq!(collect(&annots_only, PageEvent::Open), vec![(Some("only_w".into()), "w_po".into()), (Some("only_w".into()), "w_pv".into())]);
+    assert_eq!(collect(&annots_only, PageEvent::Close), vec![(Some("only_w".into()), "w_pc".into()), (Some("only_w".into()), "w_pi".into())]);
 }
 
 #[test]
