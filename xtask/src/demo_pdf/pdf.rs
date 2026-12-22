@@ -21,18 +21,18 @@ impl Rgb {
 /// The showcase palette (mirrors the CSS custom properties in showcase.html).
 pub mod colors {
     use super::Rgb;
-    pub const INK: Rgb = Rgb::hex(0x16213b);
-    pub const INK_2: Rgb = Rgb::hex(0x4a5268);
-    pub const INK_3: Rgb = Rgb::hex(0x7b8196);
-    pub const PAPER: Rgb = Rgb::hex(0xfbf8f2);
-    pub const RULE: Rgb = Rgb::hex(0xe2dccf);
-    pub const FIELD: Rgb = Rgb::hex(0xfffdf8);
-    pub const ACCENT: Rgb = Rgb::hex(0xe4572e);
-    pub const BLUE: Rgb = Rgb::hex(0x2a6fdb);
-    pub const TEAL: Rgb = Rgb::hex(0x1a9e8f);
-    pub const GOLD: Rgb = Rgb::hex(0xe9a100);
-    pub const HIGHLIGHT: Rgb = Rgb::hex(0xffe066);
-    pub const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
+    pub const INK: Rgb = Rgb::hex(0x000000);
+    pub const INK_2: Rgb = Rgb::hex(0x2a2727);
+    pub const INK_3: Rgb = Rgb::hex(0x5b5b63);
+    pub const PAPER: Rgb = Rgb::hex(0xe5e4e2);
+    pub const RULE: Rgb = Rgb::hex(0x9b7735);
+    pub const FIELD: Rgb = PAPER;
+    pub const ACCENT: Rgb = Rgb::hex(0x990024);
+    pub const BLUE: Rgb = Rgb::hex(0x005eb8);
+    pub const PURPLE: Rgb = Rgb::hex(0x66023c);
+    pub const GOLD: Rgb = Rgb::hex(0xffd32a);
+    pub const NEUTRAL: Rgb = Rgb::hex(0xa8a8b4);
+    pub const PASSED: Rgb = Rgb::hex(0x0f4b32);
 }
 
 /// A PDF text string: plain literal for ASCII, UTF-16BE with BOM otherwise.
