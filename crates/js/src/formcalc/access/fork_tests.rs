@@ -133,3 +133,118 @@ fn an_empty_field_reads_as_null_in_arithmetic() {
     assert_eq!(eval_on(&root, "form1[0].empty[0]", "HasValue(-$)").result.as_deref(), Some("0"));
     assert_eq!(eval_on(&root, "form1[0].flag[0]", "-$").result.as_deref(), Some("-1"));
 }
+
+#[test]
+fn list_scalar_coercions_use_first_non_null_value() {
+    let root = Arc::new(form1(vec![
+        field("empty0", "form1[0].empty0[0]", "", true),
+        field("empty1", "form1[0].empty1[0]", "", true),
+        field("seven", "form1[0].seven[0]", "7", true),
+        field("text", "form1[0].text[0]", "ok", false),
+    ]));
+    let mut host = XHost::new(root, false, "form1[0].seven[0]", &XfaDoc::default());
+    let find = |h: &XHost, name: &str| h.nodes.iter().position(|n| &*n.name == name).unwrap();
+    let (empty0, empty1, seven, text) = (find(&host, "empty0"), find(&host, "empty1"), find(&host, "seven"), find(&host, "text"));
+    let interp = interp(&mut host);
+
+    // Empty and all-null lists (raw values and empty nodes) coerce as null.
+    for list in [Val::List(vec![]), Val::List(vec![Val::Null, Val::Null]), Val::List(vec![Val::Node(empty0), Val::Node(empty1)])] {
+        assert!(interp.is_null(&list), "{list:?}");
+        assert_eq!(interp.to_num(&list), 0.0, "{list:?}");
+        assert_eq!(interp.to_str(&list), "", "{list:?}");
+        assert!(!interp.truthy(&list), "{list:?}");
+    }
+
+    // Leading-null lists skip leading nulls and coerce the first non-null item.
+    for list in [Val::List(vec![Val::Null, Val::Num(7.0)]), Val::List(vec![Val::Node(empty0), Val::Node(seven)])] {
+        assert!(!interp.is_null(&list), "{list:?}");
+        assert_eq!(interp.to_num(&list), 7.0, "{list:?}");
+        assert_eq!(interp.to_str(&list), "7", "{list:?}");
+        assert!(interp.truthy(&list), "{list:?}");
+    }
+    for list in [Val::List(vec![Val::Null, Val::Str("ok".into())]), Val::List(vec![Val::Node(empty0), Val::Node(text)])] {
+        assert!(!interp.is_null(&list), "{list:?}");
+        assert_eq!(interp.to_num(&list), 0.0, "{list:?}");
+        assert_eq!(interp.to_str(&list), "ok", "{list:?}");
+        assert!(!interp.truthy(&list), "{list:?}");
+    }
+
+    // Multiple non-null items: the first non-null element wins, not the last.
+    let multi_num = Val::List(vec![Val::Num(3.0), Val::Num(9.0)]);
+    assert!(!interp.is_null(&multi_num));
+    assert_eq!(interp.to_num(&multi_num), 3.0);
+    assert_eq!(interp.to_str(&multi_num), "3");
+    assert!(interp.truthy(&multi_num));
+
+    let zero_first = Val::List(vec![Val::Null, Val::Num(0.0), Val::Num(9.0)]);
+    assert!(!interp.is_null(&zero_first));
+    assert_eq!(interp.to_num(&zero_first), 0.0);
+    assert_eq!(interp.to_str(&zero_first), "0");
+    assert!(!interp.truthy(&zero_first));
+
+    let multi_str = Val::List(vec![Val::Str("ok".into()), Val::Str("later".into())]);
+    assert_eq!(interp.to_str(&multi_str), "ok");
+}
+
+#[test]
+fn list_scalar_coercions_stay_consistent_across_operators_and_builtins() {
+    let make_row = |idx: usize, empty_v: &str, num_v: &str, text_v: &str, multi_v: &str, zero_v: &str| {
+        let som = format!("form1[0].row[{idx}]");
+        row(
+            "row",
+            som.clone(),
+            idx,
+            (1, 5),
+            vec![
+                field("all_empty", &format!("{som}.all_empty[0]"), empty_v, true),
+                field("num", &format!("{som}.num[0]"), num_v, true),
+                field("text", &format!("{som}.text[0]"), text_v, false),
+                field("multi", &format!("{som}.multi[0]"), multi_v, true),
+                field("zero_first", &format!("{som}.zero_first[0]"), zero_v, true),
+            ],
+        )
+    };
+    let root = form1(vec![make_row(0, "", "", "", "3", "0"), make_row(1, "", "7", "ok", "9", "9"), field("flag", "form1[0].flag[0]", "1", true)]);
+    let ok = |script: &str| {
+        let out = eval_on(&root, "form1[0].flag[0]", script);
+        assert_eq!(out.error, None, "{script} -> {:?}", out.error);
+        out.result.unwrap_or_default()
+    };
+
+    // Empty list and all-null node list behave as null across all scalar operators and builtins.
+    for expr in [r#"xfa.resolveNodes("$form..missing[*]")"#, "row[*].all_empty"] {
+        assert_eq!(ok(&format!("HasValue({expr})")), "0", "{expr}");
+        assert_eq!(ok(&format!("(-{expr}) == null")), "1", "{expr}");
+        assert_eq!(ok(&format!("({expr} + null) == null")), "1", "{expr}");
+        assert_eq!(ok(&format!("{expr} + 1")), "1", "{expr}");
+        assert_eq!(ok(&format!("Concat({expr}) == null")), "1", "{expr}");
+        assert_eq!(ok(&format!("Len({expr}) == null")), "1", "{expr}");
+        assert_eq!(ok(&format!("Str({expr}, 3, 0) == null")), "1", "{expr}");
+        assert_eq!(ok(&format!("if ({expr}) then 1 else 0 endif")), "0", "{expr}");
+    }
+
+    // Leading-null numeric list `[empty, "7"]`.
+    assert_eq!(ok("HasValue(row[*].num)"), "1");
+    assert_eq!(ok("-row[*].num"), "-7");
+    assert_eq!(ok("row[*].num + 1"), "8");
+    assert_eq!(ok("row[*].num + null"), "7");
+    assert_eq!(ok(r#"Concat(row[*].num, "!")"#), "7!");
+    assert_eq!(ok("Len(row[*].num)"), "1");
+    assert_eq!(ok("Str(row[*].num, 3, 0)"), "  7");
+    assert_eq!(ok("if (row[*].num) then 1 else 0 endif"), "1");
+
+    // Leading-null string list `[empty, "ok"]`.
+    assert_eq!(ok("HasValue(row[*].text)"), "1");
+    assert_eq!(ok(r#"Concat(row[*].text, "!")"#), "ok!");
+    assert_eq!(ok("Len(row[*].text)"), "2");
+    assert_eq!(ok("if (row[*].text) then 1 else 0 endif"), "0");
+
+    // Multi-non-null lists `["3", "9"]` and `["0", "9"]`: first non-null wins.
+    assert_eq!(ok("HasValue(row[*].multi)"), "1");
+    assert_eq!(ok("-row[*].multi"), "-3");
+    assert_eq!(ok("row[*].multi + 1"), "4");
+    assert_eq!(ok(r#"Concat(row[*].multi, "!")"#), "3!");
+    assert_eq!(ok("Len(row[*].multi)"), "1");
+    assert_eq!(ok("Str(row[*].multi, 3, 0)"), "  3");
+    assert_eq!(ok("if (row[*].zero_first) then 1 else 0 endif"), "0");
+}

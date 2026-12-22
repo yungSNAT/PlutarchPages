@@ -79,12 +79,10 @@ fn direct_node_index_and_descendants_cover_error_and_gone_paths() {
     assert!(node_index(&bad.into(), &mut ctx).is_err());
 
     let mut h = XHost::new(Arc::new(sample_form()), false, "form1[0]", &XfaDoc::default());
-    assert!(descendants_named(&h, 0, "f", MAX_DEPTH + 1).is_empty());
     assert!(descendant_instances(&h, 0, "f", MAX_DEPTH + 1).is_empty());
     if let Some(last) = h.nodes.last_mut() {
         last.gone = true;
     }
-    assert!(descendants_named(&h, 0, "f", 0).is_empty());
     assert!(descendant_instances(&h, 0, "f", 0).is_empty());
     // A gone ancestor container must not be descended through to a live child (`!node.gone`).
     let row0 = h.nodes.iter().position(|n| &*n.name == "row" && n.index == 0).unwrap();

@@ -7,7 +7,7 @@ use crate::Limits;
 use crate::fork_test_support::{field, form1, row};
 use crate::formcalc::fork_test_support::interp;
 use crate::formcalc::{MAX_LIST, run_formcalc};
-use crate::xfa::{XHost, XfaDoc, XfaEvent, XfaNode};
+use crate::xfa::{XHost, XfaDoc, XfaEvent, XfaKind, XfaNode};
 
 fn sample_form() -> XfaNode {
     let at = |idx: usize, val: &str| {
@@ -180,4 +180,67 @@ fn text_promotes_to_a_number_only_when_all_of_it_is_one() {
     assert_eq!(run("if (\"1abc\") then 1 else 2 endif").as_deref(), Some("2"));
     assert_eq!(run("\" 12 \" + 1").as_deref(), Some("13"));
     assert_eq!(run("\"NaN\" + 1").as_deref(), Some("1"));
+}
+
+#[test]
+fn descendant_operator_stays_within_the_first_matching_branch() {
+    let subform = |name: &str, children: Vec<XfaNode>| XfaNode {
+        name: name.into(),
+        som: format!("form1[0].{name}[0]"),
+        kind: Some(XfaKind::Subform),
+        children,
+        ..Default::default()
+    };
+    let two_items = form1(vec![
+        subform("secA", vec![field("item", "form1[0].secA[0].item[0]", "10", true), field("item", "form1[0].secA[0].item[1]", "20", true)]),
+        subform("secB", vec![field("item", "form1[0].secB[0].item[0]", "30", true)]),
+        field("target", "form1[0].target[0]", "", true),
+    ]);
+    let ok = |root: &XfaNode, script: &str| {
+        let out = run_on(root, "form1[0].target[0]", script, Limits::default());
+        assert_eq!(out.error, None, "{script} -> {:?}", out.error);
+        out
+    };
+
+    // Bare `..item` (eval.rs) and indexed `..item[*]` / `..item[n]` (access.rs) stay inside `secA`.
+    assert_eq!(ok(&two_items, "Sum($form..item)").result.as_deref(), Some("30"));
+    assert_eq!(ok(&two_items, "Count($form..item)").result.as_deref(), Some("2"));
+    assert_eq!(ok(&two_items, "Sum($form..item[*])").result.as_deref(), Some("30"));
+    assert_eq!(ok(&two_items, "Count($form..item[*])").result.as_deref(), Some("2"));
+    assert_eq!(ok(&two_items, "Concat($form..item[0], \"|\", $form..item[1])").result.as_deref(), Some("10|20"));
+    assert_eq!(ok(&two_items, "Exists($form..item[2])").result.as_deref(), Some("0"));
+    assert_eq!(ok(&two_items, "$form..item[2] == null").result.as_deref(), Some("1"));
+
+    // Assignments via bare `..item` and indexed `..item[*]` / `..item[1]` must not touch `secB.item[0]`.
+    let bare = ok(&two_items, "$form..item = 77\nConcat(secA.item[0], \"|\", secA.item[1], \"|\", secB.item[0])");
+    assert_eq!(bare.result.as_deref(), Some("77|77|30"));
+    assert_eq!(
+        bare.effects,
+        vec![
+            XfaEffect::SetValue { som: "form1[0].secA[0].item[0]".into(), value: "77".into() },
+            XfaEffect::SetValue { som: "form1[0].secA[0].item[1]".into(), value: "77".into() },
+        ]
+    );
+    let indexed = ok(&two_items, "$form..item[*] = 88\nConcat(secA.item[0], \"|\", secA.item[1], \"|\", secB.item[0])");
+    assert_eq!(indexed.result.as_deref(), Some("88|88|30"));
+    assert_eq!(
+        indexed.effects,
+        vec![
+            XfaEffect::SetValue { som: "form1[0].secA[0].item[0]".into(), value: "88".into() },
+            XfaEffect::SetValue { som: "form1[0].secA[0].item[1]".into(), value: "88".into() },
+        ]
+    );
+    assert_eq!(
+        ok(&two_items, "$form..item[1] = 99\nConcat(secA.item[0], \"|\", secA.item[1], \"|\", secB.item[0])").result.as_deref(),
+        Some("10|99|30")
+    );
+
+    // A single `item` in `secA` still excludes `secB.item[0]` from `..item[1]` and `..item[*]`.
+    let one_item = form1(vec![
+        subform("secA", vec![field("item", "form1[0].secA[0].item[0]", "10", true)]),
+        subform("secB", vec![field("item", "form1[0].secB[0].item[0]", "30", true)]),
+        field("target", "form1[0].target[0]", "", true),
+    ]);
+    assert_eq!(ok(&one_item, "Concat($form..item, \"|\", Count($form..item[*]), \"|\", Exists($form..item[1]))").result.as_deref(), Some("10|1|0"));
+    assert_eq!(ok(&one_item, "$form..item = 55\nConcat(secA.item[0], \"|\", secB.item[0])").result.as_deref(), Some("55|30"));
 }
