@@ -560,12 +560,8 @@ fn can_merge_baseline_dir(sa: &Seg, sb: &Seg) -> bool {
     let h = sa.h.min(sb.h);
     let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
     let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-    (sa.cy() - sb.cy()).abs() < baseline_cy_limit(h) && sa.h > sb.h * 0.65 && sa.h < sb.h * 1.35 && joined
-}
-
-/// Whether `sa` and `sb` may merge on the same baseline in either order.
-fn can_merge_baseline(sa: &Seg, sb: &Seg) -> bool {
-    can_merge_baseline_dir(sa, sb) || can_merge_baseline_dir(sb, sa)
+    let ratio = sa.h / sb.h;
+    (sa.cy() - sb.cy()).abs() < baseline_cy_limit(h) && ratio > 0.65 && ratio < 1.35 && joined
 }
 
 /// Whether `sb` may attach as a superscript or subscript to host `sa`.
@@ -574,23 +570,25 @@ fn can_attach_script(sa: &Seg, sb: &Seg) -> bool {
     sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0] && gap < sa.h * 1.2 && sa.barcode == sb.barcode && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
 }
 
-/// Merges segment `drop` into segment `keep`, tombstoning `drop` and updating `by_cy`.
-fn merge_into(slots: &mut [Option<Seg>], by_cy: &mut BTreeSet<(CyKey, usize)>, keep: usize, drop: usize) {
-    if let Some(sb) = slots.get_mut(drop).and_then(Option::take) {
-        by_cy.remove(&(CyKey(sb.cy()), drop));
-        if let Some(sa) = slots.get_mut(keep).and_then(Option::as_mut) {
-            let old_cy = sa.cy();
-            sa.merge(sb);
-            by_cy.remove(&(CyKey(old_cy), keep));
-            by_cy.insert((CyKey(sa.cy()), keep));
-        }
-    }
+/// Only the survivor and segments that can now absorb it need another baseline search.
+fn merge_into(slots: &mut [Option<Seg>], by_cy: &mut BTreeSet<(CyKey, usize)>, pending: &mut BTreeSet<usize>, keep: usize, drop: usize) {
+    let Ok([Some(sa), other]) = slots.get_disjoint_mut([keep, drop]) else { return };
+    let Some(sb) = other.take() else { return };
+    by_cy.remove(&(CyKey(sb.cy()), drop));
+    by_cy.remove(&(CyKey(sa.cy()), keep));
+    sa.merge(sb);
+    by_cy.insert((CyKey(sa.cy()), keep));
+    pending.insert(keep);
+    let neighbours = cy_band(by_cy, sa.cy(), baseline_cy_limit(sa.h));
+    let survivor = slots.get(keep).and_then(Option::as_ref);
+    pending
+        .extend(neighbours.filter(|&i| slots.get(i).and_then(Option::as_ref).zip(survivor).is_some_and(|(s, host)| can_merge_baseline_dir(s, host))));
 }
 
 /// Returns the smallest alive segment index that can merge with `a` on the same baseline.
 fn find_baseline_partner(slots: &[Option<Seg>], by_cy: &BTreeSet<(CyKey, usize)>, a: usize, sa: &Seg) -> Option<usize> {
     cy_band(by_cy, sa.cy(), baseline_cy_limit(sa.h))
-        .filter(|&b| b != a && slots.get(b).and_then(Option::as_ref).is_some_and(|sb| can_merge_baseline(sa, sb)))
+        .filter(|&b| b != a && slots.get(b).and_then(Option::as_ref).is_some_and(|sb| can_merge_baseline_dir(sa, sb)))
         .min()
 }
 
@@ -605,58 +603,23 @@ fn find_best_host(slots: &[Option<Seg>], by_cy: &BTreeSet<(CyKey, usize)>, b: us
         .map(|(a, _)| a)
 }
 
-/// Exhaustively merges same-baseline segments reachable from `worklist`.
-fn merge_baseline_segments(slots: &mut [Option<Seg>], by_cy: &mut BTreeSet<(CyKey, usize)>, worklist: &[usize]) {
-    for &a in worklist {
-        while let Some(b) = slots.get(a).and_then(Option::as_ref).and_then(|sa| find_baseline_partner(slots, by_cy, a, sa)) {
-            merge_into(slots, by_cy, a, b);
-        }
-    }
-}
-
-/// Attaches remaining superscript and subscript segments from `candidates` to their closest host,
-/// returning the deduplicated hosts that absorbed a script.
-fn attach_scripts(slots: &mut [Option<Seg>], by_cy: &mut BTreeSet<(CyKey, usize)>, candidates: &[usize]) -> Vec<usize> {
-    let mut modified_hosts = Vec::new();
-    for &b in candidates {
-        let host = slots.get(b).and_then(Option::as_ref).and_then(|sb| find_best_host(slots, by_cy, b, sb));
-        if let Some(a) = host {
-            merge_into(slots, by_cy, a, b);
-            modified_hosts.push(a);
-        }
-    }
-    modified_hosts.sort_unstable();
-    modified_hosts.dedup();
-    modified_hosts
-}
-
-/// Collects all alive segments in the script `cy`-band of any alive segment in `hosts`, in
-/// deterministic ascending index order.
-fn script_candidates_near(slots: &[Option<Seg>], by_cy: &BTreeSet<(CyKey, usize)>, hosts: &[usize]) -> Vec<usize> {
-    let mut candidates = Vec::new();
-    for &h in hosts {
-        if let Some(sh) = slots.get(h).and_then(Option::as_ref) {
-            candidates.extend(cy_band(by_cy, sh.cy(), script_host_radius(sh.h)));
-        }
-    }
-    candidates.sort_unstable();
-    candidates.dedup();
-    candidates
-}
-
-/// Merges same-baseline segments that nearly touch (or a padded cell with the next cell of its
-/// row), then attaches remaining superscript and subscript segments to their closest host,
-/// repeating locally whenever attachments unlock further merges.
+/// Preserve the original ordered pair scan. Height and padding checks are directional, so
+/// the earliest eligible host must survive to break ties in the following script pass.
 fn merge_segments(segs: Vec<Seg>) -> Vec<Seg> {
     let mut by_cy: BTreeSet<(CyKey, usize)> = segs.iter().enumerate().map(|(i, seg)| (CyKey(seg.cy()), i)).collect();
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
-    let all: Vec<usize> = (0..slots.len()).collect();
-    merge_baseline_segments(&mut slots, &mut by_cy, &all);
-    let mut hosts = attach_scripts(&mut slots, &mut by_cy, &all);
-    while !hosts.is_empty() {
-        merge_baseline_segments(&mut slots, &mut by_cy, &hosts);
-        let candidates = script_candidates_near(&slots, &by_cy, &hosts);
-        hosts = attach_scripts(&mut slots, &mut by_cy, &candidates);
+    let mut pending: BTreeSet<_> = (0..slots.len()).collect();
+    while !pending.is_empty() {
+        while let Some(a) = pending.pop_first() {
+            if let Some(b) = slots.get(a).and_then(Option::as_ref).and_then(|sa| find_baseline_partner(&slots, &by_cy, a, sa)) {
+                merge_into(&mut slots, &mut by_cy, &mut pending, a, b);
+            }
+        }
+        for b in 0..slots.len() {
+            if let Some(a) = slots.get(b).and_then(Option::as_ref).and_then(|sb| find_best_host(&slots, &by_cy, b, sb)) {
+                merge_into(&mut slots, &mut by_cy, &mut pending, a, b);
+            }
+        }
     }
     slots.into_iter().flatten().collect()
 }
@@ -739,7 +702,9 @@ mod merge_tests {
     use std::cmp::Ordering;
     use std::collections::BTreeSet;
 
-    use super::{CyKey, Run, Seg, TextGlyph, baseline_cy_limit, can_merge_baseline_dir, cy_band, layout, merge_segments, script_host_radius};
+    use super::{
+        CyKey, Run, Seg, TextGlyph, baseline_cy_limit, can_merge_baseline_dir, cy_band, layout, merge_into, merge_segments, script_host_radius,
+    };
 
     fn glyph(text: &str, rect: [f32; 4]) -> TextGlyph {
         let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
@@ -885,6 +850,39 @@ mod merge_tests {
         assert_eq!(merged.len(), 2);
         assert!((merged[0].bbox[2] - 109.0).abs() < 1e-5);
         assert!((merged[1].bbox[2] - 100.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn stale_pairs_leave_the_surviving_segment_and_its_index_intact() {
+        let mut slots = [Some(seg(0, [0.0, 0.0, 10.0, 10.0], 10.0)), Some(seg(1, [12.0, 1.0, 22.0, 14.0], 13.0))];
+        let mut by_cy = BTreeSet::from([(CyKey(5.0), 0), (CyKey(7.5), 1)]);
+        let mut pending = BTreeSet::new();
+        merge_into(&mut slots, &mut by_cy, &mut pending, 0, 1);
+        assert_eq!(pending.pop_first(), Some(0));
+        merge_into(&mut slots, &mut by_cy, &mut pending, 0, 1);
+        merge_into(&mut slots, &mut by_cy, &mut pending, 1, 0);
+        assert!(pending.is_empty());
+        assert!(slots[0].is_some());
+        assert!(slots[1].is_none());
+        assert_eq!(by_cy.len(), 1);
+        assert!(by_cy.contains(&(CyKey(7.5), 0)));
+    }
+
+    #[test]
+    fn directed_merge_preserves_the_winning_host_of_a_tied_script() {
+        // Only segment 2 can absorb segment 0. That leaves segment 1 first in reading order,
+        // so it wins the script midway between the two lines.
+        let merged = merge_segments(vec![
+            seg(0, [0.0, 19.5, 60.0, 34.5], 15.0),
+            seg(1, [0.0, 10.5, 100.0, 25.5], 15.0),
+            seg(2, [65.0, 22.0, 100.0, 32.0], 10.0),
+            seg(3, [105.0, 18.5, 109.0, 26.5], 8.0),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].first.start, 1);
+        assert_eq!(merged[0].bbox[2], 109.0);
+        assert_eq!(merged[1].first.start, 2);
+        assert_eq!(merged[1].bbox[2], 100.0);
     }
 
     #[test]
