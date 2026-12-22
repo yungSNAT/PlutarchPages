@@ -8,7 +8,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
 
 use super::extract::extract_page;
 use super::geometry::{Finding, check_geometry};
-use super::sweep::{Acc, CompiledPatterns, Matchers, Needle, add_needle, sweep_doc, walk_strings};
+use super::sweep::{Acc, CompiledPatterns, Needle, add_needle, compile_keys, count_keys, sweep_doc, walk_strings};
 use super::util::{Ctx, count, latin1, sha256, squash, words};
 use super::{Excision, Proof, ProofOptions, SURFACES, Status, Surface};
 use crate::interp::{Mode, Removed, Scope, process};
@@ -164,10 +164,9 @@ impl Snapshot {
             }
         }
         for (src, cut, raw) in [(&src_text, &cut_text, false), (&src_raw, &cut_raw, true)] {
-            let mut matchers = Matchers::default();
-            let source = matchers.key_counts(&needles, src, raw, 0, &ctx);
-            let removed = matchers.key_counts(&needles, cut, raw, 0, &ctx);
-            match (source, removed) {
+            let patterns = compile_keys(&needles, raw, 0, &ctx);
+            let counts = |hay: &str| count_keys(patterns.as_ref()?, hay, &ctx);
+            match (counts(src), counts(cut)) {
                 (Some(source), Some(removed)) => {
                     let removed: BTreeMap<usize, usize> = removed.into_iter().collect();
                     for (i, total) in source {
