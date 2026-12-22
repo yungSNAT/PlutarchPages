@@ -360,6 +360,7 @@ fn a_colour_operator_inside_a_path_does_not_keep_the_path() {
 #[test]
 fn a_path_left_open_under_a_mark_by_other_content_refuses_the_page() {
     let mut doc = one_page(b"100 100 m 160 100 l 160 120 l 100 120 l h BT ET f", "", vec![]);
+    assert_eq!(under(&mut doc, 0, &[]), 0, "no mark means no residue");
     let rects = [[90.0, 95.0, 170.0, 125.0]];
     assert_eq!(under(&mut doc, 0, &rects), 1);
     mark(&mut doc, 0, &rects, "");
