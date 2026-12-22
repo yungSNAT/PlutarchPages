@@ -642,10 +642,10 @@ pub struct PageScript {
 /// Most annotations of one page whose actions are read.
 const MAX_PAGE_ANNOTATIONS: usize = 10_000;
 
-/// The JavaScript page `page` (0-based) runs for `event`, in the order it runs: the page's own
-/// action (`/AA /O` or `/C`), then each annotation's, in the page's `/Annots` order (`/AA /PO`
-/// then `/PV` as the page opens, `/PC` then `/PI` as it closes). Other kinds of action, and
-/// actions chained with `/Next`, are left out.
+/// The JavaScript page `page` (0-based) runs for `event`, in ISO 32000-2 lifecycle order: as
+/// the page opens, its own `/AA /O` then each annotation's `/AA /PO` then `/PV` (in `/Annots`
+/// order); as it closes, each annotation's `/AA /PC` then `/PI` (in `/Annots` order) then the
+/// page's own `/AA /C`. Other kinds of action, and actions chained with `/Next`, are left out.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
     let page_obj = doc.get(page_ref);
@@ -654,19 +654,16 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
         PageEvent::Open => (b"O", [b"PO", b"PV"]),
         PageEvent::Close => (b"C", [b"PC", b"PI"]),
     };
-    let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
     let mut out = Vec::new();
-    if let Some(action) = additional(pd).and_then(|aa| aa.get(own).cloned())
-        && let Some(script) = javascript(doc, &action, &mut budget)
-    {
-        out.push(PageScript { field: None, script });
+    if event == PageEvent::Open {
+        out.extend(own_page_script(doc, pd, own, &mut budget));
     }
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for item in annots.iter().take(MAX_PAGE_ANNOTATIONS) {
         let annot = doc.resolve(item);
         let Some(ad) = annot.as_dict() else { continue };
-        let Some(aa) = additional(ad) else { continue };
+        let Some(aa) = ad.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()) else { continue };
         let field = match item {
             Object::Ref(r) if ad.name(b"Subtype") == Some(b"Widget".as_slice()) => crate::qualified_name(doc, *r),
             _ => None,
@@ -679,7 +676,16 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
             }
         }
     }
+    if event == PageEvent::Close {
+        out.extend(own_page_script(doc, pd, own, &mut budget));
+    }
     out
+}
+
+/// The page's own `/AA` action (`key`: `/O` or `/C`), when it is a JavaScript action.
+fn own_page_script(doc: &Document, pd: &pdfcraft_cos::Dict, key: &[u8], budget: &mut pdfcraft_cos::DecodeBudget) -> Option<PageScript> {
+    let action = pd.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().and_then(|aa| aa.get(key).cloned()))?;
+    Some(PageScript { field: None, script: javascript(doc, &action, budget)? })
 }
 
 /// The script of a JavaScript action (`/S /JavaScript`); `None` for any other action.
