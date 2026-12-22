@@ -61,6 +61,23 @@ fn long_values_are_cut_effects_past_the_limit_are_dropped_and_console_bytes_are_
 }
 
 #[test]
+fn matching_script_output_does_not_suppress_a_host_notice() {
+    for script_first in [true, false] {
+        let mut h = one_field_host();
+        if script_first {
+            h.print("same".into());
+        }
+        h.notice("same");
+        h.notice("same");
+        if !script_first {
+            h.print("same".into());
+        }
+        assert_eq!(h.console, ["same", "same"]);
+        assert_eq!(h.kept, 4);
+    }
+}
+
+#[test]
 fn notices_leave_all_script_console_slots_available() {
     let mut h = one_field_host();
     h.notice("ignored option");

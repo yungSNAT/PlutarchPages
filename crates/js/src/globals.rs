@@ -263,7 +263,7 @@ fn println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue
 fn console_clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let mut h = host(ctx)?.borrow_mut();
     h.console.clear();
-    h.console_notices = 0;
+    h.console_notices.clear();
     Ok(JsValue::undefined())
 }
 

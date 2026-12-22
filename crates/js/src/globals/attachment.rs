@@ -24,7 +24,7 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
         Some(o) => o.get(js_string!("nLaunch"), ctx)?,
         None => arg(args, 3),
     };
-    let launch = if launch.is_undefined() || launch.is_null() { 0.0 } else { launch.to_number(ctx)? };
+    let launch = launch.to_number(ctx)?;
     Ok((name, launch == 1.0 || launch == 2.0))
 }
 

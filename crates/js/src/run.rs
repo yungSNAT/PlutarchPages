@@ -283,7 +283,7 @@ pub(crate) fn run_in_context(
         formatted: BTreeSet::new(),
         alerts: Vec::new(),
         console: Vec::new(),
-        console_notices: 0,
+        console_notices: Vec::new(),
         requests: Vec::new(),
         doc: doc.clone(),
         calculations: setup.calculations.to_vec(),
@@ -356,7 +356,7 @@ pub(crate) fn run_in_context(
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
         out.alerts = std::mem::take(&mut h.alerts);
         out.console = std::mem::take(&mut h.console);
-        h.console_notices = 0;
+        h.console_notices.clear();
         out.requests = std::mem::take(&mut h.requests);
         let layers = std::mem::take(&mut h.layers_changed);
         out.layers = layers.into_iter().filter_map(|i| h.doc.layers.get(i).map(|l| (i, l.on))).collect();

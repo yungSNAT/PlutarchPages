@@ -15,7 +15,7 @@ pub(crate) struct Host {
     pub(crate) formatted: BTreeSet<usize>,
     pub(crate) alerts: Vec<Message>,
     pub(crate) console: Vec<String>,
-    pub(crate) console_notices: usize,
+    pub(crate) console_notices: Vec<&'static str>,
     pub(crate) requests: Vec<Request>,
     pub(crate) doc: DocInfo,
     pub(crate) calculations: Vec<(usize, String)>,
@@ -64,7 +64,7 @@ impl Host {
     }
 
     pub(crate) fn print(&mut self, m: String) {
-        if self.console.len() >= xfa::MAX_CONSOLE + self.console_notices {
+        if self.console.len() >= xfa::MAX_CONSOLE + self.console_notices.len() {
             self.dropped = self.dropped.saturating_add(1);
         } else if self.room(m.len()) {
             self.console.push(m);
@@ -73,9 +73,9 @@ impl Host {
 
     /// Record a host notice in the console without charging the script's console or byte budgets.
     pub(crate) fn notice(&mut self, msg: &'static str) {
-        if !self.console.iter().any(|l| l == msg) {
+        if !self.console_notices.contains(&msg) {
             self.console.push(msg.to_string());
-            self.console_notices += 1;
+            self.console_notices.push(msg);
         }
     }
 

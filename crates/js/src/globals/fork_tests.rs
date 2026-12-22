@@ -155,6 +155,27 @@ fn ok_on_an_alert_without_an_ok_button_is_an_invalid_answer() {
 }
 
 #[test]
+fn export_saves_when_launch_is_missing_or_null_and_opens_for_a_numeric_string() {
+    let out = run(
+        "exportDataObject({ cName: 'a' }); exportDataObject('b', null, null, null); exportDataObject({ cName: 'c', nLaunch: '1' });",
+        &Event::doc("Console"),
+        &DocInfo::default(),
+        &[],
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(
+        out.requests,
+        [
+            Request::OpenAttachment { name: "a".into(), open: false },
+            Request::OpenAttachment { name: "b".into(), open: false },
+            Request::OpenAttachment { name: "c".into(), open: true },
+        ]
+    );
+}
+
+#[test]
 fn export_data_object_notices_ignored_named_and_positional_options() {
     let eval = |script: &str| run(script, &Event::doc("Console"), &DocInfo::default(), &[], &[], Limits::default());
 

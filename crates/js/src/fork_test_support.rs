@@ -68,7 +68,7 @@ pub(crate) fn bare_host() -> Host {
         formatted: std::collections::BTreeSet::new(),
         alerts: Vec::new(),
         console: Vec::new(),
-        console_notices: 0,
+        console_notices: Vec::new(),
         requests: Vec::new(),
         doc: DocInfo::default(),
         calculations: Vec::new(),
