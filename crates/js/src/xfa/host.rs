@@ -82,6 +82,7 @@ pub(crate) struct XHost {
     pub(crate) nodes: Vec<HNode>,
     pub(crate) effects: Vec<XfaEffect>,
     pub(crate) console: Vec<String>,
+    console_notices: Vec<&'static str>,
     pub(crate) doc: XfaDoc,
     pub(super) added: usize,
     /// Index of `this`.
@@ -136,6 +137,7 @@ impl XHost {
             nodes,
             effects: Vec::new(),
             console: Vec::new(),
+            console_notices: Vec::new(),
             doc: doc.clone(),
             added: 0,
             current,
@@ -259,10 +261,18 @@ impl XHost {
     }
 
     pub(crate) fn print(&mut self, line: String) {
-        if self.console.len() >= MAX_CONSOLE {
+        if self.console.len() >= MAX_CONSOLE + self.console_notices.len() {
             self.dropped_console += 1;
         } else if self.room(line.len()) {
             self.console.push(line);
+        }
+    }
+
+    /// Record a host notice in the console without charging the script's console or byte budgets.
+    pub(crate) fn notice(&mut self, msg: &'static str) {
+        if !self.console_notices.contains(&msg) {
+            self.console.push(msg.to_string());
+            self.console_notices.push(msg);
         }
     }
 
