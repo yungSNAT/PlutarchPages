@@ -1871,7 +1871,9 @@ s"#
         assert_eq!(o.result.as_deref(), Some("5"));
         assert_eq!(calc("table.row[1].amount"), "5");
         assert_eq!(calc("table.row.amount"), "10");
-        assert_eq!(calc("$form..amount[1]"), "5");
+        assert_eq!(calc("$form..row[1].amount"), "5");
+        assert_eq!(calc("$form..amount[0]"), "10");
+        assert_eq!(calc("Exists($form..amount[1])"), "0");
         assert_eq!(calc("table._row.count"), "2");
         assert_eq!(calc("Exists(qty) & not Exists(nothing)"), "1");
         assert_eq!(calc("HasValue(total)"), "0");
