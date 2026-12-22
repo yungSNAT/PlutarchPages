@@ -679,9 +679,8 @@ struct Walk {
     path: Vec<Op>,
     path_box: Option<[f64; 4]>,
     clip: bool,
-    /// Line-state operators (`w`, `M`, `j`, `J`, `d`, `gs`) met while a path is open: they apply to
-    /// the stroke that ends it, so the path stays whole for the hit test, and they are written
-    /// after it, kept even when the path goes.
+    /// Line and colour operators met whilst a path is open affect its paint. Keep them even
+    /// when the path itself is removed.
     pending: Vec<Op>,
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
@@ -728,16 +727,23 @@ impl Walk {
         rewrite: Vec<bool>,
     ) -> Vec<(Vec<Op>, bool)> {
         let mut processed = Vec::new();
-        for (piece, changed) in pieces.into_iter().zip(rewrite) {
-            let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed };
+        let last = pieces.len().saturating_sub(1);
+        for (index, (piece, changed)) in pieces.into_iter().zip(rewrite).enumerate() {
+            // A page's streams form one sequence. The piece receiving an open path must be
+            // rewritten too, whether the path survives its paint or is removed.
+            let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed: changed || !self.path.is_empty() };
             for op in piece {
                 self.step(doc, scope, resources, op, &mut done);
                 if self.aborted {
                     return processed;
                 }
             }
-            done.ops.append(&mut self.path);
-            done.ops.append(&mut self.pending);
+            if index == last {
+                done.ops.append(&mut self.path);
+                done.ops.append(&mut self.pending);
+            } else if !self.path.is_empty() {
+                done.changed = true;
+            }
             processed.push((done.ops, done.changed));
         }
         processed
@@ -759,8 +765,25 @@ impl Walk {
             self.pending.push(op);
             return;
         }
+        if self.colour_state(&op) {
+            if self.path.is_empty() {
+                piece.ops.push(op);
+            } else {
+                self.pending.push(op);
+            }
+            return;
+        }
         if !self.path.is_empty() {
-            // A path not ended by a painting operator: pass it through.
+            // An unrelated operator interrupted the path. Its eventual stroke width is unknown,
+            // so the current bounds cannot tell us whether the paint will touch a mark.
+            if !scope.rects.is_empty() {
+                if scope.mode == Mode::Apply {
+                    self.out.error = Some(RedactError::Refused("a path on a marked page is interrupted before its paint can be determined".into()));
+                    self.aborted = true;
+                    return;
+                }
+                self.out.residue += 1;
+            }
             piece.ops.append(&mut self.path);
             piece.ops.append(&mut self.pending);
             self.path_box = None;
@@ -805,8 +828,15 @@ impl Walk {
             b"BI" => Self::inline_image(&self.gs, scope, &mut self.out, op, piece),
             b"sh" if scope.mode == Mode::Apply => Self::shading(&self.gs, scope, &mut self.clipped, op, piece),
             b"Do" => self.draw_xobject(doc, scope, resources, op, piece),
-            // `/Name scn` selects a pattern as the fill colour; numbers select a plain colour
-            // and clear it. `cs` with a space other than /Pattern clears it too.
+            _ => Some(op),
+        };
+        piece.ops.extend(kept);
+    }
+
+    /// Track changes to pattern colours and recognise colour operators that leave a path open.
+    fn colour_state(&mut self, op: &Op) -> bool {
+        let o = op.op.as_slice();
+        match o {
             b"scn" | b"SCN" => {
                 let fill = o == b"scn";
                 let picked = op.operands.last().and_then(Object::as_name).map(<[u8]>::to_vec);
@@ -818,7 +848,6 @@ impl Walk {
                 } else {
                     self.gs.stroke_pattern = picked;
                 }
-                Some(op)
             }
             b"cs" | b"CS" => {
                 // A Pattern space is told by the name `/Pattern` alone: one named through the
@@ -833,19 +862,13 @@ impl Walk {
                         self.gs.stroke_pattern = None;
                     }
                 }
-                Some(op)
             }
-            b"g" | b"rg" | b"k" => {
-                self.gs.fill_pattern = None;
-                Some(op)
-            }
-            b"G" | b"RG" | b"K" => {
-                self.gs.stroke_pattern = None;
-                Some(op)
-            }
-            _ => Some(op),
-        };
-        piece.ops.extend(kept);
+            b"g" | b"rg" | b"k" => self.gs.fill_pattern = None,
+            b"G" | b"RG" | b"K" => self.gs.stroke_pattern = None,
+            b"sc" | b"SC" => {}
+            _ => return false,
+        }
+        true
     }
 
     /// Path construction: collects the operator and grows the path's bounding box.
