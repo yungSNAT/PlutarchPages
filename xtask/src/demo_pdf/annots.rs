@@ -641,6 +641,10 @@ mod tests {
             let built = ann.build(&mut doc, page, self_id, kind, box_rect);
             assert_eq!(built.dict.get(b"Subtype").unwrap().as_name().unwrap(), subtype);
             assert!(built.dict.has(b"AP"));
+            if matches!(kind, Kind::Polygon | Kind::PolyLine) {
+                assert_eq!(built.dict.has(b"IC"), kind == Kind::Polygon);
+                assert_eq!(built.dict.has(b"LE"), kind == Kind::PolyLine);
+            }
             assert_eq!(built.extra.len(), extra_len);
             doc.objects.insert(self_id, Object::Dictionary(built.dict));
         }
