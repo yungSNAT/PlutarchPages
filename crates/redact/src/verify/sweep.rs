@@ -270,27 +270,32 @@ fn pattern_matches<'a>(
 }
 
 fn search_patterns(compiled: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx, mut found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
-    const MAX_MATCHES: usize = 1 << 20;
     if !ctx.charge(hay.len()) {
         return None;
     }
-    // A removed line is searched both alone and with a one-byte separator. Charge all
-    // patterns first, then avoid building an automaton when only three spans can match.
-    let Some(last) = hay.len().checked_sub(1) else { return Some(()) };
-    if compiled.min_len >= last {
-        // Same order as overlapping matches: earliest end first, longest first on ties.
-        // Each owner link can match at most twice, so 2 * MAX_PATTERNS < MAX_MATCHES.
-        for (start, end) in [(0, last), (0, hay.len()), (1, hay.len())] {
-            let span = hay.get(start..end)?;
-            let Ok(index) = compiled.patterns.binary_search(&span) else { continue };
-            for &owner in &compiled.owners[index] {
-                if !ctx.charge(1) || !found(owner, start, end) {
-                    return None;
-                }
+    // Removed lines are searched alone and with a one-byte separator. Look up only the
+    // possible spans in overlapping-match order: earliest end, then longest first.
+    let spans: &[(usize, usize)] = match hay.len().checked_sub(compiled.min_len) {
+        None => return Some(()),
+        Some(0) => &[(0, hay.len())],
+        Some(1) => &[(0, compiled.min_len), (0, hay.len()), (1, hay.len())],
+        Some(2..) => return search_overlaps(compiled, hay, ctx, found),
+    };
+    // Each owner link can match at most twice, so 2 * MAX_PATTERNS < MAX_MATCHES.
+    for &(start, end) in spans {
+        let span = hay.get(start..end)?;
+        let Ok(index) = compiled.patterns.binary_search(&span) else { continue };
+        for &owner in &compiled.owners[index] {
+            if !ctx.charge(1) || !found(owner, start, end) {
+                return None;
             }
         }
-        return Some(());
     }
+    Some(())
+}
+
+fn search_overlaps(compiled: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx, mut found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
+    const MAX_MATCHES: usize = 1 << 20;
     let matcher = compiled.matcher.get_or_init(|| aho_corasick::AhoCorasick::new(&compiled.patterns).ok()).as_ref()?;
     let owners = &compiled.owners;
     let mut matches = 0usize;

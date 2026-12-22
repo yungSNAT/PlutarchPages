@@ -447,9 +447,8 @@ fn count_name_matches(names: &BTreeMap<Vec<u8>, usize>, needles: &[Needle], ctx:
     }
     for (name, &seen) in names {
         for ni in matcher.hits(name, ctx)? {
-            if let Some(total) = totals.get_mut(ni) {
-                *total = total.saturating_add(seen);
-            }
+            let total = totals.get_mut(ni)?;
+            *total = total.saturating_add(seen);
         }
     }
     Some(totals)
