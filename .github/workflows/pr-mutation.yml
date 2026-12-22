@@ -107,7 +107,7 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       # No cache matches this uninstrumented test profile on main.
-      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-mutants@27.1.0
           fallback: none
