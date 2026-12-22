@@ -61,6 +61,21 @@ fn long_values_are_cut_effects_past_the_limit_are_dropped_and_console_bytes_are_
 }
 
 #[test]
+fn notices_leave_all_script_console_slots_available() {
+    let mut h = one_field_host();
+    h.notice("ignored option");
+    h.notice("ignored option");
+    for _ in 0..MAX_CONSOLE {
+        h.print("x".into());
+    }
+    assert_eq!(h.console.len(), MAX_CONSOLE + 1);
+    assert_eq!(h.kept, MAX_CONSOLE);
+    h.print("overflow".into());
+    assert_eq!(h.console.len(), MAX_CONSOLE + 1);
+    assert_eq!(h.dropped_console, 1);
+}
+
+#[test]
 fn xfa_host_notice_bypasses_console_and_byte_budgets_and_deduplicates() {
     let mut h = one_field_host();
     h.kept = MAX_PAYLOAD;

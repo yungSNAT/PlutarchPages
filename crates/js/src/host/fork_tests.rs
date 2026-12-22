@@ -12,6 +12,21 @@ fn a_console_line_past_the_byte_budget_is_dropped_and_counted() {
 }
 
 #[test]
+fn notices_leave_all_script_console_slots_available() {
+    let mut h = bare_host();
+    h.notice("ignored option");
+    h.notice("ignored option");
+    for _ in 0..xfa::MAX_CONSOLE {
+        h.print("x".into());
+    }
+    assert_eq!(h.console.len(), xfa::MAX_CONSOLE + 1);
+    assert_eq!(h.kept, xfa::MAX_CONSOLE);
+    h.print("overflow".into());
+    assert_eq!(h.console.len(), xfa::MAX_CONSOLE + 1);
+    assert_eq!(h.dropped, 1);
+}
+
+#[test]
 fn host_notice_bypasses_console_and_byte_budgets_and_deduplicates() {
     let mut h = Host { kept: xfa::MAX_PAYLOAD, console: vec!["line".into(); xfa::MAX_CONSOLE], ..bare_host() };
     h.notice("ignored option");

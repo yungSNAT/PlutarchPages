@@ -26,6 +26,18 @@ fn printd_numbered_formats_and_twelve_hour_clock() {
 }
 
 #[test]
+fn printf_groups_complete_triples_without_a_leading_separator() {
+    let out = go("util.printf('%,0d|%,2d', 123, 123456)");
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("123|123.456")));
+}
+
+#[test]
+fn printx_handles_trailing_escapes_and_consumes_each_input_character_once() {
+    let out = go(r#"[util.printx('>A\\A9\\', '1äb3'), util.printx('X9A', '!a-4?z'), util.printx('>*?*', 'aß')].join('|')"#);
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("ÄA3\\|a4z|ASS")));
+}
+
+#[test]
 fn printx_masks_cases_escapes_and_running_out_of_source() {
     let out = go("[util.printx('?X-A9*\\\\9', '!1B2rest'), util.printx('>A<A=A', 'aBc'), util.printx('?XA9', '')].join('|')");
     assert_eq!(out.error, None, "{:?}", out.error);
