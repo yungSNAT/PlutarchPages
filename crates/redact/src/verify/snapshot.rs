@@ -8,7 +8,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
 
 use super::extract::extract_page;
 use super::geometry::{Finding, check_geometry};
-use super::sweep::{Acc, Needle, add_needle, bytes_hits, sweep_doc, walk_strings};
+use super::sweep::{Acc, CompiledPatterns, Matchers, Needle, add_needle, sweep_doc, walk_strings};
 use super::util::{Ctx, count, latin1, sha256, squash, words};
 use super::{Excision, Proof, ProofOptions, SURFACES, Status, Surface};
 use crate::interp::{Mode, Removed, Scope, process};
@@ -163,8 +163,11 @@ impl Snapshot {
                 }
             }
         }
+        let mut matchers = Matchers::default();
         for (src, cut, raw) in [(&src_text, &cut_text, false), (&src_raw, &cut_raw, true)] {
-            match (super::sweep::key_counts(&needles, src, raw, &ctx), super::sweep::key_counts(&needles, cut, raw, &ctx)) {
+            let source = matchers.key_counts(&needles, src, raw, 0, &ctx);
+            let removed = matchers.key_counts(&needles, cut, raw, 0, &ctx);
+            match (source, removed) {
                 (Some(source), Some(removed)) => {
                     let removed: BTreeMap<usize, usize> = removed.into_iter().collect();
                     for (i, total) in source {
@@ -180,13 +183,7 @@ impl Snapshot {
         // `/Subtype`, a `/Filter`, a `/BaseFont`): names are structure redaction never edits,
         // so the output may hold the input's own matches, and only a surplus is a survivor.
         let names = all_names(doc);
-        let name_allow: Vec<Option<usize>> = needles.iter().map(|n| count_name_matches(&names, n, &ctx)).collect();
-        if name_allow.iter().any(Option::is_none) {
-            problems.push("the name allowances could not be counted in full, so names are swept with none of them allowed".into());
-        }
-        for (n, allow) in needles.iter_mut().zip(name_allow) {
-            n.name_allowance = allow.unwrap_or(0);
-        }
+        apply_name_allowances(&names, &mut needles, &ctx, &mut problems);
         Ok(Snapshot { regions, pages, needles, problems, src: (src_text, src_raw), names, overlay: HashSet::new() })
     }
 
@@ -218,26 +215,22 @@ impl Snapshot {
     /// text is counted on the page-content surfaces only (as for the removed glyph runs).
     /// Strings that are blank or shorter than the minimum needle are ignored.
     pub fn add_removed_strings(&mut self, strings: &[String]) {
+        let start = self.needles.len();
         for s in strings {
             let text = s.trim();
             let key = squash(text);
             if key.chars().count() < MIN_NEEDLE {
                 continue;
             }
-            let known = self.needles.iter().any(|n| !n.raw_view && n.key == key);
             // No owner: a survivor fails the proof through its surface; no region carries it.
             add_needle(&mut self.needles, false, text.to_string(), None);
-            if !known {
-                let ctx = Ctx::new(HashSet::new());
-                let matches = self.needles.last().map(|n| count_name_matches(&self.names, n, &ctx));
-                if let Some(n) = self.needles.last_mut() {
-                    n.allowance = count(&self.src.0, &n.key);
-                    n.name_allowance = matches.flatten().unwrap_or(0);
-                }
-                if matches == Some(None) {
-                    self.problems.push("the name allowances could not be counted in full, so names are swept with none of them allowed".into());
-                }
+        }
+        if let Some(added) = self.needles.get_mut(start..).filter(|a| !a.is_empty()) {
+            for n in added.iter_mut() {
+                n.allowance = count(&self.src.0, &n.key);
             }
+            let ctx = Ctx::new(HashSet::new());
+            apply_name_allowances(&self.names, added, &ctx, &mut self.problems);
         }
     }
 
@@ -446,20 +439,36 @@ fn all_names(doc: &Document) -> BTreeMap<Vec<u8>, usize> {
     names
 }
 
-/// How many of `names` carry `needle`, by the same search the sweep runs on a name. `None`
+/// How many of `names` carry each needle, by the same search the sweep runs on a name. `None`
 /// when the search work ran out: an unknown allowance must not read as "none allowed", so the
 /// caller reports that (and sweeps names with no allowance).
-fn count_name_matches(names: &BTreeMap<Vec<u8>, usize>, needle: &Needle, ctx: &Ctx) -> Option<usize> {
-    if needle.short() {
-        return Some(0);
+fn count_name_matches(names: &BTreeMap<Vec<u8>, usize>, needles: &[Needle], ctx: &Ctx) -> Option<Vec<usize>> {
+    let mut totals = vec![0usize; needles.len()];
+    let matcher = CompiledPatterns::bytes(needles, MIN_NEEDLE, ctx)?;
+    if matcher.is_empty() {
+        return Some(totals);
     }
-    let mut total = 0usize;
-    for (name, seen) in names {
-        if !bytes_hits(std::slice::from_ref(needle), name, MIN_NEEDLE, ctx)?.is_empty() {
-            total = total.saturating_add(*seen);
+    for (name, &seen) in names {
+        for ni in matcher.hits(name, ctx)? {
+            if let Some(total) = totals.get_mut(ni) {
+                *total = total.saturating_add(seen);
+            }
         }
     }
-    Some(total)
+    Some(totals)
+}
+
+/// Populate `name_allowance` for each needle in `needles` using one compiled byte matcher over
+/// `names`, recording a problem if counting hit a limit.
+fn apply_name_allowances(names: &BTreeMap<Vec<u8>, usize>, needles: &mut [Needle], ctx: &Ctx, problems: &mut Vec<String>) {
+    match count_name_matches(names, needles, ctx) {
+        Some(allow) => {
+            for (n, count) in needles.iter_mut().zip(allow) {
+                n.name_allowance = count;
+            }
+        }
+        None => problems.push("the name allowances could not be counted in full, so names are swept with none of them allowed".into()),
+    }
 }
 
 /// The page's content digest and glyph-operator count in the output, and per region the glyphs
@@ -569,7 +578,10 @@ mod tests {
         assert_eq!(Snapshot::capture(&doc, Some(&[5])).err(), Some(RedactError::NothingToApply));
 
         let mut snap = Snapshot::capture(&doc, None).unwrap();
-        snap.add_removed_strings(&["SECRETVALUE".into(), "x".into()]);
+        snap.add_removed_strings(&["x".into(), "AB".into()]);
+        assert!(snap.needles.is_empty());
+        snap.add_removed_strings(&["SECRETVALUE".into(), "ABC".into(), "x".into()]);
+        assert_eq!(snap.needles.len(), 2);
 
         // Proving against a 0-page PDF reports Finding::Missing.
         let empty_pdf = pdfcraft_testkit::Pdf::new()
@@ -578,5 +590,45 @@ mod tests {
         let proof = snap.prove_saved(&empty_pdf, None, &ProofOptions::default());
         assert!(!proof.passed());
         assert!(proof.entries.iter().any(|e| e.detail.contains("missing")));
+    }
+
+    #[test]
+    fn batch_name_allowances_match_per_needle_counts_charge_once_and_propagate_exhaustion() {
+        use crate::verify::limits::MAX_WORK;
+
+        let mut names = BTreeMap::from([(b"Filter".to_vec(), 4usize), (b"FlateFilter".to_vec(), 3), (b"BaseFont".to_vec(), 2), (b"X".to_vec(), 5)]);
+        for i in 0..32u32 {
+            names.insert(format!("Name{i:02}").into_bytes(), 1);
+        }
+        let mut needles = Vec::new();
+        add_needle(&mut needles, false, "Filter".into(), Some(0));
+        add_needle(&mut needles, false, "Flate".into(), Some(1));
+        add_needle(&mut needles, false, "Absent".into(), Some(2));
+        add_needle(&mut needles, false, "X".into(), Some(3));
+
+        let ctx = Ctx::new(HashSet::new());
+        let batch = count_name_matches(&names, &needles, &ctx).unwrap();
+        let per_needle: Vec<usize> =
+            needles.iter().map(|n| count_name_matches(&names, std::slice::from_ref(n), &Ctx::new(HashSet::new())).unwrap()[0]).collect();
+        assert_eq!(batch, vec![7, 3, 0, 0]);
+        assert_eq!(batch, per_needle);
+
+        // Compile patterns once, then charge each name once + 3 matched hits (never per-name compile).
+        let compile_only = Ctx::new(HashSet::new());
+        let _ = CompiledPatterns::bytes(&needles, MIN_NEEDLE, &compile_only).unwrap();
+        let name_bytes: u64 = names.keys().map(|n| n.len() as u64).sum();
+        assert_eq!(ctx.work.get(), compile_only.work.get() + name_bytes + 3);
+
+        // Short-only needles skip scanning `names` without spending work.
+        let spent = Ctx::new(HashSet::new());
+        spent.work.set(MAX_WORK);
+        assert_eq!(count_name_matches(&names, &needles[3..], &spent), Some(vec![0]));
+        assert_eq!(spent.work.get(), MAX_WORK);
+
+        // Exhausted budget during scanning propagates `None`.
+        assert_eq!(count_name_matches(&names, &needles, &spent), None);
+        let mid_budget = Ctx::new(HashSet::new());
+        mid_budget.work.set(MAX_WORK - compile_only.work.get());
+        assert_eq!(count_name_matches(&names, &needles, &mid_budget), None);
     }
 }
