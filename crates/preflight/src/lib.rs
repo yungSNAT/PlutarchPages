@@ -37,7 +37,7 @@ mod xmp;
 mod xmp_extension;
 mod xmp_types;
 
-pub use ua::verify_ua1;
+pub use ua::{verify_ua1, verify_ua2};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 
