@@ -223,9 +223,23 @@ fn descendant_lookup_sees_through_nameless_containers_and_areas() {
     let nameless = |children| container("#subform", XfaKind::Subform, children);
     let area = |children| container("#area", XfaKind::Area, children);
     let named = |children| container("row", XfaKind::Subform, children);
-    let page_area = XfaNode { som: "front[0]".into(), ..container("front", XfaKind::Area, vec![amount("99")]) };
+    // The engine gives a page area no attributes and names a nameless exclusion group `group`.
+    let with_attrs = |attrs, node| XfaNode { props: Arc::new(XfaProps { attrs, elements: vec![] }), ..node };
+    let before_page_area = |name| {
+        let page_area = with_attrs(vec![], container(name, XfaKind::Area, vec![amount("99")]));
+        vec![amount("10"), area(vec![amount("20")]), page_area]
+    };
+    let nameless_groups = |attrs: Vec<(String, String)>| {
+        let groups = amounts_in("group", XfaKind::ExclGroup).into_iter();
+        groups.map(|group| with_attrs(attrs.clone(), group)).collect::<Vec<_>>()
+    };
     let cases = [
-        ("a named page area last", vec![amount("10"), area(vec![amount("20")]), page_area], "10,20"),
+        ("a named page area last", before_page_area("front"), "10,20"),
+        ("a nameless page area last", before_page_area("#pageArea"), "10,20"),
+        ("a page area named as the form last", before_page_area("form1"), "10,20"),
+        ("nameless exclusion groups", nameless_groups(vec![]), "10,20,30"),
+        ("exclusion groups with an empty name", nameless_groups(vec![("name".into(), String::new())]), "10,20,30"),
+        ("exclusion groups named `group`", amounts_in("group", XfaKind::ExclGroup), "10"),
         ("nameless rows", amounts_in("#subform", XfaKind::Subform), "10,20,30"),
         ("areas", amounts_in("#area", XfaKind::Area), "10,20,30"),
         ("named areas", amounts_in("box", XfaKind::Area), "10,20,30"),

@@ -358,40 +358,60 @@ fn has_active_node_enforces_depth_limit() {
     assert!(!has_active_node(&build(65), "leaf", 0));
 }
 
-/// `..name[*]` in FormCalc sees through the containers a template leaves nameless and its areas,
-/// but not named rows or a named page area.
-#[test]
-fn formcalc_totals_add_nameless_rows_areas_and_subform_sets() {
-    let section = |field: &str, open: &str, close: &str, outer: [&str; 2]| {
-        let rows: String = [10, 20, 30]
-            .map(|n| {
-                format!(
-                    r#"{open}<field name="{field}" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>{n}</integer></value></field>{close}"#
-                )
-            })
-            .concat();
-        format!(
-            r#"{}{rows}{}<field name="{field}Total" w="1in" h="0.3in"><ui><numericEdit/></ui><calculate><script>Sum($form..{field}[*])</script></calculate></field>"#,
-            outer[0], outer[1]
-        )
-    };
-    let subform = r#"<subform layout="tb">"#;
-    let sections = [
-        section("nameless", subform, "</subform>", ["", ""]),
-        section("area", "<area>", "</area>", ["", ""]),
-        section("namedArea", r#"<area name="box">"#, "</area>", ["", ""]),
-        section("set", subform, "</subform>", ["<subformSet>", "</subformSet>"]),
-        section("named", r#"<subform name="row" layout="tb">"#, "</subform>", ["", ""]),
-    ]
-    .concat();
+/// What the FormCalc `script` calculates in a form whose root subform and page area have the
+/// attributes `root` and `page_area`, with `body` in the form and an `amount` of 99 on the page area.
+fn calculated(root: &str, page_area: &str, body: &str, script: &str) -> String {
+    let page_amount = amount_field(99);
     let template = format!(
-        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/><field name="nameless" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>99</integer></value></field></pageArea></pageSet>{sections}</subform></template></xdp:xdp>"#
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform {root} layout="tb"><pageSet><pageArea {page_area}><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>{page_amount}</pageArea></pageSet>{body}<field name="total" w="1in" h="0.3in"><ui><numericEdit/></ui><calculate><script>{script}</script></calculate></field></subform></template></xdp:xdp>"#
     );
     let mut s = crate::Session::new();
     let id = s.open("totals.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
     assert!(s.take_js_output(id).is_empty());
-    let form = &s.get(id).unwrap().form;
-    let total = |field: &str| form.iter().find(|f| f.name == format!("{field}Total")).unwrap().value.concat();
-    let totals = ["nameless", "area", "namedArea", "set", "named"].map(total);
-    assert_eq!(totals, ["60", "60", "60", "60", "10"]);
+    s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value.concat()
+}
+
+fn amount_field(value: u32) -> String {
+    format!(r#"<field name="amount" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>{value}</integer></value></field>"#)
+}
+
+/// `open` and `close` around an `amount` of 10, of 20 and of 30.
+fn amounts(open: &str, close: &str) -> String {
+    [10, 20, 30].map(|value| format!("{open}{}{close}", amount_field(value))).concat()
+}
+
+/// `..name[*]` in FormCalc sees through the containers a template leaves nameless and its areas,
+/// but not named rows.
+#[test]
+fn formcalc_totals_add_nameless_rows_areas_and_subform_sets() {
+    let nameless = amounts(r#"<subform layout="tb">"#, "</subform>");
+    let cases = [
+        ("a set of nameless rows", format!("<subformSet>{nameless}</subformSet>"), "60"),
+        ("nameless rows", nameless, "60"),
+        ("nameless areas", amounts("<area>", "</area>"), "60"),
+        ("named areas", amounts(r#"<area name="box">"#, "</area>"), "60"),
+        ("named rows", amounts(r#"<subform name="row" layout="tb">"#, "</subform>"), "10"),
+    ];
+    for (what, body, expected) in cases {
+        assert_eq!(calculated(r#"name="form""#, r#"name="front""#, &body, "Sum($form..amount[*])"), expected, "{what}");
+    }
+}
+
+/// Whatever the form and its page area are called, the page area's fields are not in the total.
+#[test]
+fn formcalc_totals_leave_out_page_area_fields() {
+    for (root, page_area) in [(r#"name="form""#, ""), (r#"name="form""#, r#"name="form""#), ("", r#"name="front""#), ("", "")] {
+        for (open, close) in [(r#"<subform layout="tb">"#, "</subform>"), (r#"<area name="box">"#, "</area>")] {
+            let total = calculated(root, page_area, &amounts(open, close), "Sum($form..amount[*])");
+            assert_eq!(total, "60", "form {root:?}, page area {page_area:?}, rows in {open}");
+        }
+    }
+}
+
+#[test]
+fn formcalc_sees_through_nameless_exclusion_groups_only() {
+    let script = "Concat(Exists($form..amount[0]), Exists($form..amount[2]), Exists($form..amount[3]))";
+    for (open, expected) in [("<exclGroup>", "110"), (r#"<exclGroup name="">"#, "110"), (r#"<exclGroup name="group">"#, "100")] {
+        assert_eq!(calculated(r#"name="form""#, r#"name="front""#, &amounts(open, "</exclGroup>"), script), expected, "{open}");
+    }
 }

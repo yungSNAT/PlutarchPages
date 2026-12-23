@@ -212,9 +212,15 @@ fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, found: &
             found.push(child);
             continue;
         }
-        // The engine names a nameless container `#` and its class. An area is seen through even
-        // with a name, but a page area, whose SOM does not continue the form's, is not.
-        let transparent = node.name.starts_with('#') || (node.kind == XfaKind::Area && node.som.starts_with(&*parent.som));
+        // The engine names a nameless container `#` and its class, but an exclusion group `group`.
+        // An area is seen through even with a name. A page area is not: it comes as an area
+        // without a `name` attribute.
+        let named = || node.props.attrs.iter().any(|(key, value)| key == "name" && **value == *node.name);
+        let transparent = match node.kind {
+            XfaKind::Area => &*node.name == "#area" || named(),
+            XfaKind::ExclGroup => !named(),
+            _ => node.name.starts_with('#'),
+        };
         // Once a match is found, only its siblings are wanted: no named container is entered.
         if (transparent || found.is_empty()) && (gather_descendants(h, child, name, depth + 1, found) || (!transparent && !found.is_empty())) {
             return true;
