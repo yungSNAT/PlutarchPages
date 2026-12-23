@@ -157,7 +157,57 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use craft_image_codecs::{ChannelLayout, SampleType};
+
     use super::*;
+
+    /// The project palette, as `#RRGGBB` writes it.
+    const PALETTE: [u32; 14] =
+        [0x000000, 0xE5E4E2, 0xFFD32A, 0x9B7735, 0x005EB8, 0xE7162F, 0x66023C, 0x990024, 0x0F4B32, 0x2A2727, 0x5B5B63, 0xA8A8B4, 0x702963, 0x602F6B];
+
+    /// The colour attributes in an SVG that aren't `none` or a palette colour as `#RRGGBB`. A `style`
+    /// is always one of them, so a colour can't hide there.
+    fn svg_colours_outside_palette(svg: &str) -> Vec<&str> {
+        let values = ["fill=\"", "stroke=\"", "color=\"", "style=\""].into_iter().flat_map(|name| svg.split(name).skip(1));
+        let in_palette = |c: &str| c.len() == 6 && u32::from_str_radix(c, 16).is_ok_and(|c| PALETTE.contains(&c));
+        values.filter_map(|rest| rest.split('"').next()).filter(|v| *v != "none" && !v.strip_prefix('#').is_some_and(in_palette)).collect()
+    }
+
+    #[test]
+    fn a_drawing_cannot_hide_a_colour_from_the_palette_check() {
+        let svg = r##"<g fill="none" stroke="white"><path fill="#fff" style="fill:#ffffff"/><path fill="#E5E4E2" stroke="#E4E3E1"/></g>"##;
+        assert_eq!(svg_colours_outside_palette(svg), ["#fff", "white", "#E4E3E1", "fill:#ffffff"]);
+    }
+
+    /// Whether the opaque pixel at `x`, `y` can't come from palette colours. An edge is antialiased,
+    /// so a pixel may blend 2 of them, but no blend is lighter than platinum in green or blue, and a
+    /// pixel that matches all 4 neighbours belongs to a flat area and must be a palette colour.
+    fn outside_palette(rgba: &[u8], side: usize, x: usize, y: usize) -> bool {
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&rgba[4 * (y * side + x)..][..4]).unwrap();
+        let p @ [r, g, b, 255] = at(x, y) else { return false };
+        let inside = (1..side - 1).contains(&x) && (1..side - 1).contains(&y);
+        let flat = inside && [at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)] == [p; 4];
+        g > 0xE4 || b > 0xE2 || (flat && !PALETTE.contains(&u32::from_be_bytes([0, r, g, b])))
+    }
+
+    #[test]
+    fn the_document_icon_keeps_to_the_palette() {
+        let dir = gates::root().join("assets/app-icon");
+        let svg = fs::read_to_string(dir.join("pdfcraft-document.svg")).unwrap();
+        assert_eq!(svg_colours_outside_palette(&svg), [""; 0]);
+
+        let ico = fs::read(dir.join("pdfcraft-document.ico")).unwrap();
+        let field = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+        for (i, size) in ICO.into_iter().enumerate() {
+            let (len, offset) = (field(6 + 16 * i + 8), field(6 + 16 * i + 12));
+            let image = craft_image_codecs::decode(&ico[offset..offset + len]).unwrap();
+            assert_eq!((image.width(), image.height()), (size, size));
+            let rgba = image.convert(ChannelLayout::Rgba, SampleType::U8).into_data();
+            let side = size as usize;
+            let outside = (0..side * side).filter(|i| outside_palette(&rgba, side, i % side, i / side)).count();
+            assert_eq!(outside, 0, "opaque pixels outside the palette at {size} px");
+        }
+    }
 
     /// A PNG signature and IHDR claiming `w` x `h`, padded with `extra` bytes.
     fn png(w: u32, h: u32, extra: u8) -> Vec<u8> {

@@ -2589,7 +2589,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Master artwork for the Windows PDF file type icon; rendered by cargo xtask icons, without fonts or external images"
-sha256 = "1374008f32e3ab4d797780c75cbd49aa73d53e57ed1757bb43ab56826c2f14d0"
+sha256 = "6a680d66947779120995ff8f8678680b85f12313b08c18574a2769efbfe5fda2"
 
 [[asset]]
 path = "assets/app-icon/pdfcraft-document.ico"
@@ -2600,7 +2600,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Embedded in pdfcraft.exe as resource 2; the Windows installer uses it for PlutarchPages.Document and Applications/pdfcraft.exe PDF file associations"
-sha256 = "7330cfae85e957d46a4306ba3780210e54b66617ea2e9c95800033b0c17bc903"
+sha256 = "02a02b152ce1d440ed1fb5308a56b8ef2adee750a133933ea923f97ea1681533"
 
 [[asset]]
 path = "assets/app-icon/hicolor/16x16/apps/ai.storyteller.pdfcraft.png"
