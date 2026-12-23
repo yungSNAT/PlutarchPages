@@ -209,6 +209,34 @@ mod tests {
         }
     }
 
+    /// An indexed picture shows only what its colour map holds, so the map answers for every pixel.
+    #[test]
+    fn the_macos_installer_picture_keeps_to_the_palette() {
+        let dir = gates::root().join("packaging/macos/dmg");
+        let svg = fs::read_to_string(dir.join("background.svg")).unwrap();
+        assert_eq!(svg_colours_outside_palette(&svg), [""; 0]);
+
+        let tiff = fs::read(dir.join("background.tiff")).unwrap();
+        assert_eq!(tiff[..4], *b"II*\0");
+        let short = |at: usize| u16::from_le_bytes([tiff[at], tiff[at + 1]]);
+        let long = |at: usize| u32::from_le_bytes(tiff[at..at + 4].try_into().unwrap()) as usize;
+        let mut pages = 0;
+        let mut ifd = long(4);
+        while ifd != 0 {
+            let entries = usize::from(short(ifd));
+            // 320 is ColorMap: 256 reds, then the greens, then the blues, with the 8-bit value in the high byte.
+            let map = (0..entries).map(|i| ifd + 2 + 12 * i).find(|&at| short(at) == 320).map(|at| long(at + 8)).unwrap();
+            for i in 0..256 {
+                let [r, g, b] = [0, 256, 512].map(|plane| short(map + 2 * (plane + i)).to_be_bytes()[0]);
+                let colour = u32::from_be_bytes([0, r, g, b]);
+                assert!(PALETTE.contains(&colour), "#{colour:06X} on page {pages}");
+            }
+            pages += 1;
+            ifd = long(ifd + 2 + 12 * entries);
+        }
+        assert_eq!(pages, 2, "the 1x and 2x pictures");
+    }
+
     /// A PNG signature and IHDR claiming `w` x `h`, padded with `extra` bytes.
     fn png(w: u32, h: u32, extra: u8) -> Vec<u8> {
         let mut b = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
