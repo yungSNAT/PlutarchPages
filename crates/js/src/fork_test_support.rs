@@ -23,6 +23,11 @@ pub(crate) fn field(name: &str, som: &str, value: &str, numeric: bool) -> XfaNod
     }
 }
 
+/// A container of `kind` holding `children`. The engine names a nameless one `#subform` or `#area`.
+pub(crate) fn container(name: &str, kind: XfaKind, children: Vec<XfaNode>) -> XfaNode {
+    XfaNode { name: name.into(), som: "form1[0]".into(), kind: Some(kind), children, ..Default::default() }
+}
+
 /// Instance `index` of a subform that repeats `min` to `max` times.
 pub(crate) fn row(name: &str, som: String, index: usize, (min, max): (usize, usize), children: Vec<XfaNode>) -> XfaNode {
     XfaNode {

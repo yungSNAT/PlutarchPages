@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::Limits;
-use crate::fork_test_support::{field, form1, row};
+use crate::fork_test_support::{container, field, form1, row};
 use crate::formcalc::fork_test_support::interp;
 use crate::formcalc::{MAX_LIST, run_formcalc};
 use crate::xfa::{XHost, XfaDoc, XfaEvent, XfaKind, XfaNode};
@@ -243,4 +243,29 @@ fn descendant_operator_stays_within_the_first_matching_branch() {
     ]);
     assert_eq!(ok(&one_item, "Concat($form..item, \"|\", Count($form..item[*]), \"|\", Exists($form..item[1]))").result.as_deref(), Some("10|1|0"));
     assert_eq!(ok(&one_item, "$form..item = 55\nConcat(secA.item[0], \"|\", secB.item[0])").result.as_deref(), Some("55|30"));
+}
+
+/// `..amount[*]` adds rows whose container a SOM expression sees through (XFA 3.3 p. 95), and stays
+/// with the first of the named ones (p. 104).
+#[test]
+fn descendant_operator_adds_nameless_rows_and_areas_but_not_named_rows() {
+    let form = |name: &str, kind| {
+        let rows = ["10", "20", "30"].map(|value| container(name, kind, vec![field("amount", "form1[0].table[0].amount[0]", value, true)]));
+        form1(vec![container("table", XfaKind::Subform, rows.into()), field("target", "form1[0].target[0]", "", true)])
+    };
+    let run = |root: &XfaNode, script: &str| {
+        let out = run_on(root, "form1[0].target[0]", script, Limits::default());
+        assert_eq!(out.error, None, "{script}");
+        out.result
+    };
+    for (name, kind) in [("#subform", XfaKind::Subform), ("#area", XfaKind::Area), ("box", XfaKind::Area)] {
+        let root = form(name, kind);
+        assert_eq!(run(&root, "Sum($form..amount[*])").as_deref(), Some("60"), "{name}");
+        assert_eq!(run(&root, "Sum($form..amount)").as_deref(), Some("60"), "{name}");
+        assert_eq!(run(&root, "$form..amount[1]").as_deref(), Some("20"), "{name}");
+    }
+    let named = form("row", XfaKind::Subform);
+    assert_eq!(run(&named, "Sum($form..amount[*])").as_deref(), Some("10"));
+    assert_eq!(run(&named, "Sum(table.row[*].amount)").as_deref(), Some("60"));
+    assert_eq!(run(&named, "Sum($form..row[*].amount)").as_deref(), Some("60"));
 }

@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -191,26 +191,36 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     cur
 }
 
-/// The sibling instances of the first matching live descendant, in document order.
+/// The first live descendant named `name` and its siblings of that name, in document order. The
+/// children of a nameless container or an area count as its parent's (XFA 3.3 p. 95).
 pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    gather_descendants(h, from, name, depth, &mut found);
+    found
+}
+
+/// Add to `found` what [`descendant_instances`] gives under `from`, visiting each node at most
+/// once. True when the matches belong to a named container, so that no sibling of `from` adds more.
+fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, found: &mut Vec<usize>) -> bool {
     if depth > MAX_DEPTH {
-        return Vec::new();
+        return false;
     }
-    let Some(parent) = h.nodes.get(from) else { return Vec::new() };
+    let Some(parent) = h.nodes.get(from) else { return false };
     for &child in parent.children.iter() {
-        if let Some(node) = h.nodes.get(child)
-            && !node.gone
-        {
-            if &*node.name == name {
-                return instances(h, from, name);
-            }
-            let found = descendant_instances(h, child, name, depth + 1);
-            if !found.is_empty() {
-                return found;
-            }
+        let Some(node) = h.nodes.get(child).filter(|n| !n.gone) else { continue };
+        if &*node.name == name {
+            found.push(child);
+            continue;
+        }
+        // The engine names a nameless container `#` and its class. An area is seen through even
+        // with a name, but a page area, whose SOM does not continue the form's, is not.
+        let transparent = node.name.starts_with('#') || (node.kind == XfaKind::Area && node.som.starts_with(&*parent.som));
+        // Once a match is found, only its siblings are wanted: no named container is entered.
+        if (transparent || found.is_empty()) && (gather_descendants(h, child, name, depth + 1, found) || (!transparent && !found.is_empty())) {
+            return true;
         }
     }
-    Vec::new()
+    false
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows

@@ -357,3 +357,41 @@ fn has_active_node_enforces_depth_limit() {
     assert!(has_active_node(&build(64), "leaf", 0));
     assert!(!has_active_node(&build(65), "leaf", 0));
 }
+
+/// `..name[*]` in FormCalc sees through the containers a template leaves nameless and its areas,
+/// but not named rows or a named page area.
+#[test]
+fn formcalc_totals_add_nameless_rows_areas_and_subform_sets() {
+    let section = |field: &str, open: &str, close: &str, outer: [&str; 2]| {
+        let rows: String = [10, 20, 30]
+            .map(|n| {
+                format!(
+                    r#"{open}<field name="{field}" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>{n}</integer></value></field>{close}"#
+                )
+            })
+            .concat();
+        format!(
+            r#"{}{rows}{}<field name="{field}Total" w="1in" h="0.3in"><ui><numericEdit/></ui><calculate><script>Sum($form..{field}[*])</script></calculate></field>"#,
+            outer[0], outer[1]
+        )
+    };
+    let subform = r#"<subform layout="tb">"#;
+    let sections = [
+        section("nameless", subform, "</subform>", ["", ""]),
+        section("area", "<area>", "</area>", ["", ""]),
+        section("namedArea", r#"<area name="box">"#, "</area>", ["", ""]),
+        section("set", subform, "</subform>", ["<subformSet>", "</subformSet>"]),
+        section("named", r#"<subform name="row" layout="tb">"#, "</subform>", ["", ""]),
+    ]
+    .concat();
+    let template = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/><field name="nameless" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>99</integer></value></field></pageArea></pageSet>{sections}</subform></template></xdp:xdp>"#
+    );
+    let mut s = crate::Session::new();
+    let id = s.open("totals.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert!(s.take_js_output(id).is_empty());
+    let form = &s.get(id).unwrap().form;
+    let total = |field: &str| form.iter().find(|f| f.name == format!("{field}Total")).unwrap().value.concat();
+    let totals = ["nameless", "area", "namedArea", "set", "named"].map(total);
+    assert_eq!(totals, ["60", "60", "60", "60", "10"]);
+}
