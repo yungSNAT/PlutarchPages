@@ -262,6 +262,25 @@ fn descendant_lookup_sees_through_nameless_containers_and_areas() {
     }
 }
 
+/// XFA 3.3 p. 96: `#class` counts true siblings of that class, transparent or not.
+#[test]
+fn descendant_lookup_by_class_does_not_see_through_containers() {
+    let nameless = |value| container("#subform", XfaKind::Subform, vec![amount(value)]);
+    let area = |children| container("#area", XfaKind::Area, children);
+    let cases = [
+        ("an area first", vec![area(vec![nameless("10")]), nameless("20"), nameless("30")], "10"),
+        ("an area last", vec![nameless("10"), nameless("20"), area(vec![nameless("30")])], "10,20"),
+    ];
+    for (what, children, expected) in cases {
+        let root = form1(vec![container("table", XfaKind::Subform, children), field("total", "form1[0].total[0]", "", true)]);
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].total[0]".into(), ..Default::default() };
+        let js = "var l = xfa.resolveNodes('$form..#subform[*]'), v = []; \
+                  for (var i = 0; i < l.length; i++) v.push(l.item(i).amount.rawValue); v.join(',')";
+        let out = run_xfa(js, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!((out.error, out.result.as_deref()), (None, Some(expected)), "{what}");
+    }
+}
+
 #[test]
 fn descendant_lookup_skips_a_removed_nameless_row() {
     let root = Arc::new(form1(amounts_in("#subform", XfaKind::Subform)));

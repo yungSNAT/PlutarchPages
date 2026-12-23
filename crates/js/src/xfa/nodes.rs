@@ -192,7 +192,8 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
 }
 
 /// The first live descendant named `name` and its siblings of that name, in document order. The
-/// children of a nameless container or an area count as its parent's (XFA 3.3 p. 95).
+/// children of a nameless container or an area count as its parent's (XFA 3.3 p. 95), but not when
+/// `name` is a class such as `#subform`, which counts true siblings only (p. 96).
 pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
     let mut found = Vec::new();
     gather_descendants(h, from, name, depth, &mut found);
@@ -216,11 +217,12 @@ fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, found: &
         // An area is seen through even with a name. A page area is not: it comes as an area
         // without a `name` attribute.
         let named = || node.props.attrs.iter().any(|(key, value)| key == "name" && **value == *node.name);
-        let transparent = match node.kind {
-            XfaKind::Area => &*node.name == "#area" || named(),
-            XfaKind::ExclGroup => !named(),
-            _ => node.name.starts_with('#'),
-        };
+        let transparent = !name.starts_with('#')
+            && match node.kind {
+                XfaKind::Area => &*node.name == "#area" || named(),
+                XfaKind::ExclGroup => !named(),
+                _ => node.name.starts_with('#'),
+            };
         // Once a match is found, only its siblings are wanted: no named container is entered.
         if (transparent || found.is_empty()) && (gather_descendants(h, child, name, depth + 1, found) || (!transparent && !found.is_empty())) {
             return true;
