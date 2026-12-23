@@ -63,15 +63,15 @@ pub fn show_modal_sized<R>(ctx: &egui::Context, id: &str, remeasure: bool, conte
 
 /// Outlined controls at a shared 30-point height, with a focus stroke and 4-point corners.
 ///
-/// Dialog fills match the theme's field colour, so radio buttons, check boxes, combo boxes
-/// and number fields need the border or they disappear into the card.
+/// Dialog fills match the theme's field colour, so combo boxes and number fields need the border
+/// or they disappear into the card.
 pub fn begin_dialog(ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_stroke = Stroke::new(1.0, t.border);
     w.inactive.weak_bg_fill = t.field;
-    // Slider rails and check-box interiors use the plain fill.
-    w.inactive.bg_fill = t.hover;
+    // Slider rails use the plain fill.
+    w.inactive.bg_fill = t.divider;
     w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         state.corner_radius = CornerRadius::same(4);
@@ -149,6 +149,16 @@ pub fn block(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(text).margin(egui::Margin::symmetric(10, 6))
 }
 
+/// An error in words: the red cross of a failure, then `text` at `size`, wrapped.
+pub fn problem(ui: &mut egui::Ui, text: impl Into<String>, size: f32) -> Response {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal_top(|ui| {
+        icons::status(ui, "circle-x", size + 3.0, t.danger);
+        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::regular(size)).color(t.danger)).wrap())
+    })
+    .inner
+}
+
 /// One line that stays within `max_width`, cut on a character boundary with an ellipsis.
 /// Only the first 160 characters are measured, so a huge name cannot lay out thousands of candidates.
 pub(crate) fn fit_line(text: &str, max_width: f32, mut width_of: impl FnMut(&str) -> f32) -> String {
@@ -193,9 +203,8 @@ pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let press = theme::Press::track(ui, &resp);
     let well = rect.shrink2(vec2(2.0, 9.0));
     if active {
-        if press.down > 0.01 {
-            ui.painter().rect_filled(well, CornerRadius::same(6), t.pressed.gamma_multiply(press.down));
-        }
+        let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
+        ui.painter().rect(well, CornerRadius::same(6), fill, press.edge(&t, Stroke::NONE), egui::StrokeKind::Inside);
     } else {
         press.wash(ui, well, 6, false);
     }
@@ -203,7 +212,7 @@ pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     ui.painter().text(body.center(), Align2::CENTER_CENTER, label, font, if active { t.text } else { t.text_muted });
     if active {
         let r = Rect::from_min_max(rect.left_bottom() + vec2(10.0, -2.0), rect.right_bottom() - vec2(10.0, 0.0));
-        ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, t.accent);
+        ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, t.mark);
     }
     theme::hand(resp)
 }
@@ -231,16 +240,15 @@ pub fn pill_button_marked(ui: &mut egui::Ui, label: &str, primary: bool, marked:
     let w = label_galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(vec2(w + 26.0, 28.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let press = theme::Press::track(ui, &resp);
-    let (fill, stroke) = if primary {
-        (press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE)
-    } else {
-        (press.fill(t.card, t.hover, t.pressed), Stroke::new(1.0, t.border))
-    };
+    let mut press = theme::Press::track(ui, &resp);
+    // A marked pill has the ring below instead.
+    press.focus &= !marked;
+    let (fill, stroke) =
+        if primary { press.accent(&t) } else { (press.fill(t.card, t.hover, t.pressed), press.edge(&t, Stroke::new(1.0, t.border))) };
     ui.painter().rect(rect, CornerRadius::same(14), fill, stroke, egui::StrokeKind::Inside);
     if marked {
         resp.request_focus();
-        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(16), Stroke::new(2.0, t.accent_text), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(16), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
     }
     let body = rect.translate(press.offset());
     ui.painter().galley(body.center() - label_galley.size() / 2.0, label_galley, text_color);
@@ -275,8 +283,7 @@ pub fn search_box(ui: &mut egui::Ui, placeholder: &str, width: f32) -> Response 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), placeholder));
     let press = theme::Press::track(ui, &resp);
     let fill = press.fill(t.field, t.hover, t.pressed);
-    let edge = t.border.lerp_to_gamma(t.text_muted, press.hover * 0.35);
-    ui.painter().rect(rect, CornerRadius::same(16), fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(16), fill, press.edge(&t, Stroke::new(1.0, t.border)), egui::StrokeKind::Inside);
     icons::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(16.0, 16.0)), "search", 15.0, t.text_muted);
     let shortcut = crate::commands::command_shortcut_label(ui.ctx(), "view.palette");
     let shortcut = ui.painter().layout_no_wrap(shortcut, theme::regular(11.5), t.text_faint);
@@ -355,9 +362,7 @@ pub fn typing_into(field: &Response) -> bool {
 /// The box of a checkbox or the circle of a radio button. egui draws it with the widgets' visuals
 /// and has no style of its own for it, so it is set in a scope around the widget, keeping what
 /// the caller set (dialogs and the search panel already outline theirs):
-/// - an outline, darker on hover;
-/// - on the light theme, the plain fill (`Tokens::hover`), as dialogs have: the field colour is
-///   the panels' white, so the box would vanish;
+/// - an outline, darker on hover, round the plain field colour;
 /// - for a checkbox, a corner radius small enough to keep the box square.
 fn toggle<'a>(widget: impl egui::Widget + 'a, radius: Option<u8>) -> impl egui::Widget + 'a {
     move |ui: &mut egui::Ui| {
@@ -369,9 +374,7 @@ fn toggle<'a>(widget: impl egui::Widget + 'a, radius: Option<u8>) -> impl egui::
                     v.corner_radius = CornerRadius::same(radius);
                 }
             }
-            if !t.dark() && w.inactive.bg_fill == t.field {
-                w.inactive.bg_fill = t.hover;
-            }
+            w.inactive.bg_fill = t.field;
             if w.inactive.bg_stroke.is_empty() {
                 w.inactive.bg_stroke = Stroke::new(1.0, t.border);
             }
@@ -627,8 +630,12 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
     let Some(p) = &app.progress_notice else { return false };
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    // The same inverted card as the toast.
-    let (fill, text) = if t.dark() { (theme::PLATINUM, Color32::BLACK) } else { (Color32::BLACK, theme::PLATINUM) };
+    // The same inverted card as the toast, with a bar and a rail that read on it.
+    let (fill, text, bar, rail) = if t.dark() {
+        (theme::PLATINUM, Color32::BLACK, theme::CRIMSON, theme::SILVER)
+    } else {
+        (Color32::BLACK, theme::PLATINUM, theme::BRIGHT_GOLD, theme::SLATE)
+    };
     let fraction = if p.fraction.is_finite() { p.fraction.clamp(0.0, 1.0) } else { 0.0 };
     let animated = crate::motion::animated(ctx);
     let shown = ctx.animate_value_with_time(egui::Id::unique("progress-notice-bar"), fraction, if animated { 0.3 } else { 0.0 });
@@ -645,7 +652,7 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&p.label).color(text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(format!("{:.0}%", shown * 100.0)).font(theme::medium(12.0)).color(text.gamma_multiply(0.7)));
+                        ui.label(egui::RichText::new(format!("{:.0}%", shown * 100.0)).font(theme::medium(12.0)).color(text));
                     });
                 });
                 ui.add_space(6.0);
@@ -657,20 +664,16 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
                     info
                 });
                 let painter = ui.painter();
-                painter.rect_filled(track, CornerRadius::same(3), text.gamma_multiply(0.18));
+                painter.rect_filled(track, CornerRadius::same(3), rail);
                 let done = Rect::from_min_size(track.min, vec2(track.width() * shown, track.height()));
                 if done.width() > 0.5 {
-                    painter.rect_filled(done, CornerRadius::same(3), t.accent);
-                    // A soft light sweeping along the filled part says the job is alive between
-                    // updates.
+                    painter.rect_filled(done, CornerRadius::same(3), bar);
+                    // A light sweeping along the filled part says the job is alive between updates.
                     if animated {
-                        let band = 48.0;
+                        let band = 16.0;
                         let x = done.left() - band + ((now * 160.0) % f64::from(done.width() + band)) as f32;
-                        let clip = painter.with_clip_rect(done);
-                        for (i, a) in [0.10_f32, 0.22, 0.10].into_iter().enumerate() {
-                            let r = Rect::from_min_size(egui::pos2(x + i as f32 * band / 3.0, done.top()), vec2(band / 3.0, done.height()));
-                            clip.rect_filled(r, CornerRadius::ZERO, Color32::WHITE.gamma_multiply(a));
-                        }
+                        let light = Rect::from_min_size(egui::pos2(x, done.top()), vec2(band, done.height()));
+                        painter.with_clip_rect(done).rect_filled(light, CornerRadius::ZERO, theme::PLATINUM);
                     }
                 }
                 if p.cancellable {
@@ -723,9 +726,7 @@ pub fn split_pill(ui: &mut egui::Ui, icon: &str, label: &str, more: &str) -> (Re
     let arrow_press = theme::Press::track(ui, &arrow);
     for (r, press, corners) in [(main_rect, main_press, left), (more_rect, arrow_press, right)] {
         let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-        if fill.a() > 0 {
-            ui.painter().rect_filled(r.shrink(1.2), corners, fill);
-        }
+        ui.painter().rect(r, corners, fill, press.edge(&t, Stroke::NONE), egui::StrokeKind::Inside);
     }
     let body = rect.translate(main_press.offset());
     let more_body = more_rect.translate(arrow_press.offset());
@@ -745,13 +746,10 @@ pub fn icon_pill(ui: &mut egui::Ui, icon: &str, label: &str, primary: bool) -> R
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let press = theme::Press::track(ui, &resp);
     let (fill, stroke, text) = if primary {
-        (
-            press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)),
-            Stroke::NONE,
-            theme::PLATINUM,
-        )
+        let (fill, line) = press.accent(&t);
+        (fill, line, theme::PLATINUM)
     } else {
-        (press.fill(t.card, t.hover, t.pressed), Stroke::new(1.0, t.border), t.text)
+        (press.fill(t.card, t.hover, t.pressed), press.edge(&t, Stroke::new(1.0, t.border)), t.text)
     };
     ui.painter().rect(rect, CornerRadius::same(15), fill, stroke, egui::StrokeKind::Inside);
     let body = rect.translate(press.offset());
@@ -798,6 +796,42 @@ mod tests {
         crate::i18n::set_current(previous);
     }
 
+    /// The progress card inverts the theme, as the toast does, so the accent wouldn't show on it.
+    #[test]
+    fn the_progress_card_reads_in_both_themes() {
+        for kind in [theme::ThemeKind::Light, theme::ThemeKind::Dark] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, kind);
+            let mut app = PdfCraftApp::new();
+            app.progress_notice = Some(ProgressNotice { label: "Optimising".into(), fraction: 0.5, cancellable: true });
+            // The first frame only sizes the card, and the next ones fade it in.
+            let frame = |time: f64| {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+                ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| {
+                    progress_notice(&app, ui.ctx());
+                })
+            };
+            for n in 0..20 {
+                frame(f64::from(n) * 0.1).drop_without_applying_deltas();
+            }
+            let output = frame(2.0);
+            let fills: Vec<Color32> =
+                output.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect();
+            let inks: Vec<Color32> = output
+                .shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.job.sections[0].format.color) } else { None })
+                .collect();
+            output.drop_without_applying_deltas();
+            let [card, rail, bar, ..] = fills[..] else { panic!("{kind:?}: {fills:?}") };
+            assert_eq!(card, Tokens::for_kind(kind).text, "{kind:?}: the card inverts the theme");
+            assert!(theme::contrast(bar, rail) >= 3.0, "{kind:?}: {bar:?} on {rail:?}");
+            assert!(theme::contrast(bar, card) >= 3.0, "{kind:?}: {bar:?} on {card:?}");
+            assert_eq!(inks.len(), 3, "the job, its percentage and Cancel");
+            assert!(inks.iter().all(|c| theme::contrast(*c, card) >= 4.5), "{kind:?}: {inks:?} on {card:?}");
+        }
+    }
+
     /// View ▸ Page display mixes radio buttons and checkboxes. With the theme's 6 px widget radius
     /// egui's 14 px checkbox box drew as a circle, and on the light theme an unticked box or an
     /// unselected radio button was white on white with no outline, so it couldn't be seen.
@@ -833,9 +867,9 @@ mod tests {
             let radius = r.nw.max(r.ne).max(r.sw).max(r.se);
             assert!(f32::from(radius) <= side / 4.0, "{kind:?}: a {side} px box with corner radius {radius} looks like a radio button");
             for (what, fill, edge) in [("checkbox", boxes[0].fill, boxes[0].stroke), ("radio button", circles[0].fill, circles[0].stroke)] {
-                assert!(fill != t.panel && fill != t.card, "{kind:?}: an unselected {what} is filled like the panel behind it");
+                assert_eq!(fill, t.field, "{kind:?}: an unselected {what} is empty, not greyed out");
                 assert!(
-                    edge.width >= 1.0 && edge.color != t.panel && edge.color != t.card,
+                    edge.width >= 1.0 && theme::contrast(edge.color, t.panel) >= 3.0,
                     "{kind:?}: an unselected {what} needs an outline, got {edge:?}"
                 );
             }

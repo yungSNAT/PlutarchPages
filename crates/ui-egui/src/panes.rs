@@ -518,7 +518,7 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(hint) = app.panes.drop_hint.take() {
         let t = Tokens::get(ui.ctx());
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("pane-drop-hint")));
-        painter.rect(hint.shrink(4.0), 6.0, t.accent.gamma_multiply(0.12), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+        painter.rect(hint.shrink(4.0), 6.0, t.accent.gamma_multiply(0.12), Stroke::new(2.0, t.mark), egui::StrokeKind::Inside);
     }
     let main = app.pane_front(Place::Main);
     match app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?))) {
@@ -586,7 +586,7 @@ fn split_area(app: &mut PdfCraftApp, split: Split, main: Option<usize>, second: 
             s.fraction = f.clamp(*FRACTION.start(), *FRACTION.end());
         }
     }
-    ui.painter().rect_filled(divider, 0.0, if response.dragged() || response.hovered() { t.accent } else { t.divider });
+    ui.painter().rect_filled(divider, 0.0, if response.dragged() || response.hovered() { t.mark } else { t.divider });
     let active = app.active.and_then(|i| app.views.get(i)).map(|v| v.pane.place);
     pane(app, ui, first, Place::Main, main, active == Some(Place::Main));
     pane(app, ui, other, Place::Second, Some(second), active == Some(Place::Second));
@@ -622,7 +622,7 @@ fn pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, rect: Rect, place: Place, fron
     // area owns, is drawn after every area of its order, so the line crossed open menus.
     if active {
         let edge = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
-        child.painter().rect_filled(edge, 0.0, t.accent);
+        child.painter().rect_filled(edge, 0.0, t.mark);
     }
 }
 

@@ -282,10 +282,10 @@ fn press_darkens_then_sinks() {
     let rest = Color32::from_rgb(0xFF, 0xFF, 0xFF);
     let hover = Color32::from_rgb(0xF0, 0xF0, 0xF3);
     let pressed = Color32::from_rgb(0xE4, 0xE4, 0xE9);
-    let idle = Press { hover: 0.0, down: 0.0 };
+    let idle = Press { hover: 0.0, down: 0.0, focus: false };
     assert_eq!(idle.fill(rest, hover, pressed), rest);
     assert_eq!(idle.offset(), Vec2::ZERO);
-    let held = Press { hover: 1.0, down: 1.0 };
+    let held = Press { hover: 1.0, down: 1.0, focus: false };
     assert_eq!(held.fill(rest, hover, pressed), pressed);
     assert_eq!(held.offset(), Vec2::new(0.0, 1.0));
 }
@@ -296,7 +296,7 @@ fn text_is_readable_on_every_surface() {
     for kind in [ThemeKind::Light, ThemeKind::Dark] {
         let t = Tokens::for_kind(kind);
         for (name, fg) in [("text", t.text), ("text_muted", t.text_muted), ("text_faint", t.text_faint)] {
-            for bg in [t.chrome, t.panel, t.card, t.pasteboard] {
+            for bg in [t.chrome, t.panel, t.card, t.field] {
                 let r = contrast(fg, bg);
                 assert!(r >= 4.5, "{kind:?} {name} on {bg:?}: {r:.2}:1, WCAG AA needs 4.5:1");
             }

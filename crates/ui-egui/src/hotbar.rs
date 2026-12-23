@@ -235,7 +235,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
         // A small corner triangle marks the flyout.
         let r = resp.rect;
         let tri = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
-        ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if active { t.accent } else { t.text_faint }, Stroke::NONE));
+        ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if active { t.mark } else { t.text_faint }, Stroke::NONE));
         let open = (resp.clicked() && active) || resp.secondary_clicked();
         if resp.clicked() && !active {
             app.execute(current.command());
@@ -258,7 +258,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
                     (row.width() - 34.0 - reserve).max(0.0),
                 );
                 if on {
-                    icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.accent);
+                    icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.mark);
                 }
                 let click = theme::hand(click);
                 let info = tl!(tool.label()).to_string();
@@ -303,7 +303,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
     let resp = icons::button(ui, shown.icon(), cell, current_fill.is_some(), &tip);
     let r = resp.rect;
     let tri = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
-    ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if current_fill.is_some() { t.accent } else { t.text_faint }, Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if current_fill.is_some() { t.mark } else { t.text_faint }, Stroke::NONE));
     if resp.clicked() && current_fill.is_none() {
         app.execute(shown.command());
     }
@@ -329,7 +329,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
                 (row.width() - 34.0 - reserve).max(0.0),
             );
             if on {
-                icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.accent);
+                icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.mark);
             }
             let click = theme::hand(click);
             let info = tl!(tool.label()).to_string();

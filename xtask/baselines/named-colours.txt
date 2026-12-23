@@ -14,33 +14,34 @@ crates/ui-egui/src/canvas/presenter.rs	painter.rect_filled(from_rect.union(to_re
 crates/ui-egui/src/canvas/signature_drag.rs	mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v), color: egui::Color32::WHITE });
 crates/ui-egui/src/canvas/xform.rs	mesh.vertices.push(egui::epaint::Vertex { pos: self.norm_to_screen(u, v), uv: pos2(tu, tv), color: Color32::WHITE });
 crates/ui-egui/src/canvas/xform.rs	mesh.vertices.push(egui::epaint::Vertex { pos: self.norm_to_screen(u, v), uv: pos2(tu, tv), color: Color32::WHITE });
-crates/ui-egui/src/chrome.rs	press.fill(Color32::TRANSPARENT, t.hover, t.pressed)
+crates/ui-egui/src/chrome.rs	let bg = if active { press.fill(t.chrome, t.hover, t.hover) } else { press.fill(Color32::TRANSPARENT, t.hover, t.pressed) };
 crates/ui-egui/src/dialogs.rs	(egui::Color32::TRANSPARENT, egui::Stroke::new(1.0, t.border), t.text_muted, tl!("Pin"))
 crates/ui-egui/src/dialogs/appearance.rs	painter.rect_filled(page, 1.0, egui::Color32::WHITE);
 crates/ui-egui/src/dialogs/appearance.rs	painter.rect_filled(thumb, 1.0, egui::Color32::WHITE);
-crates/ui-egui/src/dialogs/marks_ui.rs	Color32::GRAY,
-crates/ui-egui/src/dialogs/marks_ui.rs	egui::Stroke::new(1.0, Color32::GRAY),
 crates/ui-egui/src/dialogs/marks_ui.rs	if hidden { Color32::WHITE } else { behind(d.bg.color, d.bg.opacity) }
 crates/ui-egui/src/dialogs/marks_ui.rs	if kind == MarkKind::Background && !d.use_file { background_tint(d, d.backdrops.found(doc, target).flatten()) } else { Color32::WHITE };
 crates/ui-egui/src/dialogs/marks_ui.rs	p.add(egui::epaint::TextShape::new(centre - offset, galley, Color32::BLACK).with_angle(angle));
-crates/ui-egui/src/dialogs/marks_ui.rs	p.rect_stroke(r.shrink(6.0), CornerRadius::ZERO, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
-crates/ui-egui/src/dialogs/marks_ui.rs	p.text(centre, egui::Align2::CENTER_CENTER, file_name.clone().unwrap_or_default(), egui::FontId::proportional(10.0), Color32::GRAY);
 crates/ui-egui/src/dialogs/pageboxes.rs	ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/dialogs/preferences.rs	color: Color32::BLACK,
 crates/ui-egui/src/dialogs/preferences.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-crates/ui-egui/src/image_engine.rs	crate::theme::PLATINUM.lerp_to_gamma(Color32::BLACK, 0.1)
-crates/ui-egui/src/panels/comments_panel.rs	let fill = if selected { t.hover.gamma_multiply(0.7) } else { Color32::TRANSPARENT };
+crates/ui-egui/src/panels/comments_panel.rs	let color = if ground == Color32::TRANSPARENT { t.text } else { theme::PLATINUM };
+crates/ui-egui/src/panels/comments_panel.rs	let fill = if selected { t.accent_soft } else { Color32::TRANSPARENT };
 crates/ui-egui/src/panels/format_text_ui.rs	w.inactive.weak_bg_fill = Color32::TRANSPARENT;
 crates/ui-egui/src/panels/pages.rs	ui.painter().image(tex.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 crates/ui-egui/src/panels/pages.rs	ui.painter().rect_filled(pr, CornerRadius::ZERO, Color32::WHITE);
+crates/ui-egui/src/panels/search_ui.rs	TextFormat { font_id: theme::semibold(12.5), color: Color32::BLACK, background: theme::BRIGHT_GOLD, ..Default::default() },
 crates/ui-egui/src/panels/tools.rs	(Some(b), _) => ui.fonts_mut(|f| f.layout_no_wrap(tl!(b).to_owned(), theme::semibold(9.5), Color32::WHITE).size().x) + 18.0,
 crates/ui-egui/src/panels/tools.rs	let w = ui.fonts_mut(|f| f.layout_no_wrap(badge.to_string(), font.clone(), Color32::WHITE).size().x);
+crates/ui-egui/src/platform/window_controls.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
 crates/ui-egui/src/tools/calc_order_ui.rs	Tone::Late => (LINK_LATE, Color32::BLACK),
-crates/ui-egui/src/tools/calc_order_ui.rs	Tone::Loop | Tone::Missing => (LINK_LOOP, Color32::BLACK),
 crates/ui-egui/src/tools/calc_order_ui.rs	const STEP: Color32 = Color32::BLACK;
 crates/ui-egui/src/tools/calc_order_ui.rs	let curve = egui::epaint::CubicBezierShape::from_points_stroke([start, c1, c2, base], false, Color32::TRANSPARENT, stroke);
+crates/ui-egui/src/tools/calc_order_ui.rs	step_late: (theme::BRIGHT_GOLD, Color32::BLACK),
+crates/ui-egui/src/tools/comments/menu.rs	"Rejected" => Some(("thumbs-down", "Rejected", Color32::BLACK, theme::RED)),
 crates/ui-egui/src/tools/comments/menu.rs	let mut value = ui.data(|d| d.get_temp::<Color32>(value_id)).unwrap_or_else(|| current.map_or(Color32::BLACK, color32));
+crates/ui-egui/src/tools/comments/menu.rs	let plain = Color32::TRANSPARENT;
 crates/ui-egui/src/tools/comments/menu.rs	ui.data_mut(|d| d.insert_temp(value_id, current.map_or(Color32::BLACK, color32)));
+crates/ui-egui/src/tools/comments/popups.rs	Palette { edge: color, title, title_ink: theme::ink_on(title), body: mix(0.35), panel_edge: mix(0.7), ink: Color32::BLACK, faint: theme::ONYX }
 crates/ui-egui/src/tools/content_ui.rs	.background_color(if background_ready { Color32::TRANSPARENT } else { Color32::WHITE })
 crates/ui-egui/src/tools/content_ui.rs	let natural = ctx.fonts_mut(|f| f.layout_no_wrap(draft.text.clone(), font.clone(), Color32::BLACK).size().x) as f64 / zoom as f64;
 crates/ui-egui/src/tools/content_ui.rs	mesh.vertices.push(egui::epaint::Vertex { pos: map(a), uv: Pos2::new(u, v), color: Color32::WHITE });
@@ -50,19 +51,21 @@ crates/ui-egui/src/tools/edit_text_ui.rs	if luminance(text_color) < 0.5 { Color3
 crates/ui-egui/src/tools/edit_text_ui.rs	let fill = if background_ready { Color32::TRANSPARENT } else { editor_fill(text_color) };
 crates/ui-egui/src/tools/edit_text_ui.rs	selection.stroke.color = Color32::TRANSPARENT;
 crates/ui-egui/src/tools/edit_text_ui/background.rs	mesh.vertices.push(egui::epaint::Vertex { pos: xf.norm_to_screen(u, v), uv: Pos2::new(u, v), color: Color32::WHITE });
+crates/ui-egui/src/tools/edit_text_ui/image.rs	Color32::BLACK
 crates/ui-egui/src/tools/edit_text_ui/image.rs	clipped.rect_filled(*r, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/tools/edit_text_ui/image.rs	if has_crop { Some(painter.layout_no_wrap(tl!("Remove Crop").to_string(), font.clone(), Color32::WHITE).size().x + 22.0) } else { None };
 crates/ui-egui/src/tools/edit_text_ui/image.rs	let cancel_w = painter.layout_no_wrap(tl!("Cancel").to_string(), font.clone(), Color32::WHITE).size().x + 22.0;
 crates/ui-egui/src/tools/edit_text_ui/image.rs	let done_w = painter.layout_no_wrap(tl!("Done").to_string(), font.clone(), Color32::WHITE).size().x + 22.0;
 crates/ui-egui/src/tools/edit_text_ui/image.rs	mesh.vertices.push(egui::epaint::Vertex { pos: to, uv: Pos2::new(u, v), color: Color32::WHITE });
-crates/ui-egui/src/tools/edit_text_ui/image.rs	picture_frame(painter, &obb, *b, Color32::TRANSPARENT, Stroke::new(0.75, ACCENT.gamma_multiply(0.35)));
+crates/ui-egui/src/tools/edit_text_ui/image.rs	picture_frame(painter, &obb, *b, Color32::TRANSPARENT, Stroke::new(0.75, ACCENT));
 crates/ui-egui/src/tools/edit_text_ui/image.rs	picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT));
-crates/ui-egui/src/tools/edit_text_ui/image.rs	picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT.gamma_multiply(0.7)));
+crates/ui-egui/src/tools/edit_text_ui/image.rs	picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT));
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	if contrast(text, Color32::WHITE) >= contrast(text, DARK_EDITOR_FILL) { Color32::WHITE } else { DARK_EDITOR_FILL }
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	if luma > 127_500 { Color32::BLACK } else { Color32::WHITE }
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	let native_width = ui.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
 crates/ui-egui/src/tools/edit_text_ui/layout.rs	vertex.color = Color32::TRANSPARENT;
-crates/ui-egui/src/tools/field_table_ui.rs	let ink = if fill == ERROR_RED { Color32::BLACK } else { crate::theme::PLATINUM };
+crates/ui-egui/src/tools/field_table_ui.rs	let edge = if fill == Color32::BLACK { ERROR_RED } else { crate::theme::PLATINUM };
+crates/ui-egui/src/tools/field_table_ui.rs	tag(outline, e.said(&i18n::words), Color32::BLACK);
 crates/ui-egui/src/tools/fill_sign.rs	Color32::WHITE,
 crates/ui-egui/src/tools/fill_sign.rs	Color32::WHITE,
 crates/ui-egui/src/tools/fill_sign.rs	img[(px, y)] = Color32::BLACK;
@@ -100,19 +103,21 @@ crates/ui-egui/src/tools/forms_ui.rs	painter.circle_filled(r.center(), radius, C
 crates/ui-egui/src/tools/forms_ui.rs	painter.text(r.center(), egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(sz), Color32::BLACK);
 crates/ui-egui/src/tools/prepare.rs	p2.rect_filled(tag, CornerRadius::same(1), Color32::BLACK);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	Color32::TRANSPARENT
-crates/ui-egui/src/tools/sign_ui/dialog.rs	let bg = if t.dark() { Color32::from_gray(0xF4) } else { Color32::WHITE };
+crates/ui-egui/src/tools/sign_ui/dialog.rs	let galley = ui.painter().layout(lines.join("\n"), theme::regular(11.0), Color32::BLACK, inner.right() - x);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	let galley = ui.painter().layout(name.to_string(), theme::regular(22.0), Color32::BLACK, half.width());
 crates/ui-egui/src/tools/sign_ui/dialog.rs	ui.painter().galley(egui::pos2(x, inner.center().y - galley.size().y / 2.0), galley, Color32::BLACK);
 crates/ui-egui/src/tools/sign_ui/dialog.rs	ui.painter().galley(half.left_center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::BLACK);
-crates/ui-egui/src/widgets.rs	(press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE)
+crates/ui-egui/src/tools/sign_ui/dialog.rs	ui.painter().rect(rect, CornerRadius::same(4), Color32::WHITE, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+crates/ui-egui/src/widgets.rs	(Color32::BLACK, theme::PLATINUM, theme::BRIGHT_GOLD, theme::SLATE)
+crates/ui-egui/src/widgets.rs	(theme::PLATINUM, Color32::BLACK, theme::CRIMSON, theme::SILVER)
 crates/ui-egui/src/widgets.rs	.fill(if t.dark() { theme::PLATINUM } else { Color32::BLACK })
-crates/ui-egui/src/widgets.rs	clip.rect_filled(r, CornerRadius::ZERO, Color32::WHITE.gamma_multiply(a));
-crates/ui-egui/src/widgets.rs	let (fill, text) = if t.dark() { (theme::PLATINUM, Color32::BLACK) } else { (Color32::BLACK, theme::PLATINUM) };
+crates/ui-egui/src/widgets.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
 crates/ui-egui/src/widgets.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
 crates/ui-egui/src/widgets.rs	let ink = if t.dark() { Color32::BLACK } else { theme::PLATINUM };
 crates/ui-egui/src/widgets.rs	let measure = |f: &mut egui::epaint::text::FontsView<'_>, s: &str| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE).size().x;
-crates/ui-egui/src/widgets.rs	press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)),
 crates/ui-egui/src/widgets.rs	ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE).size().x)
+crates/ui-egui/src/widgets/icons.rs	"circle-x" => (disc(Color32::BLACK), theme::RED),
+crates/ui-egui/src/widgets/icons.rs	(egui::Shape::convex_polygon(corners, theme::BRIGHT_GOLD, Stroke::NONE), Color32::BLACK)
 crates/ui-egui/src/widgets/icons.rs	let clear = |icon| ButtonVisuals { fill: Color32::TRANSPARENT, stroke: Stroke::NONE, icon };
 crates/ui-egui/src/workflows/a11y_ui.rs	ui.painter().image(tex.id(), fit, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
 crates/ui-egui/src/workflows/combine_grid.rs	const ON_PAPER: Color32 = Color32::BLACK;
@@ -126,6 +131,7 @@ crates/ui-egui/src/workflows/combine_grid/card.rs	painter.rect_filled(sheet, Cor
 crates/ui-egui/src/workflows/ocr_verify.rs	painter.add(egui::Shape::convex_polygon(quad.to_vec(), egui::Color32::TRANSPARENT, outline));
 crates/ui-egui/src/workflows/ocr_verify.rs	painter.image(tex.id(), img_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
 crates/ui-egui/src/workflows/ocr_verify.rs	ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
+crates/ui-egui/src/workflows/print_ui/body.rs	Color32::WHITE,
 crates/ui-egui/src/workflows/print_ui/body.rs	Stroke::new(0.6, Color32::BLACK),
 crates/ui-egui/src/workflows/print_ui/body.rs	color: if d.grayscale { Color32::from_gray(235) } else { Color32::WHITE },
 crates/ui-egui/src/workflows/print_ui/body.rs	painter.line_segment([to_screen(l[0], l[1]), to_screen(l[2], l[3])], Stroke::new(0.6, Color32::BLACK));

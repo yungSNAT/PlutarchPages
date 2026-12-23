@@ -18,9 +18,6 @@ use crate::panels::Nav;
 use crate::theme::{self, Tokens};
 use crate::{icons, widgets};
 
-/// Accent bar of the selected card.
-const CARD_ACCENT: Color32 = theme::CRIMSON;
-
 /// Reader-friendly names for annotation subtypes (the PDF names are shown in tooltips).
 pub fn subtype_label(s: &str) -> &str {
     match s {
@@ -420,14 +417,14 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
     // Several comments may be selected; the reply field (one draft) belongs to the one with
     // the handles.
     let primary = view.comments.selected == Some(key);
-    let color = a.color.map(|c| color32(c.map(f64::from))).unwrap_or(t.accent);
+    let color = a.color.map(|c| color32(c.map(f64::from))).unwrap_or(t.mark);
     // Each reviewer's status, and the checkmark of the reviewer using this copy (prefs.author):
     // checkmarks are each reviewer's own (ISO 32000-2 Table 174, "marked by the user").
     let statuses = states.statuses(a);
     let marked = states.marked_by(a, &prefs.author);
     let replies: Vec<&&Annotation> = thread.iter().collect();
     let editing = view.comments.editing.as_ref().is_some_and(|(p, i, _)| (*p, *i) == key);
-    let fill = if selected { t.hover.gamma_multiply(0.7) } else { Color32::TRANSPARENT };
+    let fill = if selected { t.accent_soft } else { Color32::TRANSPARENT };
     let mut open_menu = false;
     let mut more_rect = None;
     let frame = egui::Frame::NONE
@@ -444,7 +441,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                 let author = a.author.as_deref().map_or_else(|| tl!("Unknown author"), |name| name);
                 ui.label(egui::RichText::new(author).font(theme::semibold(12.5)).color(t.text));
                 if let Some(m) = &a.modified {
-                    ui.add(egui::Label::new(egui::RichText::new(m).font(theme::regular(11.0)).color(t.text_faint)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(m).font(theme::regular(11.0)).color(t.text_muted)).truncate());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if selected && allowed {
@@ -462,7 +459,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                         ui.add(icons::image("circle-check", 14.0, t.accent_text)).on_hover_text(tl!("Marked"));
                     }
                     if a.locked {
-                        ui.add(icons::image("lock", 13.0, t.text_faint)).on_hover_text(tl!("Locked"));
+                        ui.add(icons::image("lock", 13.0, t.text_muted)).on_hover_text(tl!("Locked"));
                     }
                     buttons_left = ui.min_rect().left();
                 });
@@ -476,7 +473,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                 } else {
                     let body = a.contents.as_deref().unwrap_or("");
                     if body.is_empty() {
-                        let text = egui::RichText::new(tl!(kind_label(a))).italics().color(t.text_faint).font(theme::regular(13.0));
+                        let text = egui::RichText::new(tl!(kind_label(a))).italics().color(t.text_muted).font(theme::regular(13.0));
                         let mut label = egui::Label::new(text).wrap();
                         if !selected {
                             label = label.truncate();
@@ -489,12 +486,16 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                 // One badge per reviewer, with their name: a state is "for the specified user"
                 // (ISO 32000-2 §12.5.6.3).
                 for (who, state) in &statuses {
-                    let Some((icon, label, c)) = status_badge(t, state) else { continue };
+                    let Some((icon, label, ground, ink)) = status_badge(t, state) else { continue };
                     ui.add_space(4.0);
+                    let chip = egui::Frame::NONE.fill(ground).corner_radius(4).inner_margin(egui::Margin::symmetric(5, 1));
                     ui.horizontal(|ui| {
-                        ui.add(icons::image(icon, 13.0, c));
-                        let text = if who.is_empty() { tl!(label).to_string() } else { format!("{who}: {}", tl!(label)) };
-                        ui.label(egui::RichText::new(text).font(theme::medium(11.5)).color(c));
+                        chip.show(ui, |ui| {
+                            ui.add(icons::image(icon, 13.0, ink));
+                            let text = if who.is_empty() { tl!(label).to_string() } else { format!("{who}: {}", tl!(label)) };
+                            let color = if ground == Color32::TRANSPARENT { t.text } else { theme::PLATINUM };
+                            ui.label(egui::RichText::new(text).font(theme::medium(11.5)).color(color));
+                        });
                     });
                 }
             });
@@ -505,14 +506,14 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                 let mut me = egui::Rect::NOTHING;
                 let reply_key = (r.page, r.index);
                 ui.horizontal(|ui| {
-                    me = avatar(ui, t, None, Some(&initials(r.author.as_deref().unwrap_or("?"))), t.text_faint);
+                    me = avatar(ui, t, None, Some(&initials(r.author.as_deref().unwrap_or("?"))), t.text_muted);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.horizontal(|ui| {
                             let author = r.author.as_deref().map_or_else(|| tl!("Reply"), |name| name);
                             ui.label(egui::RichText::new(author).font(theme::semibold(12.0)));
                             if let Some(m) = &r.modified {
-                                ui.add(egui::Label::new(egui::RichText::new(m).font(theme::regular(11.0)).color(t.text_faint)).truncate());
+                                ui.add(egui::Label::new(egui::RichText::new(m).font(theme::regular(11.0)).color(t.text_muted)).truncate());
                             }
                             // Each reply has its own "…" (Edit, Copy text, Delete), as in Acrobat.
                             // A Replace Text caret is half of its comment, not a reply: it has none.
@@ -574,7 +575,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
     let rect = frame.response.rect;
     if selected {
         let bar = egui::Rect::from_min_size(rect.min, vec2(4.0, rect.height()));
-        ui.painter().rect_filled(bar, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, CARD_ACCENT);
+        ui.painter().rect_filled(bar, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, t.mark);
         if std::mem::take(&mut view.comments.reveal) {
             frame.response.scroll_to_me(Some(Align::Center));
         }

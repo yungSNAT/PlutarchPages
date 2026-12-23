@@ -1766,7 +1766,7 @@ fn dialog_pin_tool(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending) 
             press.wash(ui, rect, 6, false);
             let body = rect.translate(press.offset());
 
-            let color = theme::readable(egui::Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2]), t.card, t.text);
+            let color = t.tool_tint(g.hue);
             crate::icons::paint(ui, egui::Rect::from_min_size(body.min + egui::vec2(8.0, 11.0), egui::vec2(22.0, 22.0)), g.icon, 20.0, color);
 
             let btn_w = 78.0;
@@ -1777,7 +1777,7 @@ fn dialog_pin_tool(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending) 
             let (btn_fill, btn_stroke, text_color, btn_label) = if pinned {
                 (t.accent, egui::Stroke::NONE, theme::PLATINUM, tl!("Pinned"))
             } else if btn_hovered {
-                (t.hover, egui::Stroke::new(1.0, t.border), t.text, tl!("Pin"))
+                (t.hover, egui::Stroke::new(1.0, t.text_muted), t.text, tl!("Pin"))
             } else {
                 (egui::Color32::TRANSPARENT, egui::Stroke::new(1.0, t.border), t.text_muted, tl!("Pin"))
             };

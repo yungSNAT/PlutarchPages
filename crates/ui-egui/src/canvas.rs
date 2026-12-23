@@ -1681,7 +1681,8 @@ fn paint_page_surface(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFra
                 let now = ui.input(|inp| inp.time);
                 let since = *view.waiting_since.entry(i).or_insert(now);
                 let msg = if now - since > 6.0 { "Still rendering — this page is unusually complex…" } else { "Rendering…" };
-                painter.text(r.center(), Align2::CENTER_CENTER, tl!(msg), theme::regular(12.0), t.text_faint);
+                // On the paper, whatever the theme.
+                painter.text(r.center(), Align2::CENTER_CENTER, tl!(msg), theme::regular(12.0), theme::ink_on(paper));
             }
         }
         if tiled && r.intersects(visible) {
@@ -1830,7 +1831,7 @@ fn draw_page(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFrame<'_>, i
         view.move_background.paint(painter, &xf, i, info, &view.content, pointer);
     }
     if view.show_page_gaps {
-        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(0.5, t.border.gamma_multiply(0.8)), egui::StrokeKind::Outside);
+        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(0.5, t.border), egui::StrokeKind::Outside);
     }
 
     let slot = PageSlot { i, r, xf };

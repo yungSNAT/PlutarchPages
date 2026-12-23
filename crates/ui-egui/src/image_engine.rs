@@ -249,7 +249,7 @@ pub fn draw_handle(painter: &egui::Painter, center: Pos2, is_active: bool, is_ho
     let fill_color = if crop_mode {
         if is_active || is_hovered { crate::theme::BRIGHT_GOLD } else { crate::theme::PLATINUM }
     } else if is_active || is_hovered {
-        crate::theme::PLATINUM.lerp_to_gamma(Color32::BLACK, 0.1)
+        crate::theme::SILVER
     } else {
         crate::theme::PLATINUM
     };

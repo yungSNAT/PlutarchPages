@@ -190,7 +190,7 @@ pub(crate) fn panel(
                                 let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
                                 ui.horizontal(|ui| {
                                     let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
+                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().weak_text_color());
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0),
                                     );
@@ -489,10 +489,9 @@ fn preset_arrow(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// One box round a value and its arrow, like a list's, so the pair reads as a single control.
 fn boxed<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let t = Tokens::get(ui.ctx());
-    let edge = if ui.is_enabled() { t.border } else { t.border.gamma_multiply(0.5) };
     egui::Frame::new()
         .fill(t.field)
-        .stroke(Stroke::new(1.0, edge))
+        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(4))
         .show(ui, |ui| {
             let w = &mut ui.visuals_mut().widgets;

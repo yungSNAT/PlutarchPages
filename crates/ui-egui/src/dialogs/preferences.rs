@@ -67,19 +67,15 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                     if is_active {
                         ui.painter().rect(rect, CornerRadius::same(12), t.accent, Stroke::NONE, egui::StrokeKind::Inside);
                     } else {
-                        let press = theme::Press::track(ui, &resp);
+                        // The ring below marks the focus.
+                        let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
                         let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-                        ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::NONE, egui::StrokeKind::Inside);
+                        ui.painter().rect(rect, CornerRadius::same(12), fill, press.edge(t, Stroke::NONE), egui::StrokeKind::Inside);
                     }
                     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
                     if resp.has_focus() {
-                        ui.painter().rect_stroke(
-                            rect.expand(1.0),
-                            CornerRadius::same(13),
-                            Stroke::new(2.0, t.accent_text),
-                            egui::StrokeKind::Outside,
-                        );
+                        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(13), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
                     }
 
                     let resp = theme::hand(resp);
@@ -109,14 +105,14 @@ pub fn toggle_pill_query(ui: &mut egui::Ui, t: &Tokens, active: &mut bool, label
     let (fill, stroke) = if is_active {
         (t.accent, Stroke::NONE)
     } else {
-        let press = theme::Press::track(ui, &resp);
-        (press.fill(t.field, t.hover, t.pressed), Stroke::new(1.0, t.border))
+        let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
+        (press.fill(t.field, t.hover, t.pressed), press.edge(t, Stroke::new(1.0, t.border)))
     };
     ui.painter().rect(rect, CornerRadius::same(13), fill, stroke, egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(14), Stroke::new(2.0, t.accent_text), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(14), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
     }
 
     let resp = theme::hand(resp);
@@ -158,7 +154,7 @@ pub fn preference_card<R>(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if let Some(ic) = icon {
-                    ui.add(icons::image(ic, 16.0, t.accent));
+                    ui.add(icons::image(ic, 16.0, t.mark));
                 }
                 ctx.card_title(ui, title, t);
             });
@@ -331,6 +327,14 @@ impl<'a> PrefSearchContext<'a> {
 
     pub fn label_secondary(&mut self, ui: &mut egui::Ui, text: &str, t: &Tokens) -> egui::Response {
         self.label(ui, text, theme::regular(11.5), t.text_muted)
+    }
+
+    /// [`crate::widgets::problem`] with the search's matches highlighted.
+    pub fn problem(&mut self, ui: &mut egui::Ui, text: &str, t: &Tokens) {
+        ui.horizontal_top(|ui| {
+            icons::status(ui, "circle-x", 16.0, t.danger);
+            self.label(ui, text, theme::regular(13.0), t.danger);
+        });
     }
 
     pub fn card_title(&mut self, ui: &mut egui::Ui, title: &str, t: &Tokens) -> egui::Response {
@@ -981,7 +985,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
                 ctx.label_secondary(ui, &today_str, t);
             }
             Err(e) => {
-                ctx.label(ui, &e, theme::regular(13.0), t.danger);
+                ctx.problem(ui, &e, t);
             }
         };
     });
@@ -991,7 +995,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
             tl!("{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."),
             &[("chars", &bad)],
         );
-        ctx.label(ui, &bad_msg, theme::regular(13.0), t.danger);
+        ctx.problem(ui, &bad_msg, t);
     }
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Language"), t);
@@ -1057,7 +1061,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
                 let button = egui::Button::new(sample)
                     .fill(Color32::from_rgb(params.background[0], params.background[1], params.background[2]))
                     .min_size(vec2(90.0, 40.0))
-                    .stroke(Stroke::new(if mode == name { 2.0 } else { 1.0 }, if mode == name { t.accent } else { t.border }));
+                    .stroke(Stroke::new(if mode == name { 2.0 } else { 1.0 }, if mode == name { t.mark } else { t.border }));
                 let response = ui.add(button);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, mode == name, tl!(label)));
                 if response.clicked() {

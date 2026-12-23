@@ -610,7 +610,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     });
     let apply = ui.add_enabled(doc.allows_annotation(), egui::Button::new(tl!("Apply scale"))).clicked();
     if let Some(error) = &state.error {
-        ui.colored_label(t.danger, error);
+        crate::widgets::problem(ui, error, 13.0);
     }
     ui.separator();
     let mut select = None;
@@ -633,7 +633,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             });
         }
         Some(Err(e)) => {
-            ui.colored_label(t.danger, e);
+            crate::widgets::problem(ui, e, 13.0);
         }
     }
     let export = ui.button(tl!("Export measurements as CSV")).clicked();
