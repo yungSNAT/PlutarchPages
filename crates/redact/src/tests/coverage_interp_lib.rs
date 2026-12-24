@@ -360,10 +360,13 @@ fn lib_same_page_inline_popup_and_indirect_annot_hop() {
 }
 
 #[test]
-fn lib_verify_step_returns_residue_when_pending_malformed_soft_mask_survives() {
+fn lib_apply_drops_a_malformed_soft_mask_set_inside_a_path() {
     let mut doc = one_page(b"10 10 m /GS1 gs 20 20 l S", "/ExtGState << /GS1 << /Type /ExtGState /SMask 123 >> >>", vec![]);
+    assert_eq!(under(&mut doc, 0, &[[0.0, 0.0, 50.0, 50.0]]), 2, "the path and the mask");
     mark(&mut doc, 0, &[[0.0, 0.0, 50.0, 50.0]], "");
-    assert_eq!(apply(&mut doc, None), Err(RedactError::Residue(1)));
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!((r.paths_removed, r.forms_removed), (1, 1));
+    assert_eq!(under(&mut doc, 0, &[[0.0, 0.0, 50.0, 50.0]]), 0, "{}", content(&doc, 0));
 }
 
 #[test]
