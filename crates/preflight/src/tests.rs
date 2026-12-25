@@ -2787,3 +2787,13 @@ fn verify_and_convert_accept_valid_null_object() {
     let report = convert(&mut doc, Level::A2b).unwrap();
     assert!(!report.fixed.iter().any(|f| f.contains("unreadable")), "{:?}", report.fixed);
 }
+
+#[test]
+fn push_object_read_propagates_poisoned_lock() {
+    let mut objs = Vec::new();
+    let mut unreadable = Vec::new();
+    let err = push_object_read(ObjRef::new(4, 0), Err(pdfcraft_cos::CosError::Poisoned), &mut objs, &mut unreadable);
+    assert!(matches!(err, Err(pdfcraft_cos::CosError::Poisoned)));
+    assert!(objs.is_empty());
+    assert!(unreadable.is_empty());
+}

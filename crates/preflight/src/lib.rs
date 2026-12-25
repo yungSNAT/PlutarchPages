@@ -374,19 +374,30 @@ const MAX_COLOUR_DECODED: usize = 1 << 30;
 
 type ReadObjects = (Vec<(ObjRef, std::sync::Arc<Object>)>, Vec<ObjRef>);
 
+/// Record one indirect object read, propagating [`pdfcraft_cos::CosError::Poisoned`] instead of
+/// treating a poisoned cache lock as an unreadable PDF object.
+fn push_object_read(
+    r: ObjRef,
+    read: Result<std::sync::Arc<Object>, pdfcraft_cos::CosError>,
+    objs: &mut Vec<(ObjRef, std::sync::Arc<Object>)>,
+    unreadable: &mut Vec<ObjRef>,
+) -> Result<(), pdfcraft_cos::CosError> {
+    match read {
+        Ok(o) => objs.push((r, o)),
+        Err(pdfcraft_cos::CosError::Poisoned) => return Err(pdfcraft_cos::CosError::Poisoned),
+        Err(_) => unreadable.push(r),
+    }
+    Ok(())
+}
+
 /// Every readable indirect object with its reference, and every live reference whose object failed
-/// to parse. Propagates [`pdfcraft_cos::CosError::Poisoned`] instead of treating a poisoned cache
-/// lock as an unreadable PDF object.
+/// to parse.
 fn read_objects(doc: &Document) -> Result<ReadObjects, pdfcraft_cos::CosError> {
     let mut objs = Vec::new();
     let mut unreadable = Vec::new();
     for n in doc.object_numbers() {
         let r = ObjRef::new(n, doc.generation(n));
-        match doc.try_get(n) {
-            Ok(o) => objs.push((r, o)),
-            Err(pdfcraft_cos::CosError::Poisoned) => return Err(pdfcraft_cos::CosError::Poisoned),
-            Err(_) => unreadable.push(r),
-        }
+        push_object_read(r, doc.try_get(n), &mut objs, &mut unreadable)?;
     }
     Ok((objs, unreadable))
 }
