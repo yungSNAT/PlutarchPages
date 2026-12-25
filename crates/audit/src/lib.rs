@@ -326,6 +326,12 @@ impl Limits {
     const DEFAULT: Limits = Limits { comparisons: 50_000_000, covered_text: 64 << 20 };
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overlap {
+    PositiveArea,
+    Inclusive,
+}
+
 /// Axis-aligned boxes sorted by `y0` with a prefix maximum of `y1`, so interval queries find
 /// every overlapping box in `O(log n + k)` time. Stored as `Option<BoxIndex>` so any non-finite
 /// coordinate disables filtering and fails closed to a linear scan.
@@ -357,23 +363,33 @@ impl BoxIndex {
         Some(Self { entries, prefix_max_y1 })
     }
 
-    /// Append original indices of boxes overlapping `r` (inclusive when `inclusive` is true,
-    /// positive-area overlap otherwise). Returns how many Y-band entries were rejected on X/Y so
-    /// callers can charge them against the comparison budget.
-    fn query_into(&self, r: &[f64; 4], inclusive: bool, out: &mut Vec<usize>) -> usize {
+    /// Append original indices of boxes overlapping `r` according to `overlap`. Returns how many
+    /// Y-band entries were rejected on X/Y so callers can charge them against the comparison
+    /// budget.
+    fn query_into(&self, r: &[f64; 4], overlap: Overlap, out: &mut Vec<usize>) -> usize {
         if !r.iter().all(|v| v.is_finite()) {
             out.extend(self.entries.iter().map(|&(i, _)| i));
             return 0;
         }
-        let end = if inclusive { self.entries.partition_point(|&(_, b)| b[1] <= r[3]) } else { self.entries.partition_point(|&(_, b)| b[1] < r[3]) };
+        let end = match overlap {
+            Overlap::Inclusive => self.entries.partition_point(|&(_, b)| b[1] <= r[3]),
+            Overlap::PositiveArea => self.entries.partition_point(|&(_, b)| b[1] < r[3]),
+        };
         let mut rejected = 0_usize;
         for k in (0..end).rev() {
             let Some(&max_y1) = self.prefix_max_y1.get(k) else { break };
-            if if inclusive { max_y1 < r[1] } else { max_y1 <= r[1] } {
+            let done = match overlap {
+                Overlap::Inclusive => max_y1 < r[1],
+                Overlap::PositiveArea => max_y1 <= r[1],
+            };
+            if done {
                 break;
             }
             let Some(&(i, b)) = self.entries.get(k) else { break };
-            let hit = if inclusive { b[3] >= r[1] && b[0] <= r[2] && b[2] >= r[0] } else { b[3] > r[1] && b[0] < r[2] && b[2] > r[0] };
+            let hit = match overlap {
+                Overlap::Inclusive => b[3] >= r[1] && b[0] <= r[2] && b[2] >= r[0],
+                Overlap::PositiveArea => b[3] > r[1] && b[0] < r[2] && b[2] > r[0],
+            };
             if hit {
                 out.push(i);
             } else {
@@ -382,6 +398,24 @@ impl BoxIndex {
         }
         rejected
     }
+}
+
+/// Build a [`BoxIndex`] over gap endpoint bounding boxes, failing closed (`None`) if any gap
+/// endpoint coordinate is non-finite (checked before `.min`/`.max` so `NaN` cannot be swallowed).
+fn build_gap_index(gaps: &[GlyphAdvanceGap]) -> Option<BoxIndex> {
+    if gaps.is_empty() {
+        return None;
+    }
+    let boxes = gaps
+        .iter()
+        .map(|g| {
+            [g.from.0, g.from.1, g.to.0, g.to.1]
+                .iter()
+                .all(|v| v.is_finite())
+                .then(|| [g.from.0.min(g.to.0), g.from.1.min(g.to.1), g.from.0.max(g.to.0), g.from.1.max(g.to.1)])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    BoxIndex::build(boxes)
 }
 
 /// Union of `line.rect` and every `line.ink` box, normalized to `[x0, y0, x1, y1]`. Returns `None`
@@ -466,17 +500,18 @@ impl Budget {
         }
         let Some(index) = &self.line_index else {
             out.extend(0..lines.len());
-            let cost = self.page_cost.saturating_mul(areas.len());
-            self.spend(cost)?;
-            return Ok(cost);
+            self.spend(self.page_cost.saturating_mul(areas.len()))?;
+            return Ok(self.page_cost);
         };
         let limit = self.limits.comparisons;
         let comparisons = &mut self.comparisons;
+        let mut hit_charged = 0_usize;
         for area in areas {
             let before = out.len();
-            let rejected = index.query_into(area, false, out);
+            let rejected = index.query_into(area, Overlap::PositiveArea, out);
             let hit_cost =
                 out.get(before..).unwrap_or_default().iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1)));
+            hit_charged = hit_charged.saturating_add(hit_cost);
             let empty_cost = usize::from(out.len() == before && rejected == 0);
             *comparisons = comparisons.saturating_add(hit_cost.saturating_add(rejected).saturating_add(empty_cost));
             if *comparisons > limit {
@@ -491,7 +526,13 @@ impl Budget {
             out.sort_unstable();
             out.dedup();
         }
-        Ok(out.iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1))))
+        let unique_hit_cost = out.iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1)));
+        // When a multi-area cover (such as a `/Highlight`) hits a line via any quad, `covered_words`
+        // and the overlap filter scan every quad against that line; charge any uncharged remainder.
+        if areas.len() > 1 {
+            self.spend(unique_hit_cost.saturating_mul(areas.len()).saturating_sub(hit_charged))?;
+        }
+        Ok(unique_hit_cost)
     }
 
     /// The text `areas` hide among `candidates` that `hides` ([`covered_words`]), joined with
@@ -590,7 +631,7 @@ fn covers_any_gap(
         let q = [r.rect[0] - 0.05, r.rect[1] - 0.05, r.rect[2] + 0.05, r.rect[3] + 0.05];
         if q.iter().all(|v| v.is_finite()) {
             candidates.clear();
-            let rejected = index.query_into(&q, true, candidates);
+            let rejected = index.query_into(&q, Overlap::Inclusive, candidates);
             budget.spend(candidates.len().saturating_add(rejected).max(1))?;
             return Ok(candidates.iter().any(|&i| gaps.get(i).is_some_and(|gap| gap.paint_pos < r.pos && covers_gap(&r.rect, gap))));
         }
@@ -645,9 +686,7 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
             lines.iter().for_each(|p| p.seen.set(None));
         }
         budget.start_page(&lines);
-        let gap_index = (!gaps.is_empty())
-            .then(|| BoxIndex::build(gaps.iter().map(|g| [g.from.0.min(g.to.0), g.from.1.min(g.to.1), g.from.0.max(g.to.0), g.from.1.max(g.to.1)])))
-            .flatten();
+        let gap_index = build_gap_index(&gaps);
         // 1. Filled rectangles and block glyphs over extractable text.
         for r in &rects {
             let areas = std::slice::from_ref(&r.rect);

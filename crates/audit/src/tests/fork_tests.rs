@@ -942,7 +942,8 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
         assert!(budget.comparisons >= budget.page_cost, "{inside:?}");
     }
 
-    // Multi-area: both outside spends 2; one outside + one inside spends 1 (miss) + `page_cost` (hit).
+    // Multi-area: both outside spends 2; one outside + one inside spends 1 (miss) + `page_cost * 2`
+    // (hit plus remainder for scanning both areas on the candidate line).
     let out_a = [0.0, 0.0, 10.0, 10.0];
     let out_b = [200.0, 200.0, 210.0, 210.0];
     let hit = [100.0, 700.0, 140.0, 712.0];
@@ -951,7 +952,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
     assert_eq!(budget.comparisons, 2);
     budget.comparisons = 0;
     assert!(budget.hidden_text(&lines, true, &[out_a, hit], |_| true).unwrap().is_some());
-    assert_eq!(budget.comparisons, 1 + budget.page_cost);
+    assert_eq!(budget.comparisons, 1 + budget.page_cost * 2);
 
     // Non-finite cover coordinate fails closed even when another coordinate would otherwise appear outside.
     for non_finite in
@@ -981,7 +982,7 @@ fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
     // Empty index returns no hits and zero rejections.
     let empty = crate::BoxIndex::build(Vec::new()).unwrap();
     let mut hits = Vec::new();
-    assert_eq!(empty.query_into(&[0.0, 0.0, 10.0, 10.0], false, &mut hits), 0);
+    assert_eq!(empty.query_into(&[0.0, 0.0, 10.0, 10.0], crate::Overlap::PositiveArea, &mut hits), 0);
     assert!(hits.is_empty());
 
     // Any non-finite box coordinate disables the index (fail closed).
@@ -989,8 +990,8 @@ fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
         assert!(crate::BoxIndex::build([[0.0, 0.0, 10.0, 10.0], [bad, 0.0, 10.0, 10.0]]).is_none());
     }
 
-    // Deterministic pseudo-random boxes spanning overlaps, shared y0, thin rules and edges.
-    let mut seed = 0x5EED_CAFE_1234_5678_u64;
+    // Deterministic pseudo-random boxes spanning overlaps, shared y0, thin rules, edges and -0.0/+0.0.
+    let mut seed = 0x5eed_cafe_1234_5678_u64;
     let mut next_u64 = || {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         seed >> 33
@@ -1003,14 +1004,17 @@ fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
         let h = (next_u64() % 30) as f64;
         boxes.push([x0, y0, x0 + w, y0 + h]);
     }
-    // Add exact edge-touching pair on (100, 100).
+    // Add exact edge-touching pair on (100, 100) and signed-zero boxes (-0.0 vs +0.0).
     boxes.push([90.0, 90.0, 100.0, 100.0]);
     boxes.push([100.0, 100.0, 110.0, 110.0]);
+    boxes.push([0.0, -0.0, 10.0, 10.0]);
+    boxes.push([0.0, 0.0, 10.0, 10.0]);
 
     let index = crate::BoxIndex::build(boxes.clone()).unwrap();
     let mut queries = vec![
         [100.0, 100.0, 110.0, 110.0], // exact edge with [90, 90, 100, 100]
         [95.0, 50.0, 120.0, 50.0],    // zero-height query on shared y0
+        [0.0, -0.0, 5.0, 0.0],        // signed-zero query matching -0.0 and +0.0 inclusively
         [120.0, 120.0, 100.0, 100.0], // inverted query rect
         [f64::NAN, 0.0, 10.0, 10.0],  // non-finite query returns all boxes
     ];
@@ -1023,9 +1027,9 @@ fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
     }
 
     for q in &queries {
-        for inclusive in [false, true] {
+        for overlap in [crate::Overlap::PositiveArea, crate::Overlap::Inclusive] {
             hits.clear();
-            let _ = index.query_into(q, inclusive, &mut hits);
+            let _ = index.query_into(q, overlap, &mut hits);
             hits.sort_unstable();
             let mut expected: Vec<usize> = boxes
                 .iter()
@@ -1034,16 +1038,15 @@ fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
                     if !q.iter().all(|v| v.is_finite()) {
                         return Some(i);
                     }
-                    let ok = if inclusive {
-                        b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1]
-                    } else {
-                        b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1]
+                    let ok = match overlap {
+                        crate::Overlap::Inclusive => b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1],
+                        crate::Overlap::PositiveArea => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1],
                     };
                     ok.then_some(i)
                 })
                 .collect();
             expected.sort_unstable();
-            assert_eq!(hits, expected, "q={q:?} inclusive={inclusive}");
+            assert_eq!(hits, expected, "q={q:?} overlap={overlap:?}");
         }
     }
 }
@@ -1123,21 +1126,35 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     assert_eq!(unique_cost, 1);
     assert_eq!(budget.comparisons, 10, "5 areas * (1 hit on First + 1 X-rejection on Side)");
 
-    // Non-finite line coordinate disables `line_index` and falls back to linear scan of all lines.
+    // Non-finite line coordinate disables `line_index` and falls back to linear scan of all lines,
+    // returning the unique candidate cost (not multiplied by `areas.len()`) while charging per area.
     let mut bad_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     bad_lines[2].ink = vec![[f64::NAN, 0.0, 10.0, 10.0]];
     let bad_painted: Vec<_> = bad_lines.into_iter().map(|l| crate::Painted::new(0, l)).collect();
     budget.start_page(&bad_painted);
     assert!(budget.line_index.is_none());
-    assert_eq!(budget.candidate_lines(&bad_painted, &[hit_first], &mut cands).unwrap(), 3);
+    assert_eq!(budget.candidate_lines(&bad_painted, &[hit_first, between_rows], &mut cands).unwrap(), 3);
     assert_eq!(cands, vec![0, 1, 2]);
-    assert_eq!(budget.comparisons, 3);
+    assert_eq!(budget.comparisons, 6);
+
+    // Inverted `line.rect` and `line.ink` normalize cleanly in `line_bounds`.
+    let mut inv_line = pdfcraft_edit::text_lines(&doc, 0).expect("text").remove(0);
+    inv_line.rect = [120.0, 735.0, 70.0, 718.0];
+    inv_line.ink = vec![[130.0, 740.0, 65.0, 715.0]];
+    assert_eq!(crate::line_bounds(&inv_line), Some([65.0, 715.0, 130.0, 740.0]));
+
+    // `build_gap_index`: empty and non-finite coordinates fail closed (NaN checked before min/max).
+    assert!(crate::build_gap_index(&[]).is_none());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_gap = pdfcraft_edit::text::GlyphAdvanceGap { from: (bad, 100.0), to: (120.0, 100.0), paint_pos: vec![0, 0] };
+        assert!(crate::build_gap_index(&[bad_gap]).is_none(), "bad={bad:?}");
+    }
 
     // `covers_any_gap`: hit within 0.05 tolerance, miss beyond 0.05, non-finite cover rect and
     // non-finite gap coordinate fail closed via linear scan.
     let gap = pdfcraft_edit::text::GlyphAdvanceGap { from: (100.0, 100.0), to: (120.0, 100.0), paint_pos: vec![0, 0] };
     let gaps = [gap];
-    let gap_index = crate::BoxIndex::build([[100.0, 100.0, 120.0, 100.0]]).unwrap();
+    let gap_index = crate::build_gap_index(&gaps).unwrap();
     let rect = |r| crate::cover::FilledRect { rect: r, rgb: Some([0.0; 3]), pos: vec![0, 1], opaque: true, alpha: Some(1.0), image: false };
     budget.comparisons = 0;
     assert!(crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([100.04, 99.96, 119.96, 100.04]), &mut cands).unwrap());
@@ -1145,4 +1162,27 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([f64::NAN, 99.0, 121.0, 101.0]), &mut cands).unwrap());
     assert!(crate::covers_any_gap(&mut budget, &gaps, None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
     assert!(!crate::covers_any_gap(&mut budget, &[], None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
+}
+
+/// A mixed hit/miss `/Highlight` (1 grazing quad over a multi-word line plus many non-overlapping
+/// quads inside `text_bounds`) must still charge the uncharged quad-times-line remainder so
+/// `covered_words` cannot scan all quads against the hit line below the budget (#2408).
+#[test]
+fn mixed_hit_miss_highlight_quads_respect_comparison_bound() {
+    let words = (0..10).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+    let content = format!("BT /F1 12 Tf 72 700 Td ({words}) Tj ET\nBT /F1 12 Tf 72 600 Td (Anchor) Tj ET\n");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(content.as_bytes());
+    b.add(FONT);
+    // 1 grazing quad over the 10-word line + 19 non-overlapping quads between rows (y=640..645).
+    // Hit line costs 10; remainder charges 10 * 20 - 10 = 190; total = 19 misses + 10 + 190 = 219.
+    let mut quads = String::from("73 701 74 701 73 700 74 700 ");
+    quads.push_str(&"80 645 90 645 80 640 90 640 ".repeat(19));
+    b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 640 90 701] /C [0 0 0] /QuadPoints [{quads}] >>"));
+    let doc = open(b.build());
+    assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 218, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
+    assert!(crate::audit(&doc, crate::Limits { comparisons: 219, covered_text: usize::MAX }).unwrap().is_empty());
 }
