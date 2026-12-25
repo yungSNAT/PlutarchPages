@@ -107,6 +107,25 @@ pub enum Place {
     Unread,
 }
 
+impl Place {
+    /// The stable machine-readable identifier for this place.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Place::Bookmark => "bookmark",
+            Place::Attachment => "attachment",
+            Place::Comment => "comment",
+            Place::Xmp => "xmp",
+            Place::Info => "info",
+            Place::Link => "link",
+            Place::Field => "field",
+            Place::PrivateData => "private-data",
+            Place::Other => "other",
+            Place::Unread => "unread",
+        }
+    }
+}
+
 /// One place a save found still holding the redacted text ([`survivors`]). It never carries the
 /// text: what is there is the user's to find from where it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,12 +171,20 @@ impl Survivors {
 /// The most places [`Survivors`] lists one by one.
 pub const MAX_ITEMS: usize = 200;
 
-/// What the walks find: counts for [`Elsewhere`], or for a save the places one by one, other
-/// objects left out (they never refuse) and so never searched.
+/// How [`walk`] collects findings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkMode {
+    Count,
+    Save,
+    Forbid,
+}
+
+/// What the walks find: counts for [`Elsewhere`], or for a save / forbid check the places one by
+/// one (`Save` leaves out `Place::Other` since other objects never refuse a save).
 struct Found {
     counts: Elsewhere,
     survivors: Survivors,
-    save: bool,
+    mode: WalkMode,
 }
 
 impl Found {
@@ -176,7 +203,7 @@ impl Found {
         *n = n.saturating_add(1);
         let item = Survivor { place, object, page, nth };
         // The same place found twice (2 `/Info` entries) is listed once.
-        if !self.save || place == Place::Other || self.survivors.items.contains(&item) {
+        if self.mode == WalkMode::Count || (self.mode == WalkMode::Save && place == Place::Other) || self.survivors.items.contains(&item) {
             return;
         }
         if self.survivors.items.len() < MAX_ITEMS {
@@ -198,12 +225,12 @@ const MAX_NAME_TREE_NODES: usize = 100_000;
 /// the collection of removed text was cut short.
 pub(crate) fn find(doc: &Document, removed: &[String], complete: bool) -> Elsewhere {
     let search = Search::of(removed, complete);
-    walk(doc, &search, false).counts
+    walk(doc, &search, WalkMode::Count).counts
 }
 
-/// Run every walk with `search`; `save` lists the places for [`survivors`].
-fn walk(doc: &Document, search: &Search, save: bool) -> Found {
-    let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save };
+/// Run every walk with `search` in the requested `mode`.
+fn walk(doc: &Document, search: &Search, mode: WalkMode) -> Found {
+    let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), mode };
     if search.is_nothing() {
         return found;
     }
@@ -220,7 +247,7 @@ fn walk(doc: &Document, search: &Search, save: bool) -> Found {
     found.counts.unsearched = search.is_everything();
     // Past the work limit, places count as holding it without being searched (fail-closed): the
     // refusal says so, and each keeps its own kind, so it can still be cleared.
-    found.survivors.unsearched = search.is_everything() || search.exhausted();
+    found.survivors.unsearched |= search.is_everything() || search.exhausted();
     found
 }
 
@@ -256,7 +283,20 @@ impl Removed {
 /// one. Only what a full save writes is searched: objects nothing refers to are left out of it.
 pub fn survivors(doc: &Document, removed: &Removed) -> Survivors {
     let search = Search::whole(&removed.text, removed.complete);
-    walk(doc, &search, true).survivors
+    walk(doc, &search, WalkMode::Save).survivors
+}
+
+/// The places in `doc` that hold the exact literal substring `pattern` across current-revision
+/// reachable and detached document objects (including catalog/page/object XMP, `/Info`, bookmarks,
+/// attachments, comments, links, scripts, form fields, private data, structure/label strings and
+/// decoded attachment bytes for UTF-8 and BOM-less UTF-16 literal matches). Fails closed
+/// (`unsearched = true` with `Place::Unread`) on undecodable, multi-filter or oversize streams.
+/// Compressed container attachments (such as ZIP, DOCX or nested PDFs) and earlier incremental
+/// revisions are not unpacked.
+#[must_use]
+pub fn forbid_survivors(doc: &Document, pattern: &str) -> Survivors {
+    let search = Search::substring(pattern);
+    walk(doc, &search, WalkMode::Forbid).survivors
 }
 
 /// `/Info` entries holding it, strings in arrays and dictionaries included.
@@ -335,14 +375,23 @@ const FORM_WORDING: [&[u8]; 4] = [b"T", b"TU", b"TM", b"Opt"];
 /// links and widgets, XMP, `/Info`, the embedded file list and file attachment annotations'
 /// files) and strings that aren't text (the encryption dictionary, a signature's data). Page
 /// content is the redaction's own check.
+/// Whether an object is reachable from the document root/trailer during [`sweep`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reachability {
+    Reachable,
+    Detached,
+}
+
 fn sweep(doc: &Document, search: &Search, out: &mut Found) {
     let mut skip = embedded_file_tree(doc);
     skip.extend([b"Info".as_slice(), b"Encrypt"].into_iter().filter_map(|k| doc.trailer().reference(k)));
     let pages = page_of(doc, &mut skip);
     // A file the next save writes in full leaves out what nothing refers to; when that can't be
-    // worked out, every object is searched.
+    // worked out, every object is searched. `WalkMode::Forbid` inspects the file on disk and
+    // therefore checks detached objects too.
     let reachable = pdfcraft_cos::reachable_objects(doc).ok();
     let mut seen = Seen::new();
+    let mode = out.mode;
     for (read, (r, o)) in doc.scan_objects_checked().enumerate() {
         if read >= MAX_SWEEP_OBJECTS {
             // Objects past the cap aren't read. Nothing clears what may be there, so it is
@@ -350,17 +399,24 @@ fn sweep(doc: &Document, search: &Search, out: &mut Found) {
             out.add(Place::Other, None, None, None);
             break;
         }
-        if skip.contains(&r) || reachable.as_ref().is_some_and(|k| !k.contains(&r.num)) {
+        let is_detached = reachable.as_ref().is_some_and(|k| !k.contains(&r.num));
+        if skip.contains(&r) || (mode != WalkMode::Forbid && is_detached) {
             continue;
         }
+        let reach = if is_detached { Reachability::Detached } else { Reachability::Reachable };
         let mut found = HashSet::new();
         match o {
-            Ok(o) => visit(doc, &o, search, &mut seen, &mut found),
+            Ok(o) => {
+                if visit(doc, &o, search, &mut seen, &mut found, mode, reach) {
+                    out.survivors.unsearched = true;
+                }
+            }
             // An object that can't be read is written as null, so with the reachable objects known
             // it is skipped above. Here they couldn't be worked out, and a full save fails at the
             // same step (`write_full` numbers the same objects), so nothing is written: told.
             Err(_) => {
-                found.insert(Place::Other);
+                found.insert(if mode == WalkMode::Forbid { Place::Unread } else { Place::Other });
+                out.survivors.unsearched |= mode == WalkMode::Forbid;
             }
         }
         for place in found {
@@ -398,12 +454,13 @@ type Seen = HashSet<(ObjRef, Place)>;
 /// takes the place of the dictionary holding it ([`place_of`]): `None` where a walk counts it, or
 /// its strings aren't text. The walk keeps its own stack, so an object nested as deep as the
 /// parser allows can't use up the thread's.
-fn visit(doc: &Document, o: &Object, search: &Search, seen: &mut Seen, found: &mut HashSet<Place>) {
-    let mut walk = Walk { doc, search, seen, found, pending: Vec::new() };
+fn visit(doc: &Document, o: &Object, search: &Search, seen: &mut Seen, found: &mut HashSet<Place>, mode: WalkMode, reach: Reachability) -> bool {
+    let mut walk = Walk { doc, search, seen, found, pending: Vec::new(), mode, reach, unsearched: false };
     walk.object(o, None, 0);
     while let Some((target, place, depth)) = walk.pending.pop() {
         walk.object(&target, place, depth);
     }
+    walk.unsearched
 }
 
 /// One object's sweep ([`visit`]).
@@ -414,6 +471,9 @@ struct Walk<'s> {
     found: &'s mut HashSet<Place>,
     /// Values held by reference, still to read, with their place and depth.
     pending: Vec<(Arc<Object>, Option<Place>, usize)>,
+    mode: WalkMode,
+    reach: Reachability,
+    unsearched: bool,
 }
 
 impl Walk<'_> {
@@ -458,7 +518,29 @@ impl Walk<'_> {
                 }
                 Object::Array(items) => stack.extend(items.iter().map(|i| (i, place, depth + 1))),
                 Object::Dict(d) => self.dict(d, place, depth, &mut stack),
-                Object::Stream(s) => self.dict(&s.dict, place, depth, &mut stack),
+                Object::Stream(s) => {
+                    if self.mode == WalkMode::Forbid {
+                        // Catch detached `/Type /Metadata` streams and `/Metadata` nested inside
+                        // name maps (which `sanitize::owned_values` skips), plus detached
+                        // `/Type /EmbeddedFile` streams.
+                        if s.dict.name(b"Type") == Some(b"Metadata".as_slice()) && self.search.xmp(self.doc, o) {
+                            self.found.insert(Place::Xmp);
+                        }
+                        if self.reach == Reachability::Detached && s.dict.name(b"Type") == Some(b"EmbeddedFile".as_slice()) {
+                            match data_holds(self.doc, s, self.search) {
+                                Some(true) => {
+                                    self.found.insert(Place::Attachment);
+                                }
+                                None => {
+                                    self.found.insert(Place::Unread);
+                                    self.unsearched = true;
+                                }
+                                Some(false) => {}
+                            }
+                        }
+                    }
+                    self.dict(&s.dict, place, depth, &mut stack);
+                }
                 _ => {}
             }
         }
@@ -467,9 +549,10 @@ impl Walk<'_> {
     /// A dictionary's own data (scripts, embedded files, XFA), searched here; its values go on
     /// `stack` with their places.
     fn dict<'o>(&mut self, d: &'o pdfcraft_cos::Dict, place: Option<Place>, depth: usize, stack: &mut Vec<(&'o Object, Option<Place>, usize)>) {
-        let (doc, search) = (self.doc, self.search);
-        let own = place_of(d, place, depth);
+        let (doc, search, mode, reach) = (self.doc, self.search, self.mode, self.reach);
+        let own = place_of(d, place, depth, mode, reach);
         let found = &mut *self.found;
+        let unsearched = &mut self.unsearched;
         let mut note = |p: Place, holds: Option<bool>| match holds {
             Some(true) => {
                 found.insert(p);
@@ -477,11 +560,19 @@ impl Walk<'_> {
             Some(false) => {}
             // Data that can't be searched: a script or form data may hold it; an attachment's is
             // told (Remove hidden information removes it), since most attached files aren't text.
+            // In `WalkMode::Forbid`, undecodable payloads fail closed as `Unread` + `unsearched`.
+            None if p == Place::Attachment && mode == WalkMode::Forbid => {
+                found.insert(Place::Unread);
+                *unsearched = true;
+            }
             None if p == Place::Attachment => {
                 found.insert(Place::Other);
             }
             None => {
                 found.insert(p);
+                if mode == WalkMode::Forbid {
+                    *unsearched = true;
+                }
             }
         };
         // A script may be a stream of its own, which says nothing of what it is.
@@ -532,7 +623,7 @@ impl Walk<'_> {
         let signature = is_signature(d);
         for (k, v) in d.iter() {
             let k = k.as_slice();
-            if NOT_TEXT.contains(&k) || (signature && SIGNATURE_DATA.contains(&k)) {
+            if (mode != WalkMode::Forbid && NOT_TEXT.contains(&k)) || (signature && SIGNATURE_DATA.contains(&k)) {
                 continue;
             }
             let child = match own {
@@ -551,7 +642,7 @@ fn is_signature(d: &pdfcraft_cos::Dict) -> bool {
 
 /// The place of a dictionary's own strings, from what it is; `parent` is the place of the
 /// dictionary holding it directly, and `depth` 0 for an object of its own.
-fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize) -> Option<Place> {
+fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize, mode: WalkMode, reach: Reachability) -> Option<Place> {
     let has = |k: &[u8]| d.get(k).is_some();
     let kind = d.name(b"Type");
     // The encryption dictionary holds binary strings; XMP is counted on its own.
@@ -564,19 +655,23 @@ fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize) -> Opti
         return Some(Place::Field);
     }
     if has(b"Rect") && has(b"Subtype") {
-        // Annotations: comments and file attachments are counted on their own.
+        // Annotations: comments and file attachments are counted on their own unless detached in
+        // `WalkMode::Forbid`, where the page walk never sees them.
         return match d.name(b"Subtype") {
             Some(b"Link") => Some(Place::Link),
             Some(b"Widget") => Some(Place::Field),
+            Some(b"Popup") => None,
+            _ if mode == WalkMode::Forbid && reach == Reachability::Detached => Some(Place::Comment),
             _ => None,
         };
     }
     if has(b"FT") || (has(b"T") && (has(b"Kids") || has(b"Parent"))) {
         return Some(Place::Field);
     }
-    // Outline items: their titles are counted on their own (an action they hold is not).
+    // Outline items: their titles are counted on their own (an action they hold is not) unless
+    // detached in `WalkMode::Forbid`, where the outline walk never sees them.
     if has(b"Title") && [b"Parent".as_slice(), b"Next", b"Prev", b"First", b"Last"].into_iter().any(has) {
-        return None;
+        return if mode == WalkMode::Forbid && reach == Reachability::Detached { Some(Place::Bookmark) } else { None };
     }
     // A file specification: one inside what a walk counts (a file attachment annotation's) is
     // counted there, one with its file (an associated file) is an attachment, and any other is
@@ -602,20 +697,27 @@ fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize) -> Opti
     Some(parent.unwrap_or(Place::Other))
 }
 
-/// Whether a stream's data, read as text, holds it; `None` when it can't be searched: data that
-/// isn't text, can't be decoded or is too large.
+/// Whether a stream's data holds it; `None` when it can't be searched: data that isn't text
+/// (outside `Lookup::Substring`), can't be decoded or is too large.
 fn data_holds(doc: &Document, s: &pdfcraft_cos::Stream, search: &Search) -> Option<bool> {
-    let text = stream_text(doc, s)?;
-    Some(!text.trim().is_empty() && search.data(&text))
+    let bytes = stream_bytes(doc, s)?;
+    if let Some(text) = as_text(&bytes) {
+        return Some(!text.trim().is_empty() && search.data(&text));
+    }
+    search.data_substring(&bytes)
+}
+
+/// Strictly decode a stream's data (single filter, capped at [`crate::metadata::MAX_XMP_BYTES`]).
+fn stream_bytes(doc: &Document, s: &pdfcraft_cos::Stream) -> Option<Vec<u8>> {
+    if s.filters().len() > 1 {
+        return None;
+    }
+    doc.with_direct_parms(s).decoded_first_filter_strict(crate::metadata::MAX_XMP_BYTES).ok()
 }
 
 /// A stream's data as text ([`as_text`]), if it can be read.
 fn stream_text(doc: &Document, s: &pdfcraft_cos::Stream) -> Option<String> {
-    if s.filters().len() > 1 {
-        return None;
-    }
-    let bytes = doc.with_direct_parms(s).decoded_first_filter_strict(crate::metadata::MAX_XMP_BYTES).ok()?;
-    as_text(&bytes)
+    stream_bytes(doc, s).and_then(|bytes| as_text(&bytes))
 }
 
 /// An XFA packet's XML, split into the form's data and the rest (its template and other
@@ -761,6 +863,10 @@ fn attachments(doc: &Document, search: &Search, hit: &dyn Fn(Option<&Object>) ->
     };
     let add = |found: &mut Found, holds: Option<bool>, object: Option<ObjRef>, page: Option<usize>, nth: Option<usize>| match holds {
         Some(true) => found.add(Place::Attachment, object, page, nth),
+        None if found.mode == WalkMode::Forbid => {
+            found.add(Place::Unread, object, page, nth);
+            found.survivors.unsearched = true;
+        }
         None => found.add(Place::Other, object, page, nth),
         Some(false) => {}
     };
@@ -850,7 +956,8 @@ fn rich_text(doc: &Document, o: &Object) -> Option<String> {
 /// XMP streams on anything reachable from the catalog other than the catalog's and the pages'
 /// own, each counted once, that hold the text or can't be read.
 fn xmp(doc: &Document, search: &Search, found: &mut Found) {
-    let scrubbed: HashSet<ObjRef> = crate::metadata::catalog_and_pages(doc).into_iter().collect();
+    let skip_catalog_pages = found.mode != WalkMode::Forbid;
+    let scrubbed: HashSet<ObjRef> = if skip_catalog_pages { crate::metadata::catalog_and_pages(doc).into_iter().collect() } else { HashSet::new() };
     let Ok(values) = crate::sanitize::owned_values(doc, b"Metadata") else {
         // A graph too deep to walk: some XMP may be there, unread, which XMP metadata clears.
         found.add(Place::Xmp, None, None, None);
@@ -858,7 +965,7 @@ fn xmp(doc: &Document, search: &Search, found: &mut Found) {
     };
     let mut seen = HashSet::new();
     for (holder, own, v) in values {
-        if own && scrubbed.contains(&holder) {
+        if skip_catalog_pages && own && scrubbed.contains(&holder) {
             continue;
         }
         if let Some(r) = v.as_ref()
@@ -884,7 +991,7 @@ mod tests {
 
     #[test]
     fn survivors_len_empty_overflow_and_text_helpers() {
-        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), mode: WalkMode::Save };
         assert!(found.survivors.is_empty());
         assert_eq!(found.survivors.len(), 0);
         for i in 0..=MAX_ITEMS {
@@ -930,7 +1037,7 @@ mod tests {
         ])));
         doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
         let search = Search::new(&["secret".into()], true, 1024);
-        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), mode: WalkMode::Save };
         xmp(&doc, &search, &mut found);
         assert_eq!(found.counts.xmp, 0);
         assert!(found.survivors.is_empty());
@@ -945,10 +1052,252 @@ mod tests {
             (b"B".to_vec(), Object::Ref(m2)),
         ])));
         doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat2));
-        let mut found2 = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        let mut found2 = Found { counts: Elsewhere::default(), survivors: Survivors::default(), mode: WalkMode::Save };
         xmp(&doc, &search, &mut found2);
         assert_eq!(found2.counts.xmp, 1);
         assert_eq!(found2.survivors.len(), 1);
+    }
+
+    #[test]
+    fn place_ids_cover_every_variant() {
+        assert_eq!(
+            [
+                Place::Bookmark.id(),
+                Place::Attachment.id(),
+                Place::Comment.id(),
+                Place::Xmp.id(),
+                Place::Info.id(),
+                Place::Link.id(),
+                Place::Field.id(),
+                Place::PrivateData.id(),
+                Place::Other.id(),
+                Place::Unread.id(),
+            ],
+            ["bookmark", "attachment", "comment", "xmp", "info", "link", "field", "private-data", "other", "unread"]
+        );
+    }
+
+    #[test]
+    fn forbid_survivors_covers_catalog_page_xmp_struct_elem_short_info_and_skips_binary_attachments() {
+        let mut doc = Document::new_empty();
+        let cat_xmp = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"<dc:title>TOP SECRET</dc:title>".to_vec())));
+        let page_xmp = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"<dc:title>TOP SECRET</dc:title>".to_vec())));
+        let struct_elem = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("StructElem")),
+            (b"ActualText".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
+        let struct_root =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("StructTreeRoot")), (b"K".to_vec(), Object::Ref(struct_elem))])));
+        let bin_stream = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\x89PNG\r\n\x1a\n\x00".to_vec())));
+        let filespec = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("scan.png"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(bin_stream))]))),
+        ])));
+        let embedded = doc.add(Object::Dict(Dict::from_iter([(
+            b"Names".to_vec(),
+            Object::Array(vec![Object::String(pdfcraft_cos::PdfString::text("scan.png")), Object::Ref(filespec)]),
+        )])));
+        let names = doc.add(Object::Dict(Dict::from_iter([(b"EmbeddedFiles".to_vec(), Object::Ref(embedded))])));
+        let page = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page")), (b"Metadata".to_vec(), Object::Ref(page_xmp))])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let cat = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Catalog")),
+            (b"Pages".to_vec(), Object::Ref(pages)),
+            (b"Metadata".to_vec(), Object::Ref(cat_xmp)),
+            (b"StructTreeRoot".to_vec(), Object::Ref(struct_root)),
+            (b"Names".to_vec(), Object::Ref(names)),
+        ])));
+        let info = doc.add(Object::Dict(Dict::from_iter([(b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TFN")))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(info));
+
+        // `survivors` skips catalog/page XMP and `Place::Other`.
+        let save_hits = survivors(&doc, &Removed::new(vec!["TOP SECRET".into()], true));
+        assert!(save_hits.is_empty(), "{save_hits:?}");
+
+        // `forbid_survivors` finds catalog XMP, page XMP and `/StructElem` `/ActualText`, and
+        // skips binary attachment payloads instead of flagging them as `other`.
+        let forbid_hits = forbid_survivors(&doc, "TOP SECRET");
+        assert!(forbid_hits.items.iter().any(|s| s.place == Place::Xmp && s.object == Some(cat_xmp)), "{forbid_hits:?}");
+        assert!(forbid_hits.items.iter().any(|s| s.place == Place::Xmp && s.object == Some(page_xmp)), "{forbid_hits:?}");
+        assert!(forbid_hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(struct_elem)), "{forbid_hits:?}");
+        assert!(!forbid_hits.items.iter().any(|s| s.object == Some(filespec)), "{forbid_hits:?}");
+
+        // `find` still counts the unreadable binary attachment as `other`.
+        let counts = find(&doc, &["TOP SECRET".into()], true);
+        assert!(counts.other >= 1, "{counts:?}");
+
+        // Short 3-char pattern matches `/Info /Title`.
+        let short_hits = forbid_survivors(&doc, "TFN");
+        assert!(short_hits.items.iter().any(|s| s.place == Place::Info && s.object == Some(info)), "{short_hits:?}");
+        assert!(forbid_survivors(&doc, "ABSENT").is_empty());
+
+        // Associated file (outside `/EmbeddedFiles`) with binary data is also skipped by forbid.
+        let assoc_spec = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("assoc.png"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(bin_stream))]))),
+        ])));
+        doc.update_dict(cat, |d| d.set(b"AF".to_vec(), Object::Array(vec![Object::Ref(assoc_spec)]))).unwrap();
+        let forbid_assoc = forbid_survivors(&doc, "TOP SECRET");
+        assert!(!forbid_assoc.unsearched, "{forbid_assoc:?}");
+        assert!(!forbid_assoc.items.iter().any(|s| s.object == Some(assoc_spec)), "{forbid_assoc:?}");
+        let counts_assoc = find(&doc, &["ABSENT".into()], true);
+        assert!(counts_assoc.other >= 2, "{counts_assoc:?}");
+    }
+
+    #[test]
+    fn forbid_survivors_catches_raw_bytes_undecodable_streams_and_detached_objects() {
+        let mut doc = Document::new_empty();
+        let nul_att = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\x00TOP SECRET\x0b".to_vec())));
+        let utf16_bytes: Vec<u8> = "TOP SECRET".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let utf16_att = doc.add(Object::Stream(Stream::from_raw(Dict::new(), utf16_bytes)));
+        let multi_att = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")]))]),
+            Vec::new(),
+        )));
+        let spec_nul = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("nul.bin"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(nul_att))]))),
+        ])));
+        let spec_utf16 = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("u16.bin"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(utf16_att))]))),
+        ])));
+        let spec_multi = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("multi.bin"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(multi_att))]))),
+        ])));
+        let assoc_multi = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Filespec")),
+            (b"F".to_vec(), Object::String(pdfcraft_cos::PdfString::text("assoc-multi.bin"))),
+            (b"EF".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(multi_att))]))),
+        ])));
+        let embedded = doc.add(Object::Dict(Dict::from_iter([(
+            b"Names".to_vec(),
+            Object::Array(vec![
+                Object::String(pdfcraft_cos::PdfString::text("nul.bin")),
+                Object::Ref(spec_nul),
+                Object::String(pdfcraft_cos::PdfString::text("u16.bin")),
+                Object::Ref(spec_utf16),
+                Object::String(pdfcraft_cos::PdfString::text("multi.bin")),
+                Object::Ref(spec_multi),
+            ]),
+        )])));
+        let names_map = doc.add(Object::Dict(Dict::from_iter([
+            (b"EmbeddedFiles".to_vec(), Object::Ref(embedded)),
+            (
+                b"Metadata".to_vec(),
+                Object::Stream(Stream::from_raw(
+                    Dict::from_iter([(b"Type".to_vec(), Object::name("Metadata"))]),
+                    b"<dc:title>TOP SECRET</dc:title>".to_vec(),
+                )),
+            ),
+        ])));
+        let field_da = doc.add(Object::Dict(Dict::from_iter([
+            (b"FT".to_vec(), Object::name("Tx")),
+            (b"DA".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
+        let page = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page"))])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let cat = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Catalog")),
+            (b"Pages".to_vec(), Object::Ref(pages)),
+            (b"Names".to_vec(), Object::Ref(names_map)),
+            (b"AF".to_vec(), Object::Array(vec![Object::Ref(assoc_multi)])),
+            (b"AcroForm".to_vec(), Object::Dict(Dict::from_iter([(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field_da)]))]))),
+        ])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+
+        // Detached objects not reachable from Catalog/Trailer.
+        let detached_info =
+            doc.add(Object::Dict(Dict::from_iter([(b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET")))])));
+        let detached_bm = doc.add(Object::Dict(Dict::from_iter([
+            (b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+            (b"Parent".to_vec(), Object::Ref(pages)),
+        ])));
+        let detached_annot = doc.add(Object::Dict(Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Text")),
+            (b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
+            (b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
+        let detached_xmp = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Type".to_vec(), Object::name("Metadata"))]),
+            b"<dc:title>TOP SECRET</dc:title>".to_vec(),
+        )));
+        let detached_ef =
+            doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Type".to_vec(), Object::name("EmbeddedFile"))]), b"TOP SECRET".to_vec())));
+        let detached_bad_ef = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([
+                (b"Type".to_vec(), Object::name("EmbeddedFile")),
+                (b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")])),
+            ]),
+            Vec::new(),
+        )));
+        let detached_clean_ef =
+            doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Type".to_vec(), Object::name("EmbeddedFile"))]), b"Public".to_vec())));
+        let bad_js = doc.add(Object::Stream(Stream::from_raw(
+            Dict::from_iter([(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")]))]),
+            Vec::new(),
+        )));
+        let bad_js_action =
+            doc.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("JavaScript")), (b"JS".to_vec(), Object::Ref(bad_js))])));
+        doc.update_dict(cat, |d| d.set(b"OpenAction".to_vec(), Object::Ref(bad_js_action))).unwrap();
+
+        let hits = forbid_survivors(&doc, "TOP SECRET");
+        assert!(hits.unsearched, "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(spec_nul)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(spec_utf16)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(spec_multi)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(assoc_multi)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Xmp && s.object == Some(names_map)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Field && s.object == Some(field_da)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(detached_info)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Bookmark && s.object == Some(detached_bm)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Comment && s.object == Some(detached_annot)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Xmp && s.object == Some(detached_xmp)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(detached_ef)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(detached_bad_ef)), "{hits:?}");
+        assert!(!hits.items.iter().any(|s| s.object == Some(detached_clean_ef)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Link && s.object == Some(bad_js_action)), "{hits:?}");
+    }
+
+    #[test]
+    fn sweep_handles_unreadable_object_in_forbid_and_count_modes() {
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let o1 = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Extra 3 0 R >>\nendobj\n");
+        let o2 = pdf.len();
+        pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let o3 = pdf.len();
+        pdf.extend_from_slice(b"3 0 obj\n<< /Broken\nendobj\n");
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "xref\n0 4\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n{o3:010} 00000 n \ntrailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let doc = Document::open(Arc::new(pdf)).unwrap();
+        let hits = forbid_survivors(&doc, "TOP SECRET");
+        assert!(hits.unsearched, "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(ObjRef::new(3, 0))), "{hits:?}");
+        let counts = find(&doc, &["TOP SECRET".into()], true);
+        assert_eq!(counts.other, 0, "{counts:?}");
     }
 }
 
@@ -956,7 +1305,7 @@ mod tests {
 mod sweep_cap_cov_tests {
     use pdfcraft_cos::{Document, ObjRef, Object};
 
-    use super::{Elsewhere, Found, MAX_SWEEP_OBJECTS, Survivors, sweep};
+    use super::{Elsewhere, Found, MAX_SWEEP_OBJECTS, Survivors, WalkMode, sweep};
     use crate::metadata::Search;
 
     #[test]
@@ -966,7 +1315,7 @@ mod sweep_cap_cov_tests {
             doc.set(ObjRef::new(num, 0), Object::Null);
         }
         let search = Search::new(&["secret".into()], true, 1024);
-        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), save: true };
+        let mut found = Found { counts: Elsewhere::default(), survivors: Survivors::default(), mode: WalkMode::Save };
         sweep(&doc, &search, &mut found);
         assert_eq!(found.counts.other, 1);
         assert!(found.survivors.is_empty());

@@ -544,6 +544,19 @@ pub(crate) fn xmp_text(doc: &Document, o: &Object) -> Option<String> {
     decode_xmp(&bytes)
 }
 
+fn bytes_contain_pattern(bytes: &[u8], pat: &str) -> bool {
+    let utf8 = pat.as_bytes();
+    if bytes.windows(utf8.len()).any(|w| w == utf8) {
+        return true;
+    }
+    let be: Vec<u8> = pat.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    if bytes.windows(be.len()).any(|w| w == be.as_slice()) {
+        return true;
+    }
+    let le: Vec<u8> = pat.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    bytes.windows(le.len()).any(|w| w == le.as_slice())
+}
+
 /// What the removed text is looked for with, and the searching left to do it.
 pub(crate) struct Search {
     lookup: Lookup,
@@ -564,6 +577,8 @@ enum Lookup {
     Terms(Vec<String>, Vec<String>, Vec<Run>),
     /// A save's search ([`Search::whole`]).
     Whole(Whole),
+    /// An exact literal substring search (used by `audit --forbid`).
+    Substring(String),
 }
 
 impl Search {
@@ -616,6 +631,17 @@ impl Search {
         Self { lookup, work: Work::new(MAX_WORK), data: Work::new(MAX_WORK) }
     }
 
+    /// An exact literal substring search (no minimum length or word-edge rule), used by
+    /// `audit --forbid`.
+    pub(crate) fn substring(pattern: &str) -> Self {
+        Self::substring_within(pattern, MAX_WORK)
+    }
+
+    fn substring_within(pattern: &str, limit: usize) -> Self {
+        let lookup = if pattern.is_empty() { Lookup::Nothing } else { Lookup::Substring(pattern.to_owned()) };
+        Self { lookup, work: Work::new(limit), data: Work::new(limit) }
+    }
+
     /// A save's search ([`Search::whole`]).
     pub(crate) fn is_whole(&self) -> bool {
         matches!(self.lookup, Lookup::Whole(_))
@@ -652,11 +678,21 @@ impl Search {
         self.text_within(text, &self.data)
     }
 
+    /// Raw byte literal search (UTF-8, UTF-16BE and UTF-16LE without BOM) for `Lookup::Substring`.
+    /// Returns `None` for other lookup modes, leaving binary stream handling unchanged.
+    pub(crate) fn data_substring(&self, bytes: &[u8]) -> Option<bool> {
+        match &self.lookup {
+            Lookup::Substring(pat) => Some(!self.data.spend(bytes.len()) || bytes_contain_pattern(bytes, pat)),
+            _ => None,
+        }
+    }
+
     fn text_within(&self, text: &str, work: &Work) -> bool {
         match &self.lookup {
             Lookup::Nothing => false,
             Lookup::Everything => true,
             Lookup::Whole(w) => w.holds(text, work),
+            Lookup::Substring(pat) => !work.spend(text.len()) || text.contains(pat.as_str()),
             Lookup::Terms(terms, squeezed, runs) => mentions(text, terms, squeezed, work) || within(text, runs, work),
         }
     }
@@ -670,6 +706,10 @@ impl Search {
             Lookup::Whole(w) => {
                 xmp_values(doc, o).is_none_or(|values| w.holds(&values.join(" "), &self.work) || values.iter().any(|v| w.holds(v, &self.work)))
             }
+            Lookup::Substring(pat) => xmp_values(doc, o).is_none_or(|values| {
+                let joined = values.join(" ");
+                !self.work.spend(joined.len()) || joined.contains(pat.as_str())
+            }),
             Lookup::Terms(terms, squeezed, runs) => xmp_values(doc, o)
                 .is_none_or(|values| mentions(&values.join(" "), terms, squeezed, &self.work) || values.iter().any(|v| within(v, runs, &self.work))),
         }
@@ -862,5 +902,47 @@ mod tests {
         assert_eq!(scrubbed.removed, 1);
         let kept = doc.trailer().get(b"Info").and_then(Object::as_dict).unwrap();
         assert!(kept.get(b"Title").is_none() && kept.get(b"Author").is_some());
+    }
+
+    #[test]
+    fn substring_search_matches_literally_and_fails_closed() {
+        let empty = Search::substring("");
+        assert!(empty.is_nothing());
+        assert!(!empty.text("anything"));
+
+        let short = Search::substring("TFN");
+        assert!(short.text("Client TFN: 123"));
+        assert!(short.text("myTFNval"));
+        assert!(!short.text("tfn"));
+        assert!(!short.text("other"));
+
+        let exhausted = Search::substring_within("TFN", 0);
+        assert!(exhausted.text("clean"));
+
+        let doc = Document::new_empty();
+        let secret_xmp = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"<dc:title>TOP SECRET</dc:title>".to_vec()));
+        let clean_xmp = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"<dc:title>Public</dc:title>".to_vec()));
+        let bad_xmp = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![0xff, 0xfe, 0x00]));
+        let top = Search::substring("TOP SECRET");
+        assert!(!empty.xmp(&doc, &secret_xmp));
+        assert!(top.xmp(&doc, &secret_xmp));
+        assert!(!top.xmp(&doc, &clean_xmp));
+        assert!(top.xmp(&doc, &bad_xmp));
+        assert!(Search::substring_within("TOP SECRET", 0).xmp(&doc, &clean_xmp));
+
+        let multi = Object::Stream(pdfcraft_cos::Stream::from_raw(
+            Dict::from_iter([(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"), Object::name("ASCIIHexDecode")]))]),
+            Vec::new(),
+        ));
+        assert!(top.xmp(&doc, &multi));
+
+        let utf16_be: Vec<u8> = "TOP SECRET".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let utf16_le: Vec<u8> = "TOP SECRET".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(top.data_substring(b"\x00TOP SECRET\x0b"), Some(true));
+        assert_eq!(top.data_substring(&utf16_be), Some(true));
+        assert_eq!(top.data_substring(&utf16_le), Some(true));
+        assert_eq!(top.data_substring(b"\x89PNG\r\n\x1a\n\x00"), Some(false));
+        assert_eq!(Search::substring_within("TOP SECRET", 0).data_substring(b"clean"), Some(true));
+        assert_eq!(Search::of(&["TOP SECRET".into()], true).data_substring(b"TOP SECRET"), None);
     }
 }
