@@ -157,79 +157,154 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use craft_image_codecs::{ChannelLayout, SampleType};
 
     use super::*;
 
     /// The project palette, as `#RRGGBB` writes it.
     const PALETTE: [u32; 14] =
-        [0x000000, 0xE5E4E2, 0xFFD32A, 0x9B7735, 0x005EB8, 0xE7162F, 0x66023C, 0x990024, 0x0F4B32, 0x2A2727, 0x5B5B63, 0xA8A8B4, 0x702963, 0x602F6B];
+        [0x000000, 0xe5e4e2, 0xffd32a, 0x9b7735, 0x005eb8, 0xe7162f, 0x66023c, 0x990024, 0x0f4b32, 0x2a2727, 0x5b5b63, 0xa8a8b4, 0x702963, 0x602f6b];
+    /// The 8 colours `packaging/macos/dmg/generate.py` puts in `background.tiff`.
+    const INSTALLER_PALETTE: [u32; 8] = [0x000000, 0x2a2727, 0x5b5b63, 0xa8a8b4, 0xe5e4e2, 0x9b7735, 0xffd32a, 0x66023c];
 
-    /// The colour attributes in an SVG that aren't `none` or a palette colour as `#RRGGBB`. A `style`
-    /// is always one of them, so a colour can't hide there.
-    fn svg_colours_outside_palette(svg: &str) -> Vec<&str> {
-        let values = ["fill=\"", "stroke=\"", "color=\"", "style=\""].into_iter().flat_map(|name| svg.split(name).skip(1));
-        let in_palette = |c: &str| c.len() == 6 && u32::from_str_radix(c, 16).is_ok_and(|c| PALETTE.contains(&c));
-        values.filter_map(|rest| rest.split('"').next()).filter(|v| *v != "none" && !v.strip_prefix('#').is_some_and(in_palette)).collect()
+    /// Values of colour-bearing SVG attributes that aren't `none` or a strict `#RRGGBB` palette
+    /// hex, plus any `<style>` element, `style` attribute, `opacity` attribute or `<filter>`.
+    fn svg_colours_outside_palette(svg: &str) -> Vec<String> {
+        let mut bad = Vec::new();
+        for forbidden in ["<style", "<filter", "opacity"] {
+            if svg.contains(forbidden) {
+                bad.push(forbidden.to_owned());
+            }
+        }
+        let in_palette =
+            |c: &str| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()) && u32::from_str_radix(c, 16).is_ok_and(|c| PALETTE.contains(&c));
+        let bytes = svg.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if let Some(eq) = bytes[i..].iter().position(|&b| b == b'=') {
+                let eq_pos = i + eq;
+                let before = svg[..eq_pos].trim_end();
+                let attr = before.rsplit(|c: char| c.is_ascii_whitespace() || c == '<' || c == '/').next().unwrap_or("");
+                let rest = svg[eq_pos + 1..].trim_start();
+                let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') else {
+                    i = eq_pos + 1;
+                    continue;
+                };
+                let after = &rest[1..];
+                let Some(end) = after.find(quote) else { break };
+                let value = &after[..end];
+                let is_colour = matches!(attr, "fill" | "stroke" | "color" | "stop-color" | "flood-color" | "lighting-color" | "solid-color");
+                if attr == "style" || (is_colour && value != "none" && !value.strip_prefix('#').is_some_and(in_palette)) {
+                    bad.push(value.to_owned());
+                }
+                i = eq_pos + 1 + (rest.len() - after.len()) + end + 1;
+            } else {
+                break;
+            }
+        }
+        bad
     }
 
     #[test]
     fn a_drawing_cannot_hide_a_colour_from_the_palette_check() {
-        let svg = r##"<g fill="none" stroke="white"><path fill="#fff" style="fill:#ffffff"/><path fill="#E5E4E2" stroke="#E4E3E1"/></g>"##;
-        assert_eq!(svg_colours_outside_palette(svg), ["#fff", "white", "#E4E3E1", "fill:#ffffff"]);
+        let svg = r##"<g fill="none" stroke='white'><path fill = "#fff" style='fill:#ffffff'/><path fill="#+00000" stroke="#E4E3E1"/><path fill="#E5E4E2" opacity="0.5"/></g>"##;
+        assert_eq!(svg_colours_outside_palette(svg), ["opacity", "white", "#fff", "fill:#ffffff", "#+00000", "#E4E3E1"]);
+        assert!(svg_colours_outside_palette("<svg><style>.a{fill:red}</style></svg>").contains(&"<style".to_owned()));
     }
 
-    /// Whether the opaque pixel at `x`, `y` can't come from palette colours. An edge is antialiased,
-    /// so a pixel may blend 2 of them, but no blend is lighter than platinum in green or blue, and a
-    /// pixel that matches all 4 neighbours belongs to a flat area and must be a palette colour.
+    /// Whether a visible pixel at `x`, `y` can't come from palette colours. Edges may blend 2
+    /// palette colours, but no blend exceeds platinum in green or blue, and a flat opaque interior
+    /// pixel must match a palette colour exactly.
     fn outside_palette(rgba: &[u8], side: usize, x: usize, y: usize) -> bool {
-        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&rgba[4 * (y * side + x)..][..4]).unwrap();
-        let p @ [r, g, b, 255] = at(x, y) else { return false };
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&rgba[4 * (y * side + x)..][..4]).expect("rgba pixel bounds");
+        let p @ [r, g, b, a] = at(x, y);
+        if a == 0 {
+            return false;
+        }
         let inside = (1..side - 1).contains(&x) && (1..side - 1).contains(&y);
-        let flat = inside && [at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)] == [p; 4];
-        g > 0xE4 || b > 0xE2 || (flat && !PALETTE.contains(&u32::from_be_bytes([0, r, g, b])))
+        let flat = a == 255 && inside && [at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)] == [p; 4];
+        g > 0xe4 || b > 0xe2 || (flat && !PALETTE.contains(&u32::from_be_bytes([0, r, g, b])))
     }
 
     #[test]
     fn the_document_icon_keeps_to_the_palette() {
         let dir = gates::root().join("assets/app-icon");
-        let svg = fs::read_to_string(dir.join("pdfcraft-document.svg")).unwrap();
-        assert_eq!(svg_colours_outside_palette(&svg), [""; 0]);
+        let svg = fs::read_to_string(dir.join("pdfcraft-document.svg")).expect("read document svg");
+        assert_eq!(svg_colours_outside_palette(&svg), Vec::<String>::new());
 
-        let ico = fs::read(dir.join("pdfcraft-document.ico")).unwrap();
-        let field = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
-        for (i, size) in ICO.into_iter().enumerate() {
+        let ico = fs::read(dir.join("pdfcraft-document.ico")).expect("read document ico");
+        assert_eq!(ico.get(..4), Some(&[0, 0, 1, 0][..]), "ICO magic");
+        let count = usize::from(u16::from_le_bytes(ico[4..6].try_into().expect("ICO count")));
+        assert_eq!(count, ICO.len(), "ICO entry count");
+        let field = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().expect("ICO field")) as usize;
+        let mut sizes = BTreeSet::new();
+        for i in 0..count {
             let (len, offset) = (field(6 + 16 * i + 8), field(6 + 16 * i + 12));
-            let image = craft_image_codecs::decode(&ico[offset..offset + len]).unwrap();
-            assert_eq!((image.width(), image.height()), (size, size));
+            let end = offset.checked_add(len).expect("ICO slice end");
+            let slice = ico.get(offset..end).expect("ICO entry bounds");
+            let image = craft_image_codecs::decode(slice).expect("decode ICO image");
+            assert_eq!(image.width(), image.height(), "square icon entry");
+            let size = image.width();
+            sizes.insert(size);
             let rgba = image.convert(ChannelLayout::Rgba, SampleType::U8).into_data();
             let side = size as usize;
             let outside = (0..side * side).filter(|i| outside_palette(&rgba, side, i % side, i / side)).count();
-            assert_eq!(outside, 0, "opaque pixels outside the palette at {size} px");
+            assert_eq!(outside, 0, "pixels outside the palette at {size} px");
         }
+        assert_eq!(sizes, ICO.into_iter().collect::<BTreeSet<_>>());
     }
 
-    /// An indexed picture shows only what its colour map holds, so the map answers for every pixel.
+    /// An indexed TIFF with 8-bit single-sample entries, no extra samples or sub-IFDs, and every
+    /// full 16-bit colour-map triplet in `INSTALLER_PALETTE` answers for every rendered pixel.
     #[test]
     fn the_macos_installer_picture_keeps_to_the_palette() {
         let dir = gates::root().join("packaging/macos/dmg");
-        let svg = fs::read_to_string(dir.join("background.svg")).unwrap();
-        assert_eq!(svg_colours_outside_palette(&svg), [""; 0]);
+        let svg = fs::read_to_string(dir.join("background.svg")).expect("read installer svg");
+        assert_eq!(svg_colours_outside_palette(&svg), Vec::<String>::new());
+        let app_svg = fs::read_to_string(gates::root().join("assets/app-icon/pdfcraft.svg")).expect("read linked app svg");
+        assert_eq!(svg_colours_outside_palette(&app_svg), Vec::<String>::new());
 
-        let tiff = fs::read(dir.join("background.tiff")).unwrap();
-        assert_eq!(tiff[..4], *b"II*\0");
-        let short = |at: usize| u16::from_le_bytes([tiff[at], tiff[at + 1]]);
-        let long = |at: usize| u32::from_le_bytes(tiff[at..at + 4].try_into().unwrap()) as usize;
+        let tiff = fs::read(dir.join("background.tiff")).expect("read background.tiff");
+        assert_eq!(tiff.get(..4), Some(&b"II*\0"[..]), "little-endian TIFF");
+        let short = |at: usize| u16::from_le_bytes(tiff.get(at..at + 2).expect("TIFF u16").try_into().expect("u16 len"));
+        let long = |at: usize| u32::from_le_bytes(tiff.get(at..at + 4).expect("TIFF u32").try_into().expect("u32 len")) as usize;
+        let inline_or_offset = |entry: usize, expected_type: u16| -> u16 {
+            assert_eq!(short(entry + 2), expected_type, "TIFF tag {} type", short(entry));
+            assert_eq!(long(entry + 4), 1, "TIFF tag {} count", short(entry));
+            short(entry + 8)
+        };
+        let mut seen = BTreeSet::new();
         let mut pages = 0;
         let mut ifd = long(4);
         while ifd != 0 {
+            assert!(seen.insert(ifd), "cyclic TIFF IFD at {ifd}");
             let entries = usize::from(short(ifd));
-            // 320 is ColorMap: 256 reds, then the greens, then the blues, with the 8-bit value in the high byte.
-            let map = (0..entries).map(|i| ifd + 2 + 12 * i).find(|&at| short(at) == 320).map(|at| long(at + 8)).unwrap();
+            let tags: Vec<(u16, usize)> = (0..entries).map(|i| ifd + 2 + 12 * i).map(|at| (short(at), at)).collect();
+            let find = |tag: u16| tags.iter().find(|&&(t, _)| t == tag).map(|&(_, at)| at);
+            assert!(find(330).is_none(), "unexpected SubIFDs on page {pages}");
+            assert!(find(338).is_none(), "unexpected ExtraSamples on page {pages}");
+            assert_eq!(inline_or_offset(find(258).expect("BitsPerSample"), 3), 8, "8-bit indexed page {pages}");
+            assert_eq!(inline_or_offset(find(262).expect("PhotometricInterpretation"), 3), 3, "palette page {pages}");
+            // SamplesPerPixel defaults to 1 in TIFF 6.0 when omitted.
+            if let Some(spp) = find(277) {
+                assert_eq!(inline_or_offset(spp, 3), 1, "1 sample/px page {pages}");
+            }
+            let map_entry = find(320).expect("ColorMap tag");
+            assert_eq!(short(map_entry + 2), 3, "ColorMap type SHORT");
+            assert_eq!(long(map_entry + 4), 768, "ColorMap count 3*256");
+            let map = long(map_entry + 8);
             for i in 0..256 {
-                let [r, g, b] = [0, 256, 512].map(|plane| short(map + 2 * (plane + i)).to_be_bytes()[0]);
-                let colour = u32::from_be_bytes([0, r, g, b]);
-                assert!(PALETTE.contains(&colour), "#{colour:06X} on page {pages}");
+                let channels = [0, 256, 512].map(|plane| {
+                    let v = short(map + 2 * (plane + i));
+                    let hi = (v >> 8) as u8;
+                    let lo = (v & 0xff) as u8;
+                    assert!(lo == 0 || lo == hi, "non-uniform 16-bit ColorMap entry 0x{v:04x} at {i}");
+                    hi
+                });
+                let colour = u32::from_be_bytes([0, channels[0], channels[1], channels[2]]);
+                assert!(INSTALLER_PALETTE.contains(&colour), "#{colour:06X} on page {pages}");
             }
             pages += 1;
             ifd = long(ifd + 2 + 12 * entries);
