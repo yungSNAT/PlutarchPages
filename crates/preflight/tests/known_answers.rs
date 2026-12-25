@@ -1532,6 +1532,61 @@ fn part_1_resolves_indirect_need_appearances() {
 }
 
 #[test]
+fn part_1_checks_document_information_against_xmp() {
+    let profile = hex_stream("/N 3", &icc::srgb());
+    let packet = xmp(1, "B", None).replace(
+        "</rdf:RDF>",
+        r#"<rdf:Description rdf:about="" xmlns:d="http://purl.org/dc/elements/1.1/"
+             xmlns:p="http://ns.adobe.com/pdf/1.3/" xmlns:x="http://ns.adobe.com/xap/1.0/"
+             p:Keywords="A &amp; B" x:CreatorTool="Writer">
+           <d:creator><rdf:Seq><rdf:li>Sam</rdf:li></rdf:Seq></d:creator>
+           <d:description><rdf:Alt>
+             <rdf:li xml:lang="fr">Rapport</rdf:li><rdf:li xml:lang="x-default">Report</rdf:li>
+           </rdf:Alt></d:description>
+           <p:Producer>Press</p:Producer>
+         </rdf:Description></rdf:RDF>"#,
+    );
+    let file = |entries: &str, xml: &str| {
+        let info = format!("<< {entries} >>");
+        page_document(PAGE, Some(xml), &output_intent(5), &[&profile, &info, "(Press)"], "/Info 6 0 R")
+    };
+    let all = "/Author (Sam) /Subject (Report) /Keywords (A & B) /Creator (Writer) /Producer 7 0 R";
+    assert_not_reported(&file(all, &packet), Level::A1b, "6.7.3");
+    assert_not_reported(&file("/Custom (Extra)", &packet), Level::A1b, "6.7.3");
+    for key in ["Author", "Subject", "Keywords", "Creator", "Producer"] {
+        let different = format!("/{key} (Other)");
+        assert_reported(&file(&different, &packet), Level::A1b, "6.7.3");
+        assert_reported(&file(&different, &xmp(1, "B", None)), Level::A1b, "6.7.3");
+        assert_not_reported(&file(&different, &a2b_packet(None)), Level::A2b, "6.6.3");
+    }
+    let changed = |before: &str, after: &str| file(all, &packet.replace(before, after));
+    assert_reported(&changed("</rdf:Seq>", "<rdf:li>Jo</rdf:li></rdf:Seq>"), Level::A1b, "6.7.3");
+    assert_reported(&changed("x-default", "en"), Level::A1b, "6.7.3");
+    assert_reported(&changed("http://ns.adobe.com/pdf/1.3/", "urn:unrelated"), Level::A1b, "6.7.3");
+    assert_reported(&file(all, "<bad"), Level::A1b, "6.7.3");
+    let repeated = packet.replace("</rdf:RDF>", r#"<rdf:Description xmlns:p="http://ns.adobe.com/pdf/1.3/" p:Producer="Other"/></rdf:RDF>"#);
+    assert_reported(&file(all, &repeated), Level::A1b, "6.7.3");
+    assert_reported(&changed("<p:Producer>", "<p:Producer xmlns:p=\"urn:other\">"), Level::A1b, "6.7.3");
+    assert_reported(&changed("rdf:Seq", "rdf:Bag"), Level::A1b, "6.7.3");
+    let creator = "<d:creator><rdf:Seq><rdf:li>Sam</rdf:li></rdf:Seq></d:creator>";
+    for malformed in [r#"<d:creator rdf:value="Sam"/>"#, r#"<d:creator rdf:resource="Sam"/>"#] {
+        assert_reported(&changed(creator, malformed), Level::A1b, "6.7.3");
+    }
+    let flat = packet.replace(creator, "").replace("p:Keywords=", r#"d:creator="Sam" p:Keywords="#);
+    assert_reported(&file(all, &flat), Level::A1b, "6.7.3");
+    let default = r#"<rdf:li xml:lang="x-default">Report</rdf:li>"#;
+    let qualified = r#"<rdf:li rdf:parseType="Resource"><rdf:value xml:lang="x-default">Report</rdf:value></rdf:li>"#;
+    assert_not_reported(&changed(default, qualified), Level::A1b, "6.7.3");
+    assert_reported(&changed(default, &qualified.replace("x-default", "fr")), Level::A1b, "6.7.3");
+    let wrapped = r#"<rdf:li><rdf:Description xml:lang="x-default"><rdf:value>Report</rdf:value></rdf:Description></rdf:li>"#;
+    assert_not_reported(&changed(default, wrapped), Level::A1b, "6.7.3");
+    assert_reported(&changed(default, &wrapped.replace("<rdf:value>", r#"<rdf:value xml:lang="">"#)), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("Sam", "<rdf:Description rdf:value=\"Sam\"/>"), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("<p:Producer>Press", "<p:Producer rdf:parseType=\"Resource\"><rdf:value>Press</rdf:value>"), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("<p:Producer>Press</p:Producer>", "<p:Producer rdf:value=\"Press\"/>"), Level::A1b, "6.7.3");
+}
+
+#[test]
 fn part_1_requires_xmp_x_default_title_when_info_has_title() {
     let profile = hex_stream("/N 3", &icc::srgb());
     let info = "<< /Title (Report) >>";
