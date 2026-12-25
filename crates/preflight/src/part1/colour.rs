@@ -234,21 +234,6 @@ fn direct_shading_colour(doc: &Document, s: &Object, used: &mut crate::DeviceCol
     }
 }
 
-/// A page's content streams, following reference aliases on `/Contents` and its array entries
-/// (ISO 32000-1 7.3.10).
-fn page_streams(doc: &Document, page: &Dict) -> Vec<ObjRef> {
-    crate::page_contents(doc, page)
-        .into_iter()
-        .flat_map(|r| {
-            let r = crate::font_object(doc, r);
-            match &*doc.get(r) {
-                Object::Array(a) => a.iter().filter_map(Object::as_ref).map(|r| crate::font_object(doc, r)).collect(),
-                _ => vec![r],
-            }
-        })
-        .collect()
-}
-
 /// Streams named by `d`'s `/AP` appearance dictionary (single stream or state subdictionary),
 /// following reference aliases, even when a stream omits `/BBox` and `/Subtype`.
 fn appearance_streams(doc: &Document, d: &Dict, seen_ap: &mut HashSet<ObjRef>, out: &mut HashSet<ObjRef>) {
@@ -411,7 +396,7 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
             _ => reads_initial_gray(doc, &decoded.join(&b' '), resources),
         }
     };
-    let found = pages.iter().any(|p| paints(&page_streams(doc, &p.dict), p.dict.get(b"Resources")))
+    let found = pages.iter().any(|p| paints(&crate::page_contents(doc, &p.dict), p.dict.get(b"Resources")))
         || all_appearances(doc, objs, pages).into_iter().any(|r| match &*doc.get(r) {
             Object::Stream(s) => paints(&[r], s.dict.get(b"Resources")),
             _ => false,
@@ -507,7 +492,7 @@ fn collect_content_defaults(
     for p in pages {
         page_objs.insert(p.obj);
         let holder = named.record(doc, p.dict.get(b"Resources"), true);
-        add(&page_streams(doc, &p.dict), holder);
+        add(&crate::page_contents(doc, &p.dict), holder);
     }
     let mut seen_type3 = (HashSet::new(), HashSet::new());
     for (r, o) in objs {
@@ -520,7 +505,7 @@ fn collect_content_defaults(
     }
     // Any other referenced content has no Default space known to apply.
     for r in crate::referenced_content(doc, objs) {
-        under.entry(crate::font_object(doc, r)).or_insert((Defaults::NONE, true));
+        under.entry(r).or_insert((Defaults::NONE, true));
     }
     (under, named, page_objs)
 }
