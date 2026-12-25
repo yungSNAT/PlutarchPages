@@ -91,8 +91,7 @@ pub struct Tokens {
     pub divider: Color32,
     pub text: Color32,
     pub text_muted: Color32,
-    /// The quietest text, for the panels, cards and fields. On the strip, the page area and a
-    /// selected row use `text_muted`: this is 2.86:1 on silver.
+    /// The quietest text, readable across all grounds in both themes (onyx on light, silver on dark).
     pub text_faint: Color32,
     pub icon: Color32,
     pub hover: Color32,

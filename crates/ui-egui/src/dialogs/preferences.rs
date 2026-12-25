@@ -123,7 +123,7 @@ fn layout_pill_label(ui: &egui::Ui, label: &str, query: &str, font: egui::FontId
     if ranges.is_empty() {
         crate::bidi::layout_ui(ui, label.to_owned(), font, normal_color)
     } else {
-        let (job, _) = create_highlight_job(label, &ranges, font, normal_color);
+        let (job, _) = create_highlight_job(label, &ranges, font, normal_color, Tokens::get(ui.ctx()).dark());
         ui.painter().layout_job(job)
     }
 }
@@ -231,17 +231,20 @@ pub fn find_match_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Builds an `egui::text::LayoutJob` with yellow background for matching spans.
+/// Builds an `egui::text::LayoutJob` highlighting matching spans in palette colours for the theme.
 pub fn create_highlight_job(
     text: &str,
     ranges: &[(usize, usize)],
     normal_font: egui::FontId,
     normal_color: Color32,
+    dark: bool,
 ) -> (egui::text::LayoutJob, usize) {
     let mut job = egui::text::LayoutJob::default();
     let normal_format = egui::text::TextFormat { font_id: normal_font.clone(), color: normal_color, ..Default::default() };
-    let (hit_fg, hit_bg) = if normal_color == crate::theme::PLATINUM {
+    let (hit_fg, hit_bg) = if dark {
         (Color32::BLACK, crate::theme::BRIGHT_GOLD)
+    } else if normal_color == crate::theme::PLATINUM {
+        (Color32::BLACK, crate::theme::PLATINUM)
     } else {
         (crate::theme::PLATINUM, crate::theme::TYRIAN_PURPLE)
     };
@@ -274,12 +277,12 @@ pub fn create_highlight_job(
 }
 
 /// Creates a `WidgetText` highlighting `query` in `text` and returning match count.
-pub fn highlight_widget_text(text: &str, query: &str, normal_font: egui::FontId, normal_color: Color32) -> (egui::WidgetText, usize) {
+pub fn highlight_widget_text(text: &str, query: &str, normal_font: egui::FontId, normal_color: Color32, dark: bool) -> (egui::WidgetText, usize) {
     let ranges = find_match_ranges(text, query);
     if ranges.is_empty() {
         (egui::WidgetText::from(egui::RichText::new(text).font(normal_font).color(normal_color)), 0)
     } else {
-        let (job, count) = create_highlight_job(text, &ranges, normal_font, normal_color);
+        let (job, count) = create_highlight_job(text, &ranges, normal_font, normal_color, dark);
         (egui::WidgetText::from(job), count)
     }
 }
@@ -305,7 +308,7 @@ impl<'a> PrefSearchContext<'a> {
     }
 
     pub fn checkbox(&mut self, ui: &mut egui::Ui, checked: &mut bool, label: &str, t: &Tokens) -> egui::Response {
-        let (widget_text, count) = highlight_widget_text(label, self.query, theme::regular(13.0), t.text);
+        let (widget_text, count) = highlight_widget_text(label, self.query, theme::regular(13.0), t.text, t.dark());
         self.total_matches += count;
         let resp = ui.add(widgets::checkbox(checked, widget_text));
         self.scroll_if_first_match(&resp, count);
@@ -313,7 +316,7 @@ impl<'a> PrefSearchContext<'a> {
     }
 
     pub fn label(&mut self, ui: &mut egui::Ui, text: &str, font: egui::FontId, color: Color32) -> egui::Response {
-        let (widget_text, count) = highlight_widget_text(text, self.query, font, color);
+        let (widget_text, count) = highlight_widget_text(text, self.query, font, color, Tokens::get(ui.ctx()).dark());
         self.total_matches += count;
         let resp = ui.label(widget_text);
         self.scroll_if_first_match(&resp, count);

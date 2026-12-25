@@ -97,7 +97,7 @@ fn card(ui: &mut egui::Ui, t: &Tokens, title: &str, active: bool, themes: &[(The
                     let galley = if ranges.is_empty() {
                         crate::bidi::layout_ui(ui, title.to_owned(), font, t.text)
                     } else {
-                        let (job, _) = crate::dialogs::preferences::create_highlight_job(title, &ranges, font, t.text);
+                        let (job, _) = crate::dialogs::preferences::create_highlight_job(title, &ranges, font, t.text, t.dark());
                         ui.painter().layout_job(job)
                     };
                     let (title_rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());

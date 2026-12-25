@@ -23,6 +23,7 @@ crates/ui-egui/src/dialogs/marks_ui.rs	if kind == MarkKind::Background && !d.use
 crates/ui-egui/src/dialogs/marks_ui.rs	p.add(egui::epaint::TextShape::new(centre - offset, galley, Color32::BLACK).with_angle(angle));
 crates/ui-egui/src/dialogs/pageboxes.rs	ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/dialogs/preferences.rs	(Color32::BLACK, crate::theme::BRIGHT_GOLD)
+crates/ui-egui/src/dialogs/preferences.rs	(Color32::BLACK, crate::theme::PLATINUM)
 crates/ui-egui/src/dialogs/preferences.rs	if is_active { press.accent(t) } else { (press.fill(Color32::TRANSPARENT, t.hover, t.pressed), press.edge(t, Stroke::NONE)) };
 crates/ui-egui/src/panels/comments_panel.rs	let color = if ground == Color32::TRANSPARENT { t.text } else { theme::PLATINUM };
 crates/ui-egui/src/panels/comments_panel.rs	let fill = if selected { t.accent_soft } else { Color32::TRANSPARENT };
@@ -31,6 +32,7 @@ crates/ui-egui/src/panels/pages.rs	ui.painter().image(tex.id(), pr, Rect::from_m
 crates/ui-egui/src/panels/pages.rs	ui.painter().rect_filled(pr, CornerRadius::ZERO, Color32::WHITE);
 crates/ui-egui/src/panels/search_ui.rs	let (hit_fg, hit_bg) = if t.dark() { (Color32::BLACK, theme::BRIGHT_GOLD) } else { (theme::PLATINUM, theme::TYRIAN_PURPLE) };
 crates/ui-egui/src/panes.rs	painter.rect(hint.shrink(4.0), 6.0, egui::Color32::TRANSPARENT, Stroke::new(3.0, t.mark), egui::StrokeKind::Inside);
+crates/ui-egui/src/panes.rs	painter.rect_stroke(hint.shrink(4.0), 6.0, Stroke::new(5.0, egui::Color32::BLACK), egui::StrokeKind::Inside);
 crates/ui-egui/src/panels/tools.rs	(Some(b), _) => ui.fonts_mut(|f| f.layout_no_wrap(tl!(b).to_owned(), theme::semibold(9.5), Color32::WHITE).size().x) + 18.0,
 crates/ui-egui/src/panels/tools.rs	let w = ui.fonts_mut(|f| f.layout_no_wrap(badge.to_string(), font.clone(), Color32::WHITE).size().x);
 crates/ui-egui/src/platform/window_controls.rs	let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);

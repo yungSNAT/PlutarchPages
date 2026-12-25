@@ -75,7 +75,9 @@ impl Audit {
                 if p.fill != Color32::TRANSPARENT {
                     self.fill(p.fill, at, clip);
                 }
-                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                if !p.stroke.is_empty()
+                    && let egui::epaint::ColorMode::Solid(c) = p.stroke.color
+                {
                     self.colour("line", c, at);
                 }
             }
