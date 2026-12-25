@@ -136,6 +136,7 @@ pub(crate) const CHECK_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--timeout", takes_value: true },
     OptionSpec { name: "--dpi", takes_value: true },
     OptionSpec { name: "--json", takes_value: true },
+    OptionSpec { name: "--fail-on-error", takes_value: false },
 ];
 
 pub(crate) const RUN_OPTIONS: &[OptionSpec] = &[
