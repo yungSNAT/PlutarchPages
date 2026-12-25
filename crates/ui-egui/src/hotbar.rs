@@ -1199,8 +1199,15 @@ mod tests {
         assert!(has_tri(&h, comment_rect), "comment flyout triangle sits in the bottom-right corner");
         h.get_by_label(&comment_label).click();
         h.run_steps(2);
-        let check_mark = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(_)));
-        assert!(check_mark);
+        let comment_row = h.get_all_by_label(&comment_label).map(|n| n.rect()).find(|r| r.width() > 100.0).expect("comment menu row");
+        let has_check_in = |h: &Harness<'_, PdfCraftApp>, row: Rect| {
+            h.output().shapes.iter().any(|s| {
+                let r = s.shape.visual_bounding_rect();
+                let row_right = row.left() + 180.0;
+                row.contains(r.center()) && r.center().x > row_right - 32.0 && r.right() <= row_right + 0.5 && r.width() <= 16.0 && r.height() <= 16.0
+            })
+        };
+        assert!(has_check_in(&h, comment_row), "comment check icon sits inside the right edge of its row");
         h.state_mut().quick_tool = QuickTool::Fill(crate::fill_sign::FillTool::Text);
         h.run_steps(2);
         let fill_label = format!("{}: {}", tl!("Fill & Sign"), tl!(crate::fill_sign::FillTool::Text.label()));
@@ -1208,5 +1215,11 @@ mod tests {
         assert!(has_tri(&h, fill_rect), "fill flyout triangle sits in the bottom-right corner");
         h.get_by_label(&fill_label).click();
         h.run_steps(2);
+        let fill_row = h.get_by_label(tl!(crate::fill_sign::FillTool::Text.label())).rect();
+        assert!(
+            has_check_in(&h, fill_row),
+            "fill check icon missing in {fill_row:?}: {:?}",
+            h.output().shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| fill_row.intersects(*r)).collect::<Vec<_>>()
+        );
     }
 }

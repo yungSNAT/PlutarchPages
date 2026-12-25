@@ -190,12 +190,7 @@ pub(crate) fn on_interface_baseline(mut data: FontData) -> FontData {
 pub(super) fn font_definitions_for_platform(prefer_hans: bool, platform: FontPolicyPlatform) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
-        let data = FontData::from_static(bytes);
-        let data = if ["Inter", "Inter-Medium", "Inter-SemiBold", "JetBrainsMono"].contains(&name) {
-            data.tweak(primary_font_tweak(platform, name))
-        } else {
-            on_interface_baseline(data)
-        };
+        let data = FontData::from_static(bytes).tweak(primary_font_tweak(platform, name));
         fonts.font_data.insert(name.to_owned(), Arc::new(data));
     };
     // Shared with typed signatures' fallback glyphs, so the font is embedded once.

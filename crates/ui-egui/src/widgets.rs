@@ -1072,7 +1072,17 @@ mod tests {
         let mut text = String::new();
         let mut height = 0.0;
         ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), ..Default::default() }, |ui| {
+            let t = Tokens::get(ui.ctx());
             begin_dialog(ui);
+            let v = ui.visuals();
+            let w = &v.widgets;
+            assert_eq!(w.inactive.bg_stroke, Stroke::new(1.0, t.border));
+            assert_eq!(w.inactive.weak_bg_fill, t.field);
+            assert_eq!(w.inactive.bg_fill, t.divider);
+            assert_eq!(w.hovered.bg_stroke, Stroke::new(1.0, t.text_muted));
+            assert_eq!(w.inactive.corner_radius, CornerRadius::same(4));
+            assert_eq!(v.selection.stroke, Stroke::new(1.5, t.accent_text));
+            assert_eq!(ui.spacing().interact_size.y, FIELD_MIN_HEIGHT);
             height = ui.add(line(&mut text)).rect.height();
         })
         .drop_without_applying_deltas();

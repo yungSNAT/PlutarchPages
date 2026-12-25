@@ -1241,9 +1241,11 @@ mod tab_widths {
             h.run_steps(2);
             let rect = *origin.lock().expect("rect");
             let t = Tokens::get(&h.ctx);
+            let tab_cr = egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
+            let tab_rects = h.output().shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.corner_radius == tab_cr)).count();
             let has_fill =
-                h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == t.chrome && r.rect.height() >= 32.0));
-            assert_eq!(has_fill, active, "only the active resting tab fills with chrome");
+                h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.corner_radius == tab_cr && r.fill == t.chrome));
+            assert_eq!((has_fill, tab_rects > 0), (active, active), "only the active resting tab draws a background rect");
             let text_shape = h
                 .output()
                 .shapes
