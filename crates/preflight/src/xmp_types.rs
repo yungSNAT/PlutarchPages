@@ -20,6 +20,9 @@
 //! The other simple types are text. A field a structure doesn't define, and a property a
 //! namespace doesn't define, are left to the clauses about them.
 
+mod info;
+
+pub(super) use info::different_entry;
 use std::collections::BTreeMap;
 
 use crate::xmp::NsScope;
@@ -656,37 +659,44 @@ pub(super) fn unicode(bytes: &[u8], purpose: PacketUse) -> String {
     }
 }
 
+/// Visit document properties, excluding descriptions nested inside qualified values.
+fn descriptions<'a>(doc: &'a El, mut visit: impl FnMut(&'a El, &NsScope<'a>)) {
+    fn walk<'a>(el: &'a El, parent_scope: &NsScope<'a>, parent_is_rdf: bool, visit: &mut impl FnMut(&'a El, &NsScope<'a>)) {
+        let scope = parent_scope.child(el);
+        if parent_is_rdf && scope.is(el, RDF, "Description") {
+            visit(el, &scope);
+        }
+        let is_rdf = scope.is(el, RDF, "RDF");
+        for child in el.elements() {
+            walk(child, &scope, is_rdf, visit);
+        }
+    }
+    walk(doc, &NsScope::root(), false, &mut visit);
+}
+
 /// The properties of predefined schemas in the packet `doc` whose values don't have their type, in
 /// name order: each by its name with the namespace's preferred prefix and by its name as the packet
 /// writes it (see [`written`]), with the type it should have as [`named`] gives it.
 pub(crate) fn mistyped(doc: &El) -> BTreeMap<(String, String), String> {
-    fn walk<'a>(el: &'a El, parent_scope: &NsScope<'a>, parent_is_rdf: bool, out: &mut BTreeMap<(String, String), String>) {
-        let scope = parent_scope.child(el);
-        if parent_is_rdf && scope.is(el, RDF, "Description") {
-            for (k, v) in &el.attrs {
-                let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
-                if let Some((schema, ty)) = scope.attr_ns(k).and_then(|ns| property(ns, local))
-                    && !simple(ty, v)
-                {
-                    out.insert((format!("{}:{}", schema.prefix, local), written(k, local)), named(ty));
-                }
-            }
-            for p in el.elements() {
-                let p_scope = scope.child(p);
-                if let Some((schema, ty)) = p_scope.el_ns(p).and_then(|ns| property(ns, p.local()))
-                    && !fits(ty, p, &p_scope, 0)
-                {
-                    out.insert((format!("{}:{}", schema.prefix, p.local()), written(&p.name, p.local())), named(ty));
-                }
-            }
-        }
-        let is_rdf = scope.is(el, RDF, "RDF");
-        for child in el.elements() {
-            walk(child, &scope, is_rdf, out);
-        }
-    }
     let mut out = BTreeMap::new();
-    walk(doc, &NsScope::root(), false, &mut out);
+    descriptions(doc, |el, scope| {
+        for (k, v) in &el.attrs {
+            let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
+            if let Some((schema, ty)) = scope.attr_ns(k).and_then(|ns| property(ns, local))
+                && !simple(ty, v)
+            {
+                out.insert((format!("{}:{}", schema.prefix, local), written(k, local)), named(ty));
+            }
+        }
+        for p in el.elements() {
+            let p_scope = scope.child(p);
+            if let Some((schema, ty)) = p_scope.el_ns(p).and_then(|ns| property(ns, p.local()))
+                && !fits(ty, p, &p_scope, 0)
+            {
+                out.insert((format!("{}:{}", schema.prefix, p.local()), written(&p.name, p.local())), named(ty));
+            }
+        }
+    });
     out
 }
 
@@ -1002,6 +1012,15 @@ mod tests {
         assert_eq!(unicode(b"\xEF\xBB\xBFhello", PacketUse::Properties), "hello");
         assert_eq!(unicode(b"\0<\0a\0/\0>", PacketUse::Properties), "<a/>");
         assert_eq!(unicode(b"<\0a\0/\0>\0", PacketUse::Properties), "<a/>");
+
+        // `descriptions` visits only direct `rdf:Description` children of `rdf:RDF`.
+        let nested = crate::xmp::parse(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description><x><r:Description/></x></r:Description><r:Other/></r:RDF>"#,
+        )
+        .unwrap();
+        let mut seen = 0;
+        descriptions(&nested, |_, _| seen += 1);
+        assert_eq!(seen, 1);
 
         // `named` for `Alt` and `OneOf`.
         assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");

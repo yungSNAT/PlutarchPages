@@ -14,13 +14,13 @@
 //! 6.2.3.3 device colour against the output intent; 6.2.4 images (inline included) and form OPI;
 //! 6.2.5 to 6.2.7 PostScript, reference and PostScript XObjects; 6.2.8 and 6.2.9 graphics states and
 //! rendering intents; 6.3.4 fonts embedded; 6.4 transparency; 6.5.2 and 6.5.3 annotations; 6.6.1
-//! and 6.6.2 actions; 6.7.2 metadata; 6.7.3 the title; 6.7.8 and 6.7.9 XMP extension schemas and
+//! and 6.6.2 actions; 6.7.2 metadata; 6.7.3 document information text; 6.7.8 and 6.7.9 XMP extension schemas and
 //! value types (with the part 2 schema lists); 6.7.11 identification; 6.9 forms.
 //!
 //! Not checked yet: the file's lexical structure (6.1.3 data after the end, 6.1.4, 6.1.6, 6.1.7
 //! stream lengths, 6.1.8), content stream operators and nesting (6.1.10 inline images, 6.1.12 q
 //! depth, 6.2.10), ICCBased colour spaces (6.2.3.2), font dictionaries and programs (6.3.2, 6.3.3,
-//! 6.3.5 to 6.3.7), the other information dictionary entries (6.7.3) and the XMP packet header
+//! 6.3.5 to 6.3.7), creation and modification dates (6.7.3) and the XMP packet header
 //! (6.7.5), and fonts written straight into a resource dictionary rather than as objects of their own
 //! (6.3.4). Like parts 2 and 3, the object walk reads every object in the file, including ones
 //! no page reaches.
@@ -139,6 +139,9 @@ fn check_metadata(doc: &Document, part1_issue: &mut impl FnMut(&'static str, &'s
     }
     if id.title_differs {
         part1_issue("6.7.3", "The title in the metadata and the document information differ", None, None);
+    }
+    if let Some(key) = id.different_entry {
+        part1_issue("6.7.3", "The metadata doesn't match the document information entry /{}", Some(key.to_owned()), None);
     }
     let metadata = super::catalog(doc).get(b"Metadata").map(|m| doc.resolve(m));
     if let Some(m) = metadata
