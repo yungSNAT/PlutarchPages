@@ -2942,3 +2942,173 @@ fn push_object_read_propagates_poisoned_lock() {
     assert!(objs.is_empty());
     assert!(unreadable.is_empty());
 }
+
+fn add_action_chain(doc: &mut Document, len: usize, tail_forbidden: bool) -> ObjRef {
+    let mut prev: Option<ObjRef> = None;
+    for i in 0..len {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name(if i == 0 && tail_forbidden { "JavaScript" } else { "URI" }));
+        if let Some(next) = prev {
+            d.set(b"Next".to_vec(), Object::Ref(next));
+        }
+        prev = Some(doc.add(Object::Dict(d)));
+    }
+    prev.expect("non-empty chain")
+}
+
+fn uri_action() -> Dict {
+    let mut d = Dict::new();
+    d.set(b"S".to_vec(), Object::name("URI"));
+    d
+}
+
+#[test]
+fn shared_inline_action_chains_are_walked_once_per_search() {
+    // Many fields with inline `/A` dictionaries sharing one indirect `/Next` chain must walk
+    // that chain once per search rather than once per field.
+    let chain_len = 100usize;
+    let fields = 200usize;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ];
+    for i in 0..chain_len {
+        let next = if i + 1 < chain_len { format!(" /Next {} 0 R", 4 + i + 1) } else { String::new() };
+        objs.push(format!("<< /S /URI{next} >>"));
+    }
+    for _ in 0..fields {
+        objs.push("<< /FT /Btn /A << /S /URI /Next 4 0 R >> >>".to_string());
+    }
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let doc = build(&refs, "");
+    for (level, clause) in [(Level::A2b, "6.5.1"), (Level::A1b, "6.6.1")] {
+        ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+        let issues = verify(&doc, level);
+        assert!(messages_of(&issues, clause).is_empty(), "{level:?}: {issues:#?}");
+        assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), chain_len, "{level:?}");
+    }
+
+    // A shared forbidden chain is also walked once across many inline action holders.
+    let mut bad_objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ];
+    for i in 0..10usize {
+        if i + 1 < 10 {
+            bad_objs.push(format!("<< /S /URI /Next {} 0 R >>", 4 + i + 1));
+        } else {
+            bad_objs.push("<< /S /JavaScript /JS (1) >>".to_string());
+        }
+    }
+    for _ in 0..20 {
+        bad_objs.push("<< /FT /Btn /A << /S /URI /Next 4 0 R >> >>".to_string());
+    }
+    let bad_refs: Vec<&str> = bad_objs.iter().map(String::as_str).collect();
+    let bad_doc = build(&bad_refs, "");
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    let issues = verify(&bad_doc, Level::A2b);
+    assert!(messages_of(&issues, "6.5.1").iter().any(|m| m.contains("JavaScript")), "{issues:#?}");
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 10);
+}
+
+#[test]
+fn cached_chain_preserves_exact_boundaries_and_reuses_too_deep() {
+    let mut doc = Document::new_empty();
+    let mut cache = ChainCache::new(part2_forbidden);
+
+    // Clean boundary (1 + 1023 == 1024) and over-limit (2 + 1023 == 1025) both stay cached.
+    let clean_max = add_action_chain(&mut doc, MAX_ACTION_CHAIN - 1, false);
+    let mut one_direct = uri_action();
+    one_direct.set(b"Next".to_vec(), Object::Ref(clean_max));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &one_direct, &mut cache), None);
+    assert_eq!(chain_forbidden_cached(&doc, &one_direct, &mut cache), None);
+    let mut two_direct = uri_action();
+    two_direct.set(b"Next".to_vec(), Object::Dict(one_direct));
+    assert_eq!(chain_forbidden_cached(&doc, &two_direct, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(chain_forbidden_cached(&doc, &two_direct, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), MAX_ACTION_CHAIN - 1);
+
+    // Forbidden boundary: 1 + 1023 == 1024 and 2 + 600 == 602 (< 2 * 600) stay cached; 2 + 1023 is too deep.
+    let forb_max = add_action_chain(&mut doc, MAX_ACTION_CHAIN - 1, true);
+    let mut one_forb = uri_action();
+    one_forb.set(b"Next".to_vec(), Object::Ref(forb_max));
+    assert_eq!(chain_forbidden_by(&doc, &one_forb, part2_forbidden).as_deref(), Some("JavaScript"));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &one_forb, &mut cache).as_deref(), Some("JavaScript"));
+    let mut two_forb = uri_action();
+    two_forb.set(b"Next".to_vec(), Object::Dict(one_forb));
+    assert_eq!(chain_forbidden_cached(&doc, &two_forb, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), MAX_ACTION_CHAIN - 1);
+    assert_eq!(chain_forbidden_by(&doc, &two_forb, part2_forbidden).as_deref(), Some("too deeply chained"));
+
+    let forb_600 = add_action_chain(&mut doc, 600, true);
+    let mut inner = uri_action();
+    inner.set(b"Next".to_vec(), Object::Ref(forb_600));
+    let mut outer = uri_action();
+    outer.set(b"Next".to_vec(), Object::Dict(inner));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &outer, &mut cache).as_deref(), Some("JavaScript"));
+    assert_eq!(chain_forbidden_cached(&doc, &outer, &mut cache).as_deref(), Some("JavaScript"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 600);
+
+    // Indirect `/Next` arrays at exact boundary (1 + 1 + 1022 == 1024 vs 1 + 1 + 1023 == 1025) and non-dict target.
+    let ok_arr = doc.add(Object::Array(vec![Object::Null; MAX_ACTION_CHAIN - 2]));
+    let bad_arr = doc.add(Object::Array(vec![Object::Null; MAX_ACTION_CHAIN - 1]));
+    let null_ref = doc.add(Object::Null);
+    for (target, expected) in [(ok_arr, None), (bad_arr, Some("too deeply chained")), (null_ref, None)] {
+        let mut a = uri_action();
+        a.set(b"Next".to_vec(), Object::Ref(target));
+        assert_eq!(chain_forbidden_by(&doc, &a, part2_forbidden).as_deref(), expected);
+        assert_eq!(chain_forbidden_cached(&doc, &a, &mut cache).as_deref(), expected);
+    }
+}
+
+#[test]
+fn cached_chain_matches_uncached_on_multi_ref_dags_and_sibling_order() {
+    let mut doc = Document::new_empty();
+    let mut cache = ChainCache::new(part2_forbidden);
+
+    // Three small disjoint chains stay on the cached fast path without fallback.
+    let (s1, s2, s3) = (add_action_chain(&mut doc, 40, false), add_action_chain(&mut doc, 40, false), add_action_chain(&mut doc, 10, false));
+    let mut three = uri_action();
+    three.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(s1), Object::Ref(s2), Object::Ref(s3)]));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &three, &mut cache), None);
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 90);
+
+    // Two 600-node disjoint chains exceed the limit; two branches sharing a 600-node tail stay clean.
+    let (d1, d2) = (add_action_chain(&mut doc, 600, false), add_action_chain(&mut doc, 600, false));
+    let mut disjoint = uri_action();
+    disjoint.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(d1), Object::Ref(d2)]));
+    assert_eq!(chain_forbidden_cached(&doc, &disjoint, &mut cache).as_deref(), Some("too deeply chained"));
+
+    let tail = add_action_chain(&mut doc, 600, false);
+    let mut branch = |t: ObjRef| {
+        let mut d = uri_action();
+        d.set(b"Next".to_vec(), Object::Ref(t));
+        doc.add(Object::Dict(d))
+    };
+    let (b1, b2) = (branch(tail), branch(tail));
+    let mut diamond = uri_action();
+    diamond.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(b1), Object::Ref(b2)]));
+    assert_eq!(chain_forbidden_cached(&doc, &diamond, &mut cache), None);
+
+    // When a sibling reference is already in `seen`, a multi-ref `/Next` must fall back rather
+    // than returning a standalone `Forbidden` result from the sibling.
+    let mut js = Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    let r_js = doc.add(Object::Dict(js));
+    let mut launch = Dict::new();
+    launch.set(b"S".to_vec(), Object::name("Launch"));
+    let r_launch = doc.add(Object::Dict(launch));
+    let mut second = uri_action();
+    second.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(r_launch), Object::Ref(r_js)]));
+    let r_second = doc.add(Object::Dict(second));
+    let mut root = uri_action();
+    root.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(r_js), Object::Ref(r_second)]));
+    assert_eq!(chain_forbidden_by(&doc, &root, part2_forbidden).as_deref(), Some("Launch"));
+    assert_eq!(chain_forbidden_cached(&doc, &root, &mut cache).as_deref(), Some("Launch"));
+}
