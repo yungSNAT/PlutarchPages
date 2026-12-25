@@ -387,6 +387,12 @@ struct PageCaches<'a> {
     print_text: std::cell::OnceCell<InterpreterCache<'a>>,
 }
 
+impl PageCaches<'_> {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// Render one page with a caller-owned parser and caches. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
 type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
@@ -606,6 +612,18 @@ enum SessionCmd {
 struct NativeSession {
     tx: Option<SyncSender<SessionCmd>>,
     handle: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    exited: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+struct WorkerExitFlag(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl Drop for WorkerExitFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -688,7 +706,15 @@ fn handle_session_cmd<'a>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn session_worker(bytes: Arc<Vec<u8>>, config: RenderConfig, init_tx: SyncSender<Option<usize>>, rx: Receiver<SessionCmd>) {
+fn session_worker(
+    bytes: Arc<Vec<u8>>,
+    config: RenderConfig,
+    init_tx: SyncSender<Option<usize>>,
+    rx: Receiver<SessionCmd>,
+    #[cfg(test)] exited: Arc<std::sync::atomic::AtomicBool>,
+) {
+    #[cfg(test)]
+    let _exit_flag = WorkerExitFlag(exited);
     let settings = config.settings();
     let mut parsed = parse(&bytes, config.password.as_deref());
     let _ = init_tx.send(parsed.as_ref().map(|p| p.pages().len()));
@@ -709,10 +735,13 @@ fn session_worker(bytes: Arc<Vec<u8>>, config: RenderConfig, init_tx: SyncSender
         drop(caches);
         drop(pdf);
         #[cfg(test)]
-        let fail_reparse = pending.fail_reparse;
+        {
+            parsed = if pending.fail_reparse { None } else { parse(&bytes, config.password.as_deref()) };
+        }
         #[cfg(not(test))]
-        let fail_reparse = false;
-        parsed = if fail_reparse { None } else { parse(&bytes, config.password.as_deref()) };
+        {
+            parsed = parse(&bytes, config.password.as_deref());
+        }
         (pending.send)(Rebuild::Rebuilt(parsed.as_ref().map(|p| p.pages().len())));
     }
 }
@@ -749,13 +778,31 @@ impl PageRenderer {
             let (tx, rx) = sync_channel(1);
             let (init_tx, init_rx) = sync_channel(1);
             let (worker_bytes, worker_config) = (bytes.clone(), config.clone());
-            if let Ok(handle) = std::thread::Builder::new()
-                .name("pdfcraft-render-session".into())
-                .spawn(move || session_worker(worker_bytes, worker_config, init_tx, rx))
-                && let Ok(initial) = init_rx.recv()
+            #[cfg(test)]
+            let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            #[cfg(test)]
+            let worker_exited = exited.clone();
+            if let Ok(handle) = std::thread::Builder::new().name("pdfcraft-render-session".into()).spawn(move || {
+                session_worker(
+                    worker_bytes,
+                    worker_config,
+                    init_tx,
+                    rx,
+                    #[cfg(test)]
+                    worker_exited,
+                )
+            }) && let Ok(initial) = init_rx.recv()
             {
                 let (backend, page_count) = match initial {
-                    Some(count) => (RendererBackend::Session(NativeSession { tx: Some(tx), handle: Some(handle) }), count),
+                    Some(count) => (
+                        RendererBackend::Session(NativeSession {
+                            tx: Some(tx),
+                            handle: Some(handle),
+                            #[cfg(test)]
+                            exited,
+                        }),
+                        count,
+                    ),
                     None => {
                         let _ = handle.join();
                         (RendererBackend::Unparsed, 0)

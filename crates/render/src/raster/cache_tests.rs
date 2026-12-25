@@ -11,7 +11,7 @@ fn multi_page_shared_resources_pdf() -> Vec<u8> {
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [6 0 R 7 0 R 8 0 R 9 0 R] /Count 4 >>")
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .stream("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 >>", img_data)
+        .stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8", img_data)
         .stream("", b"q 40 0 0 40 10 10 cm /Im0 Do Q BT /F1 12 Tf 10 70 Td (Shared cache page) Tj ET");
     for _ in 0..4 {
         pdf = pdf.obj(
@@ -239,4 +239,133 @@ fn unparsable_document_fails_gracefully_across_all_methods() {
     let inline = PageRenderer::new_inline(Arc::new(b"not a pdf".to_vec()), RenderConfig::default());
     assert_eq!(inline.page_count(), 0);
     assert!(matches!(inline.backend, RendererBackend::Unparsed));
+}
+
+fn annotation_and_appearance_pdf() -> Vec<u8> {
+    pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] /Annots [4 0 R 5 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (a) /Rect [0 0 40 40] /F 2 /AP << /N 6 0 R >> >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (b) /Rect [50 0 90 40] /F 4 /AP << /N 7 0 R >> >>")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40]", b"1 0 0 rg 0 0 40 40 re f")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40]", b"0 0 1 rg 0 0 40 40 re f")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 40 40]", b"0 1 0 rg 0 0 40 40 re f")
+        .build()
+}
+
+#[test]
+fn print_preview_live_overrides_isolate_each_condition_independently() {
+    let bytes = Arc::new(annotation_and_appearance_pdf());
+    let pdf = parse(&bytes, None).expect("parses");
+    let px = |out: &super::RenderedPage, x: u32, y: u32| out.rgba[((y * out.width + x) * 4) as usize..][..3].to_vec();
+    let print_req = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: PRINT_TAG, preview: false };
+    let screen_req = RenderRequest { tag: 0, ..print_req };
+
+    // Annotation overrides only (appearance overrides empty): PRINT_TAG must ignore them.
+    let ann_cfg = RenderConfig { annotations: Arc::new(vec![(4, 0, true)]), ..RenderConfig::default() };
+    let mut ann_r = PageRenderer::new(bytes.clone(), ann_cfg);
+    assert_eq!(px(&ann_r.render(screen_req), 20, 25), [255, 0, 0]);
+    assert_eq!(px(&ann_r.render(print_req), 20, 25), [255, 255, 255]);
+
+    // Appearance overrides only (annotation overrides empty): PRINT_TAG must ignore them.
+    let app_cfg = RenderConfig { appearances: Arc::new(vec![(5, 0, 8, 0)]), ..RenderConfig::default() };
+    let mut app_r = PageRenderer::new(bytes, app_cfg);
+    assert_eq!(px(&app_r.render(screen_req), 70, 25), [0, 255, 0]);
+    assert_eq!(px(&app_r.render(print_req), 70, 25), [0, 0, 255]);
+
+    // Neither override (nor system_fonts nor print_layers): print caches stay unallocated.
+    let plain_cfg = RenderConfig::default();
+    let caches = super::PageCaches::new();
+    let out = super::render_page_with_caches(&pdf, &caches, &plain_cfg.settings(), &plain_cfg, print_req);
+    assert!(out.is_ok());
+    assert!(caches.print.get().is_none());
+    assert!(caches.print_text.get().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_session_drop_closes_channel_and_joins_worker_before_returning() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
+    let exited = match &renderer.backend {
+        RendererBackend::Session(session) => session.exited.clone(),
+        _ => panic!("expected native session backend"),
+    };
+    assert!(!exited.load(std::sync::atomic::Ordering::Acquire));
+    assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Text, ..Default::default() }).error.is_none());
+    drop(renderer);
+    assert!(exited.load(std::sync::atomic::Ordering::Acquire), "NativeSession::drop must join worker before returning");
+}
+
+#[test]
+fn page_renderer_accumulates_render_stats_across_pages() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let tile = Some(super::Tile { x: 0, y: 0, w: 16, h: 16 });
+    let mut r = PageRenderer::new(bytes, RenderConfig::default());
+    assert!(r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }).error.is_none());
+    assert!(r.render(RenderRequest { page: 1, kind: RequestKind::Pixels, tile, scale: 1.0, tag: 0, preview: false }).error.is_none());
+    assert!(r.render(RenderRequest { page: 2, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false }).error.is_none());
+    let s = r.stats();
+    assert_eq!(s.render_requests, 3);
+    assert_eq!(s.tile_requests, 1);
+    assert_eq!(s.page_interpretations, 2);
+    assert_eq!(s.rasterizations, 2);
+    assert_eq!(s.text_interpretations, 1);
+    assert_eq!(s.parser_builds, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn handle_session_cmd_recovers_from_panics_and_emits_rebuild_reply() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let pdf = parse(&bytes, None).expect("parses");
+    let caches = super::PageCaches::new();
+    let config = RenderConfig::default();
+    let panicking = InterpreterSettings { font_resolver: Arc::new(|_| panic!("injected font panic")), ..InterpreterSettings::default() };
+
+    let (ft_tx, ft_rx) = std::sync::mpsc::sync_channel(1);
+    let pending = super::handle_session_cmd(
+        &pdf,
+        &caches,
+        &panicking,
+        &config,
+        SessionCmd::FilteredText { page: 0, filter: TextFilter::default(), reply: ft_tx },
+    )
+    .expect("panic must request rebuild");
+    (pending.send)(super::Rebuild::Rebuilt(Some(4)));
+    let (ft_res, ft_rebuild) = ft_rx.recv().expect("reply delivered");
+    assert!(ft_res.expect_err("panic reported").contains("text extraction failed"));
+    assert!(matches!(ft_rebuild, super::Rebuild::Rebuilt(Some(4))));
+
+    let (th_tx, th_rx) = std::sync::mpsc::sync_channel(1);
+    let pending = super::handle_session_cmd(&pdf, &caches, &panicking, &config, SessionCmd::TextWithHidden { page: 0, reply: th_tx })
+        .expect("panic must request rebuild");
+    (pending.send)(super::Rebuild::Rebuilt(Some(4)));
+    let (th_res, th_rebuild) = th_rx.recv().expect("reply delivered");
+    assert!(th_res.expect_err("panic reported").contains("text extraction crashed on page 1"));
+    assert!(matches!(th_rebuild, super::Rebuild::Rebuilt(Some(4))));
+}
+
+#[test]
+fn disconnected_session_and_non_matching_helpers_fail_gracefully() {
+    let mut unparsed = PageRenderer::new_inline(Arc::new(b"not a pdf".to_vec()), RenderConfig::default());
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(unparsed.call_session(|reply| SessionCmd::InjectPanic { fail_reparse: false, reply }).is_none());
+    unparsed.reparse_inline();
+    assert!(matches!(unparsed.backend, RendererBackend::Unparsed));
+
+    let mut inline = PageRenderer::new_inline(Arc::new(multi_page_shared_resources_pdf()), RenderConfig::default());
+    assert!(inline.text_with_hidden(99).expect_err("missing page").contains("page 100 does not exist"));
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut disconnected = PageRenderer::new(Arc::new(multi_page_shared_resources_pdf()), RenderConfig::default());
+        if let RendererBackend::Session(session) = &mut disconnected.backend {
+            drop(session.tx.take());
+        }
+        assert!(disconnected.filtered_text(0, TextFilter::default()).is_err());
+        assert!(disconnected.text_with_hidden(0).is_err());
+        assert!(disconnected.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 1.0, ..Default::default() }).error.is_some());
+    }
 }

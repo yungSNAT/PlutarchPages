@@ -1,7 +1,8 @@
+// Per-worker caches: screen + lazy print-preview RenderCache and InterpreterCache pairs.
 use super::{
-    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageCaches, PageRenderer, Pdf, Pixels, RenderConfig,
-    RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page_with_caches, take_warnings, warning_settings,
+    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageCaches as RenderCache, PageRenderer, Pdf, Pixels,
+    RenderConfig, RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue,
+    catch_unwind, finish, panic_message, parse, render_page_with_caches as render_page, take_warnings, warning_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{AtomicBool, Receiver, sync_channel};
@@ -602,7 +603,7 @@ pub(super) fn worker(
                 // A request cancelled while it waited for the parser must not leave its abort
                 // behind as this worker's parse: every later request would then fail as unparsable.
                 let aborted = || request_cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire);
-                let (pdf, caches, shared_generation) = if let Some(current) = parsed.get() {
+                let (pdf, cache, shared_generation) = if let Some(current) = parsed.get() {
                     current
                 } else {
                     let init = {
@@ -629,7 +630,7 @@ pub(super) fn worker(
                         }) {
                             Some(pdf) => {
                                 let shared_generation = pdf.is_some();
-                                (pdf, PageCaches::default(), shared_generation)
+                                (pdf, RenderCache::new(), shared_generation)
                             }
                             None => {
                                 let pdf = if !request_cancelled.load(Ordering::Acquire)
@@ -640,7 +641,7 @@ pub(super) fn worker(
                                 } else {
                                     None
                                 };
-                                (pdf, PageCaches::default(), false)
+                                (pdf, RenderCache::new(), false)
                             }
                         }
                     };
@@ -712,7 +713,7 @@ pub(super) fn worker(
                         panic!("injected page panic");
                     }
                     match pdf {
-                        Some(pdf) => render_page_with_caches(pdf, caches, &settings, &config, req),
+                        Some(pdf) => render_page(pdf, cache, &settings, &config, req),
                         None => Err(("the document could not be parsed".into(), false)),
                     }
                 }))
