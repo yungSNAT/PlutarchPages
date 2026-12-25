@@ -21,9 +21,9 @@
 //! stream lengths, 6.1.8), content stream operators and nesting (6.1.10 inline images, 6.1.12 q
 //! depth, 6.2.10), ICCBased colour spaces (6.2.3.2), font dictionaries and programs (6.3.2, 6.3.3,
 //! 6.3.5 to 6.3.7), the other information dictionary entries (6.7.3) and the XMP packet header
-//! (6.7.5), fonts written straight into a resource dictionary rather than as objects of their own
-//! (6.3.4), and XMP packets in UTF-16 (6.7.11 reads them as UTF-8). Like parts 2 and 3, the object
-//! walk reads every object in the file, including ones no page reaches.
+//! (6.7.5), and fonts written straight into a resource dictionary rather than as objects of their own
+//! (6.3.4). Like parts 2 and 3, the object walk reads every object in the file, including ones
+//! no page reaches.
 
 use std::collections::{HashMap, HashSet};
 
