@@ -1,10 +1,50 @@
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use super::{Seg, is_script_on};
 
+/// Total-order wrapper over `f32` (`f32::total_cmp`) for `cy`-indexed segment lookup.
+#[derive(Clone, Copy)]
+struct CyKey(f32);
+
+impl PartialEq for CyKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for CyKey {}
+
+impl PartialOrd for CyKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CyKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
 /// Vertical centre tolerance for same-baseline segment merges, in units of line height.
 fn baseline_cy_limit(h: f32) -> f32 {
     h * 0.3
+}
+
+/// Upper bound on `|host.cy() - script.cy()|` for any pair satisfying [`is_script_on`]:
+/// `script_h >= 0.45 * host_h` and `|dy| < 0.7 * host_h`, so `|dy| < (0.7 / 0.45) * script_h < 1.6 * script_h`.
+fn script_host_radius(script_h: f32) -> f32 {
+    script_h * 1.6
+}
+
+/// Alive segment indices in `by_cy` whose `cy` lies within `center ± radius`.
+fn cy_band(by_cy: &BTreeSet<(CyKey, usize)>, center: f32, radius: f32) -> impl Iterator<Item = usize> + '_ {
+    let lo = center - radius;
+    let hi = center + radius;
+    let valid = lo <= hi && lo.total_cmp(&hi).is_le();
+    let range = valid.then(|| by_cy.range((CyKey(lo), 0)..=(CyKey(hi), usize::MAX)));
+    range.into_iter().flatten().map(|&(_, id)| id)
 }
 
 /// Whether ordered pair `(sa, sb)` satisfies the same-baseline merge rule (including asymmetric
@@ -24,25 +64,30 @@ fn can_attach_script(sa: &Seg, sb: &Seg) -> bool {
 }
 
 /// Only the survivor and segments that can now absorb it need another baseline search.
-fn merge_into(slots: &mut [Option<Seg>], pending: &mut BTreeSet<usize>, keep: usize, drop: usize) {
+fn merge_into(slots: &mut [Option<Seg>], by_cy: &mut BTreeSet<(CyKey, usize)>, pending: &mut BTreeSet<usize>, keep: usize, drop: usize) {
     let Ok([Some(sa), other]) = slots.get_disjoint_mut([keep, drop]) else { return };
     let Some(sb) = other.take() else { return };
+    by_cy.remove(&(CyKey(sb.cy()), drop));
+    by_cy.remove(&(CyKey(sa.cy()), keep));
     sa.merge(sb);
+    by_cy.insert((CyKey(sa.cy()), keep));
     pending.insert(keep);
-    let neighbours = 0..slots.len();
+    let neighbours = cy_band(by_cy, sa.cy(), baseline_cy_limit(sa.h));
     let survivor = slots.get(keep).and_then(Option::as_ref);
     pending
         .extend(neighbours.filter(|&i| slots.get(i).and_then(Option::as_ref).zip(survivor).is_some_and(|(s, host)| can_merge_baseline_dir(s, host))));
 }
 
 /// Returns the smallest alive segment index that can merge with `a` on the same baseline.
-fn find_baseline_partner(slots: &[Option<Seg>], a: usize, sa: &Seg) -> Option<usize> {
-    (0..slots.len()).find(|&b| b != a && slots.get(b).and_then(Option::as_ref).is_some_and(|sb| can_merge_baseline_dir(sa, sb)))
+fn find_baseline_partner(slots: &[Option<Seg>], by_cy: &BTreeSet<(CyKey, usize)>, a: usize, sa: &Seg) -> Option<usize> {
+    cy_band(by_cy, sa.cy(), baseline_cy_limit(sa.h))
+        .filter(|&b| b != a && slots.get(b).and_then(Option::as_ref).is_some_and(|sb| can_merge_baseline_dir(sa, sb)))
+        .min()
 }
 
 /// Returns the closest host segment (smallest `|host.cy() - sb.cy()|`, index tiebreak) for script `b`.
-fn find_best_host(slots: &[Option<Seg>], b: usize, sb: &Seg) -> Option<usize> {
-    (0..slots.len())
+fn find_best_host(slots: &[Option<Seg>], by_cy: &BTreeSet<(CyKey, usize)>, b: usize, sb: &Seg) -> Option<usize> {
+    cy_band(by_cy, sb.cy(), script_host_radius(sb.h))
         .filter_map(|a| {
             let sa = (a != b).then(|| slots.get(a).and_then(Option::as_ref))??;
             can_attach_script(sa, sb).then(|| (a, (sa.cy() - sb.cy()).abs()))
@@ -54,17 +99,18 @@ fn find_best_host(slots: &[Option<Seg>], b: usize, sb: &Seg) -> Option<usize> {
 /// Preserve the original ordered pair scan. Height and padding checks are directional, so
 /// the earliest eligible host must survive to break ties in the following script pass.
 pub(super) fn merge_segments(segs: Vec<Seg>) -> Vec<Seg> {
+    let mut by_cy: BTreeSet<(CyKey, usize)> = segs.iter().enumerate().map(|(i, seg)| (CyKey(seg.cy()), i)).collect();
     let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
     let mut pending: BTreeSet<_> = (0..slots.len()).collect();
     while !pending.is_empty() {
         while let Some(a) = pending.pop_first() {
-            if let Some(b) = slots.get(a).and_then(Option::as_ref).and_then(|sa| find_baseline_partner(&slots, a, sa)) {
-                merge_into(&mut slots, &mut pending, a, b);
+            if let Some(b) = slots.get(a).and_then(Option::as_ref).and_then(|sa| find_baseline_partner(&slots, &by_cy, a, sa)) {
+                merge_into(&mut slots, &mut by_cy, &mut pending, a, b);
             }
         }
         for b in 0..slots.len() {
-            if let Some(a) = slots.get(b).and_then(Option::as_ref).and_then(|sb| find_best_host(&slots, b, sb)) {
-                merge_into(&mut slots, &mut pending, a, b);
+            if let Some(a) = slots.get(b).and_then(Option::as_ref).and_then(|sb| find_best_host(&slots, &by_cy, b, sb)) {
+                merge_into(&mut slots, &mut by_cy, &mut pending, a, b);
             }
         }
     }
@@ -73,10 +119,11 @@ pub(super) fn merge_segments(segs: Vec<Seg>) -> Vec<Seg> {
 
 #[cfg(test)]
 mod tests {
+    use std::cmp::Ordering;
     use std::collections::BTreeSet;
 
     use super::super::{Run, TextGlyph, layout};
-    use super::{Seg, baseline_cy_limit, can_merge_baseline_dir, merge_into, merge_segments};
+    use super::{CyKey, Seg, baseline_cy_limit, can_merge_baseline_dir, cy_band, merge_into, merge_segments, script_host_radius};
 
     fn glyph(text: &str, rect: [f32; 4]) -> TextGlyph {
         let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
@@ -125,6 +172,65 @@ mod tests {
     }
 
     #[test]
+    fn cy_key_and_band_boundaries() {
+        let one = CyKey(1.0);
+        let one_copy = CyKey(1.0);
+        let two = CyKey(2.0);
+        let neg = CyKey(-1.5);
+        let neg_zero = CyKey(-0.0);
+        let pos_zero = CyKey(0.0);
+        assert!(one == one_copy);
+        assert!(one != two);
+        assert!(neg_zero != pos_zero);
+        assert!(neg_zero < pos_zero);
+        assert_eq!(one.partial_cmp(&one_copy), Some(Ordering::Equal));
+        assert_eq!(one.partial_cmp(&two), Some(Ordering::Less));
+        assert_eq!(two.partial_cmp(&one), Some(Ordering::Greater));
+        assert_eq!(neg.cmp(&one), Ordering::Less);
+
+        assert!((baseline_cy_limit(10.0) - 3.0).abs() < 1e-5);
+        assert!((script_host_radius(10.0) - 16.0).abs() < 1e-5);
+
+        let set: BTreeSet<(CyKey, usize)> = [(0.0, 0), (1.0, 1), (3.0, 2), (5.0, 3), (6.0, 4)].into_iter().map(|(c, i)| (CyKey(c), i)).collect();
+        let band: Vec<usize> = cy_band(&set, 3.0, 2.0).collect();
+        assert_eq!(band, [1, 2, 3]);
+        let exact: Vec<usize> = cy_band(&set, 3.0, 0.0).collect();
+        assert_eq!(exact, [2]);
+        let pos_inf = std::hint::black_box(f32::INFINITY);
+        let neg_inf = std::hint::black_box(f32::NEG_INFINITY);
+        assert!(cy_band(&set, pos_inf, pos_inf).next().is_none());
+        assert!(cy_band(&set, neg_inf, pos_inf).next().is_none());
+        assert!(cy_band(&set, f32::NAN, 1.0).next().is_none());
+        assert!(cy_band(&set, 3.0, -1.0).next().is_none());
+        assert!(cy_band(&set, -0.0, -0.0).next().is_none());
+    }
+
+    #[test]
+    fn dense_multi_row_table_merges_all_rows_deterministically() {
+        const ROWS: usize = 150;
+        const COLS: usize = 10;
+        let labels = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        // Emit column-by-column so Step 1 leaves all 1,500 cells as separate segments for `merge_segments`.
+        let mut glyphs = Vec::with_capacity(ROWS * COLS);
+        for (c, label) in labels.iter().enumerate() {
+            let x0 = c as f32 * 18.0;
+            for r in 0..ROWS {
+                let y0 = r as f32 * 20.0;
+                glyphs.push(glyph(label, [x0, y0, x0 + 10.0, y0 + 10.0]));
+            }
+        }
+        let page = layout(glyphs);
+        assert_eq!(page.glyphs.len(), ROWS * COLS);
+        for r in 0..ROWS {
+            let row_start = r * COLS;
+            let row_end = row_start + COLS;
+            let texts: Vec<&str> = page.glyphs[row_start..row_end].iter().map(|g| g.text.as_str()).collect();
+            assert_eq!(texts, labels);
+            assert!(page.line_of[row_start..row_end].iter().all(|&line| line == r as u32));
+        }
+    }
+
+    #[test]
     fn script_attachment_band_width_gap_and_barcode_boundaries() {
         // Extreme 0.45 height ratio: host_h = 100, script_h = 45, dy = 47.3 (inside 45 * 1.6 = 72, outside 45 + 1.6 = 46.6).
         let merged = merge_segments(vec![seg(0, [0.0, 100.0, 200.0, 200.0], 100.0), seg(1, [210.0, 80.2, 230.0, 125.2], 45.0)]);
@@ -154,7 +260,7 @@ mod tests {
         assert_eq!(texts, ["Upper", "Lower", "2"]);
         assert_eq!(page.line_of, [0, 1, 1]);
 
-        // Equidistant hosts (both dist = 4.0): index 0 has larger cy (27) than index 1 (19), so a vertical scan visits
+        // Equidistant hosts (both dist = 4.0): index 0 has larger cy (27) than index 1 (19), so `by_cy` visits
         // index 1 first, yet index 0 must win the tiebreak to match the original index-order scan.
         let merged = merge_segments(vec![
             seg(0, [0.0, 21.0, 100.0, 33.0], 12.0),
@@ -167,16 +273,19 @@ mod tests {
     }
 
     #[test]
-    fn stale_pairs_leave_the_surviving_segment_intact() {
+    fn stale_pairs_leave_the_surviving_segment_and_its_index_intact() {
         let mut slots = [Some(seg(0, [0.0, 0.0, 10.0, 10.0], 10.0)), Some(seg(1, [12.0, 1.0, 22.0, 14.0], 13.0))];
+        let mut by_cy = BTreeSet::from([(CyKey(5.0), 0), (CyKey(7.5), 1)]);
         let mut pending = BTreeSet::new();
-        merge_into(&mut slots, &mut pending, 0, 1);
+        merge_into(&mut slots, &mut by_cy, &mut pending, 0, 1);
         assert_eq!(pending.pop_first(), Some(0));
-        merge_into(&mut slots, &mut pending, 0, 1);
-        merge_into(&mut slots, &mut pending, 1, 0);
+        merge_into(&mut slots, &mut by_cy, &mut pending, 0, 1);
+        merge_into(&mut slots, &mut by_cy, &mut pending, 1, 0);
         assert!(pending.is_empty());
         assert!(slots[0].is_some());
         assert!(slots[1].is_none());
+        assert_eq!(by_cy.len(), 1);
+        assert!(by_cy.contains(&(CyKey(7.5), 0)));
     }
 
     #[test]
@@ -197,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn chained_merges_and_padded_asymmetry() {
+    fn chained_merges_cy_reindex_and_padded_asymmetry() {
         // Script S1 attaches to A -> widened A merges baseline C -> combined A+S1+C is wide enough to attach S2.
         let chained = merge_segments(vec![
             seg(0, [0.0, 10.0, 20.0, 20.0], 10.0),
@@ -209,7 +318,7 @@ mod tests {
         assert!((chained[0].bbox[2] - 64.0).abs() < 1e-5);
 
         // Chained baseline merges A -> B -> C shift A.cy() from 5.0 to 10.0 (moving it into D's [6.2, 15.8] band);
-        // subscript S then attaches to D, bridging the gap so D finds A.
+        // subscript S then attaches to D, bridging the gap so D finds re-indexed A in `by_cy`.
         let reindexed = merge_segments(vec![
             seg(0, [0.0, 0.0, 10.0, 10.0], 10.0),
             seg(1, [12.0, 1.0, 22.0, 14.0], 13.0),
