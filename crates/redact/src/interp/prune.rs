@@ -1,6 +1,6 @@
-use super::outline::{draw, nothing, outside};
 use super::{
     DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical,
+    outline::{draw, nothing, outside},
     page_streams, res_dict,
 };
 
