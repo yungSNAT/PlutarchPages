@@ -158,7 +158,7 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         if budget.remaining() == 0 {
             return found;
         }
-        let refs = contents(doc, &page.dict);
+        let refs = crate::page_contents(doc, &page.dict);
         let mut joined = Vec::new();
         for r in &refs {
             if let Object::Stream(s) = &*doc.get(*r)
@@ -184,18 +184,6 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         }
     }
     found
-}
-
-/// A page's `/Contents` streams, in order.
-fn contents(doc: &Document, page: &Dict) -> Vec<ObjRef> {
-    match page.get(b"Contents") {
-        Some(Object::Ref(r)) => match &*doc.get(*r) {
-            Object::Array(a) => a.iter().filter_map(Object::as_ref).collect(),
-            _ => vec![*r],
-        },
-        Some(Object::Array(a)) => a.iter().filter_map(Object::as_ref).collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// Whether one of a page's boundaries (with the media and crop boxes it inherits) is narrower or

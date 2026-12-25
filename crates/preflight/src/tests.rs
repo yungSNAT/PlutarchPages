@@ -207,6 +207,38 @@ fn convert_does_not_give_cmyk_documents_an_srgb_output_intent() {
     assert!(r.remaining.iter().all(|i| !i.fixable));
 }
 
+#[test]
+fn content_aliases_keep_cmyk_pages_from_getting_an_srgb_profile() {
+    let cmyk = "0 0 0 1 k 0 0 10 10 re f";
+    let stream = format!("<< /Length {} >>\nstream\n{cmyk}\nendstream", cmyk.len());
+    for contents in ["5 0 R", "[5 0 R]", "6 0 R", "7 0 R", "[6 0 R]"] {
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                &format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>"),
+                &stream,
+                "4 0 R",
+                "[5 0 R]",
+                "6 0 R",
+            ],
+            "",
+        );
+        assert!(uses_cmyk(&doc), "{contents}");
+        convert(&mut doc, Level::A2b).unwrap();
+        assert!(declared(&doc).output_intents.is_empty(), "{contents}");
+    }
+}
+
+#[test]
+fn content_aliases_keep_cmyk_glyphs_from_getting_an_srgb_profile() {
+    let font = "/Font << /T3 << /Type /Font /Subtype /Type3 /CharProcs << /a 5 0 R >> >> >>";
+    let mut doc = drawing("BT /T3 1 Tf (a) Tj ET", font, &["6 0 R", "<< /Length 9 >>\nstream\n0 0 0 1 k\nendstream"]);
+    assert!(uses_cmyk(&doc));
+    convert(&mut doc, Level::A2b).unwrap();
+    assert!(declared(&doc).output_intents.is_empty());
+}
+
 /// Issue #667: verify checks the output intent's colour space against the device colour the
 /// pages use, not only that an output intent exists.
 #[test]
@@ -815,6 +847,11 @@ endstream",
     assert_eq!(limits(&page("|", "", ok, "/Custom 2147483648")), ["An integer is outside the 32-bit range"]);
     let long = "x".repeat(32768);
     assert_eq!(limits(&page(&format!("BT ({long})|Tj ET"), "", ok, "")), ["A string is longer than 32767 bytes"]);
+    let mut aliased = page(&format!("BT ({long})|Tj ET"), "", ok, "");
+    let second = ObjRef::new(5, 0);
+    let stream = aliased.add((*aliased.get(second)).clone());
+    aliased.set(second, Object::Ref(stream));
+    assert_eq!(limits(&aliased), ["A string is longer than 32767 bytes"]);
     let deep = format!("/Deep {}2147483648{}", "[".repeat(40), "]".repeat(40));
     assert_eq!(limits(&page("|", &deep, ok, "")), ["An integer is outside the 32-bit range"]);
     // Corners near ±1e308 are reals past the limit too, and the width overflows to infinity.
