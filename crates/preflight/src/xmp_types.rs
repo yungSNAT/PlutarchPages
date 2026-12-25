@@ -998,8 +998,10 @@ mod tests {
 
     #[test]
     fn xmp_types_edge_cases_coverage() {
-        // UTF-8 BOM stripping in `unicode`.
+        // UTF-8 BOM stripping and BOM-less UTF-16 decoding in `unicode`.
         assert_eq!(unicode(b"\xEF\xBB\xBFhello", PacketUse::Properties), "hello");
+        assert_eq!(unicode(b"\0<\0a\0/\0>", PacketUse::Properties), "<a/>");
+        assert_eq!(unicode(b"<\0a\0/\0>\0", PacketUse::Properties), "<a/>");
 
         // `named` for `Alt` and `OneOf`.
         assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");
