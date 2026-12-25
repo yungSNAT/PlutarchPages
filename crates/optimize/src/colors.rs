@@ -35,7 +35,7 @@ pub struct ColorReport {
     pub images: usize,
     pub forms: usize,
     /// Colours, images and shadings left as they were (spaces or encodings not converted), and
-    /// pages whose content couldn't be read in full or within the page's decoding budget.
+    /// pages and forms that couldn't be read in full within the page's decoding budget.
     pub left: usize,
 }
 
@@ -106,6 +106,23 @@ struct Converted {
     cut: bool,
     /// What decoding the images may still spend.
     images: ImageBudget,
+    /// The page and its nested forms share a decoding allowance.
+    budget: DecodeBudget,
+    /// Forms reached as the allowance ran out may convert fully on another page.
+    retry: Vec<(ObjRef, Option<ObjRef>)>,
+}
+
+impl Converted {
+    fn new(images: ImageBudget) -> Self {
+        Self { xobjects: HashMap::new(), cut: false, images, budget: DecodeBudget::page(), retry: Vec::new() }
+    }
+
+    fn next_page(&mut self, budget: DecodeBudget) {
+        for key in self.retry.drain(..) {
+            self.xobjects.remove(&key);
+        }
+        self.budget = budget;
+    }
 }
 
 /// Rewrite the colour operators of one content stream. Returns the new bytes, whether anything
@@ -290,18 +307,11 @@ fn convert_xobject(
     report: &mut ColorReport,
 ) -> ObjRef {
     let r = key.0;
-    let s = match &*doc.get(r) {
-        // Past the depth limit before copying: such a form may be drawn many times.
-        Object::Stream(s) if depth >= MAX_DEPTH && s.dict.name(b"Subtype") == Some(b"Form") => {
-            done.cut = true;
-            return r;
-        }
-        Object::Stream(s) => s.clone(),
-        _ => return r,
-    };
+    let object = doc.get(r);
+    let Object::Stream(s) = &*object else { return r };
     match s.dict.name(b"Subtype") {
         Some(b"Image") => {
-            let n = match convert_image(doc, &s, &mut done.images) {
+            let n = match convert_image(doc, s, &mut done.images) {
                 Some(new) => {
                     report.images += 1;
                     doc.add(Object::Stream(new))
@@ -317,12 +327,19 @@ fn convert_xobject(
             done.xobjects.insert(key, (n, None));
             n
         }
+        Some(b"Form") if depth >= MAX_DEPTH => {
+            done.cut = true;
+            r
+        }
         Some(b"Form") => {
             // Placeholder first, so a form that draws itself stops here. Unchanged forms are
             // remembered too: re-walking them on every draw grows as fan-out^depth.
             done.xobjects.insert(key, (r, None));
             let outer = std::mem::take(&mut done.cut);
-            let n = convert_form(doc, &s, r, owner, parent, depth, done, report).unwrap_or(r);
+            let n = convert_form(doc, s, r, owner, parent, depth, done, report).unwrap_or(r);
+            if done.budget.exhausted() {
+                done.retry.push(key);
+            }
             let cut = done.cut;
             done.cut |= outer;
             done.xobjects.insert(key, (n, cut.then_some(depth)));
@@ -363,11 +380,18 @@ fn convert_form(
     done: &mut Converted,
     report: &mut ColorReport,
 ) -> Option<ObjRef> {
+    if !done.budget.enter_form() {
+        report.left += 1;
+        return None;
+    }
+    let Ok((data, false)) = done.budget.decode_with_damage(doc, s, usize::MAX) else {
+        report.left += 1;
+        return None;
+    };
     let (resources, owner) = match own_resources(doc, s) {
         Some(res) => (res, resources_id(&s.dict, r)),
         None => (parent.clone(), owner),
     };
-    let data = s.decoded().ok()?;
     let (bytes, changed, drawn) = convert_ops(doc, &data, &resources, report);
     let new_res = convert_xobjects(doc, &resources, owner, &drawn, depth + 1, done, report);
     if !changed && new_res.is_none() {
@@ -386,19 +410,24 @@ fn convert_form(
 
 /// Convert `pages` (0-based; `None` for all) to grayscale.
 pub fn convert_to_gray(doc: &mut Document, pages: Option<&[usize]>) -> Result<ColorReport, OptimizeError> {
+    convert_pages(doc, pages, DecodeBudget::page)
+}
+
+fn convert_pages(doc: &mut Document, pages: Option<&[usize]>, new_budget: fn() -> DecodeBudget) -> Result<ColorReport, OptimizeError> {
     let all = pdfcraft_model::pages(doc);
     if all.is_empty() {
         return Err(OptimizeError::NoPages);
     }
     let mut report = ColorReport::default();
-    let mut done = Converted { xobjects: HashMap::new(), cut: false, images: ImageBudget::new(doc) };
+    let mut done = Converted::new(ImageBudget::new(doc));
     for (i, page) in all.iter().enumerate() {
         if pages.is_some_and(|p| !p.contains(&i)) {
             continue;
         }
+        done.next_page(new_budget());
         report.pages += 1;
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-        let Some(data) = page.dict.get(b"Contents").and_then(|c| content_bytes(doc, c, &mut DecodeBudget::page())) else {
+        let Some(data) = page.dict.get(b"Contents").and_then(|c| content_bytes(doc, c, &mut done.budget)) else {
             report.left += 1;
             continue;
         };
@@ -545,7 +574,7 @@ mod tests {
         ps_d.set(b"Subtype".to_vec(), Object::name("PS"));
         let ps_ref = doc.add(Object::Stream(Stream::from_raw(ps_d, vec![])));
 
-        let mut done = Converted { xobjects: HashMap::new(), cut: false, images: ImageBudget::with_work(u64::MAX) };
+        let mut done = Converted::new(ImageBudget::with_work(u64::MAX));
         let mut rpt = ColorReport::default();
         let owner = ObjRef::new(1, 0);
         assert_eq!(convert_xobject(&mut doc, (dict_ref, None), owner, &Dict::new(), 0, &mut done, &mut rpt), dict_ref);
@@ -557,8 +586,79 @@ mod tests {
 
 #[cfg(test)]
 mod colors_cov_tests {
-    use super::{ColorReport, convert_ops};
-    use pdfcraft_cos::{Dict, Document};
+    use super::*;
+
+    #[test]
+    fn gray_conversion_stops_at_the_form_depth_limit() {
+        let mut doc = Document::new_empty();
+        let mut dict = Dict::new();
+        dict.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form = doc.add(Object::Stream(Stream::from_raw(dict, b"0 0 0 rg".to_vec())));
+        let mut done = Converted::new(ImageBudget::new(&doc));
+        let mut report = ColorReport::default();
+        for depth in [MAX_DEPTH, MAX_DEPTH + 1] {
+            assert_eq!(convert_xobject(&mut doc, (form, None), form, &Dict::new(), depth, &mut done, &mut report), form);
+            assert!(done.cut);
+        }
+        assert_ne!(convert_xobject(&mut doc, (form, None), form, &Dict::new(), MAX_DEPTH - 1, &mut done, &mut report), form);
+    }
+
+    #[test]
+    fn form_limits_apply_to_the_whole_page_and_reset_on_the_next() {
+        for budget in [DecodeBudget::new(5, 2), DecodeBudget::new(100, 1)] {
+            let mut doc = Document::new_empty();
+            let mut dict = Dict::new();
+            dict.set(b"Subtype".to_vec(), Object::name("Form"));
+            let child = doc.add(Object::Stream(Stream::from_raw(dict.clone(), b"0 0 0 rg".to_vec())));
+            let mut xobjects = Dict::new();
+            xobjects.set(b"X".to_vec(), Object::Ref(child));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobjects));
+            let parent = doc.add(Object::Stream(Stream::from_raw(dict, b"/X Do".to_vec())));
+            let mut done = Converted::new(ImageBudget::new(&doc));
+            done.budget = budget;
+            let mut report = ColorReport::default();
+            assert_eq!(convert_xobject(&mut doc, (parent, Some(parent)), parent, &res, 0, &mut done, &mut report), parent);
+            assert_eq!((report.left, report.forms), (1, 0));
+            done.next_page(DecodeBudget::page());
+            assert!(done.xobjects.is_empty());
+            assert_ne!(convert_xobject(&mut doc, (parent, Some(parent)), parent, &res, 0, &mut done, &mut report), parent);
+            assert_eq!((report.left, report.forms, report.operators), (1, 2, 1));
+        }
+    }
+
+    #[test]
+    fn page_content_and_nested_forms_share_one_allowance_and_retry_partial_results() {
+        let mut doc = Document::new_empty();
+        let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        let child = doc.add(Object::Stream(Stream::from_raw(form.clone(), b"0 0 0 rg".to_vec())));
+        let parent = doc.add(Object::Stream(Stream::from_raw(form, b"0 0 0 rg /X Do".to_vec())));
+        let mut objects = Dict::new();
+        objects.set(b"P".to_vec(), Object::Ref(parent));
+        objects.set(b"X".to_vec(), Object::Ref(child));
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(objects));
+        let shared = doc.add(Object::Dict(resources));
+        let kids = ["/P Do    ", "/P Do"].map(|data| {
+            let contents = doc.add(Object::Stream(Stream::from_raw(Dict::new(), data.as_bytes().to_vec())));
+            let mut page = Dict::new();
+            page.set(b"Type".to_vec(), Object::name("Page"));
+            page.set(b"Parent".to_vec(), Object::Ref(pages));
+            page.set(b"Resources".to_vec(), Object::Ref(shared));
+            page.set(b"Contents".to_vec(), Object::Ref(contents));
+            Object::Ref(doc.add(Object::Dict(page)))
+        });
+        doc.update_dict(pages, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(kids.to_vec()));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        // Only the second page can fit its content (5 bytes), the parent (14) and the child (8).
+        let report = convert_pages(&mut doc, None, || DecodeBudget::new(27, 3)).unwrap();
+        assert_eq!((report.pages, report.forms, report.operators, report.left), (2, 3, 3, 1));
+    }
 
     #[test]
     fn sc_with_invalid_operand_count_in_rgb_does_not_increment_left() {
