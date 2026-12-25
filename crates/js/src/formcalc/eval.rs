@@ -126,11 +126,11 @@ impl Interp<'_> {
                 Ok(Val::Num(v))
             }
             _ => {
-                let ord = match (&a, &b) {
+                let ord = match (self.scalar(&a), self.scalar(&b)) {
                     (Val::Null, Val::Null) => Some(std::cmp::Ordering::Equal),
                     (Val::Null, _) | (_, Val::Null) => None,
                     (Val::Str(s), Val::Str(t)) => Some(s.cmp(t)),
-                    _ => self.to_num(&a).partial_cmp(&self.to_num(&b)),
+                    (x, y) => self.to_num(x).partial_cmp(&self.to_num(y)),
                 };
                 let r = match (op, ord) {
                     ("==", Some(o)) => o.is_eq(),

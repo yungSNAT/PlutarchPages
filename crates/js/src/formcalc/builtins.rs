@@ -95,7 +95,8 @@ impl Interp<'_> {
             }
             "hasvalue" => {
                 let v = self.arg(args, 0)?;
-                Val::Num(if self.is_null(&v) || matches!(&v, Val::Str(s) if s.trim().is_empty()) { 0.0 } else { 1.0 })
+                let value = self.scalar(&v);
+                Val::Num(if self.is_null(value) || matches!(value, Val::Str(s) if s.trim().is_empty()) { 0.0 } else { 1.0 })
             }
             "oneof" => {
                 let v = self.arg(args, 0)?;
