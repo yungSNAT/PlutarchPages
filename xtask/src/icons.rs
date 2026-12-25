@@ -209,9 +209,10 @@ mod tests {
 
     #[test]
     fn a_drawing_cannot_hide_a_colour_from_the_palette_check() {
-        let svg = r##"<g fill="none" stroke='white'><path fill = "#fff" style='fill:#ffffff'/><path fill="#+00000" stroke="#E4E3E1"/><path fill="#E5E4E2" opacity="0.5"/></g>"##;
+        let svg = r##"<g n=1 fill="none" stroke='white'><path fill = "#fff" style='fill:#ffffff'/><path fill="#+00000" stroke="#E4E3E1"/><path fill="#E5E4E2" opacity="0.5"/></g>"##;
         assert_eq!(svg_colours_outside_palette(svg), ["opacity", "white", "#fff", "fill:#ffffff", "#+00000", "#E4E3E1"]);
         assert!(svg_colours_outside_palette("<svg><style>.a{fill:red}</style></svg>").contains(&"<style".to_owned()));
+        assert!(svg_colours_outside_palette(r##"<g fill="#E5E4E2"##).is_empty());
     }
 
     /// Whether a visible pixel at `x`, `y` can't come from palette colours. Edges may blend 2
@@ -288,9 +289,7 @@ mod tests {
             assert_eq!(inline_or_offset(find(258).expect("BitsPerSample"), 3), 8, "8-bit indexed page {pages}");
             assert_eq!(inline_or_offset(find(262).expect("PhotometricInterpretation"), 3), 3, "palette page {pages}");
             // SamplesPerPixel defaults to 1 in TIFF 6.0 when omitted.
-            if let Some(spp) = find(277) {
-                assert_eq!(inline_or_offset(spp, 3), 1, "1 sample/px page {pages}");
-            }
+            assert_eq!(find(277).map_or(1, |at| inline_or_offset(at, 3)), 1, "1 sample/px page {pages}");
             let map_entry = find(320).expect("ColorMap tag");
             assert_eq!(short(map_entry + 2), 3, "ColorMap type SHORT");
             assert_eq!(long(map_entry + 4), 768, "ColorMap count 3*256");
