@@ -191,10 +191,40 @@ fn check_catalog(doc: &Document, part1_issue: &mut impl FnMut(&'static str, &'st
         }
     }
     if let Some(af) = cat.get(b"AcroForm").map(|a| doc.resolve(a))
-        && af.as_dict().is_some_and(|a| a.get(b"NeedAppearances").map(|v| doc.resolve(v)).is_some_and(|v| matches!(*v, Object::Bool(true))))
+        && let Some(form) = af.as_dict()
     {
-        part1_issue("6.9", "The form asks viewers to make appearances (NeedAppearances)", None, None);
+        if form.get(b"NeedAppearances").map(|v| doc.resolve(v)).is_some_and(|v| matches!(*v, Object::Bool(true))) {
+            part1_issue("6.9", "The form asks viewers to make appearances (NeedAppearances)", None, None);
+        }
+        if form.get(b"Fields").is_some_and(|fields| parent_field_actions(doc, fields)) {
+            part1_issue("6.6.2", "A form field has additional actions", None, None);
+        }
     }
+}
+
+/// A parent field need not have its own /FT. Check only branches reached from the form,
+/// since a page tree also uses /Kids. check_object covers indirect fields with /FT.
+fn parent_field_actions(doc: &Document, fields: &Object) -> bool {
+    let mut pending = vec![doc.resolve(fields)];
+    let (mut branches, mut lists) = (HashSet::new(), HashSet::new());
+    while let Some(list) = pending.pop() {
+        let Some(entries) = list.as_array() else { continue };
+        for entry in entries {
+            if entry.as_ref().is_some_and(|r| !branches.insert(super::font_object(doc, r))) {
+                continue;
+            }
+            let field = doc.resolve(entry);
+            let Some(d) = field.as_dict() else { continue };
+            let Some(kids) = d.get(b"Kids") else { continue };
+            if d.contains(b"AA") && (entry.as_ref().is_none() || !d.contains(b"FT")) {
+                return true;
+            }
+            if kids.as_ref().is_none_or(|r| lists.insert(super::font_object(doc, r))) {
+                pending.push(doc.resolve(kids));
+            }
+        }
+    }
+    false
 }
 
 /// 6.2.2, 6.2.3.3, 6.2.8 and 6.2.9: the output intents, device colour and graphics states.
