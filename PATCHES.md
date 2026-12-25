@@ -180,6 +180,9 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   line it lists can still move onto chrome, so look at the controls upstream moves. Text over a page
   sits on `ON_PAGE_LABEL` (St Patrick's blue) chips, not the lavender selection colour, so
   `crates/ui-egui/tests/it/prepare.rs` expects that fill on a selected name tag; keep it at a merge.
+  The Windows PDF file icon and the macOS installer picture keep to the palette too: 2 tests in
+  `xtask/src/icons.rs` check their SVGs (including the linked `pdfcraft.svg`), the icon's ICO
+  entries and flat areas, and the installer TIFF's indexed tags and 8-colour `ColorMap`.
 - Brand: no ArtCraft name or logos (`AGENTS.md` section 1.2). Upstream merges add them back, in new
   files too. `cargo xtask fork-check` finds the name in paths, app code, packaging, `.github/` and
   the xtask; trademark-licensed assets still need a search.
