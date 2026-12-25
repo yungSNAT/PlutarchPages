@@ -182,6 +182,15 @@ fn traditional_chinese_keeps_an_installed_face_when_hans_is_embedded() {
     assert_eq!(installed_fallback_need(CjkPreference::TraditionalChinese, true), Need::Hant);
     assert_eq!(installed_fallback_need(CjkPreference::TraditionalChinese, false), Need::Hant);
     assert_eq!(installed_fallback_need(CjkPreference::Default, true), Need::Other);
+    let stack = vec!["Inter".to_owned(), "JP".to_owned()];
+    let jp = vec!["JP".to_owned()];
+    assert_eq!(fallback_insert_at(Need::Other, &stack, &jp), None);
+    assert_eq!(fallback_insert_at(Need::Hans, &stack, &jp), Some(1));
+    assert_eq!(fallback_insert_at(Need::Hant, &stack, &jp), Some(1));
+    let mut names = vec!["Inter".to_owned()];
+    push_unique(&mut names, "Inter");
+    push_unique(&mut names, "Arabic");
+    assert_eq!(names, vec!["Inter".to_owned(), "Arabic".to_owned()]);
 }
 
 #[test]

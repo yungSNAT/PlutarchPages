@@ -79,10 +79,10 @@ fn unrendered_page_message_waits_past_six_seconds() {
         app.open_bytes("blank.pdf", None, bytes.as_ref().clone()).unwrap();
         app
     });
-    for (elapsed, expected) in [(5.9, "Rendering…"), (6.0, "Rendering…"), (6.1, "Still rendering — this page is unusually complex…")] {
+    for (elapsed, expected) in [(15.9, "Rendering…"), (16.0, "Rendering…"), (16.1, "Still rendering — this page is unusually complex…")] {
         h.input_mut().time = Some(elapsed);
         h.state_mut().views[0].pages.clear();
-        h.state_mut().views[0].waiting_since.insert(0, 0.0);
+        h.state_mut().views[0].waiting_since.insert(0, 10.0);
         h.step();
         let shown = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected));
         assert!(shown, "at {elapsed}s expected {expected}");

@@ -98,7 +98,7 @@ pub fn installed_font_definitions(cjk: CjkPreference) -> FontDefinitions {
     let mut fonts = font_definitions_for(cjk == CjkPreference::SimplifiedChinese);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use crate::system_fonts::{Need, fallback};
+        use crate::system_fonts::fallback;
         // Before the general installed face, which stays the last fallback outside Chinese.
         for (name, data) in [
             (SYSTEM_DEVANAGARI_FALLBACK, crate::system_fonts::devanagari_fallback()),
@@ -120,15 +120,26 @@ pub fn installed_font_definitions(cjk: CjkPreference) -> FontDefinitions {
             fonts.font_data.insert(SYSTEM_FALLBACK.to_owned(), data);
             let japanese: Vec<String> = pdfcraft_fonts::ui_japanese_fonts().iter().map(|f| f.name()).collect();
             for stack in fonts.families.values_mut() {
-                let at = match need {
-                    Need::Other => None,
-                    Need::Hans | Need::Hant => stack.iter().position(|n| japanese.contains(n)),
-                };
+                let at = fallback_insert_at(need, stack, &japanese);
                 stack.insert(at.unwrap_or(stack.len()), SYSTEM_FALLBACK.to_owned());
             }
         }
     }
     fonts
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn fallback_insert_at(need: crate::system_fonts::Need, stack: &[String], japanese: &[String]) -> Option<usize> {
+    match need {
+        crate::system_fonts::Need::Other => None,
+        crate::system_fonts::Need::Hans | crate::system_fonts::Need::Hant => stack.iter().position(|n| japanese.contains(n)),
+    }
+}
+
+pub(super) fn push_unique(stack: &mut Vec<String>, name: &str) {
+    if !stack.contains(&name.to_owned()) {
+        stack.push(name.to_owned());
+    }
 }
 
 /// The interface fonts: Inter (and JetBrains Mono for code) first, then egui's defaults, then
@@ -201,9 +212,7 @@ pub(super) fn font_definitions_for_platform(prefer_hans: bool, platform: FontPol
     for face in pdfcraft_fonts::ui_cjk_fonts(prefer_hans) {
         let name = face.name();
         // Japanese and Chinese faces have distinct family names, so no collision here.
-        if !fonts.font_data.contains_key(&name) {
-            add(&mut fonts, &name, face.bytes);
-        }
+        fonts.font_data.entry(name.clone()).or_insert_with(|| Arc::new(on_interface_baseline(FontData::from_static(face.bytes))));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push(name.clone());
         }
@@ -219,14 +228,9 @@ pub(super) fn font_definitions_for_platform(prefer_hans: bool, platform: FontPol
         .chain(pdfcraft_fonts::ui_devanagari_fonts())
     {
         let name = face.name();
-        if !fonts.font_data.contains_key(&name) {
-            add(&mut fonts, &name, face.bytes);
-        }
+        fonts.font_data.entry(name.clone()).or_insert_with(|| Arc::new(on_interface_baseline(FontData::from_static(face.bytes))));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            let stack = fonts.families.entry(family).or_default();
-            if !stack.contains(&name) {
-                stack.push(name.clone());
-            }
+            push_unique(fonts.families.entry(family).or_default(), &name);
         }
     }
     let fallback: Vec<String> = fonts.families[&FontFamily::Proportional].clone();

@@ -12,6 +12,8 @@
 use egui::{Color32, CornerRadius, Rect, Response, Stroke, Vec2, Visuals};
 
 mod fonts;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use fonts::fallback_insert_at;
 pub(crate) use fonts::on_interface_baseline;
 pub use fonts::{
     CjkPreference, SYSTEM_DEVANAGARI_FALLBACK, SYSTEM_FALLBACK, SYSTEM_HANGUL_FALLBACK, SYSTEM_HEBREW_FALLBACK, SYSTEM_SINHALA_FALLBACK,
@@ -19,7 +21,9 @@ pub use fonts::{
     installed_font_definitions, medium, regular, semibold,
 };
 #[cfg(test)]
-use fonts::{FontPolicyPlatform, current_font_policy_platform, font_definitions_for_platform, installed_fallback_need, primary_font_tweak};
+use fonts::{
+    FontPolicyPlatform, current_font_policy_platform, font_definitions_for_platform, installed_fallback_need, primary_font_tweak, push_unique,
+};
 
 pub const PLATINUM: Color32 = Color32::from_rgb(0xE5, 0xE4, 0xE2);
 pub const BRIGHT_GOLD: Color32 = Color32::from_rgb(0xFF, 0xD3, 0x2A);

@@ -1191,6 +1191,12 @@ mod tests {
         );
         h.run_steps(2);
         let comment_label = tl!(comments::GROUPS[0][0].label()).to_string();
+        let comment_rect = h.get_by_label(&comment_label).rect();
+        let has_tri = |h: &Harness<'_, PdfCraftApp>, r: Rect| {
+            let expected = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
+            h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points == expected))
+        };
+        assert!(has_tri(&h, comment_rect), "comment flyout triangle sits in the bottom-right corner");
         h.get_by_label(&comment_label).click();
         h.run_steps(2);
         let check_mark = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(_)));
@@ -1198,6 +1204,8 @@ mod tests {
         h.state_mut().quick_tool = QuickTool::Fill(crate::fill_sign::FillTool::Text);
         h.run_steps(2);
         let fill_label = format!("{}: {}", tl!("Fill & Sign"), tl!(crate::fill_sign::FillTool::Text.label()));
+        let fill_rect = h.get_by_label(&fill_label).rect();
+        assert!(has_tri(&h, fill_rect), "fill flyout triangle sits in the bottom-right corner");
         h.get_by_label(&fill_label).click();
         h.run_steps(2);
     }

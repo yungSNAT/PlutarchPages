@@ -1206,4 +1206,108 @@ mod tab_widths {
         // `egui::Margin` is in `i8`.
         assert!(MAC_CONTENT_LEFT <= f32::from(i8::MAX));
     }
+
+    #[test]
+    fn tab_draws_active_fill_icon_and_label_at_expected_offsets() {
+        use super::{TabSpec, Tokens, tab, theme};
+        for active in [true, false] {
+            let mut ready = false;
+            let origin = std::sync::Arc::new(std::sync::Mutex::new(egui::Rect::NOTHING));
+            let out_rect = origin.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(220.0, 40.0)).with_accessibility_check(false).build_ui(move |ui| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let t = Tokens::get(ui.ctx());
+                let mut close = None;
+                let spec = TabSpec {
+                    id: egui::Id::unique(("tab-geom", active)),
+                    theme: &t,
+                    icon: "file-text",
+                    name: "report.pdf",
+                    file: None,
+                    dirty: false,
+                    active,
+                    index: 0,
+                    cap: Some(180.0),
+                    height: 32.0,
+                    draggable: false,
+                };
+                *out_rect.lock().expect("rect") = tab(ui, spec, &mut close).rect;
+            });
+            h.run_steps(2);
+            let rect = *origin.lock().expect("rect");
+            let t = Tokens::get(&h.ctx);
+            let has_fill =
+                h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == t.chrome && r.rect.height() >= 32.0));
+            assert_eq!(has_fill, active, "only the active resting tab fills with chrome");
+            let text_shape = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(txt) if txt.galley.text() == "report.pdf" => Some(txt),
+                    _ => None,
+                })
+                .expect("tab label");
+            let dx = text_shape.pos.x - rect.min.x;
+            assert!((dx - 28.0).abs() < 0.5, "label dx={dx}");
+            let expected_dy = (rect.height() - text_shape.galley.size().y) / 2.0;
+            let dy = text_shape.pos.y - rect.min.y;
+            assert!((dy - expected_dy).abs() < 1.0, "label dy={dy} expected={expected_dy}");
+            let icon_min = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    let r = s.shape.visual_bounding_rect();
+                    let rel = r.min - rect.min;
+                    (rel.x >= 0.0 && rel.x < 16.0 && r.height() <= 16.5 && r.height() >= 10.0).then_some(rel)
+                })
+                .expect("tab icon");
+            let expected_iy = (rect.height() - 16.0) / 2.0;
+            assert!((icon_min.x - 6.0).abs() < 1.5 && (icon_min.y - expected_iy).abs() < 1.5, "icon rel={icon_min:?} expected_y={expected_iy}");
+        }
+    }
+
+    #[test]
+    fn tab_drag_clamps_drop_marker_inside_narrow_clip_rect() {
+        use super::{PdfCraftApp, Place, tab_drag};
+        let seed = PdfCraftApp::new();
+        let bytes = seed.session.create_blank(200.0, 200.0, 1).expect("blank");
+        let base_slots = vec![
+            (0, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 30.0))),
+            (1, egui::Rect::from_min_size(egui::pos2(104.0, 0.0), egui::vec2(100.0, 30.0))),
+        ];
+        for (clip_left, clip_right, pointer_x, expected_x) in [(10.0_f32, 200.0, 180.0, 199.0), (10.0, 200.0, 0.0, 11.0), (10.0, 11.0, 180.0, 11.0)] {
+            let mut app = PdfCraftApp::new();
+            app.open_bytes("a.pdf", None, bytes.as_ref().clone()).expect("a");
+            app.open_bytes("b.pdf", None, bytes.as_ref().clone()).expect("b");
+            app.panes.main_strip = Some(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(210.0, 32.0)));
+            let slots = base_slots.clone();
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(220.0, 40.0)).with_accessibility_check(false).build_ui_state(
+                move |ui, app: &mut PdfCraftApp| {
+                    ui.set_clip_rect(egui::Rect::from_min_max(egui::pos2(clip_left, 0.0), egui::pos2(clip_right, 30.0)));
+                    let from = usize::from(pointer_x <= 100.0);
+                    let _ = tab_drag(app, ui, &slots, Some((from, false)), Place::Main, false, false);
+                },
+                app,
+            );
+            h.hover_at(egui::pos2(pointer_x, 15.0));
+            h.step();
+            let line_x = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::LineSegment { points, stroke } if stroke.width == 2.0 => Some(points[0].x),
+                    _ => None,
+                })
+                .expect("drop marker line");
+            assert!((line_x - expected_x).abs() < 0.1, "clip=[{clip_left},{clip_right}] ptr={pointer_x}: got {line_x}, want {expected_x}");
+        }
+    }
 }

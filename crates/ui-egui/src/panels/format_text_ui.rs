@@ -814,9 +814,10 @@ mod typed_size_tests {
             h.run_steps(1);
         }
         h.run_steps(2);
-        if crate::files::installed_font_files(&h.ctx, false).is_some_and(|l| !l.is_empty()) {
-            assert!(h.query_by_label("Reload").is_some());
-            assert!(h.query_all_by_role(egui::accesskit::Role::TextInput).count() > inputs_before);
-        }
+        let fonts = crate::files::installed_font_files(&h.ctx, false).unwrap_or_default();
+        assert!(
+            fonts.is_empty()
+                || (h.query_by_label("Reload").is_some() && h.query_all_by_role(egui::accesskit::Role::TextInput).count() > inputs_before)
+        );
     }
 }
