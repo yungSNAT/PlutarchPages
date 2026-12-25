@@ -461,3 +461,39 @@ fn only_the_chosen_pages_scan_is_cleaned() {
         assert_eq!(s.get(id).unwrap().can_undo(), Some("Enhance scanned file"));
     }
 }
+
+#[test]
+fn indirect_subtype_is_resolved_for_clean_and_write_back() {
+    let base = format!("/Type /XObject /Width {W} /Height {H} /ColorSpace /DeviceGray /BitsPerComponent 8");
+    let px = scan_pixels(1);
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>") // 1
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>") // 2
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] >>")) // 3
+        .stream(&format!("/Subtype 5 0 R {base}"), &px) // 4: indirect /Image
+        .obj("/Image") // 5
+        .stream(&format!("/Subtype 7 0 R {base}"), &px) // 6: indirect /Form
+        .obj("/Form") // 7
+        .stream(&format!("/Subtype 9 0 R {base}"), &px) // 8: indirect non-name
+        .obj("42") // 9
+        .stream(&base, &px) // 10: missing /Subtype
+        .build();
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    let mut budget = pdfcraft_cos::ImageBudget::with_work(u64::MAX);
+
+    let cleaned = clean_image(&cos, ObjRef::new(4, 0), ScanCleanSettings::at(100), &mut budget)
+        .expect("indirect /Image subtype must be accepted")
+        .expect("scan pixels must change");
+    let decoded = optimize::decode_samples(&cos, &cleaned, &mut budget).unwrap();
+    assert!(grey_at(&decoded, 3, 40) >= 235, "cleaned paper turns white");
+
+    for bad in [6u32, 8, 10] {
+        let err = clean_image(&cos, ObjRef::new(bad, 0), ScanCleanSettings::at(100), &mut budget).unwrap_err();
+        assert_eq!(err, "it is not an image", "object {bad}");
+        assert!(matches!(write_back(&mut cos, &[(ObjRef::new(bad, 0), cleaned.clone())]), Err(EditError::Invalid(_))), "object {bad}");
+    }
+
+    write_back(&mut cos, &[(ObjRef::new(4, 0), cleaned.clone())]).expect("write_back accepts indirect /Image");
+    let Object::Stream(updated) = &*cos.get(ObjRef::new(4, 0)) else { panic!("expected stream") };
+    assert_eq!(updated.raw, cleaned.raw);
+}
