@@ -540,7 +540,10 @@ fn pixels_of(w: usize, h: usize, buf: &[u8]) -> Option<pdfcraft_oracle::pixels::
 fn run_capture(cmd: &mut Command, timeout_s: u64) -> Option<String> {
     // `read_to_string` left the buffer empty when the output was not UTF-8; `from_utf8` keeps
     // exactly that behaviour now that the capture itself is byte-oriented.
-    let (_, stdout) = run_capture_bytes(cmd, timeout_s)?;
+    let (status, stdout) = run_capture_bytes(cmd, timeout_s)?;
+    if !status.success() {
+        return None;
+    }
     Some(String::from_utf8(stdout).unwrap_or_default())
 }
 
@@ -824,6 +827,28 @@ mod tests {
         let err = super::text_scores(&corpus, &ours, || std::process::Command::new(&theirs), 0).unwrap_err().to_string();
         assert_eq!(err, "no comparable files");
         assert!(super::text_scores(&tmp.join("absent"), &ours, || std::process::Command::new(&theirs), 1).is_err());
+
+        // A file where either tool exits non-zero is skipped rather than scored; `z.pdf` sorts
+        // after both failing files so a mistaken `break` would leave nothing comparable.
+        let mixed = tmp.join("mixed");
+        std::fs::create_dir(&mixed).unwrap();
+        std::fs::write(mixed.join("fail-ours.pdf"), b"%PDF-1.7\n").unwrap();
+        std::fs::write(mixed.join("fail-theirs.pdf"), b"%PDF-1.7\n").unwrap();
+        std::fs::write(mixed.join("z.pdf"), b"%PDF-1.7\n").unwrap();
+        let flaky_ours = script(tmp, "flaky-ours", &format!(r#"case "$2" in *fail-ours.pdf) printf '{words}'; exit 1;; *) printf '{words}';; esac"#));
+        let flaky_theirs =
+            script(tmp, "flaky-theirs", &format!(r#"case "$2" in *fail-theirs.pdf) printf '{words}'; exit 2;; *) printf '{words}';; esac"#));
+        super::text_scores(&mixed, &flaky_ours, || std::process::Command::new(&flaky_theirs), usize::MAX).unwrap();
+        let all_fail = tmp.join("all-fail");
+        std::fs::create_dir(&all_fail).unwrap();
+        std::fs::write(all_fail.join("fail-ours.pdf"), b"%PDF-1.7\n").unwrap();
+        let err = super::text_scores(&all_fail, &flaky_ours, || std::process::Command::new(&theirs), usize::MAX).unwrap_err().to_string();
+        assert_eq!(err, "no comparable files");
+        let all_fail_theirs = tmp.join("all-fail-theirs");
+        std::fs::create_dir(&all_fail_theirs).unwrap();
+        std::fs::write(all_fail_theirs.join("fail-theirs.pdf"), b"%PDF-1.7\n").unwrap();
+        let err = super::text_scores(&all_fail_theirs, &ours, || std::process::Command::new(&flaky_theirs), usize::MAX).unwrap_err().to_string();
+        assert_eq!(err, "no comparable files");
     }
 
     #[cfg(unix)]
@@ -844,6 +869,7 @@ mod tests {
         assert_eq!((status.code(), stdout.as_slice()), (Some(9), b"\0\xffok".as_slice()));
         assert_eq!(super::run_capture(&mut sh(r"printf '\377'"), 5).unwrap(), "", "output that is not UTF-8 reads as empty");
         assert_eq!(super::run_capture(&mut sh("printf 'text'"), 5).unwrap(), "text");
+        assert!(super::run_capture(&mut sh("printf 'partial'; exit 1"), 5).is_none());
         assert!(super::run_capture(&mut Command::new("/nonexistent/tool"), 5).is_none());
         // A child still running after the timeout is killed and yields nothing.
         assert!(super::run_capture_bytes(&mut sh("exec sleep 30"), 0).is_none());
