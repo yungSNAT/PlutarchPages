@@ -229,6 +229,7 @@ pub const WORDINGS: &[&str] = &[
     "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
     "Some content could not be read for device colour",
+    "Some objects could not be read",
     // Pages, actions, annotations and fields.
     "Page {} has additional actions",
     "A {} action isn't allowed",
@@ -371,15 +372,28 @@ const MAX_IDENTIFIER_BYTES: usize = 1024;
 /// together. Past it, content is not inspected, and the report says so.
 const MAX_COLOUR_DECODED: usize = 1 << 30;
 
-/// Every indirect object, with its reference.
+type ReadObjects = (Vec<(ObjRef, std::sync::Arc<Object>)>, Vec<ObjRef>);
+
+/// Every readable indirect object with its reference, and every live reference whose object failed
+/// to parse. Propagates [`pdfcraft_cos::CosError::Poisoned`] instead of treating a poisoned cache
+/// lock as an unreadable PDF object.
+fn read_objects(doc: &Document) -> Result<ReadObjects, pdfcraft_cos::CosError> {
+    let mut objs = Vec::new();
+    let mut unreadable = Vec::new();
+    for n in doc.object_numbers() {
+        let r = ObjRef::new(n, doc.generation(n));
+        match doc.try_get(n) {
+            Ok(o) => objs.push((r, o)),
+            Err(pdfcraft_cos::CosError::Poisoned) => return Err(pdfcraft_cos::CosError::Poisoned),
+            Err(_) => unreadable.push(r),
+        }
+    }
+    Ok((objs, unreadable))
+}
+
+/// Every readable indirect object, with its reference.
 fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
-    doc.object_numbers()
-        .into_iter()
-        .map(|n| {
-            let r = ObjRef::new(n, doc.generation(n));
-            (r, doc.get(r))
-        })
-        .collect()
+    read_objects(doc).map(|r| r.0).unwrap_or_default()
 }
 
 fn dict_of(o: &Object) -> Option<&Dict> {
@@ -734,7 +748,11 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
         return deduplicated(out.into_inner());
     }
     check_identification(doc, level, &mut issue);
-    let objs = objects(doc);
+    let (objs, unreadable) = read_objects(doc).unwrap_or_default();
+    if !unreadable.is_empty() {
+        let unfixable_form = catalog(doc).get(b"AcroForm").and_then(Object::as_ref).is_some_and(|r| unreadable.iter().any(|u| u.num == r.num));
+        issue("6.1.9", "Some objects could not be read", None, None, !unfixable_form);
+    }
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
@@ -1766,8 +1784,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
     // needs a CMYK output condition, which only the user can choose (#667). Content that could
     // not all be read may hold CMYK too, so it gets none either.
-    let colour = uses_device_colour(doc, &objects(doc));
-    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete {
+    let (objs, unreadable) = read_objects(doc)?;
+    let colour = uses_device_colour(doc, &objs);
+    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete && unreadable.is_empty() {
         let mut icc = Dict::new();
         icc.set(b"N".to_vec(), Object::Int(3));
         let profile = doc.add(Object::Stream(Stream::flate(icc, &icc::srgb())));
@@ -1854,7 +1873,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for (r, o) in changed {
         doc.set_existing(r, o)?;
     }
+    let nulled = unreadable.len();
+    for r in unreadable {
+        doc.set_existing(r, Object::Null)?;
+    }
     for (n, what) in [
+        (nulled, "replaced unreadable objects with null"),
         (actions, "removed forbidden or additional actions"),
         (flags, "set annotations to print and show"),
         (images, "cleared image interpolation and alternates"),
