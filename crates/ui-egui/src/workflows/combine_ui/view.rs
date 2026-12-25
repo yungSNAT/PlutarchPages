@@ -92,7 +92,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         } else {
             tl!("Files are combined from top to bottom. Leave Pages empty to take every page.")
         };
-        ui.label(egui::RichText::new(hint).color(t.text_faint));
+        ui.label(egui::RichText::new(hint).color(t.text_muted));
         ui.add_space(12.0);
 
         // Toolbar: on two lines when the window is narrow.
@@ -245,7 +245,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         } else {
                             crate::i18n::fmt(tl!("{n} files need attention"), &[("n", &bad.to_string())])
                         };
-                        ui.label(egui::RichText::new(text).color(t.danger));
+                        widgets::problem(ui, text, 13.0);
                     });
                 }
             });
@@ -293,7 +293,7 @@ fn skip_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let modal = egui::Modal::new(egui::Id::unique("combine-skip")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.horizontal(|ui| {
-            ui.add(icons::image("triangle-alert", 22.0, ERROR));
+            icons::status(ui, "triangle-alert", 22.0, ERROR);
             ui.add(egui::Label::new(egui::RichText::new(tl!("Leave out files that can't be read?")).font(theme::semibold(16.0))).wrap());
         });
         ui.add_space(6.0);
@@ -379,7 +379,7 @@ fn unlock_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
                 }
             });
             if let Some(e) = &prompt.error {
-                ui.label(egui::RichText::new(e).color(t.danger));
+                widgets::problem(ui, e, 13.0);
             }
             ui.add_space(6.0);
             ui.label(egui::RichText::new(tl!("The password is only used to read the file; it isn't saved.")).small().color(t.text_faint));
@@ -581,11 +581,11 @@ fn zoom_controls(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, edge: f32
 fn empty_state(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, files_hovering: bool) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 2.0 - 70.0).max(16.0));
-        ui.add(icons::image("files", 40.0, if files_hovering { t.accent_text } else { t.text_faint }));
+        ui.add(icons::image("files", 40.0, if files_hovering { t.accent_text } else { t.text_muted }));
         ui.add_space(10.0);
         ui.label(egui::RichText::new(tl!("Add the files to combine")).font(theme::medium(15.0)));
         ui.add_space(4.0);
-        ui.label(egui::RichText::new(tl!("Drop PDFs, images, text files or folders here, or choose them.")).color(t.text_faint));
+        ui.label(egui::RichText::new(tl!("Drop PDFs, images, text files or folders here, or choose them.")).color(t.text_muted));
         ui.add_space(12.0);
         let folders = cfg!(not(target_arch = "wasm32"));
         // Centre the buttons: measure them first.

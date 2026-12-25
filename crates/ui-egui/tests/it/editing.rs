@@ -3609,6 +3609,7 @@ fn switching_from_a_narrow_editor_keeps_one_frame_and_a_wide_heading_on_one_line
         .filter(|shape| {
             matches!(&shape.shape,
                 egui::Shape::Rect(rect) if rect.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT
+                    && rect.stroke.width > 1.0
                     && rect.rect.width() > 100.0 && page.contains(rect.rect.center())
             )
         })
@@ -6435,7 +6436,9 @@ fn one_editor_contains_mixed_styles_and_visual_rows() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 50.0 => Some(r.rect),
+            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 50.0 => {
+                Some(r.rect)
+            }
             _ => None,
         })
         .unwrap();
@@ -6792,7 +6795,11 @@ fn inline_editor_preserves_source_font_and_previews_live_bounds() {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 100.0 => Some(r.rect),
+                egui::Shape::Rect(r)
+                    if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 100.0 =>
+                {
+                    Some(r.rect)
+                }
                 _ => None,
             })
             .unwrap()
@@ -6924,6 +6931,7 @@ fn cropped_images_do_not_intercept_text_and_stay_inside_each_page() {
         for shape in &h.output().shapes {
             if let egui::Shape::Rect(rect) = &shape.shape
                 && rect.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT
+                && rect.stroke.width > 1.0
                 && rect.rect.width() > 50.0
             {
                 assert!(r.expand(3.0).contains_rect(rect.rect), "no image frame escapes its own page");
@@ -7035,7 +7043,9 @@ fn image_pixels_follow_the_frame_while_a_corner_is_dragged() {
     assert!(h.state().views[0].image_selection.is_some());
     let frame = |h: &Harness<'static, PdfCraftApp>| {
         h.output().shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 20.0 => Some(r.rect),
+            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 20.0 => {
+                Some(r.rect)
+            }
             _ => None,
         })
     };

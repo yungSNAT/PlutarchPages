@@ -832,10 +832,9 @@ mod tests {
 
     #[test]
     fn signature_status_style_gives_each_verdict_its_panel_icon() {
-        let t = Tokens::for_kind(theme::ThemeKind::Light);
-        assert_eq!(signature_status_style(&t, SignatureStatus::Valid).0, "circle-check");
-        assert_eq!(signature_status_style(&t, SignatureStatus::Unknown).0, "triangle-alert");
-        assert_eq!(signature_status_style(&t, SignatureStatus::Invalid).0, "circle-x");
+        assert_eq!(signature_status_style(SignatureStatus::Valid), ("circle-check", theme::RHODESIAN_GREEN));
+        assert_eq!(signature_status_style(SignatureStatus::Unknown), ("triangle-alert", theme::ON_PAGE_HINT));
+        assert_eq!(signature_status_style(SignatureStatus::Invalid), ("circle-x", theme::ON_PAGE_ALERT));
     }
 
     #[test]

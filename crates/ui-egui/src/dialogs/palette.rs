@@ -189,12 +189,14 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
                     let shown = crate::i18n::command_label(&h.label);
                     let shown_detail = tl!(&h.detail).to_string();
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, h.ready, &shown));
-                    let fg = if h.ready { t.text } else { t.text_faint };
+                    // Slate is 2.86:1 on the selected row's silver.
+                    let quiet = if index == selected { t.text_muted } else { t.text_faint };
+                    let fg = if h.ready { t.text } else { quiet };
                     let detail_font = theme::regular(12.0);
                     let detail_max = (rect.width() * 0.42).clamp(0.0, 220.0);
                     let detail = crate::widgets::fit_line(&shown_detail, detail_max, |s| crate::widgets::text_width(ui, s, &detail_font));
                     let detail_w = crate::widgets::text_width(ui, &detail, &detail_font);
-                    ui.painter().text(body.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, detail, detail_font, t.text_faint);
+                    ui.painter().text(body.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, detail, detail_font, quiet);
                     crate::widgets::paint_left(
                         ui,
                         body.left_center() + vec2(36.0, 0.0),
