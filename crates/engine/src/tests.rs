@@ -14027,24 +14027,13 @@ fn saving_without_deleting_pages_stays_incremental() {
 }
 
 fn pdfa_header_fixture(catalog_extra: &str) -> Vec<u8> {
-    let catalog = format!("<< /Type /Catalog /Pages 2 0 R{catalog_extra} >>");
-    let objs: &[&[u8]] =
-        &[catalog.as_bytes(), b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>", b"<< /Type /Page /Parent 2 0 R >>"];
-    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R /ID [<01> <02>] >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    let raw = pdf_of_objects(&[
+        format!("<< /Type /Catalog /Pages 2 0 R{catalog_extra} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+    ]);
+    let doc = pdfcraft_cos::Document::open(Arc::new(raw)).unwrap();
+    pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() }).unwrap()
 }
 
 #[test]
@@ -14094,15 +14083,12 @@ fn saving_after_converting_a_signed_file_with_compliant_header_stays_incremental
     assert!(s.get(id).unwrap().is_signed());
 
     // Removing a forbidden action or rewriting the header requires a full rewrite, so signed files refuse it.
-    let id2 = s.open("action.pdf", None, Arc::new(pdfa_header_fixture(" /OpenAction << /S /JavaScript /JS (app.alert(1)) >>")), None).unwrap();
-    let signed2 = s.sign(id2, &digital_id, opts()).unwrap();
-    s.mark_signed(id2, signed2, None).unwrap();
-    assert!(matches!(s.apply(id2, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }), Err(EditError::SignedRewrite(_))));
-
-    let id3 = s.open("plain.pdf", None, Arc::new(fixture(1)), None).unwrap();
-    let signed3 = s.sign(id3, &digital_id, opts()).unwrap();
-    s.mark_signed(id3, signed3, None).unwrap();
-    assert!(matches!(s.apply(id3, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }), Err(EditError::SignedRewrite(_))));
+    for (name, bytes) in [("action.pdf", pdfa_header_fixture(" /OpenAction << /S /JavaScript /JS (app.alert(1)) >>")), ("plain.pdf", fixture(1))] {
+        let doc_id = s.open(name, None, Arc::new(bytes), None).unwrap();
+        let signed_bytes = s.sign(doc_id, &digital_id, opts()).unwrap();
+        s.mark_signed(doc_id, signed_bytes, None).unwrap();
+        assert!(matches!(s.apply(doc_id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }), Err(EditError::SignedRewrite(_))));
+    }
 }
 
 #[test]
