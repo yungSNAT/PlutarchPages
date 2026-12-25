@@ -1897,6 +1897,11 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for r in unreadable {
         doc.set_existing(r, Object::Null)?;
     }
+    // Removed actions, multimedia annotations and unreadable objects must not survive in an
+    // earlier incremental revision.
+    if nulled > 0 || actions > 0 || removed > 0 {
+        doc.require_full_save();
+    }
     for (n, what) in [
         (nulled, "replaced unreadable objects with null"),
         (actions, "removed forbidden or additional actions"),

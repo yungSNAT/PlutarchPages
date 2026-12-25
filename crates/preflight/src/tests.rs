@@ -2839,12 +2839,64 @@ fn verify_reports_and_convert_nulls_unreadable_open_action() {
         assert!(!report.remaining.iter().any(|i| i.message == "Some objects could not be read"), "{label}: {:#?}", report.remaining);
         assert_eq!(*doc.try_get(4).unwrap(), Object::Null, "{label}");
         assert!(doc.unreadable_objects().is_empty(), "{label}: {:?}", doc.unreadable_objects());
+        assert!(doc.full_save_required(), "{label}: replacing unreadable objects must require a full save");
 
         let saved = pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap();
+        assert!(!saved.windows(body.len()).any(|w| w == body.as_bytes()), "{label}: full save must drop unreadable payload");
         let reopened = Document::open(std::sync::Arc::new(saved)).unwrap();
-        assert_eq!(*reopened.try_get(4).unwrap(), Object::Null, "{label}");
+        let root = reopened.get(reopened.root().unwrap());
+        assert_eq!(*reopened.resolve(root.as_dict().unwrap().get(b"OpenAction").unwrap()), Object::Null, "{label}");
         assert!(!verify(&reopened, Level::A2b).iter().any(|i| i.message == "Some objects could not be read"), "{label}");
     }
+}
+
+#[test]
+fn convert_requires_full_save_when_removing_actions_or_multimedia() {
+    // A compliant-header file with no removed actions, multimedia annotations or unreadable
+    // objects does not force a full save inside `preflight::convert` itself.
+    let mut clean = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    convert(&mut clean, Level::A2b).unwrap();
+    assert!(!clean.full_save_required());
+
+    // Removing a forbidden action forces a full save so the action does not stay in an earlier revision.
+    let mut with_action = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (secret-action-payload) >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(!with_action.full_save_required());
+    let report = convert(&mut with_action, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")));
+    assert!(with_action.full_save_required());
+    let saved = pdfcraft_cos::write_incremental(&with_action, &Default::default()).unwrap();
+    assert!(!saved.windows(b"secret-action-payload".len()).any(|w| w == b"secret-action-payload"));
+
+    // Removing a forbidden multimedia annotation forces a full save too.
+    let mut with_movie = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Movie /Rect [0 0 10 10] /T (secret-movie-payload) >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(!with_movie.full_save_required());
+    let report = convert(&mut with_movie, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f.contains("removed multimedia annotations")));
+    assert!(with_movie.full_save_required());
+    let saved = pdfcraft_cos::write_incremental(&with_movie, &Default::default()).unwrap();
+    assert!(!saved.windows(b"secret-movie-payload".len()).any(|w| w == b"secret-movie-payload"));
 }
 
 #[test]
