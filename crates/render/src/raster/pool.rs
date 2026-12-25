@@ -1,7 +1,7 @@
 use super::{
-    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageRenderer, Pdf, Pixels, RenderCache, RenderConfig,
+    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageCaches, PageRenderer, Pdf, Pixels, RenderConfig,
     RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page, take_warnings, warning_settings,
+    panic_message, parse, render_page_with_caches, take_warnings, warning_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{AtomicBool, Receiver, sync_channel};
@@ -282,7 +282,7 @@ impl RenderPool {
             pool.spawn_worker();
         }
         if lock(&pool._workers).is_empty() {
-            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new(bytes, config)));
+            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new_inline(bytes, config)));
         }
         pool
     }
@@ -602,7 +602,7 @@ pub(super) fn worker(
                 // A request cancelled while it waited for the parser must not leave its abort
                 // behind as this worker's parse: every later request would then fail as unparsable.
                 let aborted = || request_cancelled.load(Ordering::Acquire) || stop.load(Ordering::Acquire);
-                let (pdf, cache, shared_generation) = if let Some(current) = parsed.get() {
+                let (pdf, caches, shared_generation) = if let Some(current) = parsed.get() {
                     current
                 } else {
                     let init = {
@@ -629,7 +629,7 @@ pub(super) fn worker(
                         }) {
                             Some(pdf) => {
                                 let shared_generation = pdf.is_some();
-                                (pdf, RenderCache::new(), shared_generation)
+                                (pdf, PageCaches::default(), shared_generation)
                             }
                             None => {
                                 let pdf = if !request_cancelled.load(Ordering::Acquire)
@@ -640,7 +640,7 @@ pub(super) fn worker(
                                 } else {
                                     None
                                 };
-                                (pdf, RenderCache::new(), false)
+                                (pdf, PageCaches::default(), false)
                             }
                         }
                     };
@@ -712,7 +712,7 @@ pub(super) fn worker(
                         panic!("injected page panic");
                     }
                     match pdf {
-                        Some(pdf) => render_page(pdf, cache, &settings, &config, req),
+                        Some(pdf) => render_page_with_caches(pdf, caches, &settings, &config, req),
                         None => Err(("the document could not be parsed".into(), false)),
                     }
                 }))
