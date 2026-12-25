@@ -14,34 +14,7 @@ fn test_cert_der_with_unsupported_key() -> Vec<u8> {
 }
 
 fn blank_info() -> SignatureInfo {
-    SignatureInfo {
-        field: "Sig1".into(),
-        signed: true,
-        page: None,
-        rect: None,
-        visible: false,
-        signer: None,
-        certificate: None,
-        chain: Vec::new(),
-        date: None,
-        signing_time: None,
-        reason: None,
-        location: None,
-        contact: None,
-        sub_filter: Some("adbe.x509.rsa_sha1".into()),
-        doc_timestamp: false,
-        certify: None,
-        revision: 1,
-        signed_len: 3,
-        digest: None,
-        algorithm: None,
-        timestamp: false,
-        timestamp_time: None,
-        status: Status::Unknown,
-        modification: Modification::None,
-        verdict_shown: false,
-        details: Vec::new(),
-    }
+    SignatureInfo { sub_filter: Some("adbe.x509.rsa_sha1".into()), revision: 1, signed_len: 3, ..SignatureInfo::blank("Sig1".into(), true) }
 }
 
 #[test]
