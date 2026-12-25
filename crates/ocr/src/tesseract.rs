@@ -854,10 +854,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_program_is_killed_at_the_timeout() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-hang");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-hang");
         std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         make_executable(&script);
         let mut t = TesseractCli::new(script);
@@ -866,7 +864,6 @@ mod tests {
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(matches!(r, Err(OcrError::Timeout(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "killed, not waited out");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Output past the cap kills the run EARLY, while the child is still writing (Unix only,
@@ -875,10 +872,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn flooding_output_is_capped_and_killed_early() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-flood");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-flood");
         std::fs::write(&script, "#!/bin/sh\nhead -c 100000000 /dev/zero | tr '\\0' 'x'\nsleep 30\n").unwrap();
         make_executable(&script);
         let mut t = TesseractCli::new(script);
@@ -888,7 +883,6 @@ mod tests {
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(matches!(r, Err(OcrError::OutputTooLarge(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "killed early, at {:?}", started.elapsed());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An stderr flood does not block the child, so it does not cause a false timeout (Unix
@@ -897,10 +891,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_stderr_flood_does_not_cause_a_false_timeout() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-err-flood");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-err-flood");
         // (below MAX_STDERR, past which the child is stopped: `an_stderr_flood_is_killed_while_the_child_runs`)
         std::fs::write(&script, "#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' 'e' >&2\necho flooded away\n").unwrap();
         make_executable(&script);
@@ -908,7 +900,6 @@ mod tests {
         t.timeout = Duration::from_secs(10);
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(r.is_ok(), "stderr flood must not fail the run: {r:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The child runs with a minimal environment (its data prefix, the PATH, the Windows
@@ -917,23 +908,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_child_gets_a_minimal_environment() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-env-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-env");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-env");
         std::fs::write(&script, "#!/bin/sh\nenv | grep -v '^_='\n").unwrap();
         make_executable(&script);
         let t = TesseractCli::new(script);
         let png = encode_png(&blot(8, 8, 0, 0, 4, 4)).unwrap();
-        std::fs::write(dir.join("page.png"), png).unwrap();
-        let png_arg = dir.join("page.png").to_string_lossy().into_owned();
+        std::fs::write(dir.path.join("page.png"), png).unwrap();
+        let png_arg = dir.path.join("page.png").to_string_lossy().into_owned();
         let tsv = t.run(&[png_arg.as_str(), "stdout", "-l", "eng", "tsv"], t.timeout, t.max_output).unwrap();
         for (why, name) in [("the child's temp dir", "TMP="), ("temp", "TEMP="), ("lookup path", "PATH=")] {
             assert!(tsv.contains(name), "{why} must be passed: {tsv}");
         }
         // cargo always sets CARGO_* for the test process; env_clear must drop them.
         assert!(!tsv.contains("CARGO_"), "the caller's environment must not leak: {tsv}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The program starts without a console window (Windows): the app has no console, so a
@@ -1044,21 +1032,15 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
     /// relative PATH entry would resolve against the caller's working directory.
     #[test]
     fn path_search_skips_relative_entries() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let program = dir.join(program_file_names()[0]);
+        let dir = TempDir::create().unwrap();
+        let program = dir.path.join(program_file_names()[0]);
         std::fs::write(&program, b"").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755));
-        }
-        let found = path_search_in([PathBuf::from("relative/dir"), PathBuf::from("definitely/missing"), dir.clone()].into_iter());
+        make_executable(&program);
+        let found = path_search_in([PathBuf::from("relative/dir"), PathBuf::from("definitely/missing"), dir.path.clone()].into_iter());
         assert_eq!(found.as_deref(), Some(program.as_path()), "the absolute entry with the program wins, relative entries are skipped");
         let none = path_search_in([PathBuf::from("relative/dir")].into_iter());
         assert_eq!(none, None, "only relative entries: nothing is found");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// "HELLO" as blocky 5×7 glyphs, 8 pixels per dot with wide tracking, at roughly 300 dpi
