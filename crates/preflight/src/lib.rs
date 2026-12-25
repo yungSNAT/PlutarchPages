@@ -181,6 +181,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has no XMP metadata",
     "The metadata doesn't identify the file as {}",
     "The title in the metadata and the document information differ",
+    "The metadata doesn't match the document information entry /{}",
     "The XMP property {property} in metadata stream {object} should have the value type {type}",
     "The XMP property {property} in metadata stream {object}, written {written}, should have the value type {type}",
     "The XMP extension schema {schema} in metadata stream {object} has no {entry} entry",
@@ -816,10 +817,12 @@ struct Identification {
     unidentified: bool,
     /// The information dictionary's title differs from `dc:title`.
     title_differs: bool,
+    /// Another text entry in the information dictionary differs from its XMP property (part 1).
+    different_entry: Option<&'static str>,
 }
 
 fn identification(doc: &Document, level: Level) -> Identification {
-    let Some(x) = metadata(doc) else { return Identification { missing: true, unidentified: false, title_differs: false } };
+    let Some(x) = metadata(doc) else { return Identification { missing: true, unidentified: false, title_differs: false, different_entry: None } };
     let part = xmp::identifier(&x, xmp::PDFA_ID, "part");
     let conf = xmp::identifier(&x, xmp::PDFA_ID, "conformance");
     Identification {
@@ -834,6 +837,7 @@ fn identification(doc: &Document, level: Level) -> Identification {
             Level::A1b => xmp::title_x_default(&x).as_deref() != Some(title.as_str()),
             _ => xmp::value(&x, "dc:title").is_some_and(|t| t != title),
         }),
+        different_entry: if level == Level::A1b { xmp_types::different_entry(doc, &x) } else { None },
     }
 }
 
