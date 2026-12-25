@@ -136,6 +136,30 @@ fn plain_value(doc: &Document, r: ObjRef) -> Option<std::sync::Arc<Object>> {
     matches!(*o, Object::Bool(_) | Object::Int(_) | Object::Real(_) | Object::Name(_) | Object::String(_)).then_some(o)
 }
 
+fn hash_raw(bytes: &[u8]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+fn hash_dict(d: &pdfcraft_cos::Dict, doc: &Document, map: &HashMap<ObjRef, ObjRef>, h: &mut impl Hasher) {
+    // Key order does not change meaning: combine per-entry hashes order-independently.
+    let mut acc = 0u64;
+    for (k, v) in d.iter() {
+        let mut eh = std::collections::hash_map::DefaultHasher::new();
+        k.hash(&mut eh);
+        hash_obj(v, doc, map, &mut eh);
+        acc = acc.wrapping_add(eh.finish());
+    }
+    (7u8, d.len(), acc).hash(h);
+}
+
+fn hash_stream(s: &pdfcraft_cos::Stream, raw_hash: u64, doc: &Document, map: &HashMap<ObjRef, ObjRef>, h: &mut impl Hasher) {
+    8u8.hash(h);
+    hash_dict(&s.dict, doc, map, h);
+    raw_hash.hash(h);
+}
+
 fn hash_obj(o: &Object, doc: &Document, map: &HashMap<ObjRef, ObjRef>, h: &mut impl Hasher) {
     match o {
         Object::Null => 0u8.hash(h),
@@ -150,22 +174,8 @@ fn hash_obj(o: &Object, doc: &Document, map: &HashMap<ObjRef, ObjRef>, h: &mut i
                 hash_obj(x, doc, map, h);
             }
         }
-        Object::Dict(d) => {
-            // Key order does not change meaning: combine per-entry hashes order-independently.
-            let mut acc = 0u64;
-            for (k, v) in d.iter() {
-                let mut eh = std::collections::hash_map::DefaultHasher::new();
-                k.hash(&mut eh);
-                hash_obj(v, doc, map, &mut eh);
-                acc = acc.wrapping_add(eh.finish());
-            }
-            (7u8, d.len(), acc).hash(h);
-        }
-        Object::Stream(s) => {
-            8u8.hash(h);
-            hash_obj(&Object::Dict(s.dict.clone()), doc, map, h);
-            s.raw[..].hash(h);
-        }
+        Object::Dict(d) => hash_dict(d, doc, map, h),
+        Object::Stream(s) => hash_stream(s, hash_raw(&s.raw), doc, map, h),
         Object::Ref(r) => {
             let c = canon(map, *r);
             match plain_value(doc, c) {
@@ -174,6 +184,10 @@ fn hash_obj(o: &Object, doc: &Document, map: &HashMap<ObjRef, ObjRef>, h: &mut i
             }
         }
     }
+}
+
+fn eq_dict(x: &pdfcraft_cos::Dict, y: &pdfcraft_cos::Dict, doc: &Document, map: &HashMap<ObjRef, ObjRef>) -> bool {
+    x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| eq_obj(v, w, doc, map)))
 }
 
 fn eq_obj(a: &Object, b: &Object, doc: &Document, map: &HashMap<ObjRef, ObjRef>) -> bool {
@@ -187,8 +201,8 @@ fn eq_obj(a: &Object, b: &Object, doc: &Document, map: &HashMap<ObjRef, ObjRef>)
     }
     match (a, b) {
         (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| eq_obj(p, q, doc, map)),
-        (Object::Dict(x), Object::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| eq_obj(v, w, doc, map))),
-        (Object::Stream(x), Object::Stream(y)) => x.raw == y.raw && eq_obj(&Object::Dict(x.dict.clone()), &Object::Dict(y.dict.clone()), doc, map),
+        (Object::Dict(x), Object::Dict(y)) => eq_dict(x, y, doc, map),
+        (Object::Stream(x), Object::Stream(y)) => x.raw == y.raw && eq_dict(&x.dict, &y.dict, doc, map),
         (Object::Ref(x), Object::Ref(y)) => canon(map, *x) == canon(map, *y),
         (Object::Real(x), Object::Real(y)) => x.to_bits() == y.to_bits(),
         (Object::String(x), Object::String(y)) => x.bytes == y.bytes,
@@ -258,19 +272,34 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
     let universe: Vec<(ObjRef, std::sync::Arc<Object>)> =
         all.into_iter().filter(|(r, o)| is_resource(o) || (listed.contains(r) && !matches!(**o, Object::Null))).collect();
 
+    // Raw stream bytes never mutate during the fixpoint loop: hash them once up front.
+    let raw_hashes: Vec<Option<u64>> = universe
+        .iter()
+        .map(|(_, o)| match &**o {
+            Object::Stream(s) => Some(hash_raw(&s.raw)),
+            _ => None,
+        })
+        .collect();
     let mut map: HashMap<ObjRef, ObjRef> = HashMap::new();
     // A fixpoint: each round can make referring objects equal. Depth is small in practice.
     for _round in 0..16 {
         let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
         let mut merged = 0;
-        for (i, (r, o)) in universe.iter().enumerate() {
+        for (i, ((r, o), &raw_hash)) in universe.iter().zip(&raw_hashes).enumerate() {
             if map.contains_key(r) {
                 continue;
             }
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            hash_obj(o, doc, &map, &mut h);
+            match (&**o, raw_hash) {
+                (Object::Stream(s), Some(rh)) => hash_stream(s, rh, doc, &map, &mut h),
+                _ => hash_obj(o, doc, &map, &mut h),
+            }
             let bucket = buckets.entry(h.finish()).or_default();
-            let target = bucket.iter().map(|j| &universe[*j]).find(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t);
+            let target = bucket
+                .iter()
+                .copied()
+                .find(|&j| universe.get(j).is_some_and(|(_, other)| eq_obj(o, other, doc, &map)))
+                .and_then(|j| universe.get(j).map(|(t, _)| *t));
             match target {
                 Some(t) if cand.contains(r) => {
                     map.insert(*r, t);
@@ -529,5 +558,72 @@ mod tests {
         let rewritten = rewrite(&s, &HashMap::from([(old_ref, new_ref)]));
         let Object::Stream(rs) = rewritten else { panic!("expected stream") };
         assert_eq!(rs.dict.get(b"ColorSpace"), Some(&Object::Ref(new_ref)));
+    }
+
+    #[test]
+    fn streams_hash_raw_bytes_and_dict_order_independently() {
+        let mut doc = Document::new_empty();
+        let mut d1 = Dict::new();
+        d1.set(b"A".to_vec(), Object::Int(1));
+        d1.set(b"B".to_vec(), Object::Int(2));
+        let mut d2 = Dict::new();
+        d2.set(b"B".to_vec(), Object::Int(2));
+        d2.set(b"A".to_vec(), Object::Int(1));
+        let same_a = doc.add(Object::Stream(Stream { dict: d1.clone(), raw: b"same-bytes".to_vec().into() }));
+        let same_b = doc.add(Object::Stream(Stream { dict: d2, raw: b"same-bytes".to_vec().into() }));
+        let diff_raw = doc.add(Object::Stream(Stream { dict: d1, raw: b"diff-bytes".to_vec().into() }));
+        assert_eq!(dedupe_resources(&mut doc, &[same_a, same_b, diff_raw], false), 1);
+        let live = doc.object_numbers();
+        assert!(live.contains(&same_a.num) && !live.contains(&same_b.num) && live.contains(&diff_raw.num));
+        // Direct hash/equality sensitivity checks for raw bytes, dicts and streams.
+        let map = HashMap::new();
+        assert_ne!(hash_raw(b"alpha"), hash_raw(b"beta"));
+        let empty = Dict::new();
+        let mut d_a = Dict::new();
+        d_a.set(b"A".to_vec(), Object::Int(1));
+        d_a.set(b"B".to_vec(), Object::Int(2));
+        let mut d_b = Dict::new();
+        d_b.set(b"B".to_vec(), Object::Int(2));
+        d_b.set(b"A".to_vec(), Object::Int(1));
+        let mut d_diff_val = Dict::new();
+        d_diff_val.set(b"A".to_vec(), Object::Int(1));
+        d_diff_val.set(b"B".to_vec(), Object::Int(3));
+        let mut d_diff_key = Dict::new();
+        d_diff_key.set(b"A".to_vec(), Object::Int(1));
+        d_diff_key.set(b"C".to_vec(), Object::Int(2));
+        let hash_of_dict = |d: &Dict| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_dict(d, &doc, &map, &mut h);
+            h.finish()
+        };
+        assert_ne!(hash_of_dict(&d_a), hash_of_dict(&empty));
+        assert_eq!(hash_of_dict(&d_a), hash_of_dict(&d_b));
+        assert_ne!(hash_of_dict(&d_a), hash_of_dict(&d_diff_val));
+        assert!(eq_dict(&d_a, &d_b, &doc, &map));
+        assert!(!eq_dict(&d_a, &empty, &doc, &map));
+        assert!(!eq_dict(&d_a, &d_diff_val, &doc, &map));
+        assert!(!eq_dict(&d_a, &d_diff_key, &doc, &map));
+
+        let s = Stream { dict: d_a, raw: b"same-bytes".to_vec().into() };
+        let s_diff_dict = Stream { dict: d_diff_val, raw: b"same-bytes".to_vec().into() };
+        let s_diff_raw = Stream { dict: s.dict.clone(), raw: b"other-bytes".to_vec().into() };
+        assert!(!eq_obj(&Object::Stream(s.clone()), &Object::Stream(s_diff_dict.clone()), &doc, &map));
+        assert!(!eq_obj(&Object::Stream(s.clone()), &Object::Stream(s_diff_raw), &doc, &map));
+        assert!(eq_obj(&Object::Array(vec![Object::Int(1), Object::Int(2)]), &Object::Array(vec![Object::Int(1), Object::Int(2)]), &doc, &map));
+        assert!(!eq_obj(&Object::Array(vec![Object::Int(1)]), &Object::Array(vec![Object::Int(1), Object::Int(2)]), &doc, &map));
+        assert!(!eq_obj(&Object::Array(vec![Object::Int(1), Object::Int(2)]), &Object::Array(vec![Object::Int(1), Object::Int(3)]), &doc, &map));
+        let (r1, r2) = (ObjRef::new(90, 0), ObjRef::new(91, 0));
+        let ref_map = HashMap::from([(r1, r2)]);
+        assert!(eq_obj(&Object::Array(vec![Object::Ref(r1)]), &Object::Array(vec![Object::Ref(r2)]), &doc, &ref_map));
+        let hash_of_stream = |st: &Stream, rh: u64| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_stream(st, rh, &doc, &map, &mut h);
+            h.finish()
+        };
+        let mut h1 = std::collections::hash_map::DefaultHasher::new();
+        hash_obj(&Object::Stream(s.clone()), &doc, &map, &mut h1);
+        assert_eq!(h1.finish(), hash_of_stream(&s, hash_raw(&s.raw)));
+        assert_ne!(hash_of_stream(&s, hash_raw(b"same-bytes")), hash_of_stream(&s, hash_raw(b"other-bytes")));
+        assert_ne!(hash_of_stream(&s, hash_raw(&s.raw)), hash_of_stream(&s_diff_dict, hash_raw(&s.raw)));
     }
 }

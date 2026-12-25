@@ -186,25 +186,51 @@ fn scaled_size(width: u32, height: u32, scale: f64) -> Result<(u32, u32), OcrErr
     Ok((nw, nh))
 }
 
+/// Read one RGBA pixel at byte offset `off` inside a row, returning white if out of range.
+#[inline]
+fn sample_rgba(row: &[u8], off: usize) -> [u8; 4] {
+    match row.get(off..off.saturating_add(4)) {
+        Some(&[r, g, b, a]) => [r, g, b, a],
+        _ => [255; 4],
+    }
+}
+
 /// Bilinear resize by `scale`, clamped at the edges; the result stays inside [`scaled_size`]'s
 /// limits (the side cap and the area cap).
 fn resize_bilinear(image: &OcrImage, scale: f64) -> Result<OcrImage, OcrError> {
     let (nw, nh) = scaled_size(image.width, image.height, scale)?;
     let mut out = vec![255u8; (nw as usize).checked_mul(nh as usize).and_then(|p| p.checked_mul(4)).ok_or(OcrError::ImageTooLarge)?];
-    for (y, row) in out.chunks_exact_mut(4 * nw as usize).enumerate() {
-        for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            // The source position of the destination pixel's centre, and the four
-            // neighbours bilinear interpolation blends (positions clamp at the edges).
+    let (src_w, src_h) = (image.width as usize, image.height as usize);
+    let (max_x, max_y) = (src_w.saturating_sub(1), src_h.saturating_sub(1));
+    let stride = src_w.saturating_mul(4);
+    let src = &image.rgba;
+    // Precompute source column offsets and horizontal blend weights once (matches `image.byte`
+    // clamping: negative `sx` keeps `x0 = 0.0` and `fx = sx`).
+    let cols: Vec<(usize, usize, f64, f64)> = (0..nw as usize)
+        .map(|x| {
             let sx = (x as f64 + 0.5) / scale - 0.5;
-            let sy = (y as f64 + 0.5) / scale - 0.5;
-            let (x0, y0) = (sx.floor().max(0.0), sy.floor().max(0.0));
-            let (fx, fy) = (sx - x0, sy - y0);
+            let x0 = sx.floor().max(0.0);
+            let fx = sx - x0;
+            let xi0 = (x0 as usize).min(max_x);
+            let xi1 = xi0.saturating_add(1).min(max_x);
+            (xi0.saturating_mul(4), xi1.saturating_mul(4), 1.0 - fx, fx)
+        })
+        .collect();
+    for (y, row) in out.chunks_exact_mut(4 * nw as usize).enumerate() {
+        let sy = (y as f64 + 0.5) / scale - 0.5;
+        let y0 = sy.floor().max(0.0);
+        let fy = sy - y0;
+        let fy0 = 1.0 - fy;
+        let yi0 = (y0 as usize).min(max_y);
+        let yi1 = yi0.saturating_add(1).min(max_y);
+        let row0 = src.get(yi0.saturating_mul(stride)..yi0.saturating_add(1).saturating_mul(stride)).unwrap_or(&[]);
+        let row1 = src.get(yi1.saturating_mul(stride)..yi1.saturating_add(1).saturating_mul(stride)).unwrap_or(&[]);
+        for (px, &(o0, o1, fx0, fx1)) in row.as_chunks_mut::<4>().0.iter_mut().zip(&cols) {
+            let (p00, p10) = (sample_rgba(row0, o0), sample_rgba(row0, o1));
+            let (p01, p11) = (sample_rgba(row1, o0), sample_rgba(row1, o1));
             for (ch, o) in px.iter_mut().enumerate() {
-                let blend = |dx: f64, dy: f64| f64::from(image.byte(x0 + dx, y0 + dy, ch));
-                let v = blend(0.0, 0.0) * (1.0 - fx) * (1.0 - fy)
-                    + blend(1.0, 0.0) * fx * (1.0 - fy)
-                    + blend(0.0, 1.0) * (1.0 - fx) * fy
-                    + blend(1.0, 1.0) * fx * fy;
+                let v =
+                    f64::from(p00[ch]) * fx0 * fy0 + f64::from(p10[ch]) * fx1 * fy0 + f64::from(p01[ch]) * fx0 * fy + f64::from(p11[ch]) * fx1 * fy;
                 *o = v.round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -357,6 +383,63 @@ fn inverse_quarter_turns(k: QuarterTurns, old_w: u32, old_h: u32) -> InverseTran
     }
 }
 
+#[inline]
+fn luma_rgb(r: u8, g: u8, b: u8) -> u8 {
+    ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000).min(255) as u8
+}
+
+struct SkewPoints {
+    points: Vec<(f32, f32)>,
+    max_shift: i64,
+    profile_len: usize,
+}
+
+fn skew_block_size(image: &OcrImage) -> usize {
+    if image.min_side() >= 512 { 4 } else { 1 }
+}
+
+/// Collect sparse ink tile centres `(dx, dy)` in `block`×`block` minimum-luma space so even 1-px
+/// thin strokes are preserved whilst keeping projection buckets aligned with the sampling grid
+/// (no aliasing spike at 0°). Returns `None` for a flat or blank image.
+fn collect_skew_points(image: &OcrImage, block: usize) -> Option<SkewPoints> {
+    let (w, h) = (image.width as usize, image.height as usize);
+    let row_bytes = w.checked_mul(4)?;
+    let (tw, th) = (w.div_ceil(block), h.div_ceil(block));
+    let mut tile_min = vec![u8::MAX; tw.checked_mul(th)?];
+    let (mut lo, mut hi) = (u8::MAX, u8::MIN);
+    for (y, row) in image.rgba.chunks_exact(row_bytes).enumerate() {
+        let ty = y / block;
+        let t_row = tile_min.get_mut(ty.saturating_mul(tw)..ty.saturating_add(1).saturating_mul(tw))?;
+        for (slot, chunk) in t_row.iter_mut().zip(row.as_chunks::<4>().0.chunks(block)) {
+            let mut bmin = u8::MAX;
+            for px in chunk {
+                let lum = luma_rgb(px[0], px[1], px[2]);
+                lo = lo.min(lum);
+                hi = hi.max(lum);
+                bmin = bmin.min(lum);
+            }
+            *slot = (*slot).min(bmin);
+        }
+    }
+    if lo >= hi {
+        return None;
+    }
+    let threshold = (u32::from(lo) + u32::from(hi)) / 2;
+    let tcx = f64::from(image.width) / (2.0 * f64::from(block as u32));
+    let mut points = Vec::new();
+    for (ty, t_row) in tile_min.chunks_exact(tw).enumerate() {
+        let dy = (ty as f64 + 0.5) as f32;
+        for (tx, &lum) in t_row.iter().enumerate() {
+            if u32::from(lum) < threshold {
+                points.push((((tx as f64 + 0.5) - tcx) as f32, dy));
+            }
+        }
+    }
+    let max_shift = (tcx * 5f64.to_radians().tan()).ceil() as i64 + 2;
+    let profile_len = th + usize::try_from(max_shift).unwrap_or(0).saturating_mul(2) + 2;
+    Some(SkewPoints { points, max_shift, profile_len })
+}
+
 /// Estimate the skew of the text lines, in degrees (−5…5, positive: lines run downhill to the
 /// right). Method (documented, panic-free): for each candidate angle the ink is sheared into a
 /// row profile (`r = y − (x − cx)·tan φ`); the projection-profile score (Σ profile²) peaks
@@ -367,42 +450,35 @@ fn estimate_skew(image: &OcrImage) -> Option<f64> {
     if image.min_side() < 64 {
         return None;
     }
-    let gray = grayscale(image);
-    let (Some(lo), Some(hi)) = (gray.iter().min(), gray.iter().max()) else { return None };
-    let t = (*lo as u32 + *hi as u32) / 2;
-    let ink: Vec<bool> = gray.iter().map(|&g| (g as u32) < t).collect();
-    if !ink.iter().any(|i| *i) {
-        return None; // a blank page has no skew
-    }
-    let (w, h) = (image.width, image.height);
-    let cx = f64::from(w) / 2.0;
-    let max_shift = (f64::from(w) / 2.0 * 5f64.to_radians().tan()).ceil() as i64 + 2;
-    let score = |phi_deg: f64| -> f64 {
+    // Pool large scans into 4x4 min-luma tiles (block size 1 on small images) so thin strokes
+    // survive whilst the 41-angle loop runs over sparse dark tiles with a reused profile buffer.
+    let SkewPoints { points, max_shift, profile_len } = collect_skew_points(image, skew_block_size(image))?;
+    let mut profile = vec![0u64; profile_len];
+    let mut score = |phi_deg: f64| -> f64 {
+        profile.fill(0);
         let slope = phi_deg.to_radians().tan();
-        let mut profile = vec![0u64; (h as i64 + 2 * max_shift + 1) as usize];
-        for (y, row) in ink.chunks_exact(w as usize).enumerate() {
-            for (x, on) in row.iter().enumerate() {
-                if !on {
-                    continue;
-                }
-                let r = y as f64 - (x as f64 - cx) * slope;
-                let idx = r.round() as i64 + max_shift;
-                profile[idx as usize] += 1;
+        for &(dx, dy) in &points {
+            let idx = (f64::from(dy) - f64::from(dx) * slope).round() as i64 + max_shift;
+            if let Some(slot) = usize::try_from(idx).ok().and_then(|i| profile.get_mut(i)) {
+                *slot += 1;
             }
         }
-        profile.iter().map(|p| (*p as f64).powi(2)).sum()
+        profile.iter().map(|&p| (p as f64).powi(2)).sum()
     };
-    let mut best = (0.0f64, score(0.0));
-    let mut phi = -5.0;
-    while phi <= 5.0 + 1e-9 {
+    let mut zero_score = 0.0;
+    let mut best = (0.0f64, 0.0f64);
+    for step in -20i32..=20 {
+        let phi = f64::from(step) * 0.25;
         let s = score(phi);
+        if step == 0 {
+            zero_score = s;
+        }
         if s > best.1 {
             best = (phi, s);
         }
-        phi += 0.25;
     }
     let (angle, best_score) = best;
-    if angle.abs() < 0.1 || best_score < 1.02 * score(0.0) {
+    if angle.abs() < 0.1 || best_score < 1.02 * zero_score {
         return None; // straight enough, or no clear winner: no-op
     }
     Some(angle)
@@ -975,5 +1051,130 @@ mod tests {
         // Non-finite transform output leaves map_rect unchanged.
         let bad = InverseTransform { a: f64::NAN, ..InverseTransform::identity() };
         assert!(bad.map_rect([0.0, 0.0, 10.0, 10.0]) == [0.0, 0.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn resize_bilinear_matches_reference_formula_across_scales_and_edges() {
+        let mut src = white(17, 11);
+        for y in 0..src.height {
+            for x in 0..src.width {
+                let o = ((y * src.width + x) * 4) as usize;
+                src.rgba[o] = (x * 15 % 256) as u8;
+                src.rgba[o + 1] = (y * 23 % 256) as u8;
+                src.rgba[o + 2] = ((x * 7 + y * 13) % 256) as u8;
+                src.rgba[o + 3] = (200 + (x + y) % 56) as u8;
+            }
+        }
+        let reference = |img: &OcrImage, scale: f64| {
+            let (nw, nh) = scaled_size(img.width, img.height, scale).unwrap();
+            let mut out = vec![255u8; (nw * nh * 4) as usize];
+            for (y, row) in out.chunks_exact_mut(4 * nw as usize).enumerate() {
+                for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let sx = (x as f64 + 0.5) / scale - 0.5;
+                    let sy = (y as f64 + 0.5) / scale - 0.5;
+                    let (x0, y0) = (sx.floor().max(0.0), sy.floor().max(0.0));
+                    let (fx, fy) = (sx - x0, sy - y0);
+                    for (ch, o) in px.iter_mut().enumerate() {
+                        let blend = |dx: f64, dy: f64| f64::from(img.byte(x0 + dx, y0 + dy, ch));
+                        let v = blend(0.0, 0.0) * (1.0 - fx) * (1.0 - fy)
+                            + blend(1.0, 0.0) * fx * (1.0 - fy)
+                            + blend(0.0, 1.0) * (1.0 - fx) * fy
+                            + blend(1.0, 1.0) * fx * fy;
+                        *o = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            out
+        };
+        for scale in [0.5, 1.0, 2.0, 300.0 / 150.0, 300.0 / 72.0] {
+            let got = resize_bilinear(&src, scale).unwrap();
+            let want = reference(&src, scale);
+            assert_eq!(got.rgba, want, "scale={scale}");
+        }
+        // Degenerate 1×1, 1×5 and 5×1 rasters clamp cleanly without panicking.
+        for (w, h) in [(1, 1), (1, 5), (5, 1)] {
+            let tiny = OcrImage::new(w, h, vec![123u8; (w * h * 4) as usize]).unwrap();
+            let got = resize_bilinear(&tiny, 2.0).unwrap();
+            assert!(got.rgba.iter().all(|&b| b == 123), "{w}x{h}");
+        }
+        // Out-of-bounds row sampling defaults to white.
+        assert_eq!(sample_rgba(&[], 0), [255; 4]);
+    }
+
+    #[test]
+    fn estimate_skew_tile_min_preserves_thin_strokes_and_bounds_profiles() {
+        let sheared_large = |degrees: f64, thickness: u32| {
+            let (w, h) = (800u32, 600u32);
+            let mut img = white(w, h);
+            let slope = degrees.to_radians().tan();
+            for base in (80u32..520).step_by(60) {
+                for x in 40..760u32 {
+                    let y = (base as f64 + (x as f64 - 400.0) * slope).round().clamp(0.0, f64::from(h - thickness - 1)) as u32;
+                    fill(&mut img, x, y, 1, thickness);
+                }
+            }
+            img
+        };
+        assert_eq!(skew_block_size(&white(511, 511)), 1);
+        assert_eq!(skew_block_size(&white(512, 512)), 4);
+        assert_eq!(luma_rgb(100, 0, 0), 29);
+        assert_eq!(luma_rgb(0, 100, 0), 58);
+        assert_eq!(luma_rgb(0, 0, 100), 11);
+        for degrees in [3.0, -3.0, 5.0, -5.0] {
+            let img = sheared_large(degrees, 12);
+            let angle = estimate_skew(&img).unwrap_or_else(|| panic!("{degrees}° thick should be detected"));
+            assert!(angle.abs() <= 5.0, "{degrees}°: angle {angle} exceeds documented [-5, 5] range");
+            assert!((angle - degrees).abs() <= 0.5, "{degrees}° thick: got {angle}");
+        }
+        // Thin 1-px and 2-px skewed strokes on a >= 512 image must not fall between tile rows.
+        for thickness in [1u32, 2] {
+            for degrees in [3.0, -3.0] {
+                let img = sheared_large(degrees, thickness);
+                let angle = estimate_skew(&img).unwrap_or_else(|| panic!("{degrees}° {thickness}px should be detected"));
+                assert!((angle - degrees).abs() <= 0.5, "{degrees}° {thickness}px: got {angle}");
+            }
+        }
+        assert!(estimate_skew(&sheared_large(0.0, 12)).is_none(), "straight large page stays a no-op");
+        assert!(estimate_skew(&white(600, 600)).is_none(), "blank large page stays a no-op");
+    }
+
+    #[test]
+    fn collect_skew_points_bounds_and_margins() {
+        assert!(collect_skew_points(&white(64, 64), 1).is_none(), "flat image returns None directly");
+        // lo = 0, hi = 1 => threshold = 0, so no tile is strictly darker than threshold.
+        let mut near_black = OcrImage::new(64, 64, vec![0u8; 64 * 64 * 4]).unwrap();
+        near_black.rgba[..3].copy_from_slice(&[1, 1, 1]);
+        let sp = collect_skew_points(&near_black, 1).unwrap();
+        assert!(sp.points.is_empty());
+        assert!(estimate_skew(&near_black).is_none());
+        // Extreme ±5° projections across full-width dark corners must fit inside profile_len.
+        let mut corners = white(512, 512);
+        for (x, y) in [(0, 0), (511, 0), (0, 511), (511, 511)] {
+            fill(&mut corners, x, y, 1, 1);
+        }
+        let sp = collect_skew_points(&corners, 4).unwrap();
+        assert_eq!(sp.points.len(), 4);
+        // For w=512, block=4: tcx = 512 / (2 * 4) = 64.0, so corner tile centres sit at (±63.5, 0.5/127.5).
+        assert!((sp.points[0].0 + 63.5).abs() < 1e-6);
+        assert!((sp.points[0].1 - 0.5).abs() < 1e-6);
+        assert!((sp.points[1].0 - 63.5).abs() < 1e-6);
+        assert_eq!(sp.max_shift, (64.0 * 5f64.to_radians().tan()).ceil() as i64 + 2);
+        assert_eq!(sp.profile_len, 128 + (sp.max_shift as usize) * 2 + 2);
+        // A top-edge skewed bar (y < max_shift) would be dropped if `+ max_shift` became `- max_shift`.
+        let mut top_skew = white(300, 64);
+        let slope = 3.0f64.to_radians().tan();
+        for x in 20..280u32 {
+            let y = (8.0 + (x as f64 - 150.0) * slope).round().clamp(0.0, 60.0) as u32;
+            fill(&mut top_skew, x, y, 1, 2);
+        }
+        let top_angle = estimate_skew(&top_skew).unwrap();
+        assert!((top_angle - 3.0).abs() <= 0.5, "top-edge 3°: got {top_angle}");
+        for phi in [-5.0f64, 5.0] {
+            let slope = phi.to_radians().tan();
+            for &(dx, dy) in &sp.points {
+                let idx = (f64::from(dy) - f64::from(dx) * slope).round() as i64 + sp.max_shift;
+                assert!(idx >= 0 && (idx as usize) < sp.profile_len, "phi={phi} dx={dx} dy={dy} idx={idx} len={}", sp.profile_len);
+            }
+        }
     }
 }
