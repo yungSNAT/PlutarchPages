@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::Limits;
+use crate::fork_test_support::{container, field, form1};
 use crate::formcalc::run_formcalc;
 use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaProp, XfaProps, run_xfa};
 
@@ -80,6 +81,7 @@ fn direct_node_index_and_descendants_cover_error_and_gone_paths() {
 
     let mut h = XHost::new(Arc::new(sample_form()), false, "form1[0]", &XfaDoc::default());
     assert!(descendant_instances(&h, 0, "f", MAX_DEPTH + 1).is_empty());
+    assert!(descendant_instances(&h, usize::MAX, "f", 0).is_empty());
     if let Some(last) = h.nodes.last_mut() {
         last.gone = true;
     }
@@ -204,4 +206,89 @@ fn a_node_converts_to_its_value() {
     let event = XfaEvent { activity: "click".into(), target: "form1[0].g[0]".into(), ..Default::default() };
     let out = run_xfa("[this.toString(), this.valueOf(), this + '!'].join('|')", &event, &XfaDoc::default(), &root, Limits::default());
     assert_eq!((out.error, out.result.as_deref()), (None, Some("abc|abc|abc!")));
+}
+
+fn amount(value: &str) -> XfaNode {
+    field("amount", "form1[0].amount[0]", value, true)
+}
+
+/// 3 containers called `name`, holding an `amount` of 10, 20 and 30.
+fn amounts_in(name: &str, kind: XfaKind) -> Vec<XfaNode> {
+    ["10", "20", "30"].map(|value| container(name, kind, vec![amount(value)])).into()
+}
+
+/// XFA 3.3 p. 95: a nameless container's children, and any area's, count as its parent's.
+#[test]
+fn descendant_lookup_sees_through_nameless_containers_and_areas() {
+    let nameless = |children| container("#subform", XfaKind::Subform, children);
+    let area = |children| container("#area", XfaKind::Area, children);
+    let named = |children| container("row", XfaKind::Subform, children);
+    // The engine gives a page area no attributes and names a nameless exclusion group `group`.
+    let with_attrs = |attrs, node| XfaNode { props: Arc::new(XfaProps { attrs, elements: vec![] }), ..node };
+    let before_page_area = |name| {
+        let page_area = with_attrs(vec![], container(name, XfaKind::Area, vec![amount("99")]));
+        vec![amount("10"), area(vec![amount("20")]), page_area]
+    };
+    let nameless_groups = |attrs: Vec<(String, String)>| {
+        let groups = amounts_in("group", XfaKind::ExclGroup).into_iter();
+        groups.map(|group| with_attrs(attrs.clone(), group)).collect::<Vec<_>>()
+    };
+    let cases = [
+        ("a named page area last", before_page_area("front"), "10,20"),
+        ("a nameless page area last", before_page_area("#pageArea"), "10,20"),
+        ("a page area named as the form last", before_page_area("form1"), "10,20"),
+        ("nameless exclusion groups", nameless_groups(vec![]), "10,20,30"),
+        ("exclusion groups with an empty name", nameless_groups(vec![("name".into(), String::new())]), "10,20,30"),
+        ("exclusion groups named `group`", amounts_in("group", XfaKind::ExclGroup), "10"),
+        ("nameless rows", amounts_in("#subform", XfaKind::Subform), "10,20,30"),
+        ("areas", amounts_in("#area", XfaKind::Area), "10,20,30"),
+        ("named areas", amounts_in("box", XfaKind::Area), "10,20,30"),
+        ("a set of nameless rows", vec![nameless(amounts_in("#subform", XfaKind::Subform))], "10,20,30"),
+        ("mixed nesting", vec![nameless(vec![area(vec![nameless(vec![amount("10")])])]), area(vec![amount("20")]), amount("30")], "10,20,30"),
+        ("named rows", amounts_in("row", XfaKind::Subform), "10"),
+        ("a set of named rows", vec![nameless(amounts_in("row", XfaKind::Subform))], "10"),
+        ("a named row between", vec![nameless(vec![amount("10")]), named(vec![amount("99")]), nameless(vec![amount("20")])], "10,20"),
+        ("an empty named row first", vec![named(vec![]), nameless(vec![amount("10")]), nameless(vec![amount("20")])], "10,20"),
+        ("a named row in a nameless one", vec![nameless(vec![named(vec![amount("10")])]), nameless(vec![amount("20")]), amount("30")], "10"),
+    ];
+    for (what, children, expected) in cases {
+        let root = form1(vec![container("table", XfaKind::Subform, children), field("total", "form1[0].total[0]", "", true)]);
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].total[0]".into(), ..Default::default() };
+        for from in ["xfa.resolveNodes('$form..amount[*]')", "this.parent.resolveNodes('..amount[*]')"] {
+            let js = format!("var l = {from}, v = []; for (var i = 0; i < l.length; i++) v.push(l.item(i).rawValue); v.join(',')");
+            let out = run_xfa(&js, &event, &XfaDoc::default(), &root, Limits::default());
+            assert_eq!((out.error, out.result.as_deref()), (None, Some(expected)), "{what}: {from}");
+        }
+    }
+}
+
+/// XFA 3.3 p. 96: `#class` counts true siblings of that class, transparent or not.
+#[test]
+fn descendant_lookup_by_class_does_not_see_through_containers() {
+    let nameless = |value| container("#subform", XfaKind::Subform, vec![amount(value)]);
+    let area = |children| container("#area", XfaKind::Area, children);
+    let cases = [
+        ("an area first", vec![area(vec![nameless("10")]), nameless("20"), nameless("30")], "10"),
+        ("an area last", vec![nameless("10"), nameless("20"), area(vec![nameless("30")])], "10,20"),
+    ];
+    for (what, children, expected) in cases {
+        let root = form1(vec![container("table", XfaKind::Subform, children), field("total", "form1[0].total[0]", "", true)]);
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].total[0]".into(), ..Default::default() };
+        let js = "var l = xfa.resolveNodes('$form..#subform[*]'), v = []; \
+                  for (var i = 0; i < l.length; i++) v.push(l.item(i).amount.rawValue); v.join(',')";
+        let out = run_xfa(js, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!((out.error, out.result.as_deref()), (None, Some(expected)), "{what}");
+    }
+}
+
+#[test]
+fn descendant_lookup_skips_a_removed_nameless_row() {
+    let root = Arc::new(form1(amounts_in("#subform", XfaKind::Subform)));
+    for (removed, expected) in [(0, ["20", "30"]), (1, ["10", "30"]), (2, ["10", "20"])] {
+        let mut h = XHost::new(Arc::clone(&root), false, "form1[0]", &XfaDoc::default());
+        let row = h.nodes[1].children[removed];
+        h.nodes[row].gone = true;
+        let left: Vec<&str> = descendant_instances(&h, 0, "amount", 0).into_iter().map(|i| h.nodes[i].value.as_str()).collect();
+        assert_eq!(left, expected, "row {removed} removed");
+    }
 }

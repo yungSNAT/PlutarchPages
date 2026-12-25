@@ -647,11 +647,15 @@ pub(crate) fn prune_type3_from_resources(
     }
 
     let mut changed = false;
+    let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
     let font_names: Vec<Vec<u8>> = fonts.iter().map(|(n, _)| n.to_vec()).collect();
     for name in font_names {
         if let Some(font_obj) = fonts.get(&name)
             && is_type3(doc, font_obj)
             && !drawn_font_names.contains(&name)
+            // One that draws with these resources is dropped by `unlink_type3`, once that has looked
+            // up what its glyphs drew.
+            && doc.resolve(font_obj).as_dict().is_some_and(|font| borrowed_names(doc, font, |_| true, &mut reads).is_ok_and(|names| names.is_empty()))
         {
             fonts.remove(&name);
             changed = true;
@@ -671,10 +675,11 @@ pub(crate) fn prune_type3_from_resources(
 
 /// Unlink unused Type 3 glyph programs from `CharProcs`, prune their exclusive resources from the
 /// font's `/Resources`, and remove completely unused Type 3 fonts across all reachable resource
-/// holders in the document. Fails closed if safe cleanup cannot be established.
-pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
+/// holders in the document. Fails closed if safe cleanup cannot be established. Returns what the
+/// glyphs that went drew by names of the resources around them, which still list it.
+pub(crate) fn unlink_type3(doc: &mut Document) -> Result<Vec<ObjRef>, RedactError> {
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
 
     // Find all page-tree nodes with /Resources of their own, and the pages that draw through them.
@@ -714,7 +719,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     }
 
     if type3_fonts.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // Build code-to-glyph mappings for each Type 3 font. Fails closed on error.
@@ -751,12 +756,14 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
 
     // For each Type 3 font: unlink unused glyphs from CharProcs and prune exclusive resources.
     let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
+    let mut borrowed = Vec::new();
     for (font_key, font_dict) in &type3_fonts {
         let surviving = used_glyphs.get(font_key).cloned().unwrap_or_default();
+        borrowed.extend(borrowed_by_removed(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?);
         clean_type3_font(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?;
     }
 
-    Ok(())
+    Ok(borrowed)
 }
 
 /// Every reachable Form XObject with resources of its own, with those resources, found by
@@ -890,6 +897,167 @@ fn clear_empty_type3_font(
     }
 }
 
+type BorrowedNames = Vec<(&'static [u8], Vec<u8>)>;
+
+/// What the glyphs of `font` that `went` draw by a name its own resources don't hold, each with its
+/// category: some viewers look for it in the resources of the content that shows the font.
+fn borrowed_names(doc: &Document, font: &Dict, went: impl Fn(&[u8]) -> bool, reads: &mut GlyphReads) -> Result<BorrowedNames, RedactError> {
+    let mut used = UsedInGlyphs::default();
+    for (_, glyph) in res_dict(doc, font, b"CharProcs").iter().filter(|(name, _)| went(name.as_slice())) {
+        read_glyph(doc, glyph, reads, &mut used)?;
+    }
+    let own = res_dict(doc, font, b"Resources");
+    let named: [(&[u8], _); 6] = [
+        (b"XObject", used.xobjects),
+        (b"Pattern", used.patterns),
+        (b"Shading", used.shadings),
+        (b"ExtGState", used.extgstates),
+        (b"Font", used.fonts),
+        (b"Properties", used.properties),
+    ];
+    let mut borrowed = Vec::new();
+    for (category, names) in named {
+        let held = res_dict(doc, &own, category);
+        borrowed.extend(names.into_iter().filter(|name| !held.contains(name)).map(|name| (category, name)));
+    }
+    Ok(borrowed)
+}
+
+/// Resource dictionaries of every descendant node under `root` in the page tree, bounded by
+/// `MAX_HOLDERS`.
+fn descendant_resources(doc: &Document, root: ObjRef) -> Vec<Dict> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::from([root]);
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let obj = doc.get(node);
+        let Some(d) = obj.as_dict() else { continue };
+        if node != root
+            && let Some(res) = d.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())
+        {
+            found.push(res);
+        }
+        let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
+        if is_pages {
+            let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+            for kid in kids.iter().filter_map(Object::as_ref) {
+                if seen.len() <= MAX_HOLDERS && seen.insert(kid) {
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Resource dictionaries of Form XObjects reachable from `roots`, bounded by `MAX_HOLDERS`.
+fn form_resources_from(doc: &Document, roots: &[Dict]) -> Vec<Dict> {
+    let mut found = Vec::new();
+    let mut pending = roots.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(res) = pending.pop() {
+        for (_, value) in res_dict(doc, &res, b"XObject").iter() {
+            let Some(reference) = value.as_ref() else { continue };
+            if seen.len() > MAX_HOLDERS || !seen.insert(reference) {
+                continue;
+            }
+            let object = doc.get(reference);
+            let Object::Stream(form) = &*object else { continue };
+            if form.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            if let Some(r) = form.dict.get(b"Resources").and_then(|ro| doc.resolve(ro).as_dict().cloned()) {
+                found.push(r.clone());
+                pending.push(r);
+            }
+        }
+    }
+    found
+}
+
+/// What the glyphs of a font that are not `surviving` drew by names of the resources that list the
+/// font.
+fn borrowed_by_removed(
+    doc: &Document,
+    holders: &[(ObjRef, Vec<ObjRef>)],
+    form_holders: &[(ObjRef, Dict)],
+    font_key: &FontKey,
+    font_dict: &Dict,
+    surviving: &HashSet<Vec<u8>>,
+    reads: &mut GlyphReads,
+) -> Result<Vec<ObjRef>, RedactError> {
+    let borrowed = borrowed_names(doc, font_dict, |name| !surviving.contains(name), reads)?;
+    if borrowed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dict_of = |node: ObjRef| doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned());
+    let mut found = Vec::new();
+    for (holder, _) in holders {
+        let Some(res) = dict_of(*holder) else { continue };
+        let mut listed = HashMap::new();
+        collect_type3_fonts(doc, *holder, &res, &mut listed)?;
+        if !listed.contains_key(font_key) {
+            continue;
+        }
+        let mut dicts = vec![res];
+        dicts.extend(descendant_resources(doc, *holder));
+        let forms = form_resources_from(doc, &dicts);
+        dicts.extend(forms);
+        for scope_res in dicts {
+            for (category, name) in &borrowed {
+                if let Some(value) = res_dict(doc, &scope_res, category).get(name) {
+                    found.push(value.as_ref().ok_or_else(|| {
+                        RedactError::Refused("a removed Type 3 glyph drew with something written inside the resources of the page".into())
+                    })?);
+                }
+            }
+        }
+    }
+    for (holder, res) in form_holders {
+        let mut listed = HashMap::new();
+        collect_type3_fonts(doc, *holder, res, &mut listed)?;
+        if !listed.contains_key(font_key) {
+            continue;
+        }
+        for (category, name) in &borrowed {
+            if let Some(value) = res_dict(doc, res, category).get(name) {
+                found.push(value.as_ref().ok_or_else(|| {
+                    RedactError::Refused("a removed Type 3 glyph drew with something written inside the resources of the page".into())
+                })?);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// Add the names the glyph program `glyph` uses to `used`.
+fn read_glyph(doc: &Document, glyph: &Object, reads: &mut GlyphReads, used: &mut UsedInGlyphs) -> Result<(), RedactError> {
+    if let Some(known) = glyph.as_ref().and_then(|r| reads.used.get(&r)) {
+        used.merge(known);
+        return Ok(());
+    }
+    let resolved = doc.resolve(glyph);
+    let Object::Stream(s) = &*resolved else {
+        return Err(RedactError::Refused("a Type 3 font's glyph isn't a stream".into()));
+    };
+    // Past the allowance the cleanup can't be shown complete, and the redaction is refused, as
+    // in `resource_ops`; a glyph that doesn't decode says why.
+    let refused = reads.budget.refused();
+    let data = reads
+        .budget
+        .decode(&doc.with_direct_parms(s))
+        .map_err(|e| if reads.budget.refused() > refused { RedactError::past_glyph_allowance(e) } else { e.into() })?;
+    let mut own = UsedInGlyphs::default();
+    collect_used_resources_in_stream(&data, &mut own)?;
+    used.merge(&own);
+    if let Some(r) = glyph.as_ref() {
+        reads.used.insert(r, own);
+    }
+    Ok(())
+}
+
 /// Unlink the glyph programs of one Type 3 font that no longer draw, then either remove the font
 /// (when no glyph survives) or prune the resources only its surviving glyphs used.
 fn clean_type3_font(
@@ -933,28 +1101,8 @@ fn clean_type3_font(
     let mut f_res = doc.resolve(f_res_val).as_dict().cloned().unwrap_or_default();
 
     let mut used_in_glyphs = UsedInGlyphs::default();
-    for (_, proc_val) in char_procs.iter() {
-        if let Some(used) = proc_val.as_ref().and_then(|r| reads.used.get(&r)) {
-            used_in_glyphs.merge(used);
-            continue;
-        }
-        let resolved = doc.resolve(proc_val);
-        let Object::Stream(s) = &*resolved else {
-            return Err(RedactError::Refused("a Type 3 font's glyph isn't a stream".into()));
-        };
-        // Past the allowance the cleanup can't be shown complete, and the redaction is refused, as
-        // in `resource_ops`; a glyph that doesn't decode says why.
-        let refused = reads.budget.refused();
-        let data = reads
-            .budget
-            .decode(&doc.with_direct_parms(s))
-            .map_err(|e| if reads.budget.refused() > refused { RedactError::past_glyph_allowance(e) } else { e.into() })?;
-        let mut used = UsedInGlyphs::default();
-        collect_used_resources_in_stream(&data, &mut used)?;
-        used_in_glyphs.merge(&used);
-        if let Some(r) = proc_val.as_ref() {
-            reads.used.insert(r, used);
-        }
+    for (_, glyph) in char_procs.iter() {
+        read_glyph(doc, glyph, reads, &mut used_in_glyphs)?;
     }
 
     if prune_type3_font_resources(doc, &mut f_res, &used_in_glyphs) {
@@ -1147,5 +1295,17 @@ mod tests {
             )])),
         )]);
         assert!(collect_type3_fonts(&doc, holder, &direct_gs_res, &mut HashMap::new()).is_err(), "direct ExtGState Type 3 font must refuse");
+    }
+
+    #[test]
+    fn descendant_resources_skips_duplicate_kids() {
+        let mut doc = Document::new_empty();
+        let child =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page")), (b"Resources".to_vec(), Object::Dict(Dict::new()))])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(child), Object::Ref(child)])),
+        ])));
+        assert_eq!(descendant_resources(&doc, pages).len(), 1);
     }
 }

@@ -33,6 +33,40 @@ pub fn paint(ui: &egui::Ui, rect: Rect, name: &str, size: f32, tint: Color32) {
     image(name, size, tint).paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)));
 }
 
+/// A verdict's icon on a ground of its own, so it reads on any row, strip or page: a pass is
+/// platinum on green, a failure red lines on black and a warning black on dark gold with a black
+/// outline (avoiding bright gold directly on platinum). Any other icon is drawn plainly in `tint`.
+pub fn paint_status(ui: &egui::Ui, rect: Rect, name: &str, size: f32, tint: Color32) {
+    let (ground, ink) = status_look(rect, name, size, tint);
+    ui.painter().add(ground);
+    paint(ui, rect, name, size, ink);
+}
+
+/// The ground and the icon's colour for [`paint_status`], on the icon's 24-unit grid.
+fn status_look(rect: Rect, name: &str, size: f32, tint: Color32) -> (egui::Shape, Color32) {
+    let at = |x: f32, y: f32| rect.center() + egui::vec2(x, y) * size / 24.0;
+    let disc = |fill, rim| {
+        egui::Shape::from(egui::epaint::CircleShape { center: rect.center(), radius: size * 10.0 / 24.0, fill, stroke: Stroke::new(1.0, rim) })
+    };
+    match name {
+        "circle-check" => (disc(theme::RHODESIAN_GREEN, theme::PLATINUM), theme::PLATINUM),
+        "circle-x" => (disc(Color32::BLACK, theme::DARK_GOLD), theme::RED),
+        "triangle-alert" => {
+            let corners = vec![at(0.0, -8.5), at(9.0, 8.5), at(-9.0, 8.5)];
+            (egui::Shape::convex_polygon(corners, theme::DARK_GOLD, Stroke::new(1.0, Color32::BLACK)), Color32::BLACK)
+        }
+        _ => (egui::Shape::Noop, tint),
+    }
+}
+
+/// [`paint_status`] as a widget.
+pub fn status(ui: &mut egui::Ui, name: &str, size: f32, tint: Color32) -> Response {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add(image(name, size, status_look(Rect::ZERO, name, size, tint).1));
+    ui.painter().set(ground, status_look(response.rect, name, size, tint).0);
+    response
+}
+
 /// Square icon button: transparent until hovered; `selected` gets the accent treatment.
 /// `tooltip` is both its accessible name and its one tooltip.
 pub fn button(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bool, tooltip: &str) -> Response {
@@ -51,7 +85,7 @@ pub fn labeled_button(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bo
         pressed: Some(clear(t.icon)),
         selected: clear(t.accent_text),
         corner_radius: t.radius.into(),
-        focus_stroke: Stroke::new(1.0, t.accent_text),
+        focus_stroke: Stroke::new(2.0, t.mark),
     };
     let label = if label.is_empty() { name } else { label };
     // The wash eases from the response, so reserve its place under the icon and focus ring.
@@ -60,20 +94,7 @@ pub fn labeled_button(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bo
     let resp = IconButton::new(label, Vec2::splat(box_size), &style).selected(selected).show(ui, |_, rect, tint| painted = Some((rect, tint)));
     if let Some((rect, tint)) = painted {
         let press = theme::Press::track(ui, &resp);
-        let mut shapes = Vec::with_capacity(2);
-        let fill = press.wash_color(&t, selected);
-        if fill.a() > 0 {
-            shapes.push(egui::Shape::rect_filled(rect, t.radius, fill));
-        }
-        if selected {
-            shapes.push(egui::Shape::rect_stroke(
-                rect.shrink(0.5),
-                t.radius,
-                Stroke::new(1.0, t.accent.gamma_multiply(0.45)),
-                egui::StrokeKind::Inside,
-            ));
-        }
-        ui.painter().set(wash, egui::Shape::Vec(shapes));
+        ui.painter().set(wash, egui::Shape::Vec(press.wash_shapes(&t, rect, t.radius, selected, false)));
         // The glyph shrinks a little and drops a pixel while the pointer is down.
         let size = (box_size * 0.5).round() * (1.0 - 0.08 * press.down);
         paint(ui, rect.translate(press.offset()), name, size, tint);
@@ -95,6 +116,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_verdict_has_a_ground_of_its_own() {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::splat(24.0));
+        let look = |name| status_look(rect, name, 24.0, Color32::BLUE);
+        let disc =
+            |fill, rim| egui::Shape::from(egui::epaint::CircleShape { center: rect.center(), radius: 10.0, fill, stroke: Stroke::new(1.0, rim) });
+        assert_eq!(look("circle-check"), (disc(theme::RHODESIAN_GREEN, theme::PLATINUM), theme::PLATINUM));
+        assert_eq!(look("circle-x"), (disc(Color32::BLACK, theme::DARK_GOLD), theme::RED));
+        assert_eq!(look("clock"), (egui::Shape::Noop, Color32::BLUE));
+        let (ground, ink) = look("triangle-alert");
+        let corners = vec![egui::pos2(22.0, 23.5), egui::pos2(31.0, 40.5), egui::pos2(13.0, 40.5)];
+        assert_eq!((ground, ink), (egui::Shape::convex_polygon(corners, theme::DARK_GOLD, Stroke::new(1.0, Color32::BLACK)), Color32::BLACK));
+        // At half the size the ground halves with the icon.
+        assert_eq!(
+            status_look(rect, "circle-x", 12.0, Color32::BLUE).0,
+            egui::Shape::from(egui::epaint::CircleShape {
+                center: rect.center(),
+                radius: 5.0,
+                fill: Color32::BLACK,
+                stroke: Stroke::new(1.0, theme::DARK_GOLD),
+            })
+        );
     }
 
     #[test]

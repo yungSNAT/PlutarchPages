@@ -43,7 +43,7 @@ pub(super) fn color32(color: [f64; 3]) -> Color32 {
 }
 
 /// The dark box behind text too pale to read on white.
-pub(super) const DARK_EDITOR_FILL: Color32 = Color32::from_gray(0x26);
+pub(super) const DARK_EDITOR_FILL: Color32 = crate::theme::ONYX;
 
 /// WCAG relative luminance of an sRGB colour.
 pub(super) fn luminance(c: Color32) -> f32 {

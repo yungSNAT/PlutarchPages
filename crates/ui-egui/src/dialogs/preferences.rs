@@ -64,22 +64,15 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                         first_match_resp = Some(resp.clone());
                     }
 
-                    if is_active {
-                        ui.painter().rect(rect, CornerRadius::same(12), t.accent, Stroke::NONE, egui::StrokeKind::Inside);
-                    } else {
-                        let press = theme::Press::track(ui, &resp);
-                        let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-                        ui.painter().rect(rect, CornerRadius::same(12), fill, Stroke::NONE, egui::StrokeKind::Inside);
-                    }
+                    // The ring below marks the focus.
+                    let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
+                    let (fill, stroke) =
+                        if is_active { press.accent(t) } else { (press.fill(Color32::TRANSPARENT, t.hover, t.pressed), press.edge(t, Stroke::NONE)) };
+                    ui.painter().rect(rect, CornerRadius::same(12), fill, stroke, egui::StrokeKind::Inside);
                     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
                     if resp.has_focus() {
-                        ui.painter().rect_stroke(
-                            rect.expand(1.0),
-                            CornerRadius::same(13),
-                            Stroke::new(2.0, t.accent_text),
-                            egui::StrokeKind::Outside,
-                        );
+                        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(13), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
                     }
 
                     let resp = theme::hand(resp);
@@ -106,17 +99,14 @@ pub fn toggle_pill_query(ui: &mut egui::Ui, t: &Tokens, active: &mut bool, label
     let (rect, resp) = ui.allocate_exact_size(vec2(w + 20.0, 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, is_active, label));
 
-    let (fill, stroke) = if is_active {
-        (t.accent, Stroke::NONE)
-    } else {
-        let press = theme::Press::track(ui, &resp);
-        (press.fill(t.field, t.hover, t.pressed), Stroke::new(1.0, t.border))
-    };
+    let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
+    let (fill, stroke) =
+        if is_active { press.accent(t) } else { (press.fill(t.field, t.hover, t.pressed), press.edge(t, Stroke::new(1.0, t.border))) };
     ui.painter().rect(rect, CornerRadius::same(13), fill, stroke, egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
     if resp.has_focus() {
-        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(14), Stroke::new(2.0, t.accent_text), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(1.0), CornerRadius::same(14), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
     }
 
     let resp = theme::hand(resp);
@@ -133,7 +123,7 @@ fn layout_pill_label(ui: &egui::Ui, label: &str, query: &str, font: egui::FontId
     if ranges.is_empty() {
         crate::bidi::layout_ui(ui, label.to_owned(), font, normal_color)
     } else {
-        let (job, _) = create_highlight_job(label, &ranges, font, normal_color);
+        let (job, _) = create_highlight_job(label, &ranges, font, normal_color, Tokens::get(ui.ctx()).dark());
         ui.painter().layout_job(job)
     }
 }
@@ -158,7 +148,7 @@ pub fn preference_card<R>(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if let Some(ic) = icon {
-                    ui.add(icons::image(ic, 16.0, t.accent));
+                    ui.add(icons::image(ic, 16.0, t.mark));
                 }
                 ctx.card_title(ui, title, t);
             });
@@ -241,19 +231,27 @@ pub fn find_match_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Builds an `egui::text::LayoutJob` with yellow background for matching spans.
+/// Builds an `egui::text::LayoutJob` highlighting matching spans in palette colours for the theme.
 pub fn create_highlight_job(
     text: &str,
     ranges: &[(usize, usize)],
     normal_font: egui::FontId,
     normal_color: Color32,
+    dark: bool,
 ) -> (egui::text::LayoutJob, usize) {
     let mut job = egui::text::LayoutJob::default();
     let normal_format = egui::text::TextFormat { font_id: normal_font.clone(), color: normal_color, ..Default::default() };
+    let (hit_fg, hit_bg) = if dark {
+        (Color32::BLACK, crate::theme::BRIGHT_GOLD)
+    } else if normal_color == crate::theme::PLATINUM {
+        (Color32::BLACK, crate::theme::PLATINUM)
+    } else {
+        (crate::theme::PLATINUM, crate::theme::TYRIAN_PURPLE)
+    };
     let highlight_format = egui::text::TextFormat {
         font_id: egui::FontId::new(normal_font.size, egui::FontFamily::Proportional),
-        color: Color32::BLACK,
-        background: crate::theme::BRIGHT_GOLD,
+        color: hit_fg,
+        background: hit_bg,
         ..Default::default()
     };
 
@@ -279,12 +277,12 @@ pub fn create_highlight_job(
 }
 
 /// Creates a `WidgetText` highlighting `query` in `text` and returning match count.
-pub fn highlight_widget_text(text: &str, query: &str, normal_font: egui::FontId, normal_color: Color32) -> (egui::WidgetText, usize) {
+pub fn highlight_widget_text(text: &str, query: &str, normal_font: egui::FontId, normal_color: Color32, dark: bool) -> (egui::WidgetText, usize) {
     let ranges = find_match_ranges(text, query);
     if ranges.is_empty() {
         (egui::WidgetText::from(egui::RichText::new(text).font(normal_font).color(normal_color)), 0)
     } else {
-        let (job, count) = create_highlight_job(text, &ranges, normal_font, normal_color);
+        let (job, count) = create_highlight_job(text, &ranges, normal_font, normal_color, dark);
         (egui::WidgetText::from(job), count)
     }
 }
@@ -310,7 +308,7 @@ impl<'a> PrefSearchContext<'a> {
     }
 
     pub fn checkbox(&mut self, ui: &mut egui::Ui, checked: &mut bool, label: &str, t: &Tokens) -> egui::Response {
-        let (widget_text, count) = highlight_widget_text(label, self.query, theme::regular(13.0), t.text);
+        let (widget_text, count) = highlight_widget_text(label, self.query, theme::regular(13.0), t.text, t.dark());
         self.total_matches += count;
         let resp = ui.add(widgets::checkbox(checked, widget_text));
         self.scroll_if_first_match(&resp, count);
@@ -318,7 +316,7 @@ impl<'a> PrefSearchContext<'a> {
     }
 
     pub fn label(&mut self, ui: &mut egui::Ui, text: &str, font: egui::FontId, color: Color32) -> egui::Response {
-        let (widget_text, count) = highlight_widget_text(text, self.query, font, color);
+        let (widget_text, count) = highlight_widget_text(text, self.query, font, color, Tokens::get(ui.ctx()).dark());
         self.total_matches += count;
         let resp = ui.label(widget_text);
         self.scroll_if_first_match(&resp, count);
@@ -331,6 +329,14 @@ impl<'a> PrefSearchContext<'a> {
 
     pub fn label_secondary(&mut self, ui: &mut egui::Ui, text: &str, t: &Tokens) -> egui::Response {
         self.label(ui, text, theme::regular(11.5), t.text_muted)
+    }
+
+    /// [`crate::widgets::problem`] with the search's matches highlighted.
+    pub fn problem(&mut self, ui: &mut egui::Ui, text: &str, t: &Tokens) {
+        ui.horizontal_top(|ui| {
+            icons::status(ui, "circle-x", 16.0, t.danger);
+            self.label(ui, text, theme::regular(13.0), t.danger);
+        });
     }
 
     pub fn card_title(&mut self, ui: &mut egui::Ui, title: &str, t: &Tokens) -> egui::Response {
@@ -981,7 +987,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
                 ctx.label_secondary(ui, &today_str, t);
             }
             Err(e) => {
-                ctx.label(ui, &e, theme::regular(13.0), t.danger);
+                ctx.problem(ui, &e, t);
             }
         };
     });
@@ -991,7 +997,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
             tl!("{chars} can't be written into the PDF yet: Fill & Sign text is Western European only. Pick a numeric format such as dd.mm.yyyy."),
             &[("chars", &bad)],
         );
-        ctx.label(ui, &bad_msg, theme::regular(13.0), t.danger);
+        ctx.problem(ui, &bad_msg, t);
     }
     ui.horizontal(|ui| {
         let label = ctx.label_primary(ui, tl!("Language"), t);
@@ -1057,7 +1063,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
                 let button = egui::Button::new(sample)
                     .fill(Color32::from_rgb(params.background[0], params.background[1], params.background[2]))
                     .min_size(vec2(90.0, 40.0))
-                    .stroke(Stroke::new(if mode == name { 2.0 } else { 1.0 }, if mode == name { t.accent } else { t.border }));
+                    .stroke(Stroke::new(if mode == name { 2.0 } else { 1.0 }, if mode == name { t.mark } else { t.border }));
                 let response = ui.add(button);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, mode == name, tl!(label)));
                 if response.clicked() {
@@ -1142,5 +1148,34 @@ mod tests {
         let ranges4 = find_match_ranges(text, "ımzala");
         assert_eq!(ranges4.len(), 1);
         assert_eq!(text.get(ranges4[0].0..ranges4[0].1), Some("İmzala"));
+    }
+
+    #[test]
+    fn highlight_jobs_and_focused_pills_use_readable_palette_pairs() {
+        let (dark_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), theme::PLATINUM, true);
+        assert_eq!((dark_job.sections[0].format.color, dark_job.sections[0].format.background), (Color32::BLACK, theme::BRIGHT_GOLD));
+        let (active_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), theme::PLATINUM, false);
+        assert_eq!((active_job.sections[0].format.color, active_job.sections[0].format.background), (Color32::BLACK, theme::PLATINUM));
+        let (quiet_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), Color32::BLACK, false);
+        assert_eq!((quiet_job.sections[0].format.color, quiet_job.sections[0].format.background), (theme::PLATINUM, theme::TYRIAN_PURPLE));
+
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(200.0, 80.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, active: &mut bool| {
+                if !ready {
+                    theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let t = Tokens::get(ui.ctx());
+                let (_, resp) = toggle_pill_query(ui, &t, active, "Alpha", "al");
+                resp.request_focus();
+            },
+            false,
+        );
+        h.run_steps(2);
+        let mark = Tokens::get(&h.ctx).mark;
+        let focused = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(2.0, mark)));
+        assert!(focused, "a focused pill draws its focus ring");
     }
 }

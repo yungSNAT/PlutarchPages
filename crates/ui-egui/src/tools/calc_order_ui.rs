@@ -348,34 +348,22 @@ struct Palette {
     warn: (Color32, Color32, Color32, Color32),
     good: (Color32, Color32, Color32),
     looped: (Color32, Color32, Color32, Color32),
-    /// A step's fill and number, and the caption colour, by tone.
+    /// A step's fill and number, by tone.
     step_ok: (Color32, Color32),
     step_late: (Color32, Color32),
     step_loop: (Color32, Color32),
 }
 
 impl Palette {
-    /// Fill, border, title and text of each card; light and dark pass 4.5:1 for their text.
-    fn new(dark: bool) -> Self {
-        let c = Color32::from_rgb;
-        if dark {
-            Palette {
-                warn: (c(0x3A, 0x2E, 0x17), c(0x6B, 0x53, 0x21), c(0xF2, 0xC2, 0x6B), c(0xE6, 0xD7, 0xB8)),
-                good: (c(0x1D, 0x33, 0x26), c(0x2F, 0x5C, 0x40), c(0x8F, 0xD6, 0xA8)),
-                looped: (c(0x3D, 0x20, 0x22), c(0x6E, 0x32, 0x36), c(0xF1, 0x9A, 0x9E), c(0xE9, 0xC9, 0xCB)),
-                step_ok: (c(0x3A, 0x3A, 0x40), c(0xD4, 0xD4, 0xDA)),
-                step_late: (c(0x4A, 0x3A, 0x1A), c(0xF2, 0xC2, 0x6B)),
-                step_loop: (c(0x4A, 0x22, 0x24), c(0xF1, 0x9A, 0x9E)),
-            }
-        } else {
-            Palette {
-                warn: (c(0xFF, 0xF6, 0xE5), c(0xF2, 0xD9, 0xA6), c(0x8A, 0x51, 0x00), c(0x4A, 0x3A, 0x1E)),
-                good: (c(0xEE, 0xF8, 0xF1), c(0xBF, 0xE3, 0xCC), c(0x1E, 0x6B, 0x3C)),
-                looped: (c(0xFD, 0xF0, 0xF0), c(0xF1, 0xC4, 0xC6), c(0xA8, 0x1E, 0x25), c(0x5A, 0x2A, 0x2D)),
-                step_ok: (c(0xED, 0xED, 0xF0), c(0x3A, 0x3A, 0x42)),
-                step_late: (c(0xFF, 0xF0, 0xD6), c(0x8A, 0x51, 0x00)),
-                step_loop: (c(0xFD, 0xE8, 0xE8), c(0xC2, 0x26, 0x2E)),
-            }
+    /// Fill, border, title and text of each card.
+    fn new(t: &Tokens) -> Self {
+        Self {
+            warn: (t.card, t.border, t.warning, t.text_muted),
+            good: (theme::RHODESIAN_GREEN, t.success, theme::PLATINUM),
+            looped: (t.card, theme::RED, t.danger, t.text_muted),
+            step_ok: (theme::SLATE, theme::PLATINUM),
+            step_late: (Color32::BLACK, theme::BRIGHT_GOLD),
+            step_loop: (theme::CRIMSON, theme::PLATINUM),
         }
     }
 
@@ -429,9 +417,8 @@ fn card_text(ui: &mut egui::Ui, text: &str, colour: Color32) {
 }
 
 /// A word that acts: "Undo", "Edit total's formula".
-fn text_button(ui: &mut egui::Ui, text: &str, t: &Tokens) -> bool {
-    let resp =
-        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::semibold(12.5)).color(t.accent_text)).selectable(false).sense(Sense::click()));
+fn text_button(ui: &mut egui::Ui, text: &str, colour: Color32) -> bool {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::semibold(12.5)).color(colour)).selectable(false).sense(Sense::click()));
     theme::hand(resp).clicked()
 }
 
@@ -490,13 +477,13 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
             }
             if editable
                 && let Some((first, _)) = missing.first()
-                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t)
+                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t.accent_text)
             {
                 act = Some(Act::EditFormula((*first).to_owned()));
             }
             // The all-clear, which carries Undo after a reorder, stays hidden while a formula is
             // broken, so Undo is offered here.
-            if undo && text_button(ui, tl!("Undo"), t) {
+            if undo && text_button(ui, tl!("Undo"), t.accent_text) {
                 act = Some(Act::Undo);
             }
         });
@@ -560,7 +547,7 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
                 tl!("Every field outside a loop calculates after the fields it reads.")
             };
             card_title(ui, "check", said, colour);
-            if undo && text_button(ui, tl!("Undo"), t) {
+            if undo && text_button(ui, tl!("Undo"), colour) {
                 act = Some(Act::Undo);
             }
         });
@@ -577,7 +564,7 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
             card_text(ui, tl!("No order can fix a loop. Change one of the formulas."), text);
             if editable
                 && let Some(first) = members.first()
-                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t)
+                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t.accent_text)
             {
                 act = Some(Act::EditFormula((*first).to_owned()));
             }
@@ -652,7 +639,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
         return;
     }
     let editable = doc.allows_modification();
-    let pal = Palette::new(ui.visuals().dark_mode);
+    let pal = Palette::new(t);
     let mut act = cards(ui, t, &pal, order, editable, doc.can_undo() == Some("Set calculation order"));
 
     widgets::section_title(ui, tl!("Order · top calculates first"));
@@ -720,24 +707,24 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 let body = rect.translate(press.offset());
                 let (fill, number) = pal.step(row.tone);
                 let step = pos2(body.left() + 19.0, body.center().y);
-                ui.painter().circle_filled(step, 11.0, fill);
+                ui.painter().circle(step, 11.0, fill, if row.tone == Tone::Late { Stroke::new(1.0, theme::DARK_GOLD) } else { Stroke::NONE });
                 ui.painter().text(step, Align2::CENTER_CENTER, (k + 1).to_string(), theme::semibold(11.0), number);
                 let top = body.top() + 15.0;
                 let bottom = body.top() + 31.0;
                 let text_x = body.left() + 38.0;
                 let value_end = arrows_x - 4.0;
                 let caption = match row.tone {
-                    Tone::Missing => Some((tl!("Missing field"), pal.step_loop.1)),
-                    Tone::Loop => Some((tl!("Loop"), pal.step_loop.1)),
-                    Tone::Late => Some((tl!("Too early"), pal.step_late.1)),
-                    Tone::Ok if !f.listed => Some((tl!("Not in order"), pal.step_late.1)),
+                    Tone::Missing => Some((tl!("Missing field"), t.danger)),
+                    Tone::Loop => Some((tl!("Loop"), t.danger)),
+                    Tone::Late => Some((tl!("Too early"), t.warning)),
+                    Tone::Ok if !f.listed => Some((tl!("Not in order"), t.warning)),
                     Tone::Ok if f.issues.contains(&CalculationIssue::BuiltNames) => Some((tl!("Unchecked reads"), t.text_muted)),
                     Tone::Ok => None,
                 };
                 let value_font = theme::medium(13.0);
                 let value = widgets::fit_line(&row.value, (value_end - text_x) * 0.4, |s| widgets::text_width(ui, s, &value_font));
                 let value_w = widgets::text_width(ui, &value, &value_font);
-                let value_colour = if row.tone == Tone::Late { pal.step_late.1 } else { t.text };
+                let value_colour = if row.tone == Tone::Late { t.warning } else { t.text };
                 ui.painter().text(pos2(value_end, top), Align2::RIGHT_CENTER, value, value_font, value_colour);
                 let caption_w = caption.map_or(0.0, |(c, colour)| {
                     let font = theme::semibold(10.5);
@@ -922,11 +909,11 @@ pub(crate) fn paint_page(
     }
     let related = focused.as_ref().map(|(_, related)| related as Related<'_>);
     for (k, r, tone) in steps(&listed, &by_obj, related) {
-        // Platinum is under 4.5:1 on the gold and red fills; black reads on both.
+        // Platinum is under 4.5:1 on dark gold, where black reads.
         let (fill, ink) = match tone {
             Tone::Ok => (STEP, theme::PLATINUM),
             Tone::Late => (LINK_LATE, Color32::BLACK),
-            Tone::Loop | Tone::Missing => (LINK_LOOP, Color32::BLACK),
+            Tone::Loop | Tone::Missing => (theme::CRIMSON, theme::PLATINUM),
         };
         // No bigger than the field, so a small one keeps its contents in view.
         let radius = (8.0 * zoom).clamp(6.5, 10.0).min((r.height() * 0.6).max(5.0));

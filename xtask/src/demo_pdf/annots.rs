@@ -159,10 +159,10 @@ impl Annotator {
 
     fn text_markup(&mut self, doc: &mut Document, page: ObjectId, kind: Kind, r: Rect) -> Dictionary {
         let (subtype, color, contents) = match kind {
-            Kind::Highlight => ("Highlight", colors::HIGHLIGHT, "Key phrase - keep this wording."),
+            Kind::Highlight => ("Highlight", colors::GOLD, "Key phrase - keep this wording."),
             Kind::Underline => ("Underline", colors::BLUE, "Please cite a source for this claim."),
             Kind::StrikeOut => ("StrikeOut", colors::ACCENT, "Redundant; suggest deleting."),
-            _ => ("Squiggly", colors::TEAL, "Check the spelling here."),
+            _ => ("Squiggly", colors::PURPLE, "Check the spelling here."),
         };
         let mut dict = self.base(subtype, r, color, AUTHOR, contents, page);
         // QuadPoints order used by every mainstream viewer: TL, TR, BL, BR.
@@ -220,10 +220,10 @@ impl Annotator {
         dict
     }
 
-    fn note_icon(&self, doc: &mut Document, r: Rect, fill: Rgb) -> ObjectId {
+    fn note_icon(&self, doc: &mut Document, r: Rect) -> ObjectId {
         let (w, h) = (r.w(), r.h());
         let mut c = Content::new();
-        c.fill_color(fill).stroke_color(colors::INK).line_width(0.8).rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, 3.0).fill_stroke();
+        c.fill_color(colors::GOLD).stroke_color(colors::INK).line_width(0.8).rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, 3.0).fill_stroke();
         c.line_width(1.0).round_caps();
         for i in 1..=3 {
             let y = h - 0.5 - (h - 1.0) * i as f32 / 4.2;
@@ -240,7 +240,7 @@ impl Annotator {
         dict.set("F", 28); // Print | NoZoom | NoRotate
         dict.set("Name", "Comment");
         dict.set("Open", false);
-        let icon = self.note_icon(doc, r, Rgb::hex(0xffd866));
+        let icon = self.note_icon(doc, r);
         dict.set("AP", dictionary! { "N" => icon });
 
         let popup = doc.add_object(dictionary! {
@@ -257,7 +257,7 @@ impl Annotator {
         let mut reply = self.base(
             "Text",
             r,
-            colors::TEAL,
+            colors::PURPLE,
             AUTHOR_2,
             "Agreed - and the appearance stream draws the icon, so every viewer shows the same thing.",
             page,
@@ -269,7 +269,7 @@ impl Annotator {
         reply.set("AP", dictionary! { "N" => icon });
         let reply_id = doc.add_object(reply);
 
-        let mut state = self.base("Text", r, colors::TEAL, AUTHOR, "Accepted set by PdfCraft Reviewer", page);
+        let mut state = self.base("Text", r, colors::PASSED, AUTHOR, "Accepted set by PdfCraft Reviewer", page);
         state.set("F", 30); // hidden: review-state annotations are shown only in the comments list
         state.set("Name", "Comment");
         state.set("IRT", self_id);
@@ -288,7 +288,7 @@ impl Annotator {
         dict.set("F", 28);
         dict.set("Name", "Note");
         dict.set("Open", false);
-        let icon = self.note_icon(doc, r, Rgb::hex(0xffd866));
+        let icon = self.note_icon(doc, r);
         dict.set("AP", dictionary! { "N" => icon });
         let id = doc.new_object_id();
         let popup = doc.add_object(dictionary! {
@@ -304,13 +304,13 @@ impl Annotator {
         let lines = ["FreeText: typed straight onto", "the page, with a /DA and rich text."];
         let contents = lines.join(" ");
         let mut dict = self.base("FreeText", r, colors::FIELD, AUTHOR, &contents, page);
-        dict.set("DA", Object::string_literal("/Helv 9 Tf 0.086 0.129 0.231 rg"));
-        dict.set("DS", Object::string_literal("font: Helvetica,sans-serif 9.0pt; text-align:left; color:#16213B"));
+        dict.set("DA", Object::string_literal("/Helv 9 Tf 0 g"));
+        dict.set("DS", Object::string_literal("font: Helvetica,sans-serif 9.0pt; text-align:left; color:#000000"));
         dict.set(
             "RC",
             text(
                 "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\"><p><b>FreeText:</b> \
-                 typed straight onto the page, with a /DA and <span style=\"color:#E4572E\">rich text</span>.</p></body>",
+                 typed straight onto the page, with a /DA and <span style=\"color:#990024\">rich text</span>.</p></body>",
             ),
         );
         dict.set("Q", 0);
@@ -354,9 +354,9 @@ impl Annotator {
 
     fn shape(&mut self, doc: &mut Document, page: ObjectId, kind: Kind, r: Rect) -> Dictionary {
         let (subtype, stroke, fill, contents) = if kind == Kind::Square {
-            ("Square", colors::TEAL, Rgb::hex(0xd8efe9), "Square annotation, dashed border, tinted interior.")
+            ("Square", colors::PURPLE, colors::NEUTRAL, "Square annotation, dashed border, tinted interior.")
         } else {
-            ("Circle", colors::ACCENT, Rgb::hex(0xfbeccc), "Circle annotation with interior colour.")
+            ("Circle", colors::ACCENT, colors::GOLD, "Circle annotation with interior colour.")
         };
         let bw = 2.0;
         let mut dict = self.base(subtype, r, stroke, AUTHOR, contents, page);
@@ -407,7 +407,7 @@ impl Annotator {
             c.line_to(x, y);
         }
         if kind == Kind::Polygon {
-            let fill = Rgb::hex(0xdbe6fa);
+            let fill = colors::PAPER;
             dict.set("IC", fill.array());
             c.close().fill_color(fill).fill_stroke();
         } else {
@@ -461,7 +461,7 @@ impl Annotator {
     }
 
     fn stamp(&mut self, doc: &mut Document, page: ObjectId, r: Rect) -> Dictionary {
-        let green = Rgb::hex(0x1d7f4e);
+        let green = colors::PASSED;
         let mut dict = self.base("Stamp", r, green, AUTHOR, "Approved for the showcase.", page);
         dict.set("Name", "PdfCraftApproved");
         dict.set("CA", 0.92);
@@ -641,6 +641,10 @@ mod tests {
             let built = ann.build(&mut doc, page, self_id, kind, box_rect);
             assert_eq!(built.dict.get(b"Subtype").unwrap().as_name().unwrap(), subtype);
             assert!(built.dict.has(b"AP"));
+            if matches!(kind, Kind::Polygon | Kind::PolyLine) {
+                assert_eq!(built.dict.has(b"IC"), kind == Kind::Polygon);
+                assert_eq!(built.dict.has(b"LE"), kind == Kind::PolyLine);
+            }
             assert_eq!(built.extra.len(), extra_len);
             doc.objects.insert(self_id, Object::Dictionary(built.dict));
         }

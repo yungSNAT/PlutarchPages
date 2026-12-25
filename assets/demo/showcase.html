@@ -36,18 +36,34 @@
 @font-face { font-display: swap; font-family: "PC Gowun"; src: url("{{FONTS}}/GowunBatang-Regular.ttf"); }
 @font-face { font-display: swap; font-family: "PC Emoji"; src: url("{{FONTS}}/NotoColorEmoji-Regular.ttf"); }
 
+/* CPAL entries used by the ten glyphs below in the pinned Noto Color Emoji. */
+@font-palette-values --showcase {
+  font-family: "PC Emoji";
+  override-colors:
+    235 #66023C, 523 #66023C, 540 #005EB8, 599 #005EB8, 658 #005EB8,
+    742 #2A2727, 802 #005EB8, 961 #66023C, 1001 #000000, 1074 #2A2727,
+    1236 #66023C, 1247 #2A2727, 1409 #005EB8, 1607 #702963, 1805 #5B5B63,
+    1913 #0F4B32, 2059 #005EB8, 2164 #5B5B63, 2195 #2A2727, 2276 #9B7735,
+    2305 #005EB8, 2339 #005EB8, 2395 #005EB8, 2412 #005EB8, 2458 #005EB8,
+    2803 #FFD32A, 2900 #9B7735, 3060 #66023C, 3083 #66023C, 3127 #66023C,
+    3142 #A8A8B4, 3182 #A8A8B4, 3236 #9B7735, 3355 #A8A8B4, 3361 #5B5B63,
+    3553 #E5E4E2, 3636 #A8A8B4, 3659 #FFD32A, 3792 #66023C, 3864 #E5E4E2, 3884 #9B7735,
+    4217 #9B7735, 4414 #9B7735, 4542 #FFD32A, 4682 #990024, 4838 #E5E4E2,
+    4955 #FFD32A, 5015 #990024, 5265 #990024, 5359 #E5E4E2, 5837 #990024,
+    5938 #9B7735, 5939 #9B7735, 6089 #FFD32A, 6320 #FFD32A, 6393 #E5E4E2;
+}
+
 @page { size: Letter; margin: 0; }
 
 :root {
-  --ink: #16213b;
-  --ink-2: #4a5268;
-  --ink-3: #7b8196;
-  --paper: #fbf8f2;
-  --rule: #e2dccf;
-  --accent: #e4572e;
-  --blue: #2a6fdb;
-  --teal: #1a9e8f;
-  --gold: #e9a100;
+  --ink: #000000;
+  --ink-2: #2A2727;
+  --ink-3: #5B5B63;
+  --paper: #E5E4E2;
+  --rule: #9B7735;
+  --accent: #990024;
+  --blue: #005EB8;
+  --purple: #66023C;
   --serif: "PC Garamond", serif;
   --display: "PC Playfair", serif;
   --sans: "PC Inter", sans-serif;
@@ -123,11 +139,11 @@ h3 {
 small, .small { font-size: 8pt; }
 
 /* ---------- cover ---------- */
-.cover { background: #0f1830; color: #f6f1e7; padding: 0; }
+.cover { background: #000000; color: #E5E4E2; padding: 0; }
 .cover svg.bg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .cover .inner { position: absolute; left: 0.9in; right: 0.9in; top: 1.05in; bottom: 0.9in; }
 .cover .edition {
-  font: 600 8pt var(--sans); letter-spacing: 0.4em; text-transform: uppercase; color: #f2c14e;
+  font: 600 8pt var(--sans); letter-spacing: 0.4em; text-transform: uppercase; color: #FFD32A;
 }
 .cover h1 {
   margin-top: 2.2in;
@@ -135,30 +151,29 @@ small, .small { font-size: 8pt; }
   font-size: 88pt; line-height: 0.9; letter-spacing: -0.02em;
 }
 .cover h1 .it { font-style: italic; }
-.cover .grad {
+.cover .tagline {
   display: inline-block;
   font: 700 30pt/1.1 var(--ui); letter-spacing: -0.01em;
-  background: linear-gradient(90deg, #f2c14e 0%, #f08a5d 45%, #e4572e 70%, #b83b5e 100%);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
+  color: #FFD32A;
   margin-top: 14pt;
 }
 .cover .sub {
   margin-top: 18pt; max-width: 4.6in;
-  font: italic 14pt/1.45 var(--serif); color: #d9d3c7;
+  font: italic 14pt/1.45 var(--serif); color: #E5E4E2;
 }
 .cover .meta {
   position: absolute; bottom: 0; left: 0; right: 0;
   display: flex; justify-content: space-between; align-items: flex-end;
-  font: 500 8pt/1.5 var(--sans); letter-spacing: 0.08em; color: #a9b0c4;
-  border-top: 0.5pt solid rgba(246,241,231,0.25); padding-top: 10pt;
+  font: 500 8pt/1.5 var(--sans); letter-spacing: 0.08em; color: #E5E4E2;
+  border-top: 0.5pt solid #9B7735; padding-top: 10pt;
 }
-.cover .meta strong { color: #f6f1e7; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; }
+.cover .meta strong { color: #E5E4E2; font-weight: 600; letter-spacing: 0.2em; text-transform: uppercase; }
 
 /* ---------- contents ---------- */
 .toc { list-style: none; padding: 0; margin: 24pt 0 0; counter-reset: toc; }
 .toc li {
   display: grid; grid-template-columns: 0.55in 1fr auto; align-items: baseline;
-  padding: 5.5pt 0; border-bottom: 0.5pt solid var(--rule);
+  padding: 4.5pt 0; border-bottom: 0.5pt solid var(--rule);
 }
 .toc .n { font: 400 20pt var(--display); color: var(--accent); font-feature-settings: "lnum"; }
 .toc a { color: var(--ink); }
@@ -231,12 +246,12 @@ sup.fn { font: 600 6.5pt var(--sans); color: var(--accent); vertical-align: supe
 
 /* ---------- expressive ---------- */
 .fx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14pt 22pt; }
-.fx { border: 0.5pt solid var(--rule); border-radius: 6pt; padding: 12pt 14pt 10pt; background: #fffdf8; position: relative; overflow: hidden; height: 1.5in; }
+.fx { border: 0.5pt solid var(--rule); border-radius: 6pt; padding: 12pt 14pt 10pt; background: #E5E4E2; position: relative; overflow: hidden; height: 1.5in; }
 .fx .caption { position: absolute; bottom: 8pt; left: 14pt; right: 14pt; }
-.shadow { font: 800 40pt var(--sans); color: #fffdf8; letter-spacing: -0.02em; text-shadow: 3pt 3pt 0 rgba(228,87,46,0.55), 6pt 6pt 0 rgba(42,111,219,0.35), 0 0 1pt rgba(22,33,59,0.9); }
-.rot { position: absolute; top: 12pt; right: 14pt; transform: rotate(-12deg); font: 700 13pt var(--sans); color: #fff; background: var(--accent); padding: 3pt 10pt; letter-spacing: 0.2em; }
+.shadow { font: 800 40pt var(--sans); color: var(--ink); letter-spacing: -0.02em; text-shadow: 3pt 3pt 0 rgba(153,0,36,0.55), 6pt 6pt 0 rgba(0,94,184,0.35), 0 0 1pt rgba(229,228,226,0.9); }
+.rot { position: absolute; top: 12pt; right: 14pt; transform: rotate(-12deg); font: 700 13pt var(--sans); color: #E5E4E2; background: var(--accent); padding: 3pt 10pt; letter-spacing: 0.2em; }
 .skew { display: inline-block; transform: skewX(-18deg); font: 700 24pt var(--sans); background: var(--ink); color: var(--paper); padding: 2pt 14pt; }
-.vert-stack { font: 600 9pt var(--sans); letter-spacing: 0.3em; writing-mode: vertical-rl; transform: rotate(180deg); position: absolute; left: 12pt; top: 12pt; color: var(--teal); text-transform: uppercase; }
+.vert-stack { font: 600 9pt var(--sans); letter-spacing: 0.3em; writing-mode: vertical-rl; transform: rotate(180deg); position: absolute; left: 12pt; top: 12pt; color: var(--purple); text-transform: uppercase; }
 .outline-text { font: 700 34pt/1.1 var(--sans); color: transparent; -webkit-text-stroke: 1pt var(--ink); letter-spacing: 0.02em; }
 .tracked { font: 400 9pt var(--sans); letter-spacing: 0.6em; text-transform: uppercase; color: var(--ink-2); }
 
@@ -252,38 +267,38 @@ sup.fn { font: 600 6.5pt var(--sans); color: var(--accent); vertical-align: supe
   border-right: 3pt solid var(--accent); padding-right: 8pt; color: var(--ink);
 }
 .jp-wrap { display: flex; gap: 18pt; align-items: flex-start; }
-.emoji { font: 24pt/1.2 "PC Emoji", sans-serif; letter-spacing: 4pt; }
+.emoji { font: 24pt/1.2 "PC Emoji", sans-serif; font-palette: --showcase; letter-spacing: 4pt; }
 
 /* ---------- math ---------- */
 math { font-family: "PC Math", math; font-size: 15pt; }
 .eqs { display: grid; grid-template-columns: 1fr 1fr; gap: 12pt 24pt; }
-.eq { border-left: 2pt solid var(--teal); padding: 6pt 0 6pt 14pt; }
+.eq { border-left: 2pt solid var(--purple); padding: 6pt 0 6pt 14pt; }
 .eq .caption { margin-top: 6pt; }
 .eq math[display="block"] { margin: 4pt 0; }
 
 /* ---------- graphics ---------- */
-.gfx { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16pt 14pt; }
+.gfx { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10pt 14pt; }
 .gfx figure { margin: 0; }
 .gfx svg { width: 100%; height: auto; display: block; border-radius: 4pt; }
-.blend { position: relative; height: 1.5in; background: #fffdf8; border-radius: 4pt; border: 0.5pt solid var(--rule); overflow: hidden; }
+.blend { position: relative; height: 1.5in; background: #E5E4E2; border-radius: 4pt; border: 0.5pt solid var(--rule); overflow: hidden; }
 .blend div { position: absolute; width: 0.95in; height: 0.95in; border-radius: 50%; }
-.blend .a { background: #e4572e; left: 0.35in; top: 0.12in; mix-blend-mode: multiply; }
-.blend .b { background: #1a9e8f; left: 0.8in; top: 0.12in; mix-blend-mode: multiply; }
-.blend .c { background: #e9a100; left: 0.575in; top: 0.5in; mix-blend-mode: multiply; }
-.blend.dark { background: #16213b; }
+.blend .a { background: #990024; left: 0.35in; top: 0.12in; mix-blend-mode: multiply; }
+.blend .b { background: #66023C; left: 0.8in; top: 0.12in; mix-blend-mode: multiply; }
+.blend .c { background: #9B7735; left: 0.575in; top: 0.5in; mix-blend-mode: multiply; }
+.blend.dark { background: #000000; }
 .blend.dark div { mix-blend-mode: screen; }
-.blend.dark .a { background: #d0352a; } .blend.dark .b { background: #2fae3f; } .blend.dark .c { background: #2a6fdb; }
+.blend.dark .a { background: #A8A8B4; } .blend.dark .b { background: #FFD32A; } .blend.dark .c { background: #005EB8; }
 
 /* ---------- data ---------- */
 table.data { width: 100%; border-collapse: collapse; font: 400 8.5pt var(--sans); }
-table.data thead th { text-align: left; font: 600 7pt var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: #fff; background: var(--ink); padding: 6pt 8pt; }
-table.data td { padding: 5pt 8pt; border-bottom: 0.5pt solid var(--rule); }
-table.data tbody tr:nth-child(even) td { background: #f1ece2; }
+table.data thead th { text-align: left; font: 600 7pt var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: #E5E4E2; background: var(--ink); padding: 6pt 8pt; }
+table.data td { padding: 5pt 8pt; border-bottom: 0.5pt solid var(--ink-2); }
+table.data tbody tr:nth-child(even) td { background: #A8A8B4; color: var(--ink-2); }
 table.data td.num { text-align: right; font-feature-settings: "tnum", "lnum"; }
 .pill { display: inline-block; font: 600 6.5pt var(--sans); letter-spacing: 0.1em; text-transform: uppercase; padding: 1.5pt 6pt; border-radius: 8pt; }
-.pill.ok { background: #d8efe9; color: #0f6b5f; }
-.pill.part { background: #fbeccc; color: #8a5a00; }
-.pill.plan { background: #e3e8f5; color: #2b4a8f; }
+.pill.ok { background: #66023C; color: #E5E4E2; }
+.pill.part { background: #990024; color: #E5E4E2; }
+.pill.plan { background: #A8A8B4; color: #2A2727; outline: 0.5pt solid #5B5B63; outline-offset: 0.5pt; }
 .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20pt; }
 .charts svg { width: 100%; height: auto; display: block; }
 .chart-title { font: 600 9pt var(--sans); color: var(--ink); margin: 0 0 2pt; }
@@ -291,12 +306,12 @@ table.data td.num { text-align: right; font-feature-settings: "tnum", "lnum"; }
 
 /* ---------- code ---------- */
 pre.code {
-  font: 8.2pt/1.55 var(--mono); background: #121a2e; color: #d7dcea; border-radius: 6pt;
+  font: 8.2pt/1.55 var(--mono); background: #000000; color: #E5E4E2; border-radius: 6pt;
   padding: 12pt 14pt; margin: 0; white-space: pre; overflow: hidden;
   font-variant-ligatures: none; counter-reset: ln;
 }
-pre.code .ln { color: #4d5877; display: inline-block; width: 1.6em; }
-.k { color: #ff8f6b; } .ty { color: #6fd3c6; } .s { color: #f2c14e; } .c { color: #7c87a6; font-style: italic; } .f { color: #8fb4ff; } .n { color: #d6a6ff; } .m { color: #ffb86b; }
+pre.code .ln { color: #A8A8B4; display: inline-block; width: 1.6em; }
+.k { color: #FFD32A; } .ty { color: #E5E4E2; } .s { color: #FFD32A; } .c { color: #A8A8B4; font-style: italic; } .f { color: #E5E4E2; } .n { color: #A8A8B4; } .m { color: #FFD32A; }
 .imgrow { display: grid; grid-template-columns: 2.6in 1fr; gap: 18pt; align-items: start; margin-top: 16pt; }
 .imgrow img { width: 2.6in; height: 2.6in; border-radius: 6pt; display: block; }
 .links li { margin-bottom: 4pt; }
@@ -305,7 +320,7 @@ pre.code .ln { color: #4d5877; display: inline-block; width: 1.6em; }
 .review { display: grid; grid-template-columns: 3.3in 1fr; gap: 26pt; }
 .review p { font-size: 11pt; line-height: 1.7; margin: 0 0 10pt; text-align: left; }
 .canvas { position: relative; height: 6.3in; border: 0.5pt dashed var(--ink-3); border-radius: 6pt; background:
-  radial-gradient(circle, #d9d2c3 0.6pt, transparent 0.7pt) 0 0 / 12pt 12pt; }
+  radial-gradient(circle, #9B7735 0.6pt, transparent 0.7pt) 0 0 / 12pt 12pt; }
 .canvas .lab { position: absolute; font: 600 6.5pt var(--sans); letter-spacing: 0.16em; text-transform: uppercase; color: var(--ink-3); }
 a.box { position: absolute; display: block; color: transparent; font-size: 1pt; }
 .legend-list { font: 400 8pt/1.6 var(--sans); color: var(--ink-2); columns: 2; padding-left: 12pt; margin: 8pt 0 0; }
@@ -318,37 +333,37 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
   <svg class="bg" viewBox="0 0 612 792" preserveAspectRatio="none" aria-hidden="true">
     <defs>
       <radialGradient id="glowA" cx="0.78" cy="0.22" r="0.55">
-        <stop offset="0" stop-color="#e4572e" stop-opacity="0.85"/>
-        <stop offset="1" stop-color="#e4572e" stop-opacity="0"/>
+        <stop offset="0" stop-color="#990024" stop-opacity="0.85"/>
+        <stop offset="1" stop-color="#990024" stop-opacity="0"/>
       </radialGradient>
       <radialGradient id="glowB" cx="0.15" cy="0.95" r="0.6">
-        <stop offset="0" stop-color="#2a6fdb" stop-opacity="0.8"/>
-        <stop offset="1" stop-color="#2a6fdb" stop-opacity="0"/>
+        <stop offset="0" stop-color="#005EB8" stop-opacity="0.8"/>
+        <stop offset="1" stop-color="#005EB8" stop-opacity="0"/>
       </radialGradient>
       <linearGradient id="band" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#f2c14e"/>
-        <stop offset="1" stop-color="#1a9e8f"/>
+        <stop offset="0" stop-color="#FFD32A"/>
+        <stop offset="1" stop-color="#66023C"/>
       </linearGradient>
       <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse">
-        <circle cx="2" cy="2" r="0.9" fill="#f6f1e7" fill-opacity="0.18"/>
+        <circle cx="2" cy="2" r="0.9" fill="#E5E4E2" fill-opacity="0.18"/>
       </pattern>
     </defs>
-    <rect width="612" height="792" fill="#0f1830"/>
+    <rect width="612" height="792" fill="#000000"/>
     <rect width="612" height="792" fill="url(#glowA)"/>
     <rect width="612" height="792" fill="url(#glowB)"/>
     <rect x="330" y="0" width="282" height="330" fill="url(#dots)"/>
     <g style="mix-blend-mode:screen" opacity="0.9">
       <circle cx="470" cy="190" r="92" fill="none" stroke="url(#band)" stroke-width="1.2"/>
-      <circle cx="470" cy="190" r="70" fill="none" stroke="#f6f1e7" stroke-opacity="0.35" stroke-width="0.6" stroke-dasharray="2 5"/>
-      <circle cx="510" cy="230" r="46" fill="#e4572e" fill-opacity="0.55"/>
-      <circle cx="440" cy="240" r="34" fill="#2a6fdb" fill-opacity="0.6"/>
+      <circle cx="470" cy="190" r="70" fill="none" stroke="#E5E4E2" stroke-opacity="0.35" stroke-width="0.6" stroke-dasharray="2 5"/>
+      <circle cx="510" cy="230" r="46" fill="#990024" fill-opacity="0.55"/>
+      <circle cx="440" cy="240" r="34" fill="#005EB8" fill-opacity="0.6"/>
     </g>
-    <path d="M0 640 C 160 590, 320 700, 612 610 L 612 792 L 0 792 Z" fill="#0b1226" fill-opacity="0.55"/>
+    <path d="M0 640 C 160 590, 320 700, 612 610 L 612 792 L 0 792 Z" fill="#000000" fill-opacity="0.55"/>
   </svg>
   <div class="inner">
     <div class="edition">Specimen &middot; Volume One</div>
     <h1>Plutarch<span class="it">Pages</span><br>Showcase</h1>
-    <div class="grad">A tour of the page, glyph by glyph.</div>
+    <div class="tagline">A tour of the page, glyph by glyph.</div>
     <p class="sub">Typography, world scripts, vector graphics, mathematics, forms and annotations &mdash; gathered in one document to put a PDF engine through its paces.</p>
     <div class="meta">
       <div><strong>PlutarchPages</strong><br>Open-source PDF toolkit in Rust</div>
@@ -482,9 +497,9 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
   <p class="dek">Effects that become transparency groups, soft masks, clipping paths and transformed text objects once they reach PDF.</p>
   <div class="fx-grid">
     <div class="fx"><div class="shadow">Layered</div><div class="caption"><b>text-shadow</b> &middot; two translucent offset copies composited under the glyphs</div></div>
-    <div class="fx"><svg viewBox="0 0 250 60" style="width:2.6in;height:auto;display:block" aria-label="Spectrum"><defs><linearGradient id="specg" x1="0" y1="0" x2="1" y2="0.4"><stop offset="0" stop-color="#2a6fdb"/><stop offset="0.4" stop-color="#1a9e8f"/><stop offset="0.7" stop-color="#e9a100"/><stop offset="1" stop-color="#e4572e"/></linearGradient></defs><text x="0" y="48" font-family="PC Inter, sans-serif" font-weight="800" font-size="50" letter-spacing="-1" fill="url(#specg)">Spectrum</text></svg><div class="caption"><b>Gradient-filled text</b> &middot; an axial shading clipped to glyph outlines (text render mode 7)</div></div>
+    <div class="fx"><svg viewBox="0 0 250 60" style="width:2.6in;height:auto;display:block" aria-label="Spectrum"><defs><linearGradient id="specg" x1="0" y1="0" x2="1" y2="0.4"><stop offset="0" stop-color="#005EB8"/><stop offset="0.4" stop-color="#66023C"/><stop offset="0.7" stop-color="#702963"/><stop offset="1" stop-color="#990024"/></linearGradient></defs><text x="0" y="48" font-family="PC Inter, sans-serif" font-weight="800" font-size="50" letter-spacing="-1" fill="url(#specg)">Spectrum</text></svg><div class="caption"><b>Gradient-filled text</b> &middot; a linear gradient fills the letters</div></div>
     <div class="fx"><div style="margin-top:26pt;margin-left:6pt"><span class="skew">Skewed</span></div><div class="rot">Rotated</div><div class="caption"><b>transform</b> &middot; skewX(&minus;18&deg;) on a filled box and rotate(&minus;12&deg;) on a label</div></div>
-    <div class="fx"><div class="outline-text">Outline</div><div class="tracked" style="margin-top:4pt">Tracked to 600</div><div class="caption"><b>-webkit-text-stroke</b> &middot; glyphs stroked, not filled (render mode 1)</div></div>
+    <div class="fx"><div class="outline-text">Outline</div><div class="tracked" style="margin-top:4pt">Tracked to 600</div><div class="caption"><b>-webkit-text-stroke</b> &middot; a stroke traces each letter</div></div>
   </div>
 
   <h3>Text on a curve</h3>
@@ -492,11 +507,11 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
     <defs>
       <path id="wave" d="M20 140 C 120 20, 220 20, 270 90 S 420 160, 500 40"/>
       <linearGradient id="waveGrad" x1="0" x2="1">
-        <stop offset="0" stop-color="#2a6fdb"/><stop offset="0.5" stop-color="#1a9e8f"/><stop offset="1" stop-color="#e4572e"/>
+        <stop offset="0" stop-color="#005EB8"/><stop offset="0.5" stop-color="#66023C"/><stop offset="1" stop-color="#990024"/>
       </linearGradient>
     </defs>
-    <use href="#wave" fill="none" stroke="#e2dccf" stroke-width="14" stroke-linecap="round"/>
-    <use href="#wave" fill="none" stroke="#16213b" stroke-width="0.6" stroke-dasharray="3 4"/>
+    <use href="#wave" fill="none" stroke="#9B7735" stroke-width="14" stroke-linecap="round"/>
+    <use href="#wave" fill="none" stroke="#000000" stroke-width="0.6" stroke-dasharray="3 4"/>
     <text font-family="PC Garamond, serif" font-size="22" font-style="italic" fill="url(#waveGrad)" dy="-10">
       <textPath href="#wave" startOffset="4%">Letters can follow any path the designer draws &#8212; up, over, and away</textPath>
     </text>
@@ -545,7 +560,7 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
 
   <h3>Colour emoji</h3>
   <div class="emoji">📄🖋️🎨📐🔍🌍🧮✅🦀📎</div>
-  <p class="caption"><b>Noto Color Emoji</b> (OFL) &middot; colour bitmap glyphs that Chrome places into the PDF as images.</p>
+  <p class="caption"><b>Noto Color Emoji</b> (OFL) &middot; colour glyphs with a custom font palette.</p>
   <div class="folio"><span>Scripts of the World</span><b>4</b></div>
 </section>
 
@@ -598,11 +613,11 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
   <p class="dek">Nine small plates, each exercising one piece of the PDF imaging model.</p>
   <div class="gfx">
     <figure>
-      <svg role="img" aria-label="Axial shading: three-stop linear gradient" viewBox="0 0 160 120"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a6fdb"/><stop offset="0.5" stop-color="#1a9e8f"/><stop offset="1" stop-color="#e9a100"/></linearGradient></defs><rect width="160" height="120" rx="6" fill="url(#lg1)"/></svg>
+      <svg role="img" aria-label="Axial shading: three-stop linear gradient" viewBox="0 0 160 120"><defs><linearGradient id="lg1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#005EB8"/><stop offset="0.5" stop-color="#66023C"/><stop offset="1" stop-color="#9B7735"/></linearGradient></defs><rect width="160" height="120" rx="6" fill="url(#lg1)"/></svg>
       <figcaption class="caption"><b>Axial shading</b> &middot; three-stop linear gradient</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Radial shading: off-centre focal point" viewBox="0 0 160 120"><defs><radialGradient id="rg1" cx="0.35" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff5d6"/><stop offset="0.35" stop-color="#e9a100"/><stop offset="0.75" stop-color="#e4572e"/><stop offset="1" stop-color="#16213b"/></radialGradient></defs><rect width="160" height="120" rx="6" fill="#16213b"/><circle cx="80" cy="60" r="52" fill="url(#rg1)"/></svg>
+      <svg role="img" aria-label="Radial shading: off-centre focal point" viewBox="0 0 160 120"><defs><radialGradient id="rg1" cx="0.35" cy="0.35" r="0.75"><stop offset="0" stop-color="#E5E4E2"/><stop offset="0.35" stop-color="#9B7735"/><stop offset="0.75" stop-color="#990024"/><stop offset="1" stop-color="#000000"/></radialGradient></defs><rect width="160" height="120" rx="6" fill="#000000"/><circle cx="80" cy="60" r="52" fill="url(#rg1)"/></svg>
       <figcaption class="caption"><b>Radial shading</b> &middot; off-centre focal point</figcaption>
     </figure>
     <figure>
@@ -614,36 +629,36 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
       <figcaption class="caption"><b>Screen</b> &middot; additive light, /BM /Screen</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Clipping path: glyph outlines as a clip" viewBox="0 0 160 120"><defs><clipPath id="cp1"><text x="80" y="88" text-anchor="middle" font-family="PC Playfair, serif" font-size="70" font-weight="bold">Clip</text></clipPath><linearGradient id="lg2" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#e4572e"/><stop offset="1" stop-color="#b83b5e"/></linearGradient></defs><rect width="160" height="120" rx="6" fill="#f1ece2"/><g clip-path="url(#cp1)"><rect width="160" height="120" fill="url(#lg2)"/><g stroke="#f2c14e" stroke-width="3">
+      <svg role="img" aria-label="Clipping path: glyph outlines as a clip" viewBox="0 0 160 120"><defs><clipPath id="cp1"><text x="80" y="88" text-anchor="middle" font-family="PC Playfair, serif" font-size="70" font-weight="bold">Clip</text></clipPath><linearGradient id="lg2" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#990024"/><stop offset="1" stop-color="#66023C"/></linearGradient></defs><rect width="160" height="120" rx="6" fill="#E5E4E2"/><g clip-path="url(#cp1)"><rect width="160" height="120" fill="url(#lg2)"/><g stroke="#FFD32A" stroke-width="3">
         <line x1="0" y1="10" x2="160" y2="130"/><line x1="0" y1="40" x2="160" y2="160"/><line x1="0" y1="-20" x2="160" y2="100"/><line x1="0" y1="-50" x2="160" y2="70"/></g></g></svg>
       <figcaption class="caption"><b>Clipping path</b> &middot; glyph outlines as a clip</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Soft mask: luminosity gradient fades artwork" viewBox="0 0 160 120"><defs><linearGradient id="fade" x1="0" x2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="m1"><rect width="160" height="120" fill="url(#fade)"/></mask></defs><rect width="160" height="120" rx="6" fill="#f1ece2"/><g mask="url(#m1)"><rect x="12" y="14" width="136" height="92" rx="8" fill="#2a6fdb"/><circle cx="60" cy="60" r="26" fill="#f2c14e"/><circle cx="104" cy="60" r="26" fill="#e4572e"/></g></svg>
-      <figcaption class="caption"><b>Soft mask</b> &middot; luminosity gradient fades artwork</figcaption>
+      <svg role="img" aria-label="Soft mask fading the artwork from left to right" viewBox="0 0 160 120"><defs><linearGradient id="fade" x1="0" x2="1"><stop offset="0" stop-color="#E5E4E2"/><stop offset="1" stop-color="#E5E4E2" stop-opacity="0"/></linearGradient><mask id="m1"><rect width="160" height="120" fill="url(#fade)"/></mask></defs><rect width="160" height="120" rx="6" fill="#E5E4E2"/><g mask="url(#m1)"><rect x="12" y="14" width="136" height="92" rx="8" fill="#005EB8"/><circle cx="60" cy="60" r="26" fill="#FFD32A"/><circle cx="104" cy="60" r="26" fill="#990024"/></g></svg>
+      <figcaption class="caption"><b>Soft mask</b> &middot; a gradient fades the artwork</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Dash patterns: caps, joins and phase" viewBox="0 0 160 120"><rect width="160" height="120" rx="6" fill="#fffdf8" stroke="#e2dccf"/><g fill="none" stroke="#16213b" stroke-width="2.5"><path d="M16 26 H144" stroke-dasharray="12 6"/><path d="M16 46 H144" stroke-dasharray="2 6" stroke-linecap="round"/><path d="M16 66 H144" stroke-dasharray="18 5 3 5" stroke="#e4572e"/><path d="M16 96 Q 50 70 80 96 T 144 96" stroke="#1a9e8f" stroke-width="5" stroke-linejoin="round" stroke-dasharray="1 9" stroke-linecap="round"/></g></svg>
+      <svg role="img" aria-label="Dash patterns: caps, joins and phase" viewBox="0 0 160 120"><rect width="160" height="120" rx="6" fill="#E5E4E2" stroke="#9B7735"/><g fill="none" stroke="#000000" stroke-width="2.5"><path d="M16 26 H144" stroke-dasharray="12 6"/><path d="M16 46 H144" stroke-dasharray="2 6" stroke-linecap="round"/><path d="M16 66 H144" stroke-dasharray="18 5 3 5" stroke="#990024"/><path d="M16 96 Q 50 70 80 96 T 144 96" stroke="#66023C" stroke-width="5" stroke-linejoin="round" stroke-dasharray="1 9" stroke-linecap="round"/></g></svg>
       <figcaption class="caption"><b>Dash patterns</b> &middot; caps, joins and phase</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Tiling patterns: checks and rotated hatch" viewBox="0 0 160 120"><defs><pattern id="checks" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#f1ece2"/><rect width="8" height="8" fill="#16213b"/><rect x="8" y="8" width="8" height="8" fill="#16213b"/></pattern><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#fbeccc"/><line x1="0" y1="0" x2="0" y2="8" stroke="#e9a100" stroke-width="3"/></pattern></defs><rect width="160" height="120" rx="6" fill="url(#checks)"/><circle cx="80" cy="60" r="40" fill="url(#hatch)" stroke="#16213b" stroke-width="2"/></svg>
+      <svg role="img" aria-label="Tiling patterns: checks and rotated hatch" viewBox="0 0 160 120"><defs><pattern id="checks" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="16" height="16" fill="#E5E4E2"/><rect width="8" height="8" fill="#000000"/><rect x="8" y="8" width="8" height="8" fill="#000000"/></pattern><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#990024"/><line x1="0" y1="0" x2="0" y2="8" stroke="#9B7735" stroke-width="3"/></pattern></defs><rect width="160" height="120" rx="6" fill="url(#checks)"/><circle cx="80" cy="60" r="40" fill="url(#hatch)" stroke="#000000" stroke-width="2"/></svg>
       <figcaption class="caption"><b>Tiling patterns</b> &middot; checks and rotated hatch</figcaption>
     </figure>
     <figure>
-      <svg role="img" aria-label="Fill rules: even-odd pentagram at 45% opacity" viewBox="0 0 160 120"><rect width="160" height="120" rx="6" fill="#16213b"/><g transform="translate(80 60)"><g fill="none" stroke-width="1.2">
-        <path id="star" d="M0 -46 L13 -14 L46 -14 L19 6 L29 40 L0 20 L-29 40 L-19 6 L-46 -14 L-13 -14 Z" stroke="#f2c14e" fill="#f2c14e" fill-opacity="0.25" fill-rule="evenodd"/>
-        <path d="M0 -46 L27 37 L-44 -14 L44 -14 L-27 37 Z" stroke="#e4572e" fill="#e4572e" fill-opacity="0.45" fill-rule="evenodd"/></g></g></svg>
+      <svg role="img" aria-label="Fill rules: even-odd pentagram at 45% opacity" viewBox="0 0 160 120"><rect width="160" height="120" rx="6" fill="#000000"/><g transform="translate(80 60)"><g fill="none" stroke-width="1.2">
+        <path id="star" d="M0 -46 L13 -14 L46 -14 L19 6 L29 40 L0 20 L-29 40 L-19 6 L-46 -14 L-13 -14 Z" stroke="#FFD32A" fill="#005EB8" fill-opacity="0.25" fill-rule="evenodd"/>
+        <path d="M0 -46 L27 37 L-44 -14 L44 -14 L-27 37 Z" stroke="#E5E4E2" fill="#FFD32A" fill-opacity="0.45" fill-rule="evenodd"/></g></g></svg>
       <figcaption class="caption"><b>Fill rules</b> &middot; even-odd pentagram, 45% opacity</figcaption>
     </figure>
   </div>
   <div class="rule"></div>
   <svg role="img" aria-label="Blend spectrum: multiplied gradient bands" viewBox="0 0 520 110" style="width:100%;height:auto;display:block">
-    <defs><linearGradient id="spec" x1="0" x2="1"><stop offset="0" stop-color="#16213b"/><stop offset="0.25" stop-color="#2a6fdb"/><stop offset="0.5" stop-color="#1a9e8f"/><stop offset="0.75" stop-color="#e9a100"/><stop offset="1" stop-color="#e4572e"/></linearGradient></defs>
+    <defs><linearGradient id="spec" x1="0" x2="1"><stop offset="0" stop-color="#000000"/><stop offset="0.25" stop-color="#005EB8"/><stop offset="0.5" stop-color="#66023C"/><stop offset="0.75" stop-color="#9B7735"/><stop offset="1" stop-color="#990024"/></linearGradient></defs>
     <g style="mix-blend-mode:multiply">
       <path d="M0 80 C 80 10, 160 110, 260 50 S 440 20, 520 70 L520 110 L0 110Z" fill="url(#spec)" opacity="0.85"/>
-      <path d="M0 95 C 100 40, 200 120, 300 70 S 460 60, 520 90 L520 110 L0 110Z" fill="#e4572e" opacity="0.5"/>
-      <path d="M0 60 C 120 100, 240 20, 360 80 S 480 40, 520 55" fill="none" stroke="#16213b" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <path d="M0 95 C 100 40, 200 120, 300 70 S 460 60, 520 90 L520 110 L0 110Z" fill="#990024" opacity="0.5"/>
+      <path d="M0 60 C 120 100, 240 20, 360 80 S 480 40, 520 55" fill="none" stroke="#000000" stroke-width="1.2" stroke-dasharray="4 3"/>
     </g>
   </svg>
   <p class="caption"><b>Layered waves</b> &middot; five-stop shading, 50% overlay in multiply mode, dashed stroke over the top.</p>
@@ -661,21 +676,21 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
       <p class="chart-title">Pages per second, by document type</p>
       <p class="chart-sub">Illustrative sample data &middot; higher is better</p>
       <svg viewBox="0 0 260 180" aria-label="Bar chart">
-        <g font-family="PC Inter, sans-serif" font-size="7" fill="#7b8196">
-          <g stroke="#e2dccf" stroke-width="0.5"><line x1="30" x2="255" y1="150" y2="150" stroke="#7b8196"/><line x1="30" x2="255" y1="120" y2="120"/><line x1="30" x2="255" y1="90" y2="90"/><line x1="30" x2="255" y1="60" y2="60"/><line x1="30" x2="255" y1="30" y2="30"/></g>
+        <g font-family="PC Inter, sans-serif" font-size="7" fill="#5B5B63">
+          <g stroke="#9B7735" stroke-width="0.5"><line x1="30" x2="255" y1="150" y2="150" stroke="#5B5B63"/><line x1="30" x2="255" y1="120" y2="120"/><line x1="30" x2="255" y1="90" y2="90"/><line x1="30" x2="255" y1="60" y2="60"/><line x1="30" x2="255" y1="30" y2="30"/></g>
           <text x="24" y="152" text-anchor="end">0</text><text x="24" y="122" text-anchor="end">50</text><text x="24" y="92" text-anchor="end">100</text><text x="24" y="62" text-anchor="end">150</text><text x="24" y="32" text-anchor="end">200</text>
         </g>
-        <g fill="#2a6fdb">
+        <g fill="#005EB8">
           <path d="M40 150 V40.8 a4 4 0 0 1 4 -4 h22 a4 4 0 0 1 4 4 V150 Z"/>
           <path d="M84 150 V70.8 a4 4 0 0 1 4 -4 h22 a4 4 0 0 1 4 4 V150 Z"/>
           <path d="M128 150 V97.8 a4 4 0 0 1 4 -4 h22 a4 4 0 0 1 4 4 V150 Z"/>
           <path d="M172 150 V112.2 a4 4 0 0 1 4 -4 h22 a4 4 0 0 1 4 4 V150 Z"/>
           <path d="M216 150 V128.4 a4 4 0 0 1 4 -4 h22 a4 4 0 0 1 4 4 V150 Z"/>
         </g>
-        <g font-family="PC Inter, sans-serif" font-size="7.5" fill="#16213b" text-anchor="middle" font-weight="600">
+        <g font-family="PC Inter, sans-serif" font-size="7.5" fill="#000000" text-anchor="middle" font-weight="600">
           <text x="55" y="32">189</text><text x="99" y="62">139</text><text x="143" y="89">94</text><text x="187" y="104">70</text><text x="231" y="120">43</text>
         </g>
-        <g font-family="PC Inter, sans-serif" font-size="7" fill="#4a5268" text-anchor="middle">
+        <g font-family="PC Inter, sans-serif" font-size="7" fill="#2A2727" text-anchor="middle">
           <text x="55" y="162">Text</text><text x="99" y="162">Forms</text><text x="143" y="162">Vector</text><text x="187" y="162">Scans</text><text x="231" y="162">Maps</text>
         </g>
       </svg>
@@ -684,27 +699,27 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
       <p class="chart-title">Renderer conformance over releases</p>
       <p class="chart-sub">Illustrative sample data &middot; % of test pages matching reference</p>
       <svg viewBox="0 0 260 180" aria-label="Line chart">
-        <g font-family="PC Inter, sans-serif" font-size="7" fill="#7b8196">
-          <g stroke="#e2dccf" stroke-width="0.5"><line x1="30" x2="220" y1="150" y2="150" stroke="#7b8196"/><line x1="30" x2="220" y1="120" y2="120"/><line x1="30" x2="220" y1="90" y2="90"/><line x1="30" x2="220" y1="60" y2="60"/><line x1="30" x2="220" y1="30" y2="30"/></g>
+        <g font-family="PC Inter, sans-serif" font-size="7" fill="#5B5B63">
+          <g stroke="#9B7735" stroke-width="0.5"><line x1="30" x2="220" y1="150" y2="150" stroke="#5B5B63"/><line x1="30" x2="220" y1="120" y2="120"/><line x1="30" x2="220" y1="90" y2="90"/><line x1="30" x2="220" y1="60" y2="60"/><line x1="30" x2="220" y1="30" y2="30"/></g>
           <text x="24" y="152" text-anchor="end">60</text><text x="24" y="122" text-anchor="end">70</text><text x="24" y="92" text-anchor="end">80</text><text x="24" y="62" text-anchor="end">90</text><text x="24" y="32" text-anchor="end">100</text>
-          <g text-anchor="middle" fill="#4a5268"><text x="36" y="162">0.1</text><text x="82" y="162">0.2</text><text x="128" y="162">0.3</text><text x="174" y="162">0.4</text><text x="214" y="162">0.5</text></g>
+          <g text-anchor="middle" fill="#2A2727"><text x="36" y="162">0.1</text><text x="82" y="162">0.2</text><text x="128" y="162">0.3</text><text x="174" y="162">0.4</text><text x="214" y="162">0.5</text></g>
         </g>
         <g fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
-          <polyline stroke="#2a6fdb" points="36,108 82,84 128,63 174,48 214,39"/>
-          <polyline stroke="#1a9e8f" points="36,132 82,111 128,90 174,69 214,54"/>
-          <polyline stroke="#e4572e" points="36,144 82,135 128,117 174,93 214,75"/>
+          <polyline stroke="#005EB8" points="36,108 82,84 128,63 174,48 214,39"/>
+          <polyline stroke="#66023C" points="36,132 82,111 128,90 174,69 214,54"/>
+          <polyline stroke="#990024" points="36,144 82,135 128,117 174,93 214,75"/>
         </g>
-        <g stroke="#fbf8f2" stroke-width="2">
-          <circle cx="214" cy="39" r="4" fill="#2a6fdb"/><circle cx="214" cy="54" r="4" fill="#1a9e8f"/><circle cx="214" cy="75" r="4" fill="#e4572e"/>
+        <g stroke="#E5E4E2" stroke-width="2">
+          <circle cx="214" cy="39" r="4" fill="#005EB8"/><circle cx="214" cy="54" r="4" fill="#66023C"/><circle cx="214" cy="75" r="4" fill="#990024"/>
         </g>
-        <g font-family="PC Inter, sans-serif" font-size="7.5" fill="#16213b" font-weight="600">
+        <g font-family="PC Inter, sans-serif" font-size="7.5" fill="#000000" font-weight="600">
           <text x="222" y="41">Text 97</text><text x="222" y="56">Vector 92</text><text x="222" y="77">Forms 85</text>
         </g>
       </svg>
   <div style="display:flex;gap:14pt;font:400 7.5pt var(--sans);color:var(--ink-2);margin:2pt 0 0 30pt">
-    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#2a6fdb;vertical-align:-1pt"></span> Text</span>
-    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#1a9e8f;vertical-align:-1pt"></span> Vector</span>
-    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#e4572e;vertical-align:-1pt"></span> Forms</span>
+    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#005EB8;vertical-align:-1pt"></span> Text</span>
+    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#66023C;vertical-align:-1pt"></span> Vector</span>
+    <span><span style="display:inline-block;width:8pt;height:8pt;border-radius:2pt;background:#990024;vertical-align:-1pt"></span> Forms</span>
   </div>
     </div>
   </div>
@@ -747,7 +762,7 @@ a.box { position: absolute; display: block; color: transparent; font-size: 1pt; 
 <span class="ln">10</span>               z = (z.<span class="m">0</span> * z.<span class="m">0</span> - z.<span class="m">1</span> * z.<span class="m">1</span> + c.<span class="m">0</span>, <span class="m">2.0</span> * z.<span class="m">0</span> * z.<span class="m">1</span> + c.<span class="m">1</span>);
 <span class="ln">11</span>               n += <span class="m">1</span>;
 <span class="ln">12</span>           }
-<span class="ln">13</span>           rgb.<span class="f">extend_from_slice</span>(&amp;<span class="f">palette</span>(n)); <span class="c">// smooth colour ramp</span>
+<span class="ln">13</span>           rgb.<span class="f">extend_from_slice</span>(&amp;<span class="f">palette</span>(n)); <span class="c">// indexed colour bands</span>
 <span class="ln">14</span>       }
 <span class="ln">15</span>   }
 <span class="ln">16</span>   rgb

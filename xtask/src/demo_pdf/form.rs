@@ -4,15 +4,15 @@
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use super::annots::{Annotator, LinkTarget, Rect};
-use super::pdf::{Content, Font, Fonts, Rgb, colors, form_xobject, name, text};
+use super::pdf::{Content, Font, Fonts, colors, form_xobject, name, text};
 
 const PAGE_W: f32 = 612.0;
 const PAGE_H: f32 = 792.0;
 const LEFT: f32 = 61.2;
 const RIGHT: f32 = PAGE_W - 61.2;
 const COL2: f32 = 316.0;
-const DA_TEXT: &str = "/Helv 10 Tf 0.086 0.129 0.231 rg";
-const DA_ZAPF: &str = "/ZaDb 0 Tf 0.086 0.129 0.231 rg";
+const DA_TEXT: &str = "/Helv 10 Tf 0 g";
+const DA_ZAPF: &str = "/ZaDb 0 Tf 0 g";
 
 /// Result of building the form page.
 pub struct FormPage {
@@ -168,8 +168,8 @@ pub fn build(doc: &mut Document, annotator: &mut Annotator, inputs: FormInputs<'
 
     // --- Print-only note on its own optional-content layer ------------------------
     c.raw("/OC /OCNotes BDC");
-    c.fill_color(Rgb::hex(0xfbeccc)).rounded_rect(LEFT, 98.0, 250.0 - LEFT, 56.0, 4.0).fill();
-    c.fill_color(Rgb::hex(0x8a5a00));
+    c.fill_color(colors::PURPLE).rounded_rect(LEFT, 98.0, 250.0 - LEFT, 56.0, 4.0).fill();
+    c.fill_color(colors::PAPER);
     c.tracked_text(Font::HelvBold, 6.5, LEFT + 8.0, 142.0, 1.2, "PRINT-ONLY NOTES LAYER");
     c.text(Font::Helv, 8.0, LEFT + 8.0, 129.0, "Hidden on screen by default. Turn on the");
     c.text(Font::Helv, 8.0, LEFT + 8.0, 118.0, "\u{201c}Print-only notes\u{201d} layer, or print, to see it.");
@@ -459,7 +459,7 @@ impl Builder<'_> {
         for (i, option) in options.iter().enumerate() {
             let top = h - 1.5 - row * i as f32;
             if selected.contains(&i) {
-                c.fill_color(Rgb::hex(0xd6e2f8)).rect(1.0, top - row, w - 2.0, row).fill();
+                c.fill_color(colors::GOLD).rect(1.0, top - row, w - 2.0, row).fill();
             }
             c.fill_color(colors::INK).text(Font::Helv, 10.0, 5.0, top - row + 3.8, option);
         }
@@ -476,7 +476,7 @@ impl Builder<'_> {
         d.set("Ff", 65_536); // Pushbutton
         d.set("T", text(field));
         d.set("TU", text("Runs a JavaScript app.alert"));
-        d.set("DA", Object::string_literal("/HeBo 9 Tf 1 g"));
+        d.set("DA", Object::string_literal("/HeBo 9 Tf 0.898 0.894 0.886 rg"));
         d.set("H", "P");
         d.set("MK", dictionary! { "BG" => colors::INK.array(), "CA" => text(caption) });
         d.set("A", js(script));
@@ -485,7 +485,7 @@ impl Builder<'_> {
             let mut c = Content::new();
             c.fill_color(fill).rounded_rect(0.0, 0.0, w, h, 4.0).fill();
             let tw = Font::HelvBold.width(caption, 9.0);
-            c.fill_color(colors::WHITE).text(Font::HelvBold, 9.0, (w - tw) / 2.0, (h - 6.5) / 2.0, caption);
+            c.fill_color(colors::PAPER).text(Font::HelvBold, 9.0, (w - tw) / 2.0, (h - 6.5) / 2.0, caption);
             let id = self.xobject(w, h, c);
             appearances.set(key, id);
         }
