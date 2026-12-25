@@ -159,8 +159,8 @@ fn session_panic_recovery_drops_caches_and_rebuilds_cleanly() {
     assert!(before_px.error.is_none());
 
     #[cfg(not(target_arch = "wasm32"))]
-    if let RendererBackend::Session(session) = &mut renderer.backend {
-        session.call(&mut renderer.stats, |reply| SessionCmd::InjectPanic { reply }).expect("acked");
+    if matches!(renderer.backend, RendererBackend::Session(_)) {
+        renderer.call_session(|reply| SessionCmd::InjectPanic { fail_reparse: false, reply }).expect("acked");
     }
 
     let after_px = renderer.render(px_req);
@@ -171,11 +171,72 @@ fn session_panic_recovery_drops_caches_and_rebuilds_cleanly() {
     assert_eq!(renderer.stats().parser_builds, 2);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn session_failed_reparse_transitions_to_unparsed() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
+    assert_eq!(renderer.page_count(), 4);
+    renderer.call_session(|reply| SessionCmd::InjectPanic { fail_reparse: true, reply }).expect("acked");
+    assert_eq!(renderer.page_count(), 0);
+    assert!(matches!(renderer.backend, RendererBackend::Unparsed));
+    assert_eq!(renderer.stats().parser_builds, 2);
+    assert!(renderer.filtered_text(0, TextFilter::default()).is_err());
+    assert!(renderer.text_with_hidden(0).is_err());
+    assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, ..Default::default() }).error.is_some());
+}
+
+#[test]
+fn inline_reparse_handles_success_and_failure() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let mut renderer = PageRenderer::new_inline(bytes, RenderConfig::default());
+    assert_eq!(renderer.page_count(), 4);
+    renderer.reparse_inline();
+    assert_eq!(renderer.page_count(), 4);
+    assert_eq!(renderer.stats().parser_builds, 2);
+    assert!(renderer.filtered_text(0, TextFilter::default()).is_ok());
+    assert!(renderer.text_with_hidden(0).is_ok());
+    assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }).error.is_none());
+
+    if let RendererBackend::Inline(inline) = &mut renderer.backend {
+        inline.bytes = Arc::new(b"not a pdf".to_vec());
+    }
+    renderer.reparse_inline();
+    assert_eq!(renderer.page_count(), 0);
+    assert!(matches!(renderer.backend, RendererBackend::Unparsed));
+    assert_eq!(renderer.stats().parser_builds, 3);
+    assert!(renderer.filtered_text(0, TextFilter::default()).is_err());
+    assert!(renderer.text_with_hidden(0).is_err());
+    assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Text, ..Default::default() }).error.is_some());
+}
+
+#[test]
+fn inline_text_and_render_panic_recovery_reparse_cleanly() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let mut renderer = PageRenderer::new_inline(bytes, RenderConfig::default());
+    let panicking_settings = InterpreterSettings { font_resolver: Arc::new(|_| panic!("injected font panic")), ..InterpreterSettings::default() };
+    if let RendererBackend::Inline(inline) = &mut renderer.backend {
+        inline.settings = panicking_settings;
+    }
+
+    assert!(renderer.filtered_text(0, TextFilter::default()).is_err());
+    assert_eq!(renderer.stats().parser_builds, 2);
+    assert!(renderer.text_with_hidden(0).is_err());
+    assert_eq!(renderer.stats().parser_builds, 3);
+    assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 1.0, ..Default::default() }).error.is_some());
+    assert_eq!(renderer.stats().parser_builds, 4);
+}
+
 #[test]
 fn unparsable_document_fails_gracefully_across_all_methods() {
     let mut renderer = PageRenderer::new(Arc::new(b"not a pdf".to_vec()), RenderConfig::default());
     assert_eq!(renderer.page_count(), 0);
+    assert!(matches!(renderer.backend, RendererBackend::Unparsed));
     assert!(renderer.filtered_text(0, TextFilter::default()).is_err());
     assert!(renderer.text_with_hidden(0).is_err());
     assert!(renderer.render(RenderRequest { page: 0, kind: RequestKind::Text, ..Default::default() }).error.is_some());
+
+    let inline = PageRenderer::new_inline(Arc::new(b"not a pdf".to_vec()), RenderConfig::default());
+    assert_eq!(inline.page_count(), 0);
+    assert!(matches!(inline.backend, RendererBackend::Unparsed));
 }
