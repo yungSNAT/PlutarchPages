@@ -3112,3 +3112,173 @@ fn cached_chain_matches_uncached_on_multi_ref_dags_and_sibling_order() {
     assert_eq!(chain_forbidden_by(&doc, &root, part2_forbidden).as_deref(), Some("Launch"));
     assert_eq!(chain_forbidden_cached(&doc, &root, &mut cache).as_deref(), Some("Launch"));
 }
+
+#[test]
+fn verify_and_convert_handle_xfa_needs_rendering_and_requirements() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R >>"];
+
+    // ISO 19005-2 6.4.2: `/XFA` in `/AcroForm` (direct or indirect) is reported unfixable and kept by `convert`.
+    for (label, objs) in [
+        (
+            "direct-xfa",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> >>",
+                base_pages[0],
+                base_pages[1],
+                "<< /Length 4 >>\nstream\n<a/>\nendstream",
+            ],
+        ),
+        (
+            "indirect-acroform-xfa",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+                base_pages[0],
+                base_pages[1],
+                "<< /XFA [(xdp) 5 0 R] >>",
+                "<< /Length 0 >>\nstream\n\nendstream",
+            ],
+        ),
+    ] {
+        let mut doc = build(&objs, "/ID [<01> <02>]");
+        for level in [Level::A2b, Level::A3b] {
+            let issues = verify(&doc, level);
+            assert!(
+                issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The form uses XFA, which isn't allowed" && !i.fixable),
+                "{label} {level:?}: {issues:#?}"
+            );
+        }
+        let report = convert(&mut doc, Level::A2b).unwrap();
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The form uses XFA, which isn't allowed"), "{label}");
+        assert!(doc.resolve(catalog(&doc).get(b"AcroForm").unwrap()).as_dict().unwrap().get(b"XFA").is_some(), "{label}");
+    }
+
+    // Direct and indirect null `/XFA`, `/NeedsRendering` and `/Requirements` entries are ignored per ISO 32000-1 7.3.7.
+    for (label, objs) in [
+        (
+            "indirect-null",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> /NeedsRendering 4 0 R /Requirements 4 0 R >>",
+                base_pages[0],
+                base_pages[1],
+                "null",
+            ],
+        ),
+        (
+            "direct-null",
+            vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA null >> /NeedsRendering null /Requirements null >>", base_pages[0], base_pages[1]],
+        ),
+    ] {
+        let mut null_doc = build(&objs, "/ID [<01> <02>]");
+        let issues = verify(&null_doc, Level::A2b);
+        assert!(issues.iter().all(|i| i.clause != "6.4.2" && i.clause != "6.11"), "{label}: {issues:#?}");
+        let report = convert(&mut null_doc, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("NeedsRendering") || f.contains("Requirements")), "{label}: {:?}", report.fixed);
+        assert!(!null_doc.full_save_required(), "{label}");
+    }
+
+    // ISO 19005-2/-3 6.4.2: `/NeedsRendering true` and non-boolean values are unfixable; only `false` is removed.
+    for (label, value) in [("true", "true"), ("non-bool-int", "1")] {
+        let mut unfixable =
+            build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], value], "/ID [<01> <02>]");
+        for level in [Level::A2b, Level::A3b] {
+            let issues = verify(&unfixable, level);
+            assert!(
+                issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The document catalog has a NeedsRendering entry" && !i.fixable),
+                "{label} {level:?}: {issues:#?}"
+            );
+        }
+        let report = convert(&mut unfixable, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("NeedsRendering")), "{label}: {:?}", report.fixed);
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {:#?}", report.remaining);
+    }
+
+    let mut false_doc = build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering false >>", base_pages[0], base_pages[1]], "/ID [<01> <02>]");
+    let issues = verify(&false_doc, Level::A2b);
+    assert!(issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The document catalog has a NeedsRendering entry" && i.fixable), "{issues:#?}");
+    let report = convert(&mut false_doc, Level::A3b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed NeedsRendering from the catalog"), "{:?}", report.fixed);
+    assert!(report.remaining.iter().all(|i| i.clause != "6.4.2"), "{:#?}", report.remaining);
+
+    // ISO 19005-2/-3 6.11: `/Requirements` is reported fixable, removed on convert, and triggers a full save.
+    let mut req_doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Requirements 4 0 R >>",
+            base_pages[0],
+            base_pages[1],
+            "[<< /Type /Requirement /S /EnableJavaScripts /RH [<< /Type /ReqHandler /S /JS /Script (req-secret) >>] >>]",
+        ],
+        "/ID [<01> <02>]",
+    );
+    for level in [Level::A2b, Level::A3b] {
+        let issues = verify(&req_doc, level);
+        assert!(
+            issues.iter().any(|i| i.clause == "6.11" && i.pattern == "The document catalog has a Requirements entry" && i.fixable),
+            "{level:?}: {issues:#?}"
+        );
+    }
+    let report = convert(&mut req_doc, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed document requirements (Requirements)"), "{:?}", report.fixed);
+    assert!(report.remaining.iter().all(|i| i.clause != "6.11"), "{:#?}", report.remaining);
+    assert!(req_doc.full_save_required());
+    let opts = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let saved = pdfcraft_cos::write_incremental(&req_doc, &opts).unwrap();
+    assert!(!saved.windows(b"req-secret".len()).any(|w| w == b"req-secret"));
+}
+
+#[test]
+fn unreadable_xfa_needs_rendering_and_requirements_fail_closed() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R >>"];
+
+    // Unreadable `/Requirements` (through an alias ref) is still reported, removed and full-saved.
+    let mut bad_req = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Requirements 4 0 R >>",
+            base_pages[0],
+            base_pages[1],
+            "5 0 R",
+            "<< /Script (unreadable-req-secret) /Bad bogus >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    let issues = verify(&bad_req, Level::A2b);
+    assert!(issues.iter().any(|i| i.clause == "6.11" && i.fixable), "{issues:#?}");
+    assert!(issues.iter().any(|i| i.clause == "6.1.9" && i.fixable), "{issues:#?}");
+    let report = convert(&mut bad_req, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed document requirements (Requirements)"), "{:?}", report.fixed);
+    assert!(bad_req.full_save_required());
+    let opts = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let saved = pdfcraft_cos::write_incremental(&bad_req, &opts).unwrap();
+    assert!(!saved.windows(b"unreadable-req-secret".len()).any(|w| w == b"unreadable-req-secret"));
+
+    // Unreadable `/NeedsRendering`, direct `/XFA` ref and `/XFA` array entry stay unfixable and are not nulled.
+    for (label, objs, bad_num) in [
+        (
+            "needs-rendering-alias",
+            vec!["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "5 0 R", "<< /X bogus >>"],
+            5u32,
+        ),
+        ("xfa-ref", vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> >>", base_pages[0], base_pages[1], "<< /X bogus >>"], 4u32),
+        (
+            "xfa-array-entry",
+            vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [(xdp) 4 0 R] >> >>", base_pages[0], base_pages[1], "<< /X bogus >>"],
+            4u32,
+        ),
+    ] {
+        let mut doc = build(&objs, "/ID [<01> <02>]");
+        let issues = verify(&doc, Level::A2b);
+        assert!(issues.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {issues:#?}");
+        assert!(issues.iter().any(|i| i.clause == "6.1.9" && !i.fixable), "{label}: {issues:#?}");
+        let report = convert(&mut doc, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("replaced unreadable objects")), "{label}: {:?}", report.fixed);
+        assert!(doc.try_get(bad_num).is_err(), "{label}: protected unreadable object must not be nulled");
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {:#?}", report.remaining);
+        assert!(report.remaining.iter().any(|i| i.clause == "6.1.9" && !i.fixable), "{label}: {:#?}", report.remaining);
+    }
+
+    // Chained indirect ref (`4 -> 5`, where 5 is unreadable) protects 5; cyclic ref (`4 -> 4`) terminates.
+    let chained =
+        build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "5 0 R", "<< /Broken"], "/ID [<01> <02>]");
+    assert_eq!(protected_unreadable(&chained, &catalog(&chained)), vec![5]);
+    let cycle = build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "4 0 R"], "/ID [<01> <02>]");
+    assert!(protected_unreadable(&cycle, &catalog(&cycle)).is_empty());
+}
