@@ -115,6 +115,14 @@ impl Interp<'_> {
         items.iter().find(|x| !self.is_null(x))
     }
 
+    /// Keep the scalar's type when comparing dereferenced lists or checking for blank text.
+    pub(super) fn scalar<'a>(&self, v: &'a Val) -> &'a Val {
+        match v {
+            Val::List(items) => self.first_non_null(items).map_or(&Val::Null, |x| self.scalar(x)),
+            _ => v,
+        }
+    }
+
     pub(super) fn to_num(&self, v: &Val) -> f64 {
         match v {
             Val::Null => 0.0,
