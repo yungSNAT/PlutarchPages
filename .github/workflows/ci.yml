@@ -127,6 +127,11 @@ jobs:
       # cargo-deny for the deny step of `cargo xtask ci`, which requires it under CI.
       # Latest releases in gate-setup's install-action v2.90.11 manifest for Windows.
       tools: cargo-nextest@0.9.152,cargo-deny@0.22.1
+      # Disable dev debuginfo and strip test binaries (matching Test coverage's debug=0):
+      # cuts on-disk PDB/DWARF size and workspace link/compile time on Linux and Windows
+      # (triggers a one-time cold dependency cache rebuild on both OSes).
+      dev-debug: "0"
+      dev-strip: true
       # A missing oracle fails the job instead of printing a skip notice that reads as a pass.
       linux-env: PDFCRAFT_ORACLES_REQUIRED=1
       windows-env: PDFCRAFT_REQUIRE_WINRES=1
@@ -135,9 +140,11 @@ jobs:
       # This changes no test watchdog or selection; craft-common-actions#60.
       timeout-minutes: 90
       # Windows checks what differs by platform: the build (with resources) and the tests.
+      # Use the cargo-nextest already installed by `tools` above instead of serial cargo test.
       windows-command: |
         cargo clippy --workspace --all-targets --locked -- -D warnings
-        cargo test --workspace --locked
+        cargo nextest run --workspace --lib --bins --tests --locked --no-fail-fast
+        cargo test --workspace --doc --locked
 
   # The gate's tests run inside the pinned shared workflow, which keeps no report, so the Linux
   # tests run once more here under instrumentation for Codecov and SonarCloud.
