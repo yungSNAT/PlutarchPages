@@ -254,6 +254,11 @@ impl ScanCleanJob {
     }
 }
 
+/// Whether `s`'s `/Subtype` entry (direct or indirect) resolves to `/Image`.
+fn is_image_subtype(cos: &pdfcraft_cos::Document, s: &Stream) -> bool {
+    s.dict.get(b"Subtype").is_some_and(|v| cos.resolve(v).as_name() == Some(b"Image"))
+}
+
 /// Image `object` cleaned with `settings`: the new stream, `None` when nothing changes, or why it
 /// can't be cleaned.
 fn clean_image(
@@ -264,7 +269,7 @@ fn clean_image(
 ) -> Result<Option<Stream>, String> {
     let obj = cos.get(object);
     let Object::Stream(s) = &*obj else { return Err("it is not an image".into()) };
-    if s.dict.name(b"Subtype") != Some(b"Image") {
+    if !is_image_subtype(cos, s) {
         return Err("it is not an image".into());
     }
     // A colour-key mask names sample values to leave unpainted: cleaned samples would match others.
@@ -295,7 +300,7 @@ fn clean_image(
 /// [`Edit::EnhanceScan`]: put the cleaned images in place. Each object must still be an image.
 pub(crate) fn write_back(doc: &mut pdfcraft_cos::Document, images: &[(ObjRef, Stream)]) -> Result<(), EditError> {
     for (object, stream) in images {
-        let is_image = matches!(&*doc.get(*object), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image"));
+        let is_image = matches!(&*doc.get(*object), Object::Stream(s) if is_image_subtype(doc, s));
         if !is_image {
             return Err(EditError::Invalid(format!("object {} is no longer an image; the scan was not changed", object.num)));
         }
