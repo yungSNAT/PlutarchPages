@@ -113,8 +113,20 @@ fn the_pairs_the_interface_draws_read() {
             }
         };
         let everywhere = [quiet, strong].concat();
-        on(&[("text", t.text), ("muted text", t.text_muted), ("links", t.accent_text), ("info", t.info), ("warnings", t.warning)], &everywhere, 4.5);
-        on(&[("faint text", t.text_faint), ("success", t.success), ("errors", t.danger)], &quiet, 4.5);
+        on(
+            &[
+                ("text", t.text),
+                ("muted text", t.text_muted),
+                ("faint text", t.text_faint),
+                ("links", t.accent_text),
+                ("info", t.info),
+                ("warnings", t.warning),
+                ("errors", t.danger),
+            ],
+            &everywhere,
+            4.5,
+        );
+        on(&[("success", t.success)], &quiet, 4.5);
         on(&[("icons", t.icon), ("marks", t.mark)], &everywhere, 3.0);
         on(&[("borders", t.border)], &quiet, 3.0);
         on(&[("hover lines", t.text_muted)], &everywhere, 3.0);
@@ -125,9 +137,9 @@ fn the_pairs_the_interface_draws_read() {
         );
         // The status icons, whatever is behind them: their ground is their own.
         on(&[("failure", RED)], &[("its ground", Color32::BLACK)], 3.0);
-        on(&[("warning", Color32::BLACK)], &[("its ground", BRIGHT_GOLD)], 3.0);
+        on(&[("warning", Color32::BLACK)], &[("its ground", DARK_GOLD)], 4.5);
         for group in pdfcraft_engine::catalog::TOOL_GROUPS {
-            on(&[(group.id, t.tool_tint(group.hue))], &quiet, 3.0);
+            on(&[(group.id, t.tool_tint(group.hue))], &everywhere, 3.0);
         }
     }
 }
@@ -210,12 +222,18 @@ fn the_selected_bar_follows_the_shape_and_the_direction() {
 }
 
 #[test]
-fn tool_tints_swap_only_the_colours_too_dark_for_black() {
+fn tool_tints_read_on_every_ground_in_both_themes() {
     let rgb = |c: Color32| [c.r(), c.g(), c.b()];
     let (light, dark) = (Tokens::for_kind(ThemeKind::Light), Tokens::for_kind(ThemeKind::Dark));
-    for (hue, on_black) in [(TYRIAN_PURPLE, PLATINUM), (CRIMSON, BRIGHT_GOLD), (NHS_BLUE, SILVER), (RED, RED), (DARK_GOLD, DARK_GOLD)] {
-        assert_eq!(light.tool_tint(rgb(hue)), hue);
-        assert_eq!(dark.tool_tint(rgb(hue)), on_black);
+    for (hue, on_light, on_dark) in [
+        (TYRIAN_PURPLE, TYRIAN_PURPLE, PLATINUM),
+        (CRIMSON, CRIMSON, BRIGHT_GOLD),
+        (NHS_BLUE, TYRIAN_PURPLE, SILVER),
+        (RED, CRIMSON, BRIGHT_GOLD),
+        (DARK_GOLD, ONYX, DARK_GOLD),
+    ] {
+        assert_eq!(light.tool_tint(rgb(hue)), on_light);
+        assert_eq!(dark.tool_tint(rgb(hue)), on_dark);
     }
 }
 

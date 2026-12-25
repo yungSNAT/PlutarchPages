@@ -134,7 +134,7 @@ impl Tokens {
                 divider: SILVER,
                 text: Color32::BLACK,
                 text_muted: ONYX,
-                text_faint: SLATE,
+                text_faint: ONYX,
                 icon: ONYX,
                 hover: PLATINUM,
                 pressed: SILVER,
@@ -147,7 +147,7 @@ impl Tokens {
                 badge_new: CRIMSON,
                 success: RHODESIAN_GREEN,
                 warning: Color32::BLACK,
-                danger: CRIMSON,
+                danger: ONYX,
                 info: TYRIAN_PURPLE,
                 page_shadow: Color32::from_black_alpha(34),
                 radius: 6,
@@ -196,13 +196,16 @@ impl Tokens {
         self.kind == ThemeKind::Dark
     }
 
-    /// A tool group's catalogue colour as an icon's tint. The dark theme swaps those too dark to
-    /// read on black for the palette's light colours.
+    /// A tool group's catalogue colour as an icon's tint, mapped so every icon reaches 3:1 on
+    /// both quiet and pressed/selected grounds in each theme.
     pub fn tool_tint(&self, [r, g, b]: [u8; 3]) -> Color32 {
         match Color32::from_rgb(r, g, b) {
             TYRIAN_PURPLE if self.dark() => PLATINUM,
-            CRIMSON if self.dark() => BRIGHT_GOLD,
+            CRIMSON | RED if self.dark() => BRIGHT_GOLD,
             NHS_BLUE if self.dark() => SILVER,
+            NHS_BLUE => TYRIAN_PURPLE,
+            RED => CRIMSON,
+            DARK_GOLD if !self.dark() => ONYX,
             hue => hue,
         }
     }

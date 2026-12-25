@@ -71,6 +71,14 @@ impl Audit {
                     self.colour("line", c.stroke.color, at);
                 }
             }
+            Shape::Path(p) => {
+                if p.fill != Color32::TRANSPARENT {
+                    self.fill(p.fill, at, clip);
+                }
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    self.colour("line", c, at);
+                }
+            }
             Shape::LineSegment { stroke, .. } => self.colour("line", stroke.color, at),
             Shape::Text(text) => {
                 // A disabled control's text is half see-through: only its fallback colour says so.

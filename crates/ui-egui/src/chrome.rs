@@ -662,7 +662,7 @@ fn tab(ui: &mut egui::Ui, spec: TabSpec<'_>, close: &mut Option<usize>) -> egui:
     let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
     let resp = craft_ui::tabs::Tab::new(id, &a11y, active).sense(sense).focus_stroke(Stroke::new(2.0, t.mark)).show_at(ui, rect, |ui, resp| {
         let press = theme::Press::track(ui, resp);
-        let bg = if active { press.fill(t.chrome, t.hover, t.hover) } else { press.fill(Color32::TRANSPARENT, t.hover, t.pressed) };
+        let bg = if active { press.fill(t.chrome, t.hover, t.pressed) } else { press.fill(Color32::TRANSPARENT, t.hover, t.pressed) };
         if bg.a() > 0 {
             ui.painter().rect_filled(rect, CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, bg);
         }

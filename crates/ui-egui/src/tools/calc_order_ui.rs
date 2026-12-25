@@ -362,7 +362,7 @@ impl Palette {
             good: (theme::RHODESIAN_GREEN, t.success, theme::PLATINUM),
             looped: (t.card, theme::RED, t.danger, t.text_muted),
             step_ok: (theme::SLATE, theme::PLATINUM),
-            step_late: (theme::BRIGHT_GOLD, Color32::BLACK),
+            step_late: (Color32::BLACK, theme::BRIGHT_GOLD),
             step_loop: (theme::CRIMSON, theme::PLATINUM),
         }
     }
@@ -417,9 +417,8 @@ fn card_text(ui: &mut egui::Ui, text: &str, colour: Color32) {
 }
 
 /// A word that acts: "Undo", "Edit total's formula".
-fn text_button(ui: &mut egui::Ui, text: &str, t: &Tokens) -> bool {
-    let resp =
-        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::semibold(12.5)).color(t.accent_text)).selectable(false).sense(Sense::click()));
+fn text_button(ui: &mut egui::Ui, text: &str, colour: Color32) -> bool {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(text).font(theme::semibold(12.5)).color(colour)).selectable(false).sense(Sense::click()));
     theme::hand(resp).clicked()
 }
 
@@ -478,13 +477,13 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
             }
             if editable
                 && let Some((first, _)) = missing.first()
-                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t)
+                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t.accent_text)
             {
                 act = Some(Act::EditFormula((*first).to_owned()));
             }
             // The all-clear, which carries Undo after a reorder, stays hidden while a formula is
             // broken, so Undo is offered here.
-            if undo && text_button(ui, tl!("Undo"), t) {
+            if undo && text_button(ui, tl!("Undo"), t.accent_text) {
                 act = Some(Act::Undo);
             }
         });
@@ -548,7 +547,7 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
                 tl!("Every field outside a loop calculates after the fields it reads.")
             };
             card_title(ui, "check", said, colour);
-            if undo && text_button(ui, tl!("Undo"), t) {
+            if undo && text_button(ui, tl!("Undo"), colour) {
                 act = Some(Act::Undo);
             }
         });
@@ -565,7 +564,7 @@ fn cards(ui: &mut egui::Ui, t: &Tokens, pal: &Palette, order: &CalculationOrder,
             card_text(ui, tl!("No order can fix a loop. Change one of the formulas."), text);
             if editable
                 && let Some(first) = members.first()
-                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t)
+                && text_button(ui, &crate::i18n::fmt(tl!("Edit {field}'s formula"), &[("field", first)]), t.accent_text)
             {
                 act = Some(Act::EditFormula((*first).to_owned()));
             }
@@ -708,7 +707,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 let body = rect.translate(press.offset());
                 let (fill, number) = pal.step(row.tone);
                 let step = pos2(body.left() + 19.0, body.center().y);
-                ui.painter().circle_filled(step, 11.0, fill);
+                ui.painter().circle(step, 11.0, fill, if row.tone == Tone::Late { Stroke::new(1.0, theme::DARK_GOLD) } else { Stroke::NONE });
                 ui.painter().text(step, Align2::CENTER_CENTER, (k + 1).to_string(), theme::semibold(11.0), number);
                 let top = body.top() + 15.0;
                 let bottom = body.top() + 31.0;

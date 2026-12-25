@@ -518,7 +518,7 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(hint) = app.panes.drop_hint.take() {
         let t = Tokens::get(ui.ctx());
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("pane-drop-hint")));
-        painter.rect(hint.shrink(4.0), 6.0, t.accent.gamma_multiply(0.12), Stroke::new(2.0, t.mark), egui::StrokeKind::Inside);
+        painter.rect(hint.shrink(4.0), 6.0, egui::Color32::TRANSPARENT, Stroke::new(3.0, t.mark), egui::StrokeKind::Inside);
     }
     let main = app.pane_front(Place::Main);
     match app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?))) {

@@ -1119,6 +1119,8 @@ pub(super) fn page_overlays(ui: &mut egui::Ui, view: &mut DocView, frame: &mut P
             continue;
         }
         let (icon, color) = crate::sign_ui::signature_status_style(badge.status);
+        // Platinum outer halo keeps the green valid border readable over black paper too.
+        painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(3.0, theme::PLATINUM), egui::StrokeKind::Outside);
         painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(1.5, color), egui::StrokeKind::Outside);
         if let Some(mark) = verdict_mark_rect(sr, r, mark_anchor(&xf, info, i, badge.rect)) {
             icons::paint_status(ui, mark, icon, mark.width() * MARK_ICON_SHARE, color);

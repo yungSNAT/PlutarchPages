@@ -632,7 +632,7 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
     let screen = ctx.content_rect();
     // The same inverted card as the toast, with a bar and a rail that read on it.
     let (fill, text, bar, rail) = if t.dark() {
-        (theme::PLATINUM, Color32::BLACK, theme::CRIMSON, theme::SILVER)
+        (theme::PLATINUM, Color32::BLACK, theme::DARK_GOLD, Color32::BLACK)
     } else {
         (Color32::BLACK, theme::PLATINUM, theme::BRIGHT_GOLD, theme::SLATE)
     };
@@ -673,7 +673,7 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
                         let band = 16.0;
                         let x = done.left() - band + ((now * 160.0) % f64::from(done.width() + band)) as f32;
                         let light = Rect::from_min_size(egui::pos2(x, done.top()), vec2(band, done.height()));
-                        painter.with_clip_rect(done).rect_filled(light, CornerRadius::ZERO, theme::PLATINUM);
+                        painter.with_clip_rect(done).rect_filled(light, CornerRadius::ZERO, Color32::BLACK);
                     }
                 }
                 if p.cancellable {
@@ -825,6 +825,7 @@ mod tests {
             output.drop_without_applying_deltas();
             let [card, rail, bar, ..] = fills[..] else { panic!("{kind:?}: {fills:?}") };
             assert_eq!(card, Tokens::for_kind(kind).text, "{kind:?}: the card inverts the theme");
+            assert!(theme::contrast(rail, card) >= 3.0, "{kind:?}: {rail:?} on {card:?}");
             assert!(theme::contrast(bar, rail) >= 3.0, "{kind:?}: {bar:?} on {rail:?}");
             assert!(theme::contrast(bar, card) >= 3.0, "{kind:?}: {bar:?} on {card:?}");
             assert_eq!(inks.len(), 3, "the job, its percentage and Cancel");

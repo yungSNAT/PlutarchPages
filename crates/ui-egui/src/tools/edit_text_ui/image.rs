@@ -769,7 +769,7 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
         let obb = ImageObb::from_image(img, xf, info, page);
         if selected == Some(i) {
             if !dragging {
-                picture_frame(painter, &obb, b, ACCENT.gamma_multiply(0.04), Stroke::NONE);
+                picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::NONE);
             }
         } else {
             picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT));

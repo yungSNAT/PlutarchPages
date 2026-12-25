@@ -64,14 +64,11 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                         first_match_resp = Some(resp.clone());
                     }
 
-                    if is_active {
-                        ui.painter().rect(rect, CornerRadius::same(12), t.accent, Stroke::NONE, egui::StrokeKind::Inside);
-                    } else {
-                        // The ring below marks the focus.
-                        let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
-                        let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-                        ui.painter().rect(rect, CornerRadius::same(12), fill, press.edge(t, Stroke::NONE), egui::StrokeKind::Inside);
-                    }
+                    // The ring below marks the focus.
+                    let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
+                    let (fill, stroke) =
+                        if is_active { press.accent(t) } else { (press.fill(Color32::TRANSPARENT, t.hover, t.pressed), press.edge(t, Stroke::NONE)) };
+                    ui.painter().rect(rect, CornerRadius::same(12), fill, stroke, egui::StrokeKind::Inside);
                     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
                     if resp.has_focus() {
@@ -102,12 +99,9 @@ pub fn toggle_pill_query(ui: &mut egui::Ui, t: &Tokens, active: &mut bool, label
     let (rect, resp) = ui.allocate_exact_size(vec2(w + 20.0, 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, is_active, label));
 
-    let (fill, stroke) = if is_active {
-        (t.accent, Stroke::NONE)
-    } else {
-        let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
-        (press.fill(t.field, t.hover, t.pressed), press.edge(t, Stroke::new(1.0, t.border)))
-    };
+    let press = theme::Press { focus: false, ..theme::Press::track(ui, &resp) };
+    let (fill, stroke) =
+        if is_active { press.accent(t) } else { (press.fill(t.field, t.hover, t.pressed), press.edge(t, Stroke::new(1.0, t.border))) };
     ui.painter().rect(rect, CornerRadius::same(13), fill, stroke, egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - label_galley.size() / 2.0, label_galley, text_color);
 
@@ -246,10 +240,15 @@ pub fn create_highlight_job(
 ) -> (egui::text::LayoutJob, usize) {
     let mut job = egui::text::LayoutJob::default();
     let normal_format = egui::text::TextFormat { font_id: normal_font.clone(), color: normal_color, ..Default::default() };
+    let (hit_fg, hit_bg) = if normal_color == crate::theme::PLATINUM {
+        (Color32::BLACK, crate::theme::BRIGHT_GOLD)
+    } else {
+        (crate::theme::PLATINUM, crate::theme::TYRIAN_PURPLE)
+    };
     let highlight_format = egui::text::TextFormat {
         font_id: egui::FontId::new(normal_font.size, egui::FontFamily::Proportional),
-        color: Color32::BLACK,
-        background: crate::theme::BRIGHT_GOLD,
+        color: hit_fg,
+        background: hit_bg,
         ..Default::default()
     };
 

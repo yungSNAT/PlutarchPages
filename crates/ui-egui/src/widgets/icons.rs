@@ -34,8 +34,8 @@ pub fn paint(ui: &egui::Ui, rect: Rect, name: &str, size: f32, tint: Color32) {
 }
 
 /// A verdict's icon on a ground of its own, so it reads on any row, strip or page: a pass is
-/// platinum on green, a failure red lines on black and a warning black on bright gold. Any other
-/// icon is drawn plainly in `tint`.
+/// platinum on green, a failure red lines on black and a warning black on dark gold with a black
+/// outline (avoiding bright gold directly on platinum). Any other icon is drawn plainly in `tint`.
 pub fn paint_status(ui: &egui::Ui, rect: Rect, name: &str, size: f32, tint: Color32) {
     let (ground, ink) = status_look(rect, name, size, tint);
     ui.painter().add(ground);
@@ -45,13 +45,15 @@ pub fn paint_status(ui: &egui::Ui, rect: Rect, name: &str, size: f32, tint: Colo
 /// The ground and the icon's colour for [`paint_status`], on the icon's 24-unit grid.
 fn status_look(rect: Rect, name: &str, size: f32, tint: Color32) -> (egui::Shape, Color32) {
     let at = |x: f32, y: f32| rect.center() + egui::vec2(x, y) * size / 24.0;
-    let disc = |fill| egui::Shape::circle_filled(rect.center(), size * 10.0 / 24.0, fill);
+    let disc = |fill, rim| {
+        egui::Shape::from(egui::epaint::CircleShape { center: rect.center(), radius: size * 10.0 / 24.0, fill, stroke: Stroke::new(1.0, rim) })
+    };
     match name {
-        "circle-check" => (disc(theme::RHODESIAN_GREEN), theme::PLATINUM),
-        "circle-x" => (disc(Color32::BLACK), theme::RED),
+        "circle-check" => (disc(theme::RHODESIAN_GREEN, theme::PLATINUM), theme::PLATINUM),
+        "circle-x" => (disc(Color32::BLACK, theme::DARK_GOLD), theme::RED),
         "triangle-alert" => {
             let corners = vec![at(0.0, -8.5), at(9.0, 8.5), at(-9.0, 8.5)];
-            (egui::Shape::convex_polygon(corners, theme::BRIGHT_GOLD, Stroke::NONE), Color32::BLACK)
+            (egui::Shape::convex_polygon(corners, theme::DARK_GOLD, Stroke::new(1.0, Color32::BLACK)), Color32::BLACK)
         }
         _ => (egui::Shape::Noop, tint),
     }
@@ -120,15 +122,24 @@ mod tests {
     fn a_verdict_has_a_ground_of_its_own() {
         let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::splat(24.0));
         let look = |name| status_look(rect, name, 24.0, Color32::BLUE);
-        let disc = |fill| egui::Shape::circle_filled(rect.center(), 10.0, fill);
-        assert_eq!(look("circle-check"), (disc(theme::RHODESIAN_GREEN), theme::PLATINUM));
-        assert_eq!(look("circle-x"), (disc(Color32::BLACK), theme::RED));
+        let disc =
+            |fill, rim| egui::Shape::from(egui::epaint::CircleShape { center: rect.center(), radius: 10.0, fill, stroke: Stroke::new(1.0, rim) });
+        assert_eq!(look("circle-check"), (disc(theme::RHODESIAN_GREEN, theme::PLATINUM), theme::PLATINUM));
+        assert_eq!(look("circle-x"), (disc(Color32::BLACK, theme::DARK_GOLD), theme::RED));
         assert_eq!(look("clock"), (egui::Shape::Noop, Color32::BLUE));
         let (ground, ink) = look("triangle-alert");
         let corners = vec![egui::pos2(22.0, 23.5), egui::pos2(31.0, 40.5), egui::pos2(13.0, 40.5)];
-        assert_eq!((ground, ink), (egui::Shape::convex_polygon(corners, theme::BRIGHT_GOLD, Stroke::NONE), Color32::BLACK));
+        assert_eq!((ground, ink), (egui::Shape::convex_polygon(corners, theme::DARK_GOLD, Stroke::new(1.0, Color32::BLACK)), Color32::BLACK));
         // At half the size the ground halves with the icon.
-        assert_eq!(status_look(rect, "circle-x", 12.0, Color32::BLUE).0, egui::Shape::circle_filled(rect.center(), 5.0, Color32::BLACK));
+        assert_eq!(
+            status_look(rect, "circle-x", 12.0, Color32::BLUE).0,
+            egui::Shape::from(egui::epaint::CircleShape {
+                center: rect.center(),
+                radius: 5.0,
+                fill: Color32::BLACK,
+                stroke: Stroke::new(1.0, theme::DARK_GOLD),
+            })
+        );
     }
 
     #[test]
