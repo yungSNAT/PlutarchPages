@@ -897,6 +897,106 @@ fn a_type3_font_is_as_high_as_its_d1_glyph_boxes() {
     assert!((m.ascent - 0.9).abs() < 1e-12 && (m.descent + 0.3).abs() < 1e-12, "{} {}", m.ascent, m.descent);
 }
 
+/// A Type 3 glyph may draw beyond its advance: its own `d1` box counts, or the `/FontBBox` for one
+/// that declares none.
+#[test]
+fn a_type3_glyph_box_holds_what_the_glyph_declares() {
+    let mut doc = Document::new_empty();
+    let with = |f: &mut Dict, codes: Vec<Object>, widths: &[i64]| {
+        f.set(b"Encoding".to_vec(), Object::Dict(Dict::from_iter([(b"Differences".to_vec(), Object::Array(codes))])));
+        f.set(b"FirstChar".to_vec(), Object::Int(65));
+        f.set(b"Widths".to_vec(), Object::Array(widths.iter().map(|w| Object::Int(*w)).collect()));
+    };
+    let names = |n: usize| (0..n).map(|i| Object::name(&format!("g{i}")));
+    let codes = |n: usize| [Object::Int(65)].into_iter().chain(names(n)).collect::<Vec<_>>();
+    let half = [0.5, 0.0, 0.0, 0.25, 1.0, 2.0];
+    let procs = [
+        "9 0 40 80 20 -8 d1 f",
+        "9 0 d0 f",
+        "9 0 0 0 0 0 d1",
+        "9 0 d0 \n",
+        "9 0 2 2 4 4 d1 f",
+        "9 0 0 5 0 9 d1 f",
+        "9 0 5 0 9 0 d1 f",
+        "9 0 0 0 0 0 d1 f",
+    ];
+    let mut f = type3(&mut doc, half, [-10, -40, 100, 200], &procs);
+    let mut list = codes(8);
+    list.extend([Object::Int(80), Object::name("g0")]);
+    with(&mut f, list, &[4, 6, 8, -8, 2]);
+    let m = Metrics::from_dict(&doc, &f);
+    // The font's height comes from the union of the `d1` boxes: y from 0.25 * -8 + 2 to 0.25 * 80 + 2.
+    assert_eq!((m.descent, m.ascent), (0.0, 22.0));
+    assert_eq!(glyph_box(&m, 65), [0.0, 0.0, 21.0, 22.0], "x from 20 to 40, turned round");
+    assert_eq!(glyph_box(&m, 66), [-4.0, -8.0, 51.0, 52.0], "the /FontBBox");
+    assert_eq!(glyph_box(&m, 67), [0.0, 0.0, 4.0, 22.0], "nothing drawn: its advance");
+    assert_eq!(glyph_box(&m, 68), [-4.0, 0.0, 0.0, 22.0], "nothing drawn, backwards");
+    assert_eq!(glyph_box(&m, 69), [0.0, 0.0, 3.0, 22.0]);
+    assert_eq!(glyph_box(&m, 70), [-4.0, -8.0, 51.0, 52.0], "a box with no room is none");
+    assert_eq!(glyph_box(&m, 71), [-4.0, -8.0, 51.0, 52.0]);
+    assert_eq!(glyph_box(&m, 72), [-4.0, -8.0, 51.0, 52.0]);
+    assert_eq!(glyph_box(&m, 80), [0.0, 0.0, 21.0, 22.0], "a glyph with a second code");
+    // An all-zero `/FontBBox` says nothing; the boxes of the other glyphs are the best guide.
+    let mut f = type3(&mut doc, half, [0, 0, 0, 0], &procs);
+    with(&mut f, codes(2), &[4, 6]);
+    assert_eq!(glyph_box(&Metrics::from_dict(&doc, &f), 66), [0.0, 0.0, 21.0, 22.0]);
+    // A matrix that leans the glyph moves its box along.
+    let mut f = type3(&mut doc, [1.0, 0.0, 2.0, 1.0, 0.0, 0.0], [0, 0, 0, 0], &["9 0 0 0 10 30 d1 f"]);
+    with(&mut f, codes(1), &[4]);
+    assert_eq!(glyph_box(&Metrics::from_dict(&doc, &f), 65), [0.0, 0.0, 70.0, 30.0]);
+    // Any other font: the advance by the font's height.
+    let m = Metrics::fallback();
+    assert_eq!(glyph_box(&m, 65), [0.0, -0.25, m.width(65), 0.9]);
+}
+
+/// A box around both places a glyph may lie.
+fn glyph_box(m: &Metrics, code: u32) -> [f64; 4] {
+    let [a, b] = m.glyph_boxes(code);
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// A `d0` glyph gives no box, but its paths do; a `/FontBBox` around the whole font would make
+/// neighbours of a word look as though they lay in it.
+#[test]
+fn a_type3_glyph_of_paths_is_measured() {
+    for (glyph, expected) in [
+        ("9 0 d0 1 2 m 3 9 l 4 5 l h f", Some([1.0, 2.0, 4.0, 9.0])),
+        ("9 0 d0 5 6 -2 3 re f*", Some([3.0, 6.0, 5.0, 9.0])),
+        ("9 0 d0 0 0 m 1 2 3 4 5 6 c F", Some([0.0, 0.0, 5.0, 6.0])),
+        ("9 0 d0 0 0 m 7 8 3 4 v 1 -9 2 2 y f", Some([0.0, -9.0, 7.0, 8.0])),
+        // Moved and scaled, and back again.
+        ("9 0 d0 q 2 0 0 3 10 20 cm 1 0 0 1 1 1 cm 0 0 1 1 re f Q 0 0 1 1 re f", Some([0.0, 0.0, 14.0, 26.0])),
+        ("9 0 d0 0 2 -3 0 0 0 cm 1 2 1 1 re f", Some([-9.0, 2.0, -6.0, 4.0])),
+        // A corner of a stroke reaches 5 times its width at most, whichever way the width scales.
+        ("9 0 d0 2 w 0 0 m 10 0 l S", Some([-10.0 * 2_f64.sqrt(), -10.0 * 2_f64.sqrt(), 10.0 + 10.0 * 2_f64.sqrt(), 10.0 * 2_f64.sqrt()])),
+        ("9 0 d0 q 2 w Q 0 1 0 0 0 0 cm 0 0 m 10 0 l b*", Some([-5.0, -5.0, 5.0, 15.0])),
+        ("9 0 d0 0 0 1 1 re f 5 5 9 9 re W n 0.5 g 1 1 1 1 re W* f", Some([0.0, 0.0, 2.0, 2.0])),
+        // Nothing painted, or something other than paths, or something that can't be read.
+        ("9 0 d0 5 5 9 9 re n", None),
+        ("9 0 d0 5 5 9 9 re f /Im0 Do", None),
+        ("9 0 d0 5 5 9 9 re f (A) Tj", None),
+        ("9 0 d0 5 5 9 9 re f /GS0 gs", None),
+        ("9 0 d0 5 5 9 9 re f Q", None),
+        ("9 0 d0 5 5 9 re f", None),
+        ("9 0 d0 5 5 inf 9 re f", None),
+    ] {
+        assert_eq!(painted_box(glyph.as_bytes()), expected, "{glyph}");
+    }
+    let mut doc = Document::new_empty();
+    let half = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+    for (bbox, second) in [([-10, -40, 100, 200], [-5.0, -20.0, 50.0, 100.0]), ([0, 0, 0, 0], [0.0, 0.0, 1.0, 1.0])] {
+        let mut f = type3(&mut doc, half, bbox, &["9 0 d0 20 0 20 8 re f", "9 0 d0 /Im0 Do", "9 0 0 0 0 0 d1 2 2 2 2 re f", "9 0 0 0 2 2 d1 f"]);
+        let codes = [Object::Int(65)].into_iter().chain((0..4).map(|i| Object::name(&format!("g{i}")))).collect();
+        f.set(b"Encoding".to_vec(), Object::Dict(Dict::from_iter([(b"Differences".to_vec(), Object::Array(codes))])));
+        f.set(b"FirstChar".to_vec(), Object::Int(65));
+        f.set(b"Widths".to_vec(), Object::Array(vec![Object::Int(4); 4]));
+        let m = Metrics::from_dict(&doc, &f);
+        assert_eq!((m.glyph_boxes(65)[1], m.glyph_boxes(66)[1]), ([10.0, 0.0, 20.0, 4.0], second));
+        assert_eq!((m.glyph_boxes(67)[1], m.glyph_boxes(68)[1]), ([1.0, 1.0, 2.0, 2.0], [0.0, 0.0, 1.0, 1.0]));
+        assert_eq!((m.glyph_boxes(65)[0][0], m.glyph_boxes(65)[0][2]), (0.0, 2.0), "its advance");
+    }
+}
+
 /// Small glyphs keep their small box: there is no 0.5 em / 0.1 em minimum for `d1` boxes, which
 /// made a 58-point line of 0.15 em glyphs 35 points high. The shape of a scanned-text bitmap
 /// font: matrix 0.0042, `/FontBBox` all zero, `d1` boxes from -8 to 33 units.
@@ -2203,4 +2303,17 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(implied.width_declared(1));
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
+}
+
+#[test]
+fn type3_blank_check_rejects_drawn_glyphs_and_hairline_strokes_keep_box() {
+    assert!(is_blank_type3_glyph(b"500 0 d0\n"));
+    assert!(is_blank_type3_glyph(b"500 0 0 0 500 500 d1 "));
+    assert!(!is_blank_type3_glyph(b"500 0 d0 0 0 100 100 re f % d1"));
+    assert!(!is_blank_type3_glyph(b"500 0 d0 0 0 100 100 re f 0 0 d0"));
+    assert!(!is_blank_type3_glyph(b"500 0 d0 0 0 100 100 re f"));
+    let hairline = painted_box(b"500 0 d0 0 w 100 110 m 900 110 l S").unwrap();
+    assert!(hairline[0] < 100.0 && hairline[2] > 900.0 && hairline[1] < 110.0 && hairline[3] > 110.0, "{hairline:?}");
+    let skewed = painted_box(b"500 0 d0 1 0 1 1 0 0 cm 2 3 4 5 0 0 cm 0 0 10 10 re f").unwrap();
+    assert_eq!(skewed, [0.0, 0.0, 140.0, 80.0]);
 }
