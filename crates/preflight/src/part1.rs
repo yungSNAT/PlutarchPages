@@ -84,7 +84,10 @@ pub(super) fn check(doc: &Document, issue: &mut IssueSink<'_>, located_issue: &L
     check_metadata(doc, &mut part1_issue);
     check_structure(doc, &mut part1_issue);
     check_catalog(doc, &mut part1_issue);
-    let objs = super::objects(doc);
+    let (objs, unreadable) = super::read_objects(doc).unwrap_or_default();
+    if !unreadable.is_empty() {
+        part1_issue("6.1.8", "Some objects could not be read", None, None);
+    }
     let pages = pdfcraft_model::pages(doc);
     check_colour(doc, &objs, &pages, &mut part1_issue);
     check_limits(doc, &objs, &mut part1_issue);
