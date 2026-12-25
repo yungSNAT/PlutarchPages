@@ -326,19 +326,95 @@ impl Limits {
     const DEFAULT: Limits = Limits { comparisons: 50_000_000, covered_text: 64 << 20 };
 }
 
+/// Axis-aligned boxes sorted by `y0` with a prefix maximum of `y1`, so interval queries find
+/// every overlapping box in `O(log n + k)` time. Stored as `Option<BoxIndex>` so any non-finite
+/// coordinate disables filtering and fails closed to a linear scan.
+struct BoxIndex {
+    /// `(original_index, [x0, y0, x1, y1])`, sorted ascending by `y0`.
+    entries: Vec<(usize, [f64; 4])>,
+    /// Maximum `y1` across `entries[..=k]`.
+    prefix_max_y1: Vec<f64>,
+}
+
+impl BoxIndex {
+    /// Build an index from normalized boxes (`x0 <= x1`, `y0 <= y1`). Returns `None` if any
+    /// coordinate is non-finite.
+    fn build(boxes: impl IntoIterator<Item = [f64; 4]>) -> Option<Self> {
+        let mut entries = Vec::new();
+        for (i, b) in boxes.into_iter().enumerate() {
+            if !b.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            entries.push((i, b));
+        }
+        entries.sort_unstable_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+        let mut prefix_max_y1 = Vec::with_capacity(entries.len());
+        let mut max_y1 = f64::NEG_INFINITY;
+        for &(_, b) in &entries {
+            max_y1 = max_y1.max(b[3]);
+            prefix_max_y1.push(max_y1);
+        }
+        Some(Self { entries, prefix_max_y1 })
+    }
+
+    /// Append original indices of boxes overlapping `r` (inclusive when `inclusive` is true,
+    /// positive-area overlap otherwise). Returns how many Y-band entries were rejected on X/Y so
+    /// callers can charge them against the comparison budget.
+    fn query_into(&self, r: &[f64; 4], inclusive: bool, out: &mut Vec<usize>) -> usize {
+        if !r.iter().all(|v| v.is_finite()) {
+            out.extend(self.entries.iter().map(|&(i, _)| i));
+            return 0;
+        }
+        let end = if inclusive { self.entries.partition_point(|&(_, b)| b[1] <= r[3]) } else { self.entries.partition_point(|&(_, b)| b[1] < r[3]) };
+        let mut rejected = 0_usize;
+        for k in (0..end).rev() {
+            let Some(&max_y1) = self.prefix_max_y1.get(k) else { break };
+            if if inclusive { max_y1 < r[1] } else { max_y1 <= r[1] } {
+                break;
+            }
+            let Some(&(i, b)) = self.entries.get(k) else { break };
+            let hit = if inclusive { b[3] >= r[1] && b[0] <= r[2] && b[2] >= r[0] } else { b[3] > r[1] && b[0] < r[2] && b[2] > r[0] };
+            if hit {
+                out.push(i);
+            } else {
+                rejected = rejected.saturating_add(1);
+            }
+        }
+        rejected
+    }
+}
+
+/// Union of `line.rect` and every `line.ink` box, normalized to `[x0, y0, x1, y1]`. Returns `None`
+/// if any coordinate is non-finite.
+fn line_bounds(line: &TextLine) -> Option<[f64; 4]> {
+    std::iter::once(&line.rect).chain(&line.ink).try_fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, r| {
+        r.iter()
+            .all(|v| v.is_finite())
+            .then(|| [b[0].min(r[0].min(r[2])), b[1].min(r[1].min(r[3])), b[2].max(r[0].max(r[2])), b[3].max(r[1].max(r[3]))])
+    })
+}
+
 /// The work and report the audit has spent against its [`Limits`].
 struct Budget {
     limits: Limits,
     comparisons: usize,
+    /// Per-line comparison cost (word boxes or runs, whichever is more, at least one).
+    line_costs: Vec<usize>,
     /// What comparing one area of a cover with every line of the current page costs.
     page_cost: usize,
     /// Union of every box checked by [`covers`] and [`Painted::paint_over`]. `None` disables the
     /// shortcut.
     text_bounds: Option<[f64; 4]>,
+    /// Y-interval index over each line's [`line_bounds`]. `None` falls back to scanning all lines.
+    line_index: Option<BoxIndex>,
     covered_text: usize,
 }
 
 impl Budget {
+    fn new(limits: Limits) -> Self {
+        Self { limits, comparisons: 0, line_costs: Vec::new(), page_cost: 0, text_bounds: None, line_index: None, covered_text: 0 }
+    }
+
     /// Resets the comparison count for a page with these `lines`. A line costs its word boxes
     /// or its runs, whichever are more (at least one): a cover check walks the boxes, and the
     /// covered text walks the runs, which can draw no words at all (`( ) Tj`).
@@ -346,17 +422,25 @@ impl Budget {
         self.comparisons = 0;
         // A word can reach beyond its line. If any coordinate is unusable, keep the ordinary checks
         // for the whole page so this filter cannot hide a finding.
-        self.text_bounds = (!lines.is_empty())
-            .then(|| {
-                lines
-                    .iter()
-                    .flat_map(|Painted { line, .. }| std::iter::once(&line.rect).chain(&line.ink))
-                    .try_fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, r| {
-                        r.iter().all(|v| v.is_finite()).then(|| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])
-                    })
-            })
-            .flatten();
-        self.page_cost = lines.iter().fold(0, |n, Painted { line, .. }| n.saturating_add(line.ink.len().max(line.runs().count()).max(1)));
+        let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        let mut boxes = Vec::with_capacity(lines.len());
+        let mut all_finite = !lines.is_empty();
+        for Painted { line, .. } in lines {
+            match line_bounds(line) {
+                Some(b) => {
+                    bounds = [bounds[0].min(b[0]), bounds[1].min(b[1]), bounds[2].max(b[2]), bounds[3].max(b[3])];
+                    boxes.push(b);
+                }
+                None => {
+                    all_finite = false;
+                    break;
+                }
+            }
+        }
+        self.text_bounds = all_finite.then_some(bounds);
+        self.line_index = all_finite.then(|| BoxIndex::build(boxes)).flatten();
+        self.line_costs = lines.iter().map(|Painted { line, .. }| line.ink.len().max(line.runs().count()).max(1)).collect();
+        self.page_cost = self.line_costs.iter().fold(0, |n, &c| n.saturating_add(c));
     }
 
     /// Whether every box in `areas` has finite coordinates and lies wholly outside
@@ -367,30 +451,67 @@ impl Budget {
             .is_some_and(|b| areas.iter().all(|r| r.iter().all(|v| v.is_finite()) && (r[2] <= b[0] || r[3] <= b[1] || r[0] >= b[2] || r[1] >= b[3])))
     }
 
-    /// The text `areas` hide in the `lines` that `hides` ([`covered_words`]), joined with single
-    /// spaces, or `None` when they show no text but blocks ([`shows_text`]). Without `copying` the
-    /// text is empty and never assembled: one long line under many covers would otherwise be
-    /// copied once per cover, outside both bounds. A cover wholly outside the page's text costs
-    /// one box check per area; if any area might touch text, charge the full comparison cost for
-    /// all its areas.
-    fn hidden_text(
+    /// Populate `out` with deduplicated candidate line indices in original `lines` order that may
+    /// overlap `areas`, charging the actual indexed work (per area) against [`Self::limits`].
+    /// Returns the total comparison cost of the unique candidate lines for follow-on checks such
+    /// as annotation `own` rectangles.
+    fn candidate_lines(&mut self, lines: &[Painted], areas: &[[f64; 4]], out: &mut Vec<usize>) -> Result<usize, AuditError> {
+        out.clear();
+        if lines.is_empty() || areas.is_empty() {
+            return Ok(0);
+        }
+        if self.outside_text(areas) {
+            self.spend(areas.len())?;
+            return Ok(0);
+        }
+        let Some(index) = &self.line_index else {
+            out.extend(0..lines.len());
+            let cost = self.page_cost.saturating_mul(areas.len());
+            self.spend(cost)?;
+            return Ok(cost);
+        };
+        let limit = self.limits.comparisons;
+        let comparisons = &mut self.comparisons;
+        for area in areas {
+            let before = out.len();
+            let rejected = index.query_into(area, false, out);
+            let hit_cost =
+                out.get(before..).unwrap_or_default().iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1)));
+            let empty_cost = usize::from(out.len() == before && rejected == 0);
+            *comparisons = comparisons.saturating_add(hit_cost.saturating_add(rejected).saturating_add(empty_cost));
+            if *comparisons > limit {
+                return Err(AuditError::TooManyComparisons);
+            }
+            if out.len() > lines.len() {
+                out.sort_unstable();
+                out.dedup();
+            }
+        }
+        if out.len() > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
+        Ok(out.iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1))))
+    }
+
+    /// The text `areas` hide among `candidates` that `hides` ([`covered_words`]), joined with
+    /// single spaces, or `None` when they show no text but blocks ([`shows_text`]). Without
+    /// `copying` the text is empty and never assembled: one long line under many covers would
+    /// otherwise be copied once per cover, outside both bounds.
+    fn hidden_text_in(
         &mut self,
         lines: &[Painted],
+        candidates: &[usize],
         copying: bool,
         areas: &[[f64; 4]],
         hides: impl Fn(&Painted) -> bool,
     ) -> Result<Option<String>, AuditError> {
-        if lines.is_empty() || areas.is_empty() {
+        if candidates.is_empty() {
             return Ok(None);
         }
-        if self.outside_text(areas) {
-            self.spend(areas.len())?;
-            return Ok(None);
-        }
-        self.spend(self.page_cost.saturating_mul(areas.len()))?;
         if !copying {
             let mut hidden = false;
-            for Painted { line, .. } in lines.iter().filter(|p| hides(p)) {
+            for Painted { line, .. } in candidates.iter().filter_map(|&i| lines.get(i)).filter(|p| hides(p)) {
                 // Reading the words walks the line's text (padding and all): it costs its bytes.
                 self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
                 let mut words = String::new();
@@ -403,7 +524,7 @@ impl Budget {
             return Ok(hidden.then(String::new));
         }
         let mut covered = String::new();
-        for Painted { line, .. } in lines.iter().filter(|p| hides(p)) {
+        for Painted { line, .. } in candidates.iter().filter_map(|&i| lines.get(i)).filter(|p| hides(p)) {
             // Copying and trimming the line walks its text once per cover: a long padded
             // line under many covers would otherwise be read far more than its runs suggest.
             self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
@@ -413,6 +534,20 @@ impl Budget {
             covered_words(areas, line, &mut covered);
         }
         Ok(shows_text(&covered).then_some(covered))
+    }
+
+    /// Convenience wrapper over [`Self::candidate_lines`] and [`Self::hidden_text_in`].
+    #[cfg(test)]
+    fn hidden_text(
+        &mut self,
+        lines: &[Painted],
+        copying: bool,
+        areas: &[[f64; 4]],
+        hides: impl Fn(&Painted) -> bool,
+    ) -> Result<Option<String>, AuditError> {
+        let mut candidates = Vec::new();
+        self.candidate_lines(lines, areas, &mut candidates)?;
+        self.hidden_text_in(lines, &candidates, copying, areas, hides)
     }
 
     /// `n` units of work done against the comparison bound.
@@ -441,10 +576,35 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     audit_pages(doc, limits, false)
 }
 
+fn covers_any_gap(
+    budget: &mut Budget,
+    gaps: &[GlyphAdvanceGap],
+    gap_index: Option<&BoxIndex>,
+    r: &cover::FilledRect,
+    candidates: &mut Vec<usize>,
+) -> Result<bool, AuditError> {
+    if gaps.is_empty() {
+        return Ok(false);
+    }
+    if let Some(index) = gap_index {
+        let q = [r.rect[0] - 0.05, r.rect[1] - 0.05, r.rect[2] + 0.05, r.rect[3] + 0.05];
+        if q.iter().all(|v| v.is_finite()) {
+            candidates.clear();
+            let rejected = index.query_into(&q, true, candidates);
+            budget.spend(candidates.len().saturating_add(rejected).max(1))?;
+            return Ok(candidates.iter().any(|&i| gaps.get(i).is_some_and(|gap| gap.paint_pos < r.pos && covers_gap(&r.rect, gap))));
+        }
+    }
+    budget.spend(gaps.len())?;
+    Ok(gaps.iter().any(|gap| gap.paint_pos < r.pos && covers_gap(&r.rect, gap)))
+}
+
 fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
-    let mut budget = Budget { limits, comparisons: 0, page_cost: 0, text_bounds: None, covered_text: 0 };
+    let mut budget = Budget::new(limits);
     let mut out = Vec::new();
+    let mut line_candidates = Vec::new();
+    let mut gap_candidates = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
         let annotations = annots(doc, &page.dict, n)?;
         let appearances: Vec<&cover::Appearance> = annotations.iter().filter_map(|a| a.appearance.as_ref()).collect();
@@ -485,23 +645,24 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
             lines.iter().for_each(|p| p.seen.set(None));
         }
         budget.start_page(&lines);
+        let gap_index = (!gaps.is_empty())
+            .then(|| BoxIndex::build(gaps.iter().map(|g| [g.from.0.min(g.to.0), g.from.1.min(g.to.1), g.from.0.max(g.to.0), g.from.1.max(g.to.1)])))
+            .flatten();
         // 1. Filled rectangles and block glyphs over extractable text.
         for r in &rects {
-            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |p| is_cover(r, p))? {
+            let areas = std::slice::from_ref(&r.rect);
+            budget.candidate_lines(&lines, areas, &mut line_candidates)?;
+            if let Some(covered) = budget.hidden_text_in(&lines, &line_candidates, copying, areas, |p| is_cover(r, p))? {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: cover_kind(r.rgb), rect: r.rect, covered_text });
             }
-            if !gaps.is_empty() {
-                budget.spend(gaps.len())?;
-                if gaps.iter().any(|gap| gap.paint_pos < r.pos && covers_gap(&r.rect, gap)) {
-                    let covered_text = budget.report_text(String::new(), copying)?;
-                    out.push(AuditFinding { page: n, kind: FindingKind::RetainedAdvance, rect: r.rect, covered_text });
-                }
+            if covers_any_gap(&mut budget, &gaps, gap_index.as_ref(), r, &mut gap_candidates)? {
+                let covered_text = budget.report_text(String::new(), copying)?;
+                out.push(AuditFinding { page: n, kind: FindingKind::RetainedAdvance, rect: r.rect, covered_text });
             }
-            // One step per line, within what `hidden_text` charged for this cover. A cover outside
-            // `text_bounds` has zero overlap with every line box, so `paint_over` would be a no-op.
-            if !budget.outside_text(std::slice::from_ref(&r.rect)) {
-                lines.iter().for_each(|p| p.paint_over(r));
+            // Only lines overlapping `r.rect` can change `seen`; `candidate_lines` already charged them.
+            for p in line_candidates.iter().filter_map(|&i| lines.get(i)) {
+                p.paint_over(r);
             }
         }
         // 2. Annotation covers over extractable text. A Square is checked by its interior colour,
@@ -531,11 +692,12 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
                 AnnotationCover::Square { rect, rgb, .. } => (cover_kind(Some(*rgb)), *rect, std::slice::from_ref(rect)),
                 AnnotationCover::Highlight { rect, areas, .. } => (FindingKind::CoveredText, *rect, areas.as_slice()),
             };
-            // Each line is also compared with each of those rectangles when `areas` can touch text.
-            if !own.is_empty() && !budget.outside_text(areas) {
-                budget.spend(budget.page_cost.saturating_mul(own.len()))?;
+            let hit_cost = budget.candidate_lines(&lines, areas, &mut line_candidates)?;
+            // Each candidate line is also compared with each of those rectangles.
+            if !own.is_empty() && !line_candidates.is_empty() {
+                budget.spend(hit_cost.saturating_mul(own.len()))?;
             }
-            if let Some(covered) = budget.hidden_text(&lines, copying, areas, |p| match annot {
+            if let Some(covered) = budget.hidden_text_in(&lines, &line_candidates, copying, areas, |p| match annot {
                 AnnotationCover::Redact(rect) => p.layer != a.layer && covers(rect, &p.line),
                 AnnotationCover::Square { rect, rgb, opaque } => {
                     p.layer <= a.layer
