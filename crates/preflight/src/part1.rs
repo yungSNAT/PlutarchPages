@@ -106,8 +106,9 @@ pub(super) fn check(doc: &Document, issue: &mut IssueSink<'_>, located_issue: &L
         }
     }
     let mut checked = HashSet::new();
+    let mut chains = super::ChainCache::new(forbidden_action);
     let mut object = |d: &Dict, o: &Object, draws: bool, page: Option<usize>| {
-        check_object(doc, (d, o), Seen { draws, page, rgb_intent }, &mut checked, &mut part1_issue);
+        check_object(doc, (d, o), Seen { draws, page, rgb_intent }, &mut checked, &mut chains, &mut part1_issue);
     };
     for (r, o) in &objs {
         if let Some(d) = super::dict_of(o) {
@@ -363,6 +364,7 @@ fn check_object(
     (d, o): (&Dict, &Object),
     seen: Seen,
     checked: &mut HashSet<(&'static str, ObjRef)>,
+    chains: &mut super::ChainCache,
     part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
 ) {
     let ty = d.name(b"Type");
@@ -374,7 +376,7 @@ fn check_object(
     let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| a));
     for action in [b"A".as_slice(), b"OpenAction"].into_iter().filter_map(|key| d.get(key)).chain(additional) {
         if let Some(action) = doc.resolve(action).as_dict()
-            && let Some(name) = super::chain_forbidden_by(doc, action, forbidden_action)
+            && let Some(name) = super::chain_forbidden_cached(doc, action, chains)
         {
             part1_issue("6.6.1", "A {} action isn't allowed", Some(name), None);
         }
