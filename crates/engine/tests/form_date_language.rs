@@ -161,55 +161,7 @@ fn form(fields: &[(&str, &str, &str)]) -> Document {
         ));
     }
     objs.push("<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> >>] >>".into());
-    let mut out = b"%PDF-1.7
-"
-    .to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(
-            format!(
-                "{} 0 obj
-{o}
-endobj
-",
-                i + 1
-            )
-            .as_bytes(),
-        );
-    }
-    let xref = out.len();
-    out.extend_from_slice(
-        format!(
-            "xref
-0 {}
-0000000000 65535 f 
-",
-            objs.len() + 1
-        )
-        .as_bytes(),
-    );
-    for o in offsets {
-        out.extend_from_slice(
-            format!(
-                "{o:010} 00000 n 
-"
-            )
-            .as_bytes(),
-        );
-    }
-    out.extend_from_slice(
-        format!(
-            "trailer
-<< /Size {} /Root 1 0 R >>
-startxref
-{xref}
-%%EOF
-",
-            objs.len() + 1
-        )
-        .as_bytes(),
-    );
+    let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
     Document::open(Arc::new(out)).expect("opens")
 }
 
