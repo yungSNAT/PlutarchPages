@@ -503,7 +503,7 @@ fn type3_procs(doc: &Document, d: &Dict, depth: u8, read: &mut std::collections:
         && c.as_ref().is_none_or(|r| read.insert(r))
         && let Some(procs) = doc.resolve(c).as_dict()
     {
-        out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()));
+        out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()).map(|r| font_object(doc, r)));
     }
     for (_, v) in d.iter() {
         type3_procs_within(doc, v, depth.saturating_add(1), read, out);
@@ -531,17 +531,22 @@ fn type3_procs_within(
     }
 }
 
-/// The content streams of the page `page`.
+/// The page's content streams in order. Follow reference aliases on /Contents itself and
+/// on each entry of a contents array (ISO 32000-1 7.3.10).
 fn page_contents(doc: &Document, page: &Dict) -> Vec<ObjRef> {
-    let contents = match page.get(b"Contents") {
-        Some(Object::Ref(r)) => match &*doc.get(*r) {
-            Object::Array(a) => a.clone(),
-            _ => vec![Object::Ref(*r)],
-        },
-        Some(Object::Array(a)) => a.clone(),
-        _ => Vec::new(),
-    };
-    contents.iter().filter_map(Object::as_ref).collect()
+    let Some(contents) = page.get(b"Contents") else { return Vec::new() };
+    let listed = contents.as_ref().map(|r| doc.get(r));
+    let entries = listed.as_deref().unwrap_or(contents).as_array().map_or(std::slice::from_ref(contents), Vec::as_slice);
+    let mut streams = Vec::new();
+    for r in entries.iter().filter_map(Object::as_ref) {
+        let r = font_object(doc, r);
+        // Also accept one indirect array inside the list, as the colour check does.
+        match &*doc.get(r) {
+            Object::Array(a) => streams.extend(a.iter().filter_map(Object::as_ref).map(|r| font_object(doc, r))),
+            _ => streams.push(r),
+        }
+    }
+    streams
 }
 
 /// The content streams that only a reference identifies, their dictionaries saying nothing: the
