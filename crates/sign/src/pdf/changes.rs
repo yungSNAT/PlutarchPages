@@ -1273,19 +1273,11 @@ mod tests {
 
     /// A PDF of `objs` (numbered from 1) whose trailer also holds `trailer_extra`.
     fn pdf(objs: &[&str], trailer_extra: &str) -> Vec<u8> {
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        let mut pdf = pdfcraft_testkit::Pdf::new().objs(objs.iter().copied());
+        if !trailer_extra.is_empty() {
+            pdf = pdf.trailer_entry(trailer_extra);
         }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        out
+        pdf.build()
     }
 
     /// A P=1 signed revision whose catalog `/Perms` and trailer `/Info` are one indirect
@@ -1575,20 +1567,7 @@ mod cov_gap_tests {
     use std::sync::Arc;
 
     fn minimal_pdf() -> Vec<u8> {
-        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        out
+        pdfcraft_testkit::Pdf::new().objs(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"]).build()
     }
 
     fn startxref_value(pdf: &[u8]) -> String {
