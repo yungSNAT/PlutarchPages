@@ -1307,6 +1307,7 @@ fn xmp_value_types_are_reported_by_verify() {
         let mut tail = data.clone();
         tail.push(0);
         assert_eq!(issues(&with_xmp_bytes(tail)).len(), 1, "recovered property, big-endian: {big}");
+        assert_eq!(issues(&with_xmp_bytes(data[2..].to_vec())).len(), 1, "without BOM, big-endian: {big}");
         let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
         let stream = format!("<< /Type /Metadata /Subtype /XML /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1);
         let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
