@@ -1,4 +1,4 @@
-//! Shared helpers of the proof: what one proof may spend, text and byte search, and the
+//! Shared helpers of the proof: what one proof may spend, text search, and the
 //! spellings a string can have in a PDF.
 
 use std::cell::Cell;
@@ -115,47 +115,6 @@ pub(super) fn words(s: &str) -> Vec<&str> {
 
 pub(super) fn count(hay: &str, needle: &str) -> usize {
     if needle.is_empty() { 0 } else { hay.matches(needle).count() }
-}
-
-/// Is `pat` in `hay`?
-pub(super) fn find(hay: &[u8], pat: &[u8]) -> bool {
-    find_from(hay, pat, 0).is_some()
-}
-
-/// Where `pat` first occurs in `hay` at or after `from`. The pattern's prefix function is
-/// built once and the haystack is walked once: the search is worst-case linear, so
-/// adversarial input (a needle of one letter and a haystack full of it) can neither make it
-/// quadratic nor spend more comparisons than the caller charges for.
-pub(super) fn find_from(hay: &[u8], pat: &[u8], from: usize) -> Option<usize> {
-    let m = pat.len();
-    if m == 0 {
-        return None;
-    }
-    // fail[i]: the longest proper prefix of `pat` that ends at `i` and is also a suffix there.
-    let mut fail = vec![0usize; m];
-    let mut k = 0;
-    for (i, &c) in pat.iter().enumerate().skip(1) {
-        while k > 0 && pat[k] != c {
-            k = fail[k - 1];
-        }
-        if pat[k] == c {
-            k += 1;
-        }
-        fail[i] = k;
-    }
-    let mut k = 0;
-    for (at, &c) in hay.iter().enumerate().skip(from) {
-        while k > 0 && pat[k] != c {
-            k = fail[k - 1];
-        }
-        if pat[k] == c {
-            k += 1;
-            if k == m {
-                return Some(at + 1 - m);
-            }
-        }
-    }
-    None
 }
 
 pub(super) fn escape_literal(b: &[u8], octal: bool) -> Vec<u8> {
@@ -306,12 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kmp_spellings_decode_xml_and_filter_names_edge_cases() {
-        assert_eq!(find_from(b"abc", b"", 0), None);
-        // Pattern with repeated prefix-suffix triggers KMP fallback in both table build and search.
-        assert_eq!(find_from(b"abababac", b"ababac", 0), Some(2));
-        assert_eq!(find_from(b"aaabaaac", b"aabaaac", 0), Some(1));
-
+    fn spellings_decode_xml_and_filter_names_edge_cases() {
         let sp = spellings([Vec::new(), b"hi".to_vec()]);
         assert!(sp.iter().any(|v| v == b"hi"));
 

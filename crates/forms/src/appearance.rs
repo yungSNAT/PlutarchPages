@@ -1124,37 +1124,7 @@ fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color:
             polygon(&pts)
         }
         CheckStyle::Circle => {
-            let r = s * 0.25;
-            let k = 0.5523 * r;
-            format!(
-                "{fill}\n{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f\n",
-                n(cx + r),
-                n(cy),
-                n(cx + r),
-                n(cy + k),
-                n(cx + k),
-                n(cy + r),
-                n(cx),
-                n(cy + r),
-                n(cx - k),
-                n(cy + r),
-                n(cx - r),
-                n(cy + k),
-                n(cx - r),
-                n(cy),
-                n(cx - r),
-                n(cy - k),
-                n(cx - k),
-                n(cy - r),
-                n(cx),
-                n(cy - r),
-                n(cx + k),
-                n(cy - r),
-                n(cx + r),
-                n(cy - k),
-                n(cx + r),
-                n(cy)
-            )
+            format!("{fill}\n{}f\n", circle_path(cx, cy, s * 0.25))
         }
     }
 }

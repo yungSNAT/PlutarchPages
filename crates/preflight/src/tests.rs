@@ -207,6 +207,38 @@ fn convert_does_not_give_cmyk_documents_an_srgb_output_intent() {
     assert!(r.remaining.iter().all(|i| !i.fixable));
 }
 
+#[test]
+fn content_aliases_keep_cmyk_pages_from_getting_an_srgb_profile() {
+    let cmyk = "0 0 0 1 k 0 0 10 10 re f";
+    let stream = format!("<< /Length {} >>\nstream\n{cmyk}\nendstream", cmyk.len());
+    for contents in ["5 0 R", "[5 0 R]", "6 0 R", "7 0 R", "[6 0 R]"] {
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                &format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>"),
+                &stream,
+                "4 0 R",
+                "[5 0 R]",
+                "6 0 R",
+            ],
+            "",
+        );
+        assert!(uses_cmyk(&doc), "{contents}");
+        convert(&mut doc, Level::A2b).unwrap();
+        assert!(declared(&doc).output_intents.is_empty(), "{contents}");
+    }
+}
+
+#[test]
+fn content_aliases_keep_cmyk_glyphs_from_getting_an_srgb_profile() {
+    let font = "/Font << /T3 << /Type /Font /Subtype /Type3 /CharProcs << /a 5 0 R >> >> >>";
+    let mut doc = drawing("BT /T3 1 Tf (a) Tj ET", font, &["6 0 R", "<< /Length 9 >>\nstream\n0 0 0 1 k\nendstream"]);
+    assert!(uses_cmyk(&doc));
+    convert(&mut doc, Level::A2b).unwrap();
+    assert!(declared(&doc).output_intents.is_empty());
+}
+
 /// Issue #667: verify checks the output intent's colour space against the device colour the
 /// pages use, not only that an output intent exists.
 #[test]
@@ -815,6 +847,11 @@ endstream",
     assert_eq!(limits(&page("|", "", ok, "/Custom 2147483648")), ["An integer is outside the 32-bit range"]);
     let long = "x".repeat(32768);
     assert_eq!(limits(&page(&format!("BT ({long})|Tj ET"), "", ok, "")), ["A string is longer than 32767 bytes"]);
+    let mut aliased = page(&format!("BT ({long})|Tj ET"), "", ok, "");
+    let second = ObjRef::new(5, 0);
+    let stream = aliased.add((*aliased.get(second)).clone());
+    aliased.set(second, Object::Ref(stream));
+    assert_eq!(limits(&aliased), ["A string is longer than 32767 bytes"]);
     let deep = format!("/Deep {}2147483648{}", "[".repeat(40), "]".repeat(40));
     assert_eq!(limits(&page("|", &deep, ok, "")), ["An integer is outside the 32-bit range"]);
     // Corners near ±1e308 are reals past the limit too, and the width overflows to infinity.
@@ -2718,4 +2755,82 @@ fn preflight_lib_edge_cases_coverage() {
     );
     let report3 = convert(&mut doc, Level::A2b).unwrap();
     assert!(report3.fixed.iter().any(|f| f == "Cleared NeedAppearances"));
+}
+
+#[test]
+fn verify_reports_and_convert_nulls_unreadable_open_action() {
+    let deep = format!("{}{}", "[".repeat(140), "]".repeat(140));
+    for (label, body) in [("deep-nesting", deep.as_str()), ("stray-keyword", "<< /S /JavaScript /JS bogus >>")] {
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+                body,
+                "<< /Length 21 >>\nstream\n1 0 0 rg 0 0 10 10 re f\nendstream",
+            ],
+            "",
+        );
+        assert!(doc.try_get(4).is_err(), "{label}: object 4 must fail to parse");
+        let a2 = verify(&doc, Level::A2b);
+        assert!(a2.iter().any(|i| i.clause == "6.1.9" && i.message == "Some objects could not be read" && i.fixable), "{label}: {a2:#?}");
+        let a1 = verify(&doc, Level::A1b);
+        assert!(a1.iter().any(|i| i.clause == "6.1.8" && i.message == "Some objects could not be read" && !i.fixable), "{label}: {a1:#?}");
+
+        let report = convert(&mut doc, Level::A2b).unwrap();
+        assert!(report.fixed.iter().any(|f| f == "1: replaced unreadable objects with null"), "{label}: {:?}", report.fixed);
+        assert!(!report.fixed.iter().any(|f| f.contains("output intent")), "{label}: {:?}", report.fixed);
+        assert!(!report.remaining.iter().any(|i| i.message == "Some objects could not be read"), "{label}: {:#?}", report.remaining);
+        assert_eq!(*doc.try_get(4).unwrap(), Object::Null, "{label}");
+        assert!(doc.unreadable_objects().is_empty(), "{label}: {:?}", doc.unreadable_objects());
+
+        let saved = pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap();
+        let reopened = Document::open(std::sync::Arc::new(saved)).unwrap();
+        assert_eq!(*reopened.try_get(4).unwrap(), Object::Null, "{label}");
+        assert!(!verify(&reopened, Level::A2b).iter().any(|i| i.message == "Some objects could not be read"), "{label}");
+    }
+}
+
+#[test]
+fn verify_marks_unreadable_acroform_unfixable() {
+    let mut bad_form = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /NeedAppearances bogus >>",
+        ],
+        "",
+    );
+    let form_issues = verify(&bad_form, Level::A2b);
+    assert!(form_issues.iter().any(|i| i.clause == "6.1.9" && i.message == "Some objects could not be read" && !i.fixable), "{form_issues:#?}");
+    assert!(convert(&mut bad_form, Level::A2b).is_err());
+}
+
+#[test]
+fn verify_and_convert_accept_valid_null_object() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "null",
+        ],
+        "",
+    );
+    assert_eq!(*doc.try_get(4).unwrap(), Object::Null);
+    assert!(!verify(&doc, Level::A2b).iter().any(|i| i.message == "Some objects could not be read"));
+    assert!(!verify(&doc, Level::A1b).iter().any(|i| i.message == "Some objects could not be read"));
+    let report = convert(&mut doc, Level::A2b).unwrap();
+    assert!(!report.fixed.iter().any(|f| f.contains("unreadable")), "{:?}", report.fixed);
+}
+
+#[test]
+fn push_object_read_propagates_poisoned_lock() {
+    let mut objs = Vec::new();
+    let mut unreadable = Vec::new();
+    let err = push_object_read(ObjRef::new(4, 0), Err(pdfcraft_cos::CosError::Poisoned), &mut objs, &mut unreadable);
+    assert!(matches!(err, Err(pdfcraft_cos::CosError::Poisoned)));
+    assert!(objs.is_empty());
+    assert!(unreadable.is_empty());
 }

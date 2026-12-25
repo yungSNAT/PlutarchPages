@@ -7,7 +7,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use super::extract::extract_page;
-use super::util::{Ctx, decode_text, find, image_codec, spellings, squash, survivor_encodings, xml_unescape};
+use super::util::{Ctx, decode_text, image_codec, spellings, squash, survivor_encodings, xml_unescape};
 use super::{SURFACES, Surface, SurfaceReport, Verdict};
 use crate::verify::limits::{MAX_NESTING, MAX_WALK, MIN_NEEDLE, MIN_STRUCTURED_NEEDLE};
 
@@ -727,7 +727,7 @@ pub(super) fn mask_all(bytes: &[u8], pats: &[Vec<u8>], ctx: &Ctx) -> Option<Vec<
 pub(super) fn sweep_payload<'a>(needles: &'a [Needle], payload: &[u8], depth: usize, loc: &str, acc: &mut Acc<'a>) {
     let head = payload.get(..1024).unwrap_or(payload);
     let tag = format!("{loc} > ");
-    if find(head, b"%PDF-") {
+    if head.windows(5).any(|w| w == b"%PDF-") {
         if depth >= MAX_NESTING {
             acc.problem(Surface::EmbeddedFiles, format!("{loc} is nested too deep to sweep"));
             return;

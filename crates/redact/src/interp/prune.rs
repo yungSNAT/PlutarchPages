@@ -427,16 +427,18 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     Ok(borrowed)
 }
 
-/// Retire only properties removed from a rewritten scope, preserving names still used by any
-/// content sharing this holder. Different pages' streams must never be concatenated together.
-/// `pages` are the (1-based) pages whose content `contents` are, in order, named when theirs
-/// refuses; a form's content has none, nor a page the page tree doesn't list.
-fn prune_retired_properties(
+/// Retire only resource entries under `dict_key` removed from a rewritten scope, preserving names
+/// still used by any content sharing this holder. Different pages' streams must never be
+/// concatenated together. `pages` are the (1-based) pages whose content `contents` are, in order,
+/// named when theirs refuses; a form's content has none, nor a page the page tree doesn't list.
+fn prune_retired_entries(
     doc: &Document,
     res: &mut Dict,
     names: &[Vec<u8>],
     contents: &[Vec<Vec<u8>>],
     pages: &[Option<usize>],
+    dict_key: &[u8],
+    is_use_op: fn(&[u8]) -> bool,
 ) -> Result<bool, RedactError> {
     if names.is_empty() {
         return Ok(false);
@@ -449,28 +451,38 @@ fn prune_retired_properties(
             None => e,
         })?;
         for op in ops {
-            if matches!(op.op.as_slice(), b"BDC" | b"DP")
+            if is_use_op(op.op.as_slice())
                 && let Some(name) = op.last_name()
             {
                 used.insert(name.to_vec());
             }
         }
     }
-    let mut properties = res_dict(doc, res, b"Properties");
+    let mut entries = res_dict(doc, res, dict_key);
     let mut pruned = false;
     for name in names {
         if !used.contains(name) {
-            pruned |= properties.remove(name).is_some();
+            pruned |= entries.remove(name).is_some();
         }
     }
     if pruned {
-        if properties.is_empty() {
-            res.remove(b"Properties");
+        if entries.is_empty() {
+            res.remove(dict_key);
         } else {
-            res.set(b"Properties".to_vec(), Object::Dict(properties));
+            res.set(dict_key.to_vec(), Object::Dict(entries));
         }
     }
     Ok(pruned)
+}
+
+fn prune_retired_properties(
+    doc: &Document,
+    res: &mut Dict,
+    names: &[Vec<u8>],
+    contents: &[Vec<Vec<u8>>],
+    pages: &[Option<usize>],
+) -> Result<bool, RedactError> {
+    prune_retired_entries(doc, res, names, contents, pages, b"Properties", |op| matches!(op, b"BDC" | b"DP"))
 }
 
 fn extgstate_smask_group(doc: &Document, value: &Object) -> Option<ObjRef> {
@@ -491,38 +503,7 @@ fn prune_retired_extgstates(
     contents: &[Vec<Vec<u8>>],
     pages: &[Option<usize>],
 ) -> Result<bool, RedactError> {
-    if names.is_empty() {
-        return Ok(false);
-    }
-    let mut used = HashSet::new();
-    for (i, content) in contents.iter().enumerate() {
-        let ops = resource_ops(doc, &mut DecodeBudget::page(), res, content).map_err(|e| match pages.get(i).copied().flatten() {
-            Some(page) => e.on_page(page),
-            None => e,
-        })?;
-        for op in ops {
-            if op.op.as_slice() == b"gs"
-                && let Some(name) = op.last_name()
-            {
-                used.insert(name.to_vec());
-            }
-        }
-    }
-    let mut extgstates = res_dict(doc, res, b"ExtGState");
-    let mut pruned = false;
-    for name in names {
-        if !used.contains(name) {
-            pruned |= extgstates.remove(name).is_some();
-        }
-    }
-    if pruned {
-        if extgstates.is_empty() {
-            res.remove(b"ExtGState");
-        } else {
-            res.set(b"ExtGState".to_vec(), Object::Dict(extgstates));
-        }
-    }
-    Ok(pruned)
+    prune_retired_entries(doc, res, names, contents, pages, b"ExtGState", |op| op == b"gs")
 }
 
 /// Unlink retired properties and `doomed` XObjects from the resources of the forms reachable from

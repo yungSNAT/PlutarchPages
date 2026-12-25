@@ -229,6 +229,7 @@ pub const WORDINGS: &[&str] = &[
     "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
     "Some content could not be read for device colour",
+    "Some objects could not be read",
     // Pages, actions, annotations and fields.
     "Page {} has additional actions",
     "A {} action isn't allowed",
@@ -371,15 +372,39 @@ const MAX_IDENTIFIER_BYTES: usize = 1024;
 /// together. Past it, content is not inspected, and the report says so.
 const MAX_COLOUR_DECODED: usize = 1 << 30;
 
-/// Every indirect object, with its reference.
+type ReadObjects = (Vec<(ObjRef, std::sync::Arc<Object>)>, Vec<ObjRef>);
+
+/// Record one indirect object read, propagating [`pdfcraft_cos::CosError::Poisoned`] instead of
+/// treating a poisoned cache lock as an unreadable PDF object.
+fn push_object_read(
+    r: ObjRef,
+    read: Result<std::sync::Arc<Object>, pdfcraft_cos::CosError>,
+    objs: &mut Vec<(ObjRef, std::sync::Arc<Object>)>,
+    unreadable: &mut Vec<ObjRef>,
+) -> Result<(), pdfcraft_cos::CosError> {
+    match read {
+        Ok(o) => objs.push((r, o)),
+        Err(pdfcraft_cos::CosError::Poisoned) => return Err(pdfcraft_cos::CosError::Poisoned),
+        Err(_) => unreadable.push(r),
+    }
+    Ok(())
+}
+
+/// Every readable indirect object with its reference, and every live reference whose object failed
+/// to parse.
+fn read_objects(doc: &Document) -> Result<ReadObjects, pdfcraft_cos::CosError> {
+    let mut objs = Vec::new();
+    let mut unreadable = Vec::new();
+    for n in doc.object_numbers() {
+        let r = ObjRef::new(n, doc.generation(n));
+        push_object_read(r, doc.try_get(n), &mut objs, &mut unreadable)?;
+    }
+    Ok((objs, unreadable))
+}
+
+/// Every readable indirect object, with its reference.
 fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
-    doc.object_numbers()
-        .into_iter()
-        .map(|n| {
-            let r = ObjRef::new(n, doc.generation(n));
-            (r, doc.get(r))
-        })
-        .collect()
+    read_objects(doc).map(|r| r.0).unwrap_or_default()
 }
 
 fn dict_of(o: &Object) -> Option<&Dict> {
@@ -478,7 +503,7 @@ fn type3_procs(doc: &Document, d: &Dict, depth: u8, read: &mut std::collections:
         && c.as_ref().is_none_or(|r| read.insert(r))
         && let Some(procs) = doc.resolve(c).as_dict()
     {
-        out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()));
+        out.extend(procs.iter().filter_map(|(_, p)| p.as_ref()).map(|r| font_object(doc, r)));
     }
     for (_, v) in d.iter() {
         type3_procs_within(doc, v, depth.saturating_add(1), read, out);
@@ -506,17 +531,22 @@ fn type3_procs_within(
     }
 }
 
-/// The content streams of the page `page`.
+/// The page's content streams in order. Follow reference aliases on /Contents itself and
+/// on each entry of a contents array (ISO 32000-1 7.3.10).
 fn page_contents(doc: &Document, page: &Dict) -> Vec<ObjRef> {
-    let contents = match page.get(b"Contents") {
-        Some(Object::Ref(r)) => match &*doc.get(*r) {
-            Object::Array(a) => a.clone(),
-            _ => vec![Object::Ref(*r)],
-        },
-        Some(Object::Array(a)) => a.clone(),
-        _ => Vec::new(),
-    };
-    contents.iter().filter_map(Object::as_ref).collect()
+    let Some(contents) = page.get(b"Contents") else { return Vec::new() };
+    let listed = contents.as_ref().map(|r| doc.get(r));
+    let entries = listed.as_deref().unwrap_or(contents).as_array().map_or(std::slice::from_ref(contents), Vec::as_slice);
+    let mut streams = Vec::new();
+    for r in entries.iter().filter_map(Object::as_ref) {
+        let r = font_object(doc, r);
+        // Also accept one indirect array inside the list, as the colour check does.
+        match &*doc.get(r) {
+            Object::Array(a) => streams.extend(a.iter().filter_map(Object::as_ref).map(|r| font_object(doc, r))),
+            _ => streams.push(r),
+        }
+    }
+    streams
 }
 
 /// The content streams that only a reference identifies, their dictionaries saying nothing: the
@@ -734,7 +764,11 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
         return deduplicated(out.into_inner());
     }
     check_identification(doc, level, &mut issue);
-    let objs = objects(doc);
+    let (objs, unreadable) = read_objects(doc).unwrap_or_default();
+    if !unreadable.is_empty() {
+        let unfixable_form = catalog(doc).get(b"AcroForm").and_then(Object::as_ref).is_some_and(|r| unreadable.iter().any(|u| u.num == r.num));
+        issue("6.1.9", "Some objects could not be read", None, None, !unfixable_form);
+    }
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
@@ -1766,8 +1800,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
     // needs a CMYK output condition, which only the user can choose (#667). Content that could
     // not all be read may hold CMYK too, so it gets none either.
-    let colour = uses_device_colour(doc, &objects(doc));
-    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete {
+    let (objs, unreadable) = read_objects(doc)?;
+    let colour = uses_device_colour(doc, &objs);
+    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete && unreadable.is_empty() {
         let mut icc = Dict::new();
         icc.set(b"N".to_vec(), Object::Int(3));
         let profile = doc.add(Object::Stream(Stream::flate(icc, &icc::srgb())));
@@ -1854,7 +1889,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for (r, o) in changed {
         doc.set_existing(r, o)?;
     }
+    let nulled = unreadable.len();
+    for r in unreadable {
+        doc.set_existing(r, Object::Null)?;
+    }
     for (n, what) in [
+        (nulled, "replaced unreadable objects with null"),
         (actions, "removed forbidden or additional actions"),
         (flags, "set annotations to print and show"),
         (images, "cleared image interpolation and alternates"),
