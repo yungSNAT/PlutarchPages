@@ -607,24 +607,50 @@ pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: 
             break;
         }
         let Ok(bytes) = budget.decode_within(s, crate::xmp::MAX_XMP_BYTES) else { continue };
-        let text = unicode(&bytes);
+        let text = unicode(&bytes, PacketUse::Properties);
         if let Some(parsed) = crate::xmp::parse(&text) {
             f(*r, &parsed);
         }
     }
 }
 
-/// A packet's text in the Unicode encoding its byte order mark gives: UTF-16 big- or
-/// little-endian, or UTF-8 (ISO 16684-1 7.3).
-fn unicode(bytes: &[u8]) -> String {
-    let utf16 = |data: &[u8], big: bool| -> String {
-        let (units, _) = data.as_chunks::<2>();
-        let units = units.iter().map(|&[a, b]| if big { u16::from_be_bytes([a, b]) } else { u16::from_le_bytes([a, b]) });
-        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+pub(super) enum PacketUse {
+    Identification,
+    Properties,
+}
+
+impl PacketUse {
+    /// A broken packet cannot identify the document. Still report mistyped properties
+    /// in the text we can recover.
+    fn text(&self, chars: impl Iterator<Item = Option<char>>, tail: &[u8]) -> String {
+        match self {
+            Self::Identification if tail.is_empty() => chars.collect::<Option<_>>().unwrap_or_default(),
+            Self::Identification => String::new(),
+            Self::Properties => chars.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
+        }
+    }
+}
+
+/// Read the byte order mark or opening XML delimiter. Check UTF-32 first because
+/// little-endian UTF-16 and UTF-32 share the first two bytes.
+pub(super) fn unicode(bytes: &[u8], purpose: PacketUse) -> String {
+    let utf32 = |data: &[u8], decode: fn([u8; 4]) -> u32| {
+        let (units, tail) = data.as_chunks::<4>();
+        purpose.text(units.iter().copied().map(decode).map(char::from_u32), tail)
+    };
+    let utf16 = |data: &[u8], decode: fn([u8; 2]) -> u16| {
+        let (units, tail) = data.as_chunks::<2>();
+        purpose.text(char::decode_utf16(units.iter().copied().map(decode)).map(Result::ok), tail)
     };
     match bytes {
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, true),
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, false),
+        [0, 0, 0xFE, 0xFF, rest @ ..] => utf32(rest, u32::from_be_bytes),
+        [0xFF, 0xFE, 0, 0, rest @ ..] => utf32(rest, u32::from_le_bytes),
+        [0, 0, 0, b'<', ..] => utf32(bytes, u32::from_be_bytes),
+        [b'<', 0, 0, 0, ..] => utf32(bytes, u32::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0, b'<', ..] => utf16(bytes, u16::from_be_bytes),
+        [b'<', 0, ..] => utf16(bytes, u16::from_le_bytes),
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => String::from_utf8_lossy(bytes).into_owned(),
     }
@@ -973,7 +999,7 @@ mod tests {
     #[test]
     fn xmp_types_edge_cases_coverage() {
         // UTF-8 BOM stripping in `unicode`.
-        assert_eq!(unicode(b"\xEF\xBB\xBFhello"), "hello");
+        assert_eq!(unicode(b"\xEF\xBB\xBFhello", PacketUse::Properties), "hello");
 
         // `named` for `Alt` and `OneOf`.
         assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");

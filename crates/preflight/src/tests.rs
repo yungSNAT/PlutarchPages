@@ -442,6 +442,54 @@ fn device_colour_in_forms_patterns_and_glyphs_is_found() {
     }
 }
 
+fn with_xmp_bytes(data: Vec<u8>) -> Document {
+    let mut doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", "null"], "");
+    let mut meta = Dict::new();
+    meta.set(b"Type".to_vec(), Object::name("Metadata"));
+    meta.set(b"Subtype".to_vec(), Object::name("XML"));
+    doc.set(ObjRef::new(3, 0), Object::Stream(Stream::from_raw(meta, data)));
+    doc
+}
+
+#[test]
+fn utf16_xmp_identifies_the_declared_standards() {
+    for (level, clause) in [(Level::A1b, "6.7.11"), (Level::A2b, "6.6.4")] {
+        let packet = xmp::packet(&with_xmp_bytes(Vec::new()), level);
+        for encode in [u16::to_be_bytes, u16::to_le_bytes] {
+            let mut data = encode(0xfeff).to_vec();
+            data.extend(packet.encode_utf16().flat_map(encode));
+            for bytes in [&data[..], &data[2..]] {
+                let doc = with_xmp_bytes(bytes.to_vec());
+                assert_eq!(declared(&doc).pdfa, Some((level.part(), "B".into())));
+                assert!(messages_of(&verify(&doc, level), clause).is_empty());
+            }
+            data.extend(encode(0xd800));
+            assert_eq!(declared(&with_xmp_bytes(data.clone())).pdfa, None);
+            data.pop();
+            assert_eq!(declared(&with_xmp_bytes(data)).pdfa, None);
+        }
+    }
+}
+
+#[test]
+fn utf32_xmp_keeps_scalar_values_and_rejects_truncated_identifiers() {
+    let packet = xmp::packet(&with_xmp_bytes(Vec::new()), Level::A1b).replace("<rdf:RDF", "<!-- \u{1d11e} --><rdf:RDF");
+    assert!(packet.contains('\u{1d11e}'));
+    for encode in [u32::to_be_bytes, u32::to_le_bytes] {
+        let mut data = encode(0xfeff).to_vec();
+        data.extend(packet.chars().map(u32::from).flat_map(encode));
+        for bytes in [&data[..], &data[4..]] {
+            let doc = with_xmp_bytes(bytes.to_vec());
+            assert_eq!(metadata(&doc).as_deref(), Some(packet.as_str()));
+            assert_eq!(declared(&doc).pdfa, Some((1, "B".into())));
+        }
+        data.extend(encode(0x110000));
+        assert_eq!(declared(&with_xmp_bytes(data.clone())).pdfa, None);
+        data.pop();
+        assert_eq!(declared(&with_xmp_bytes(data)).pdfa, None);
+    }
+}
+
 #[test]
 fn standards_identification_uses_namespace_not_prefix() {
     fn with_xmp(xmp: &str) -> Document {
@@ -456,6 +504,10 @@ fn standards_identification_uses_namespace_not_prefix() {
         assert!(!verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.6.4"));
     }
     assert_eq!(declared(&with_xmp(attribute)).pdfua, Some(1));
+    for encode in [u16::to_be_bytes, u16::to_le_bytes] {
+        let bytes = attribute.encode_utf16().flat_map(encode).collect();
+        assert_eq!(declared(&with_xmp_bytes(bytes)).pdfua, Some(1));
+    }
     let wrong = r#"<root xmlns:pdfaid="urn:wrong" pdfaid:part="2" pdfaid:conformance="B"/>"#;
     let doc = with_xmp(wrong);
     assert_eq!(declared(&doc).pdfa, None);
@@ -1252,6 +1304,9 @@ fn xmp_value_types_are_reported_by_verify() {
         );
         let mut data = if big { vec![0xFE, 0xFF] } else { vec![0xFF, 0xFE] };
         data.extend(xmp.encode_utf16().flat_map(|u| if big { u.to_be_bytes() } else { u.to_le_bytes() }));
+        let mut tail = data.clone();
+        tail.push(0);
+        assert_eq!(issues(&with_xmp_bytes(tail)).len(), 1, "recovered property, big-endian: {big}");
         let hex: String = data.iter().map(|b| format!("{b:02X}")).collect();
         let stream = format!("<< /Type /Metadata /Subtype /XML /Filter /ASCIIHexDecode /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1);
         let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
