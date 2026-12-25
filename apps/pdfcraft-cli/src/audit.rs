@@ -405,4 +405,22 @@ mod tests {
         assert_eq!(line["clean"], false);
         assert_eq!(line["forbid_unsearched"], true);
     }
+
+    #[test]
+    fn check_forbidden_reports_covered_finding_without_page_text_match() {
+        let bytes = Arc::new(crate::check::tests::tiny_pdf_bytes());
+        let doc = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+        let report = pdfcraft_audit::AuditReport {
+            page_findings: vec![pdfcraft_audit::AuditFinding {
+                page: 0,
+                kind: pdfcraft_audit::FindingKind::CoveredText,
+                rect: [0.0; 4],
+                covered_text: "TOP SECRET".into(),
+            }],
+            document_findings: Vec::new(),
+        };
+        let res = check_forbidden(&doc, bytes, None, &report, &["TOP SECRET"]).unwrap();
+        assert_eq!(res.matched_patterns, 1);
+        assert_eq!(res.hits, vec![serde_json::json!({ "pattern_index": 0, "pages": [], "covered_findings": 1 })]);
+    }
 }

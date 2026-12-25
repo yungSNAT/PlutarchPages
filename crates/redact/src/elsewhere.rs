@@ -550,7 +550,7 @@ impl Walk<'_> {
     /// `stack` with their places.
     fn dict<'o>(&mut self, d: &'o pdfcraft_cos::Dict, place: Option<Place>, depth: usize, stack: &mut Vec<(&'o Object, Option<Place>, usize)>) {
         let (doc, search, mode, reach) = (self.doc, self.search, self.mode, self.reach);
-        let own = place_of(d, place, depth, mode, reach);
+        let own = place_of(d, place, depth, reach);
         let found = &mut *self.found;
         let unsearched = &mut self.unsearched;
         let mut note = |p: Place, holds: Option<bool>| match holds {
@@ -642,7 +642,7 @@ fn is_signature(d: &pdfcraft_cos::Dict) -> bool {
 
 /// The place of a dictionary's own strings, from what it is; `parent` is the place of the
 /// dictionary holding it directly, and `depth` 0 for an object of its own.
-fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize, mode: WalkMode, reach: Reachability) -> Option<Place> {
+fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize, reach: Reachability) -> Option<Place> {
     let has = |k: &[u8]| d.get(k).is_some();
     let kind = d.name(b"Type");
     // The encryption dictionary holds binary strings; XMP is counted on its own.
@@ -661,7 +661,7 @@ fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize, mode: W
             Some(b"Link") => Some(Place::Link),
             Some(b"Widget") => Some(Place::Field),
             Some(b"Popup") => None,
-            _ if mode == WalkMode::Forbid && reach == Reachability::Detached => Some(Place::Comment),
+            _ if reach == Reachability::Detached => Some(Place::Comment),
             _ => None,
         };
     }
@@ -671,7 +671,7 @@ fn place_of(d: &pdfcraft_cos::Dict, parent: Option<Place>, depth: usize, mode: W
     // Outline items: their titles are counted on their own (an action they hold is not) unless
     // detached in `WalkMode::Forbid`, where the outline walk never sees them.
     if has(b"Title") && [b"Parent".as_slice(), b"Next", b"Prev", b"First", b"Last"].into_iter().any(has) {
-        return if mode == WalkMode::Forbid && reach == Reachability::Detached { Some(Place::Bookmark) } else { None };
+        return (reach == Reachability::Detached).then_some(Place::Bookmark);
     }
     // A file specification: one inside what a walk counts (a file attachment annotation's) is
     // counted there, one with its file (an associated file) is an attachment, and any other is
@@ -1235,6 +1235,15 @@ mod tests {
             (b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
             (b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
         ])));
+        let detached_popup = doc.add(Object::Dict(Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Popup")),
+            (b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(10), Object::Int(10)])),
+            (b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
+        let sig_obj = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Sig")),
+            (b"Contents".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
         let detached_xmp = doc.add(Object::Stream(Stream::from_raw(
             Dict::from_iter([(b"Type".to_vec(), Object::name("Metadata"))]),
             b"<dc:title>TOP SECRET</dc:title>".to_vec(),
@@ -1256,11 +1265,31 @@ mod tests {
         )));
         let bad_js_action =
             doc.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("JavaScript")), (b"JS".to_vec(), Object::Ref(bad_js))])));
-        doc.update_dict(cat, |d| d.set(b"OpenAction".to_vec(), Object::Ref(bad_js_action))).unwrap();
+        let subtype_only = doc.add(Object::Dict(Dict::from_iter([
+            (b"Subtype".to_vec(), Object::name("Custom")),
+            (b"Note".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET"))),
+        ])));
+        let detached_plain = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"TOP SECRET".to_vec())));
+        let bm_item = doc.add(Object::Dict(Dict::from_iter([(b"Title".to_vec(), Object::String(pdfcraft_cos::PdfString::text("TOP SECRET")))])));
+        let outlines = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Outlines")),
+            (b"First".to_vec(), Object::Ref(bm_item)),
+            (b"Last".to_vec(), Object::Ref(bm_item)),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(bm_item, |d| d.set(b"Parent".to_vec(), Object::Ref(outlines))).unwrap();
+        doc.update_dict(cat, |d| {
+            d.set(b"OpenAction".to_vec(), Object::Ref(bad_js_action));
+            d.set(b"Custom".to_vec(), Object::Ref(subtype_only));
+            d.set(b"Outlines".to_vec(), Object::Ref(outlines));
+            d.set(b"Sig".to_vec(), Object::Ref(sig_obj));
+        })
+        .unwrap();
 
         let hits = forbid_survivors(&doc, "TOP SECRET");
         assert!(hits.unsearched, "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(spec_nul)), "{hits:?}");
+        assert!(!hits.items.iter().any(|s| s.object == Some(nul_att)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(spec_utf16)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(spec_multi)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(assoc_multi)), "{hits:?}");
@@ -1268,12 +1297,21 @@ mod tests {
         assert!(hits.items.iter().any(|s| s.place == Place::Field && s.object == Some(field_da)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(detached_info)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Bookmark && s.object == Some(detached_bm)), "{hits:?}");
+        assert_eq!(hits.items.iter().filter(|s| s.object == Some(bm_item)).count(), 1, "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Comment && s.object == Some(detached_annot)), "{hits:?}");
+        assert!(!hits.items.iter().any(|s| s.object == Some(detached_popup)), "{hits:?}");
+        assert!(!hits.items.iter().any(|s| s.object == Some(sig_obj)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Xmp && s.object == Some(detached_xmp)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(detached_ef)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(detached_bad_ef)), "{hits:?}");
         assert!(!hits.items.iter().any(|s| s.object == Some(detached_clean_ef)), "{hits:?}");
+        assert!(!hits.items.iter().any(|s| s.place == Place::Attachment && s.object == Some(detached_plain)), "{hits:?}");
+        assert!(hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(subtype_only)), "{hits:?}");
         assert!(hits.items.iter().any(|s| s.place == Place::Link && s.object == Some(bad_js_action)), "{hits:?}");
+
+        // `Save` mode must not mark `unsearched` on an undecodable `/JS` stream.
+        let save_hits = survivors(&doc, &Removed::new(vec!["TOP SECRET".into()], true));
+        assert!(!save_hits.unsearched, "{save_hits:?}");
     }
 
     #[test]
