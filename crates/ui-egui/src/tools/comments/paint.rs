@@ -30,10 +30,7 @@ pub(crate) fn paint_page(ui: &egui::Ui, painter: &egui::Painter, cx: &PageCx<'_>
         if let Some(marker) = cx.comment_marker_rect(a)
             && let Some(target) = cx.screen_rects(a).last()
         {
-            painter.line_segment(
-                [marker.left_bottom(), pos2(target.right(), target.top())],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(HINT.r(), HINT.g(), HINT.b(), 150)),
-            );
+            painter.line_segment([marker.left_bottom(), pos2(target.right(), target.top())], Stroke::new(1.0, HINT));
             icons::paint(ui, marker, "message-square", 12.0, HINT);
         }
     }
@@ -52,7 +49,7 @@ pub(crate) fn paint_page(ui: &egui::Ui, painter: &egui::Painter, cx: &PageCx<'_>
     }
     if let Some(a) = hover_outline(cx, cv, hover) {
         for r in cx.screen_rects(a) {
-            painter.rect_stroke(r.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, SELECT.gamma_multiply(0.7)), egui::StrokeKind::Outside);
+            painter.rect_stroke(r.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, SELECT), egui::StrokeKind::Outside);
         }
     }
     // The comments selected besides the one with the handles: outlined, not resizable.
@@ -219,13 +216,13 @@ fn paint_gesture(painter: &egui::Painter, cx: &PageCx<'_>, view: &DocView) {
         let [x, y] = cx.to_user(p);
         let (dx, dy) = (x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0);
         let r = Rect::from_two_pos(cx.to_screen([bounds[0] + dx, bounds[1] + dy]), cx.to_screen([bounds[2] + dx, bounds[3] + dy]));
-        painter.rect_stroke(r.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, SELECT.gamma_multiply(0.6)), egui::StrokeKind::Middle);
+        painter.rect_stroke(r.expand(2.0), CornerRadius::same(2), Stroke::new(1.0, SELECT), egui::StrokeKind::Middle);
         let at = |q: [f64; 2]| cx.to_screen([q[0] + dx, q[1] + dy]);
         for outline in outlines {
             paint_outline(painter, outline, &at);
         }
         let label = crate::i18n::fmt(tl!("Comments: {n}"), &[("n", &count.to_string())]);
-        // A chip, as the name tags have: lavender text would be under 4.5:1 on a black page.
+        // A chip, as the name tags have: blue text would be under 4.5:1 on a black page.
         let galley = painter.layout_no_wrap(label, crate::theme::regular(11.0), crate::theme::PLATINUM);
         let size = galley.size() + vec2(6.0, 2.0);
         let chip = Rect::from_min_size(r.left_top() + vec2(0.0, -4.0 - size.y), size);

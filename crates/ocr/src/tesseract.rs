@@ -247,6 +247,16 @@ pub struct TesseractCli {
     langs: Mutex<Vec<(String, String)>>,
 }
 
+fn allowed_child_env(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    vars.into_iter()
+        .filter(|(k, _)| {
+            k.to_str().is_some_and(|name| {
+                name.eq_ignore_ascii_case("TESSDATA_PREFIX") || name.eq_ignore_ascii_case("PATH") || name.eq_ignore_ascii_case("SystemRoot")
+            })
+        })
+        .collect()
+}
+
 impl TesseractCli {
     /// The program at `path` (a user preference; never taken from document data).
     pub fn new(program: PathBuf) -> TesseractCli {
@@ -340,24 +350,21 @@ impl TesseractCli {
             // output files above are unaffected.
             command.creation_flags(0x0800_0000);
         }
-        let mut child =
-            command
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(out_file)
-                .stderr(err_file)
-                .current_dir(&dir.path)
-                // A minimal environment: nothing from the document or the caller's shell beyond
-                // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
-                // and DLL loading), the Windows system root, and a temp dir it may write to.
-                .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| {
-                    k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
-                }))
-                .env("TMP", &dir.path)
-                .env("TEMP", &dir.path)
-                .spawn()
-                .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
+        let mut child = command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(out_file)
+            .stderr(err_file)
+            .current_dir(&dir.path)
+            // A minimal environment: nothing from the document or the caller's shell beyond
+            // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
+            // and DLL loading), the Windows system root, and a temp dir it may write to.
+            .env_clear()
+            .envs(allowed_child_env(std::env::vars_os()))
+            .env("TMP", &dir.path)
+            .env("TEMP", &dir.path)
+            .spawn()
+            .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
         let status = wait_child(&self.program, (timeout, max_output), (&out_path, &err_path), |kill| {
             if kill {
                 let _ = child.kill();
@@ -949,6 +956,44 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(window, "0", "the program has a console window: {text}");
         let attached: Vec<u32> = attached.split(',').map(|id| id.parse().unwrap()).collect();
         assert!(!attached.is_empty() && !attached.contains(&std::process::id()), "the program shares this process's console: {text}");
+    }
+
+    #[test]
+    fn allowed_child_env_keeps_only_allowlisted_vars_and_handles_non_unicode() {
+        use std::ffi::OsString;
+        let kept = allowed_child_env([
+            (OsString::from("Path"), OsString::from("/usr/bin")),
+            (OsString::from("tessdata_prefix"), OsString::from("/share/tessdata")),
+            (OsString::from("systemroot"), OsString::from(r"C:\Windows")),
+            (OsString::from("SECRET"), OsString::from("nope")),
+            (OsString::from("CARGO_HOME"), OsString::from("/cargo")),
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                (OsString::from("Path"), OsString::from("/usr/bin")),
+                (OsString::from("tessdata_prefix"), OsString::from("/share/tessdata")),
+                (OsString::from("systemroot"), OsString::from(r"C:\Windows")),
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad_key = OsString::from_vec(vec![0xff]);
+            let bad_val = OsString::from_vec(b"/usr/bin:\xff".to_vec());
+            let kept = allowed_child_env([(bad_key, OsString::from("ignored")), (OsString::from("PATH"), bad_val.clone())]);
+            assert_eq!(kept, vec![(OsString::from("PATH"), bad_val)]);
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let bad_key = OsString::from_wide(&[0xD800]);
+            let bad_val = OsString::from_wide(&[b'C' as u16, b':' as u16, 0xD800]);
+            let kept = allowed_child_env([(bad_key, OsString::from("ignored")), (OsString::from("PATH"), bad_val.clone())]);
+            assert_eq!(kept, vec![(OsString::from("PATH"), bad_val)]);
+        }
     }
 
     #[cfg(unix)]

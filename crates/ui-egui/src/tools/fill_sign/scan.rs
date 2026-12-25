@@ -362,7 +362,7 @@ pub(super) fn scan_tab(
     if let Some(image) = &d.image {
         image_preview(ui, rect.shrink(8.0), image, preview);
     } else if let Some(problem) = &scan.problem {
-        ui.put(rect.shrink(12.0), egui::Label::new(egui::RichText::new(problem.as_str()).color(crate::theme::ON_PAGE_ALERT)).wrap());
+        ui.put(rect.shrink(12.0), egui::Label::new(egui::RichText::new(problem.as_str()).color(crate::theme::CRIMSON)).wrap());
     }
     browse
 }

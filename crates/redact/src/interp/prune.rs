@@ -1,22 +1,24 @@
 use super::{
-    DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical, num,
-    overlaps, page_streams, res_dict,
+    DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical,
+    outline::{draw, nothing, outside},
+    page_streams, res_dict,
 };
 
-/// Drop every `replaced` name of the XObject resources `xo` that the rewritten `content` no
-/// longer draws, so a full-rewrite save stops reaching the original image or form it named. A
-/// name still drawn is kept: by a surviving `Do` (the same image shown again outside a mark), or
-/// by a form without /Resources of its own, which draws through `xo` too. Such forms are read
+/// Drop every `replaced` name of resource `category` (drawn by `operator`) that the rewritten
+/// `content` no longer draws, so a full-rewrite save stops reaching it. A name still drawn is
+/// kept: by a surviving `operator`, or by a form without `/Resources` of its own, which draws
+/// through `res` too. Such forms are read
 /// within `budget`, what is left of the page's allowance ([`resource_ops`]). Fails, as the cleanup
 /// of the fonts and properties these forms draw with does, when that can't be told: such a form
 /// doesn't decode (an image codec or a /Filter it can't run, say) or runs past `budget` (for the
 /// fonts' cleanup, an allowance of its own when no Type 3 font is listed), the walk passes
 /// 2,000,000 operators, or the parser can't read all of such a form or of `content`.
 /// Corrupt data in such a form is read, tolerantly, up to the damage, which may be nothing.
-pub(crate) fn prune_extgstates(
+pub(crate) fn prune_named(
     doc: &Document,
     budget: &mut DecodeBudget,
     res: &mut Dict,
+    (category, operator): (&[u8], &str),
     replaced: &[Vec<u8>],
     content: &[Vec<u8>],
 ) -> Result<(), RedactError> {
@@ -24,16 +26,16 @@ pub(crate) fn prune_extgstates(
         return Ok(());
     }
     let ops = resource_ops(doc, budget, res, content)?;
-    let used: HashSet<&[u8]> = ops.iter().filter(|op| op.is("gs")).filter_map(Op::last_name).collect();
-    let mut gs = res_dict(doc, res, b"ExtGState");
+    let used: HashSet<&[u8]> = ops.iter().filter(|op| op.is(operator)).filter_map(Op::last_name).collect();
+    let mut entries = res_dict(doc, res, category);
     let mut changed = false;
     for n in replaced {
         if !used.contains(n.as_slice()) {
-            changed |= gs.remove(n).is_some();
+            changed |= entries.remove(n).is_some();
         }
     }
     if changed {
-        res.set(b"ExtGState".to_vec(), Object::Dict(gs));
+        res.set(category.to_vec(), Object::Dict(entries));
     }
     Ok(())
 }
@@ -353,10 +355,11 @@ fn expand_retired_properties(doc: &Document, retired: &[Object]) -> Vec<Object> 
 /// replaced by a private copy on its node, so a dictionary object shared with other nodes is
 /// left as it is for them. Retired properties are likewise unlinked only when none of the
 /// holder's pages or inheriting forms names them. Fails closed when use cannot be determined.
-pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_properties: &[Object]) -> Result<(), RedactError> {
-    crate::type3::unlink_type3(doc)?;
+/// Returns what [`unlink_type3`](crate::type3::unlink_type3) does.
+pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_properties: &[Object]) -> Result<Vec<ObjRef>, RedactError> {
+    let borrowed = crate::type3::unlink_type3(doc)?;
     if doomed.is_empty() && retired_properties.is_empty() {
-        return Ok(());
+        return Ok(borrowed);
     }
     let doomed = expand_accepted_refs(doc, doomed.iter().copied());
     let retired_properties = expand_retired_properties(doc, retired_properties);
@@ -421,7 +424,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     // unused descriptions and doomed XObjects remain reachable too, even after every page
     // holder is cleaned.
     unlink_from_forms(doc, &holder_nodes, &doomed, &retired_properties)?;
-    Ok(())
+    Ok(borrowed)
 }
 
 /// Retire only properties removed from a rewritten scope, preserving names still used by any
@@ -599,26 +602,17 @@ fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doo
     Ok(pruned)
 }
 
-/// The clip that hides everything inside each region: one even-odd clip per region (a big
-/// rectangle with the region cut out), in the current user space. Returns `None` when the CTM
-/// can't be inverted (nothing is painted then anyway).
-pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix, around: [f64; 4]) -> Option<Vec<Op>> {
-    let inv = ctm.invert()?;
-    let mut ops = Vec::new();
-    let big = [around[0] - 10.0, around[1] - 10.0, around[2] + 10.0, around[3] + 10.0];
-    for r in rects.iter().filter(|r| overlaps(**r, around, 0.0)) {
-        let outer = [(big[0], big[1]), (big[2], big[1]), (big[2], big[3]), (big[0], big[3])];
-        let inner = [(r[0], r[1]), (r[0], r[3]), (r[2], r[3]), (r[2], r[1])];
-        for poly in [outer, inner] {
-            for (k, (x, y)) in poly.iter().enumerate() {
-                let (u, v) = inv.apply(*x, *y);
-                ops.push(Op::new(if k == 0 { "m" } else { "l" }, vec![num(u), num(v)]));
-            }
-            ops.push(Op::new("h", vec![]));
-        }
+/// The clip that hides everything inside each region: what a big rectangle holds outside them, in
+/// the current user space. Returns `None` when the CTM can't be inverted (nothing is painted then
+/// anyway).
+pub(super) fn clip_out(rects: &[[f64; 4]], ctm: &Matrix) -> Option<Vec<Op>> {
+    const FAR: f64 = 1e6;
+    let page = vec![(-FAR, -FAR), (FAR, -FAR), (FAR, FAR), (-FAR, FAR)];
+    let mut ops = draw(outside(page, rects), &ctm.invert()?).filter(|ops| !ops.is_empty()).map_or_else(nothing, |mut ops| {
         ops.push(Op::new("W*", vec![]));
-        ops.push(Op::new("n", vec![]));
-    }
+        ops
+    });
+    ops.push(Op::new("n", vec![]));
     Some(ops)
 }
 
@@ -735,6 +729,21 @@ pub(super) fn extgstate_font(
         }
     };
     Some((metrics, vertical, size))
+}
+
+/// Whether the ExtGState `name` sets a Type 3 font that has no `/Resources` of its own.
+pub(super) fn extgstate_type3_inherits(doc: &Document, ext_gstates: &Dict, name: &[u8]) -> bool {
+    let Some(state) = ext_gstates.get(name).map(|s| doc.resolve(s)) else { return false };
+    let Some(font) = state.as_dict().and_then(|d| d.get(b"Font")).map(|f| doc.resolve(f)) else { return false };
+    let Some(reference) = font.as_array().and_then(|a| a.first()) else { return false };
+    let dict = doc.resolve(reference);
+    dict.as_dict().is_some_and(|d| type3_without_resources(doc, d))
+}
+
+/// A Type 3 font whose glyph descriptions use the resources of whatever shows them: no
+/// `/Resources`, or `/Resources null`, which is the same thing.
+pub(super) fn type3_without_resources(doc: &Document, font: &Dict) -> bool {
+    font.name(b"Subtype") == Some(b"Type3") && font.get(b"Resources").is_none_or(|r| matches!(&*doc.resolve(r), Object::Null))
 }
 
 /// Drop every `/Pattern` entry this scope saw selected but no surviving painting operator drew
@@ -956,13 +965,13 @@ mod tests {
         let gs1 = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("ExtGState"))])));
         let gs2 = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("ExtGState"))])));
 
-        // prune_extgstates: GS1 still used -> unchanged (changed == false).
+        // prune_named: GS1 still used -> unchanged (changed == false).
         let mut res = Dict::from_iter([(
             b"ExtGState".to_vec(),
             Object::Dict(Dict::from_iter([(b"GS1".to_vec(), Object::Ref(gs1)), (b"GS2".to_vec(), Object::Ref(gs2))])),
         )]);
         let mut budget = DecodeBudget::page();
-        prune_extgstates(&doc, &mut budget, &mut res, &[b"GS1".to_vec()], &[b"/GS1 gs".to_vec()]).unwrap();
+        prune_named(&doc, &mut budget, &mut res, (b"ExtGState", "gs"), &[b"GS1".to_vec()], &[b"/GS1 gs".to_vec()]).unwrap();
         assert!(res.get(b"ExtGState").unwrap().as_dict().unwrap().get(b"GS1").is_some());
 
         // prune_retired_extgstates: GS1 still used -> returns Ok(false).

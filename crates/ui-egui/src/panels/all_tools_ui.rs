@@ -2,7 +2,7 @@
 //! field, filling the workspace instead of the sidebar. The sidebar's expand button opens it;
 //! its collapse button, Esc or choosing a tool closes it again.
 
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, vec2};
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, vec2};
 use pdfcraft_engine::catalog::{self, Availability, TOOL_CATEGORIES, ToolGroup};
 
 use crate::theme::{self, Tokens};
@@ -117,10 +117,16 @@ fn tile(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup, items: &[&'static str]) ->
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!(g.label)));
     let press = theme::Press::track(ui, &resp);
     crate::home::card_lift(ui, t, rect, press);
-    ui.painter().rect(rect, CornerRadius::same(10), press.fill(t.card, t.hover, t.pressed), Stroke::new(1.0, t.divider), egui::StrokeKind::Inside);
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        press.fill(t.card, t.hover, t.pressed),
+        press.edge(t, Stroke::new(1.0, t.divider)),
+        egui::StrokeKind::Inside,
+    );
     let body = rect.translate(press.offset());
     let ready = g.availability == Availability::Ready;
-    let hue = theme::readable(Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2]), t.card, t.text);
+    let hue = t.tool_tint(g.hue);
     icons::paint(ui, Rect::from_center_size(body.center_top() + vec2(0.0, 34.0), vec2(32.0, 32.0)), g.icon, 30.0, hue);
     let mut job =
         egui::text::LayoutJob::simple(tl!(g.label).to_owned(), theme::medium(13.0), if ready { t.text } else { t.text_muted }, body.width() - 16.0);

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::RedactError;
+use crate::interp::names::named;
 
 /// How deep the walk may recurse. Every step down (a reference, an array, a dictionary, a stream,
 /// a resources map) is one frame, and a nested form costs about four of them: the 50-deep chain
@@ -250,8 +251,18 @@ impl Guard {
         if parsed.skipped != 0 {
             return Err(PatternProblem::Unreadable);
         }
+        // A name the cell or a form in it takes from the page is not looked for there: some
+        // viewers draw what it names.
+        let resources = resolved(doc, stream.dict.get(b"Resources"))?;
+        let mut borrowed = false;
         for op in parsed.ops {
             self.charge(0)?;
+            if let (Some(own), Some((category @ (b"XObject" | b"Shading" | b"Pattern" | b"ExtGState" | b"Properties" | b"Font"), name))) =
+                (resources.as_dict(), named(&op))
+                && !resolved(doc, own.get(category))?.as_dict().is_some_and(|names| names.contains(name))
+            {
+                borrowed = true;
+            }
             if matches!(op.op.as_slice(), b"BDC" | b"DP") {
                 for operand in &op.operands {
                     if let Some(properties) = resolved(doc, Some(operand))?.as_dict() {
@@ -268,6 +279,9 @@ impl Guard {
                 | b"G" | b"g" | b"RG" | b"rg" | b"K" | b"k" | b"sh" | b"Do" | b"MP" | b"DP" | b"BMC" | b"BDC" | b"EMC" | b"BX" | b"EX" => {}
                 _ => return Err(PatternProblem::Unreadable),
             }
+        }
+        if borrowed {
+            return Err(PatternProblem::Unreadable);
         }
         Ok(())
     }
@@ -303,7 +317,7 @@ fn resolved(doc: &Document, value: Option<&Object>) -> Result<Object, PatternPro
     Err(PatternProblem::Limit)
 }
 
-fn normalized_stream(doc: &Document, stream: &Stream) -> Result<Stream, PatternProblem> {
+pub(crate) fn normalized_stream(doc: &Document, stream: &Stream) -> Result<Stream, PatternProblem> {
     if stream.dict.contains(b"F") || stream.dict.contains(b"FFilter") || stream.dict.contains(b"FDecodeParms") || stream.dict.contains(b"DP") {
         return Err(PatternProblem::Unreadable);
     }

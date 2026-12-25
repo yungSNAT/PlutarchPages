@@ -1,7 +1,7 @@
 //! Accessibility tools: the full check, the accessibility report, and the automatic fixes.
 
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::a11y::{Category, Options, Report, Rule, Status};
+use pdfcraft_engine::a11y::{Category, Options, REPORT_CSS, Report, Rule, Status};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -154,9 +154,8 @@ fn review_html(record: &Value) -> Result<String> {
     let after = &record["after"];
     let mut html = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Accessibility review</title><style>\
-         body{{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#1d1d1f}}\
-         table{{border-collapse:collapse;width:100%;margin:1rem 0}}th,td{{border:1px solid #aaa;padding:.45rem;text-align:left;vertical-align:top}}\
-         th{{background:#f2f2f2}}.hash{{overflow-wrap:anywhere;font-family:monospace}}\
+         {REPORT_CSS}body{{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}}\
+         table{{margin:1rem 0}}th,td{{padding:.45rem}}.hash{{overflow-wrap:anywhere;font-family:monospace}}\
          </style></head><body><main><h1>Accessibility review</h1><p>Record created: {}</p>\n",
         str_at(record, "date")?
     );
@@ -644,6 +643,7 @@ mod review_html_tests {
             "note": "Review independently.",
         });
         let html = review_html(&record).unwrap();
+        assert!(html.contains(REPORT_CSS));
         assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;.pdf"));
         assert!(!html.contains("<script>"));
     }

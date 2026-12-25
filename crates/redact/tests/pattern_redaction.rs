@@ -102,7 +102,7 @@ fn pattern_inherited_resources_saved_output_is_confidential_or_refused() {
 
 #[test]
 fn pattern_vector_only_control_still_applies_and_preserves_the_cell() {
-    let cell = b"0.2 0.4 0.6 rg 40 120 15 15 re f\n";
+    let cell = b"0.2 0.4 0.6 rg 0 0 500 300 re f\n";
     let mut doc = fixture(cell, true, true, false);
     // The guard's control: a plain vector cell some surviving paint still uses is inspected and
     // kept, not refused. The hit path is removed whole (F-008), so keep another paint in use.
@@ -680,7 +680,7 @@ fn a_form_without_resources_keeps_the_page_pattern_it_still_paints() {
     // The page fills a box under the mark with /P0, then draws a form that has no /Resources of
     // its own, so it paints with the page's: its /P0 fill lies outside the mark and survives.
     // The page's own fill is removed whole, but the pattern must stay for the form's.
-    let cell = b"0.2 0.4 0.6 rg 40 120 15 15 re f\n";
+    let cell = b"0.2 0.4 0.6 rg 0 0 500 300 re f\n";
     let bytes = Pdf::new()
         .objs(vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

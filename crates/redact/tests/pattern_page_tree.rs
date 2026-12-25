@@ -146,12 +146,9 @@ fn a_type3_glyph_without_resources_keeps_the_page_pattern_it_paints_with() {
     assert_eq!(blue_glyph(&doc), before, "the unmarked glyph lost its pattern paint ({report:?})");
 }
 
-/// Text, inline images and XObjects record their fill pattern as they are met, before the hit
-/// test, so a pattern whose only paint was text wholly under the mark is kept, and so is its cell.
-/// That is the documented direction of error (keeping paint over losing it): a cell that carries
-/// text or images is then refused by the guard, so what can stay is vector drawing nothing shows.
+/// A pattern whose only paint was text wholly under the mark goes with its cell.
 #[test]
-fn a_pattern_painted_only_by_redacted_text_keeps_its_vector_cell() {
+fn a_pattern_painted_only_by_redacted_text_goes_with_its_cell() {
     const DRAWING: &[u8] = b"0.1 0.2 0.3 rg 111.11 22.22 m 133.33 44.44 l 155.55 22.22 l f\n";
     let mut doc = open(vec![
         catalog(),
@@ -164,7 +161,7 @@ fn a_pattern_painted_only_by_redacted_text_keeps_its_vector_cell() {
     mark(&mut doc, 0);
     let report = apply(&mut doc, None).unwrap();
     assert!(report.glyphs >= 6, "{report:?}");
-    assert_eq!(report.patterns_removed, 0, "text paint keeps its pattern");
+    assert_eq!(report.patterns_removed, 1, "no text is left to paint with it");
     assert!(!saved_contains(&doc, b"(HIDDEN)"), "the glyphs are gone");
-    assert!(saved_contains(&doc, b"133.33 44.44 l"), "the vector cell is kept, as documented");
+    assert!(!saved_contains(&doc, b"133.33 44.44 l"), "the cell is gone");
 }

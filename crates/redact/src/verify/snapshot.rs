@@ -94,6 +94,7 @@ impl Snapshot {
             let mut sink = Report::default();
             let removed: Vec<Removed> = {
                 let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images);
+                scope.page_box = page.crop(doc);
                 scope.removed = Some(Vec::new());
                 // A walk that stopped (a refusal, or an image copy that doesn't read back) saw
                 // only part of what goes, and so would leave the proof too little to look for:
@@ -374,6 +375,7 @@ impl Snapshot {
                 Finding::Image => detail.push("an image still carries pixels under the region".into()),
                 Finding::Path => detail.push("a path still paints inside the region".into()),
                 Finding::Shading => detail.push("a shading still paints inside the region".into()),
+                Finding::Points => detail.push("a clip outline, an unpainted path or shading data still has points inside the region".into()),
                 Finding::Missing => detail.push("the page is missing from the output".into()),
                 Finding::Unverifiable(why) => detail.push((*why).to_string()),
             }

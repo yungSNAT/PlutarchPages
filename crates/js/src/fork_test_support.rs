@@ -6,7 +6,7 @@ use boa_engine::JsValue;
 
 use crate::host::Host;
 use crate::session::Job;
-use crate::xfa::{XfaKind, XfaNode};
+use crate::xfa::{XfaKind, XfaNode, XfaProps};
 use crate::{DocInfo, Event};
 
 /// A visible, open field.
@@ -21,6 +21,14 @@ pub(crate) fn field(name: &str, som: &str, value: &str, numeric: bool) -> XfaNod
         access: "open".into(),
         ..Default::default()
     }
+}
+
+/// A container of `kind` holding `children`, with its `name` attribute unless it is one the engine
+/// names when nameless (`#subform`, `#area`).
+pub(crate) fn container(name: &str, kind: XfaKind, children: Vec<XfaNode>) -> XfaNode {
+    let attrs = if name.starts_with('#') { vec![] } else { vec![("name".into(), name.into())] };
+    let props = Arc::new(XfaProps { attrs, elements: vec![] });
+    XfaNode { name: name.into(), som: "form1[0]".into(), kind: Some(kind), children, props, ..Default::default() }
 }
 
 /// Instance `index` of a subform that repeats `min` to `max` times.

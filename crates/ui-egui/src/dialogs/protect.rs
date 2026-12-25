@@ -2,7 +2,7 @@
 //! Password Security settings behind "Advanced Options" (compatibility, what to encrypt,
 //! printing, changes, copying, screen readers). Execution plan M8.1.
 
-use egui::{Align, Color32, Layout};
+use egui::{Align, Layout};
 use pdfcraft_engine::{Changes, Edit, Printing, Protection};
 
 use crate::theme::{self, Tokens};
@@ -68,7 +68,7 @@ impl ProtectDraft {
 }
 
 /// A rough password strength, as Acrobat's meter shows (Weak / Medium / Strong).
-pub fn strength(t: &Tokens, pw: &str) -> (&'static str, Color32) {
+pub fn strength(pw: &str) -> (&'static str, &'static str) {
     let classes = [
         pw.chars().any(char::is_lowercase),
         pw.chars().any(char::is_uppercase),
@@ -80,11 +80,11 @@ pub fn strength(t: &Tokens, pw: &str) -> (&'static str, Color32) {
     .count();
     let n = pw.chars().count();
     if n >= 12 && classes >= 3 {
-        ("Strong", t.success)
+        ("Strong", "circle-check")
     } else if n >= 8 && classes >= 2 {
-        ("Medium", t.warning)
+        ("Medium", "triangle-alert")
     } else {
-        ("Weak", t.danger)
+        ("Weak", "circle-x")
     }
 }
 
@@ -127,9 +127,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     };
     let r = field(ui, "Type Password", &mut d.password, "protect-pw");
     if r.changed() || !d.password.is_empty() {
-        let (s, c) = strength(t, &d.password);
+        let (s, icon) = strength(&d.password);
         if !d.password.is_empty() {
-            ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Strength: {s}"), &[("s", tl!(s))])).font(theme::medium(11.5)).color(c));
+            ui.horizontal(|ui| {
+                crate::icons::status(ui, icon, 15.0, t.text);
+                ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Strength: {s}"), &[("s", tl!(s))])).font(theme::medium(11.5)).color(t.text));
+            });
         }
     }
     ui.add_space(6.0);
@@ -261,10 +264,9 @@ mod tests {
             Edit::Protect(p) => assert_eq!((p.open_password, p.permissions_password.as_deref()), (None, Some("abc"))),
             other => panic!("{other:?}"),
         }
-        let t = Tokens::for_kind(crate::theme::ThemeKind::Light);
-        assert_eq!(strength(&t, "abc").0, "Weak");
-        assert_eq!(strength(&t, "Abcdefg1").0, "Medium");
-        assert_eq!(strength(&t, "Correct-Horse-9").0, "Strong");
+        assert_eq!(strength("abc"), ("Weak", "circle-x"));
+        assert_eq!(strength("Abcdefg1"), ("Medium", "triangle-alert"));
+        assert_eq!(strength("Correct-Horse-9"), ("Strong", "circle-check"));
     }
 
     #[test]
