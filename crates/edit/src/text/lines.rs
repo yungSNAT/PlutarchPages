@@ -542,7 +542,8 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, reading: Reading) -> 
     let layer_scopes = Arc::<[LayerScope]>::from(carry.layer_scopes);
     let mut gaps: Vec<GlyphAdvanceGap> =
         carry.advance_gaps.into_iter().flatten().map(|gap| GlyphAdvanceGap { paint_pos: vec![gap.op], from: gap.from, to: gap.to }).collect();
-    let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
+    let mut last: Option<Pen> = None; // where the previous run of the same stream ended
+    let mut last_stream: Option<usize> = None;
     for mut s in shown {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
         // separate logical line. Put its letters into visual order before joining the
@@ -555,94 +556,10 @@ fn text_lines_in(doc: &Document, p: &pdfcraft_model::Page, reading: Reading) -> 
         // A line belongs to one stream piece. Within it, PDF producers often put every word
         // in its own BT/ET: geometry and text state, not object boundaries, define a line.
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
-        let joins = last.is_some_and(|(piece, pen)| {
-            let bt = pen.bt;
-            let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
-            piece == si
-                && lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.logical_order == s.logical_order)
-                && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
-                && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
-                && (s.text.trim().is_empty()
-                    || lines.last().is_some_and(|l| {
-                        (s.size - l.size).abs() < 0.01
-                            && s.bold == l.bold
-                            && s.italic == l.italic
-                            && fill_color(&s.state.fill) == l.color
-                            && same_paint(l, &s.state)
-                    }))
-                && near
-                // An OCR layer is one text object over the whole scan: its words continue a line
-                // only across a word space, not across a table cell or a tab stop.
-                && (s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
-        });
-        if joins && let Some(l) = lines.last_mut() {
-            let gap = last.map_or(0.0, |(_, pen)| pen.continues(&s, 0.0).1);
-            let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2 && !l.text.ends_with(' ') && !s.text.starts_with(' ');
-            if spaced {
-                l.text.push(' ');
-            }
-            l.text.push_str(&s.text);
-            l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
-            l.frame = union(l.frame, s.frame);
-            l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced));
-            l.modes.push((s.state.render_mode, s.ocr_layer, s.oc, s.op));
-            l.ops.push(s.op);
-            l.ops.extend(s.extra_ops.iter().copied());
-            l.decodable &= s.decodable;
-            l.visual_order |= s.visual_order;
-            l.actual_text |= s.actual_text;
-            l.clips |= s.state.render_mode >= 4;
-            if l.unreadable_mode.is_none() {
-                l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
-            }
-            adopt_source_font(l, &s);
-            // Spaces may use a separate subset font; they do not change the visible style.
-        } else {
-            lines.push(TextLine {
-                text: s.text.clone(),
-                rect: s.rect,
-                frame: s.frame,
-                ink: s.ink.clone(),
-                font: String::from_utf8_lossy(&s.font).into_owned(),
-                base_font: s.base_font.clone(),
-                size: s.size,
-                bold: s.bold,
-                italic: s.italic,
-                color: fill_color(&s.state.fill),
-                decodable: s.decodable,
-                visual_order: s.visual_order,
-                face: s.face.clone(),
-                stream: si,
-                drawn_by: Vec::new(),
-                scope: s.scope,
-                paint: s.paint.clone(),
-                logical_order: s.logical_order,
-                actual_text: s.actual_text,
-                clips: s.state.render_mode >= 4,
-                unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false)],
-                modes: vec![(s.state.render_mode, s.ocr_layer, s.oc, s.op)],
-                layer_scopes: Arc::clone(&layer_scopes),
-                soft_break: s.soft_break,
-                hard_break: s.hard_break,
-                soft_gap: s.soft_gap,
-                edited: s.edited,
-                ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
-                origin: Origin {
-                    tm: s.tm.0,
-                    tlm: s.tlm.0,
-                    k: (s.tm.then(&s.state.ctm).0[2].powi(2) + s.tm.then(&s.state.ctm).0[3].powi(2)).sqrt(),
-                    ctm: s.state.ctm.0,
-                    baseline: s.baseline,
-                    x: s.start_x,
-                    state: TextState::of(&s.state),
-                    bt_op: s.bt_op,
-                    bt_state: TextState::of(&s.bt_state),
-                },
-            });
+        if last_stream.replace(si).is_some_and(|prev| prev != si) {
+            last = None;
         }
-        last = Some((si, Pen::after(&s)));
+        add_shown(&mut lines, &mut last, s, si, &layer_scopes, &[], Some(invisible_apart));
     }
     // The forms the page draws, each read from the state at its `Do`, on the page's text budget.
     // Strictly: a form read leniently past corrupt data could lose text a cover hides.
@@ -694,9 +611,20 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
 
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size). `drawn_by` is [`TextLine::drawn_by`] for a new line.
-fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize, layer_scopes: &Arc<[LayerScope]>, drawn_by: &[usize]) {
+/// When `ocr_split` is `Some(invisible_apart)`, an invisible OCR run continues a line only across
+/// a word space (or never, when `invisible_apart` is true).
+fn add_shown(
+    lines: &mut Vec<TextLine>,
+    last: &mut Option<Pen>,
+    s: Shown,
+    stream: usize,
+    layer_scopes: &Arc<[LayerScope]>,
+    drawn_by: &[usize],
+    ocr_split: Option<bool>,
+) {
     let joins = last.is_some_and(|pen| {
         let bt = pen.bt;
+        let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
         lines.last().is_some_and(|l| l.scope == s.scope && l.paint == s.paint && l.logical_order == s.logical_order)
             && (bt == s.bt || lines.last().is_some_and(|l| compatible_word(l, &s)))
             && (s.text.trim().is_empty() || lines.last().is_some_and(|l| continues_font(l, &s)))
@@ -708,7 +636,10 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && fill_color(&s.state.fill) == l.color
                         && same_paint(l, &s.state)
                 }))
-            && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
+            && near
+            // An OCR layer is one text object over the whole scan: its words continue a line
+            // only across a word space, not across a table cell or a tab stop.
+            && ocr_split.is_none_or(|invisible_apart| s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
     });
     if joins && let Some(l) = lines.last_mut() {
         let gap = last.map_or(0.0, |pen| pen.continues(&s, 0.0).1);
@@ -732,6 +663,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
         }
         adopt_source_font(l, &s);
+        // Spaces may use a separate subset font; they do not change the visible style.
     } else {
         lines.push(TextLine {
             text: s.text.clone(),
@@ -995,7 +927,7 @@ impl<'a> FormWalk<'a> {
             if last_stream.replace(si).is_some_and(|prev| prev != si) {
                 last = None;
             }
-            add_shown(&mut self.lines, &mut last, s, si, &layer_scopes, &self.calls);
+            add_shown(&mut self.lines, &mut last, s, si, &layer_scopes, &self.calls, None);
         }
         for (at, name, ts, saved) in forms {
             self.enter(resources, resources_of, at, &name, ts, saved, &mut carry.text_left)?;
