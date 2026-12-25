@@ -669,4 +669,38 @@ mod tests {
         let halo = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(5.0, egui::Color32::BLACK)));
         assert!(halo, "the dark drop hint draws a black outer stroke for contrast over white paper");
     }
+
+    #[test]
+    fn hovering_the_split_divider_highlights_it_with_mark() {
+        let mut app = PdfCraftApp::new();
+        let bytes = app.session.create_blank(200.0, 200.0, 1).expect("blank");
+        app.open_bytes("a.pdf", None, bytes.as_ref().clone()).expect("open");
+        let split = Split { down: false, fraction: 0.5 };
+        app.panes.split = Some(split);
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let div_out = std::sync::Arc::new(std::sync::Mutex::new(Rect::NOTHING));
+        let div_slot = div_out.clone();
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(area.size()).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let (_, div, _) = layout(ui.max_rect(), split);
+                *div_slot.lock().expect("divider") = div;
+                split_area(app, split, None, 0, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let divider = *div_out.lock().expect("divider");
+        h.hover_at(divider.center());
+        h.run_steps(2);
+        let mark = Tokens::get(&h.ctx).mark;
+        let lit = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == divider && r.fill == mark));
+        assert!(lit, "hovering the split divider paints it with Tokens::mark");
+    }
 }

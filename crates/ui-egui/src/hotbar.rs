@@ -1216,10 +1216,6 @@ mod tests {
         h.get_by_label(&fill_label).click();
         h.run_steps(2);
         let fill_row = h.get_by_label(tl!(crate::fill_sign::FillTool::Text.label())).rect();
-        assert!(
-            has_check_in(&h, fill_row),
-            "fill check icon missing in {fill_row:?}: {:?}",
-            h.output().shapes.iter().map(|s| s.shape.visual_bounding_rect()).filter(|r| fill_row.intersects(*r)).collect::<Vec<_>>()
-        );
+        assert!(has_check_in(&h, fill_row), "fill check icon sits inside the right edge of its row");
     }
 }
