@@ -299,9 +299,34 @@ impl<'a> Matchers<'a> {
     fn key_counts(&mut self, needles: &'a [Needle], hay: &str, raw: bool, min: usize, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
         count_keys(self.get(PatternKind::Keys { raw }, min, needles, ctx)?, hay, ctx)
     }
+
+    fn string_hits(&mut self, needles: &'a [Needle], value: &PdfString, ctx: &Ctx) -> Option<Vec<usize>> {
+        let text = value.to_text();
+        let key = squash(&text);
+        if !ctx.charge(value.bytes.len().saturating_add(key.len())) {
+            return None;
+        }
+        let mut found: BTreeSet<usize> = self.bytes_hits(needles, &value.bytes, MIN_NEEDLE, ctx)?.into_iter().collect();
+        let key_hits = self.get(PatternKind::Keys { raw: false }, MIN_NEEDLE, needles, ctx)?.hits(key.as_bytes(), ctx)?;
+        found.extend(key_hits);
+        let mut short = needles.iter().enumerate().filter(|(_, n)| n.short() && n.allowance == 0 && !n.raw_view).peekable();
+        if short.peek().is_some() {
+            let tokens: BTreeSet<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
+            for (i, needle) in short {
+                if !ctx.charge(needle.shown.len().saturating_add(1)) {
+                    return None;
+                }
+                if tokens.contains(needle.shown.as_str()) {
+                    found.insert(i);
+                }
+            }
+        }
+        Some(found.into_iter().collect())
+    }
 }
 
 /// Search all encodings in one bounded pass, including overlapping matches.
+#[cfg(test)]
 fn pattern_matches<'a>(
     patterns: impl IntoIterator<Item = (usize, &'a [u8])>,
     hay: &[u8],
@@ -389,6 +414,7 @@ pub(super) fn count_keys(patterns: &CompiledPatterns<'_>, hay: &str, ctx: &Ctx) 
     )
 }
 
+#[cfg(test)]
 pub(super) fn bytes_hits(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<usize>> {
     CompiledPatterns::bytes(needles, min, ctx)?.hits(hay, ctx)
 }
@@ -430,28 +456,9 @@ fn count_bytes(patterns: &CompiledPatterns<'_>, hay: &[u8], ctx: &Ctx) -> Option
     )
 }
 
+#[cfg(test)]
 pub(super) fn string_hits(needles: &[Needle], value: &PdfString, ctx: &Ctx) -> Option<Vec<usize>> {
-    let text = value.to_text();
-    let key = squash(&text);
-    if !ctx.charge(value.bytes.len().saturating_add(key.len())) {
-        return None;
-    }
-    let mut found: BTreeSet<usize> = bytes_hits(needles, &value.bytes, MIN_NEEDLE, ctx)?.into_iter().collect();
-    let patterns = needles.iter().enumerate().filter(|(_, n)| !n.raw_view && !n.short()).map(|(i, n)| (i, n.key.as_bytes()));
-    pattern_matches(patterns, key.as_bytes(), ctx, |i, _, _| {
-        found.insert(i);
-        true
-    })?;
-    let tokens: BTreeSet<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
-    for (i, needle) in needles.iter().enumerate().filter(|(_, n)| n.short() && n.allowance == 0 && !n.raw_view) {
-        if !ctx.charge(needle.shown.len().saturating_add(1)) {
-            return None;
-        }
-        if tokens.contains(needle.shown.as_str()) {
-            found.insert(i);
-        }
-    }
-    Some(found.into_iter().collect())
+    Matchers::default().string_hits(needles, value, ctx)
 }
 
 /// Streams whose data is binary rather than text: images, embedded font programs, colour
@@ -531,6 +538,7 @@ fn sweep_objects<'a>(needles: &'a [Needle], doc: &Document, depth: usize, tag: &
         let mut hits: BTreeSet<usize> = BTreeSet::new();
         let mut spent = false;
         let ctx = &acc.ctx;
+        let matchers = &mut acc.matchers;
         // The file identifier is random bytes, never text: a short needle must not "read" it.
         let without_id = match &*obj {
             Object::Stream(s) if s.dict.name(b"Type") == Some(b"XRef") => {
@@ -541,11 +549,11 @@ fn sweep_objects<'a>(needles: &'a [Needle], doc: &Document, depth: usize, tag: &
             _ => None,
         };
         let complete = walk_strings(without_id.as_ref().unwrap_or(&obj), 0, &mut |o| match o {
-            Object::String(s) => match string_hits(needles, s, ctx) {
+            Object::String(s) => match matchers.string_hits(needles, s, ctx) {
                 Some(h) => hits.extend(h),
                 None => spent = true,
             },
-            Object::Name(n) => match bytes_hits(needles, n, MIN_NEEDLE, ctx) {
+            Object::Name(n) => match matchers.bytes_hits(needles, n, MIN_NEEDLE, ctx) {
                 // A name the input had its own matches in is structure, not a leftover copy:
                 // the matches are tallied and settled against the input's count.
                 Some(h) => h.into_iter().for_each(|ni| in_names.add(ni, &loc, 1)),
@@ -815,9 +823,10 @@ pub(super) fn sweep_info<'a>(needles: &'a [Needle], doc: &Document, tag: &str, a
         let mut hits: BTreeSet<usize> = BTreeSet::new();
         let mut spent = false;
         let ctx = &acc.ctx;
+        let matchers = &mut acc.matchers;
         let complete = walk_strings(&v, 0, &mut |o| {
             if let Object::String(s) = o {
-                match string_hits(needles, s, ctx) {
+                match matchers.string_hits(needles, s, ctx) {
                     Some(h) => hits.extend(h),
                     None => spent = true,
                 }
@@ -1046,8 +1055,7 @@ mod tests {
         assert_eq!(set.hits(b"ababc", &ctx).unwrap(), [0, 3]);
     }
 
-    #[test]
-    fn cached_matchers_charge_patterns_once_and_match_repeated_haystacks() {
+    fn matcher_needles() -> Vec<Needle> {
         let mut needles = Vec::new();
         add_needle(&mut needles, false, "SECRET".into(), Some(0));
         add_needle(&mut needles, false, "SEC".into(), Some(1));
@@ -1056,7 +1064,35 @@ mod tests {
         add_needle(&mut needles, false, "Y".into(), Some(4));
         needles[4].allowance = 1;
         add_needle(&mut needles, true, "Z".into(), Some(5));
+        needles
+    }
 
+    #[test]
+    fn cached_matchers_replace_stale_owners_and_charge_failed_compilation_once() {
+        let needles = matcher_needles();
+        // A different set of the same length must never reuse stale owners.
+        let mut other = Vec::new();
+        add_needle(&mut other, false, "PLAIN".into(), Some(0));
+        let mut changed = Matchers::default();
+        let fresh = Ctx::new(HashSet::new());
+        assert_eq!(changed.bytes_hits(&needles[..1], b"SECRET", MIN_NEEDLE, &fresh), Some(vec![0]));
+        assert_eq!(changed.bytes_hits(&other, b"SECRET", MIN_NEEDLE, &fresh), Some(Vec::new()));
+        assert_eq!(changed.bytes_hits(&other, b"PLAIN", MIN_NEEDLE, &fresh), Some(vec![0]));
+
+        // A failed compilation is cached as `None` and does not re-charge work on subsequent calls.
+        let mut failed = Matchers::default();
+        let fail_ctx = Ctx::new(HashSet::new());
+        fail_ctx.work.set(MAX_WORK - 1);
+        assert_eq!(failed.bytes_hits(&needles, b"plain", MIN_NEEDLE, &fail_ctx), None);
+        let after_fail = fail_ctx.work.get();
+        assert!(after_fail > MAX_WORK);
+        assert_eq!(failed.bytes_hits(&needles, b"plain", MIN_NEEDLE, &fail_ctx), None);
+        assert_eq!(fail_ctx.work.get(), after_fail);
+    }
+
+    #[test]
+    fn cached_matchers_charge_patterns_once_and_match_repeated_haystacks() {
+        let needles = matcher_needles();
         let ctx = Ctx::new(HashSet::new());
         let mut matchers = Matchers::default();
 
@@ -1090,28 +1126,31 @@ mod tests {
         assert_eq!(ctx.work.get(), after_keys + 7);
         assert_eq!(matchers.key_counts(&needles, "SECRET RAWKEY", true, 0, &ctx), Some(vec![(2, 1)]));
 
+        // Repeated string_hits reuse both cached bytes and key matchers, and gate short tokens on
+        // `allowance == 0 && !raw_view`.
+        assert_eq!(matchers.string_hits(&needles, &PdfString::literal(b"X SECRET".to_vec()), &ctx), Some(vec![0, 1, 3]));
+        assert_eq!(matchers.string_hits(&needles, &PdfString::literal(b"Y Z".to_vec()), &ctx), Some(Vec::new()));
+        assert_eq!(matchers.string_hits(&needles, &PdfString::literal(b"SE CR ET".to_vec()), &ctx), Some(vec![0, 1]));
+        assert_eq!(matchers.string_hits(&needles, &PdfString::literal(b"ab".to_vec()), &ctx), Some(Vec::new()));
+
         // A remaining budget smaller than pattern compilation still succeeds on a cached matcher.
         ctx.work.set(MAX_WORK - 5);
         assert_eq!(matchers.bytes_hits(&needles, b"plain", MIN_NEEDLE, &ctx), Some(Vec::new()));
 
-        // A different set of the same length must never reuse stale owners.
-        let mut other = Vec::new();
-        add_needle(&mut other, false, "PLAIN".into(), Some(0));
-        let mut changed = Matchers::default();
-        let fresh = Ctx::new(HashSet::new());
-        assert_eq!(changed.bytes_hits(&needles[..1], b"SECRET", MIN_NEEDLE, &fresh), Some(vec![0]));
-        assert_eq!(changed.bytes_hits(&other, b"SECRET", MIN_NEEDLE, &fresh), Some(Vec::new()));
-        assert_eq!(changed.bytes_hits(&other, b"PLAIN", MIN_NEEDLE, &fresh), Some(vec![0]));
-
-        // A failed compilation is cached as `None` and does not re-charge work on subsequent calls.
-        let mut failed = Matchers::default();
-        let fail_ctx = Ctx::new(HashSet::new());
-        fail_ctx.work.set(MAX_WORK - 1);
-        assert_eq!(failed.bytes_hits(&needles, b"plain", MIN_NEEDLE, &fail_ctx), None);
-        let after_fail = fail_ctx.work.get();
-        assert!(after_fail > MAX_WORK);
-        assert_eq!(failed.bytes_hits(&needles, b"plain", MIN_NEEDLE, &fail_ctx), None);
-        assert_eq!(fail_ctx.work.get(), after_fail);
+        // End-to-end sweep across multiple strings, names and streams charges patterns once.
+        let mut doc = Document::new_empty();
+        for _ in 0..32 {
+            doc.add(Object::String(PdfString::literal(b"clean".to_vec())));
+            doc.add(Object::Name(b"CleanName".to_vec()));
+        }
+        doc.add(Object::String(PdfString::literal(b"SECRET".to_vec())));
+        doc.add(Object::Name(b"SECRET".to_vec()));
+        doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"SECRET".to_vec())));
+        let mut acc = Acc::new(Ctx::new(HashSet::new()));
+        sweep_doc(&needles, &doc, b"clean file", 0, "", &mut acc);
+        assert_eq!(acc.reps[&Surface::ObjectStrings].survivors, 4);
+        assert_eq!(acc.reps[&Surface::DecodedStreams].survivors, 1);
+        assert!(acc.ctx.work.get() < after_compile * 6);
     }
 
     #[test]
