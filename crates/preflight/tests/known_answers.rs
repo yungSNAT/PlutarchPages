@@ -793,6 +793,8 @@ fn part_1_checks_additional_actions_on_parent_fields_without_a_field_type() {
     assert_not_reported(&a1b(PAGE, "", &[other]), Level::A1b, "6.6.2");
     let cyclic = a1b(PAGE, form, &["[7 0 R 7 0 R]", "<< /T (loop) /Kids 6 0 R >>"]);
     assert_not_reported(&cyclic, Level::A1b, "6.6.2");
+    let shared_kids = a1b(PAGE, form, &["[7 0 R 8 0 R]", "<< /T (a) /Kids 9 0 R >>", "<< /T (b) /Kids 9 0 R >>", "[]"]);
+    assert_not_reported(&shared_kids, Level::A1b, "6.6.2");
     let inline = "/AcroForm << /Fields [<< /T (group) /FT /Tx /Kids [6 0 R] /AA << >> >>] >>";
     assert_reported(&a1b(PAGE, inline, &["<< /T (leaf) >>"]), Level::A1b, "6.6.2");
 
