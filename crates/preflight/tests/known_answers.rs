@@ -781,6 +781,33 @@ fn part_1_actions_in_additional_actions() {
 }
 
 #[test]
+fn part_1_checks_additional_actions_on_parent_fields_without_a_field_type() {
+    let form = "/AcroForm << /Fields 6 0 R >>";
+    let branch = |extra: &str| format!("<< /T (group) /Kids [9 0 R] {extra} >>");
+    let root = "<< /T (root) /Kids [8 0 R] >>";
+    let leaf = "<< /FT /Tx /T (leaf) /Parent 8 0 R >>";
+    a1b_case("6.6.2", (PAGE, form, &["[7 0 R]", root, &branch(""), leaf]), (PAGE, form, &["[7 0 R]", root, &branch("/AA << >>"), leaf]));
+
+    // A dictionary outside the field tree does not become a field just because it has Kids.
+    let other = "<< /T (unrelated) /Kids [] /AA << >> >>";
+    assert_not_reported(&a1b(PAGE, "", &[other]), Level::A1b, "6.6.2");
+    let cyclic = a1b(PAGE, form, &["[7 0 R 7 0 R]", "<< /T (loop) /Kids 6 0 R >>"]);
+    assert_not_reported(&cyclic, Level::A1b, "6.6.2");
+    let inline = "/AcroForm << /Fields [<< /T (group) /FT /Tx /Kids [6 0 R] /AA << >> >>] >>";
+    assert_reported(&a1b(PAGE, inline, &["<< /T (leaf) >>"]), Level::A1b, "6.6.2");
+
+    // The same list in an invalid field slot must not prevent its later use as a kids array.
+    let mixed = a1b(PAGE, form, &["[7 0 R 8 0 R]", "[9 0 R]", "<< /T (root) /Kids 7 0 R >>", other]);
+    assert_reported(&mixed, Level::A1b, "6.6.2");
+    for field in [other, "<< /FT /Tx /Kids [9 0 R] /AA << >> >>"] {
+        let aliases = a1b(PAGE, form, &["[7 0 R 8 0 R]", "8 0 R", field, leaf]);
+        assert_eq!(verify(&aliases, Level::A1b).iter().filter(|i| i.clause == "6.6.2").count(), 1);
+    }
+    let invalid = a1b(PAGE, form, &["[null << /T (broken) /Kids 42 >>]"]);
+    assert_not_reported(&invalid, Level::A1b, "6.6.2");
+}
+
+#[test]
 fn part_1_colour_rules() {
     // 6.2.3.3: a Default colour space covers its device space when there is no output intent.
     let packet = xmp(1, "B", None);
