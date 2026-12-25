@@ -1344,8 +1344,8 @@ struct Intents {
     dictionary_add: bool,
 }
 
-/// Band colours: High green, Medium gold, Low red (the fill at ~20% opacity, the outline at
-/// ~60%; the legend carries the same thresholds as text).
+/// Band colours: High green, Medium gold, Low red (solid outline only, avoiding translucent red
+/// fills; the legend carries the same thresholds as text).
 fn band_color(band: ConfidenceBand) -> egui::Color32 {
     match band {
         ConfidenceBand::High => crate::theme::RHODESIAN_GREEN,
@@ -1409,7 +1409,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&app.ocr_verify.message).small().color(if app.ocr_verify.phase == Phase::RecoverableError {
-                t.accent
+                t.danger
             } else {
                 t.text_muted
             }));
@@ -1443,7 +1443,7 @@ fn pane_title(ui: &mut egui::Ui, t: &Tokens, name: &str, focused: bool) {
     ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, name.to_uppercase(), font, t.text_muted);
     if focused {
         let r = egui::Rect::from_min_max(rect.left_bottom() + egui::vec2(0.0, 1.0), rect.right_bottom() + egui::vec2(0.0, 2.0));
-        ui.painter().rect_filled(r, egui::CornerRadius::same(1), t.accent);
+        ui.painter().rect_filled(r, egui::CornerRadius::same(1), t.mark);
     }
     ui.add_space(4.0);
 }
@@ -1757,7 +1757,7 @@ fn source_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Int
     let drag_now = resp.interact_pointer_pos().zip(app.ocr_verify.drag).map(|(p, start)| egui::Rect::from_two_pos(start, p).intersect(img_rect));
     let chosen = app.ocr_verify.region.and_then(|region| pane_region(region, &info, img_rect));
     for r in [chosen, drag_now].into_iter().flatten() {
-        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, t.accent), egui::StrokeKind::Middle);
+        painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5, theme::ON_PAGE_SELECT), egui::StrokeKind::Middle);
     }
     // A click selects the word under the pointer; dragging away from a click draws the region.
     if resp.drag_started() {
@@ -1838,11 +1838,11 @@ fn point_in_quad(p: egui::Pos2, quad: &[egui::Pos2; 4]) -> bool {
     })
 }
 
-/// Band colours: the fill at ~20% opacity, the outline at ~60% — the legend names the bands
-/// as text, so meaning never rests on colour alone.
+/// Band colours: solid outline only — the legend names the bands as text, so meaning never rests
+/// on colour alone.
 fn band_colors(band: ConfidenceBand) -> (egui::Color32, egui::Stroke) {
     let c = band_color(band);
-    (c.gamma_multiply(0.2), egui::Stroke::new(1.0, c.gamma_multiply(0.6)))
+    (egui::Color32::TRANSPARENT, egui::Stroke::new(1.5, c))
 }
 
 /// The overlay legend: the classifier's bands, with their thresholds spelled out.
@@ -2064,7 +2064,7 @@ fn zoom_crop(app: &PdfCraftApp, ui: &mut egui::Ui, key: (usize, usize), t: &Toke
         egui::pos2(crop.right() / preview.width as f32, crop.bottom() / preview.height as f32),
     );
     ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
-    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, 0.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
 }
 
 /// Run `f` with the screen's state moved out of the app (a step that needs both the state and

@@ -67,7 +67,7 @@ use Availability::{Planned, Provider, Ready};
 const RED: [u8; 3] = [0xE7, 0x16, 0x2F];
 const CRIMSON: [u8; 3] = [0x99, 0x00, 0x24];
 const TYRIAN_PURPLE: [u8; 3] = [0x66, 0x02, 0x3C];
-const LAVENDER: [u8; 3] = [0x74, 0x5E, 0xB1];
+const NHS_BLUE: [u8; 3] = [0x00, 0x5E, 0xB8];
 const DARK_GOLD: [u8; 3] = [0x9B, 0x77, 0x35];
 
 pub static TOOL_GROUPS: &[ToolGroup] = &[
@@ -75,7 +75,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         id: "export",
         label: "Export a PDF",
         icon: "file-output",
-        hue: LAVENDER,
+        hue: NHS_BLUE,
         badge: None,
         availability: Ready,
         sections: &[ToolSection {
@@ -174,7 +174,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         id: "combine",
         label: "Combine files",
         icon: "files",
-        hue: LAVENDER,
+        hue: NHS_BLUE,
         badge: None,
         availability: Ready,
         sections: &[ToolSection { title: "Combine", items: &[item("Add files to combine", "files", "page.combine", Ready)] }],
@@ -274,7 +274,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         id: "protect",
         label: "Protect a PDF",
         icon: "shield-check",
-        hue: LAVENDER,
+        hue: NHS_BLUE,
         badge: None,
         availability: Planned("M8"),
         sections: &[
@@ -382,7 +382,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         id: "certificate",
         label: "Use a certificate",
         icon: "badge-check",
-        hue: LAVENDER,
+        hue: NHS_BLUE,
         badge: None,
         availability: Ready,
         sections: &[ToolSection {
@@ -515,7 +515,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         id: "javascript",
         label: "Use JavaScript",
         icon: "braces",
-        hue: LAVENDER,
+        hue: NHS_BLUE,
         badge: None,
         availability: Planned("M6"),
         sections: &[ToolSection {

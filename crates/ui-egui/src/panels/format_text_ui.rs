@@ -190,7 +190,7 @@ pub(crate) fn panel(
                                 let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
                                 ui.horizontal(|ui| {
                                     let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().text_color().gamma_multiply(0.6));
+                                    crate::icons::paint(ui, icon_rect, "search", 13.0, ui.visuals().weak_text_color());
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut query).hint_text(tl!("Search…")).desired_width(ui.available_width() - 8.0),
                                     );
@@ -489,10 +489,9 @@ fn preset_arrow(ui: &mut egui::Ui, label: &str) -> egui::Response {
 /// One box round a value and its arrow, like a list's, so the pair reads as a single control.
 fn boxed<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let t = Tokens::get(ui.ctx());
-    let edge = if ui.is_enabled() { t.border } else { t.border.gamma_multiply(0.5) };
     egui::Frame::new()
         .fill(t.field)
-        .stroke(Stroke::new(1.0, edge))
+        .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(4))
         .show(ui, |ui| {
             let w = &mut ui.visuals_mut().widgets;
@@ -783,5 +782,42 @@ mod typed_size_tests {
         h.get_by_label("Other control").click();
         h.run_steps(2);
         assert_eq!(*h.state(), (6.5, 1), "later focus loss must not revive the cancelled draft");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn installed_fonts_submenu_renders_search_icon_when_fonts_exist() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(320.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, look: &mut AddedText| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let fonts = Fonts { sources: Some(&[]), shown: "Helvetica".into(), mixed_size: false };
+                panel(ui, &Tokens::get(ui.ctx()), look, None, fonts, None);
+            },
+            AddedText::default(),
+        );
+        h.run_steps(3);
+        let inputs_before = h.query_all_by_role(egui::accesskit::Role::TextInput).count();
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").click();
+        h.run_steps(2);
+        h.get_by_label("Installed fonts…").hover();
+        h.run_steps(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::files::installed_font_files(&h.ctx, false).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        let fonts = crate::files::installed_font_files(&h.ctx, false).unwrap_or_default();
+        assert!(
+            fonts.is_empty()
+                || (h.query_by_label("Reload").is_some() && h.query_all_by_role(egui::accesskit::Role::TextInput).count() > inputs_before)
+        );
     }
 }

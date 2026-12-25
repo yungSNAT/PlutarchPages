@@ -98,8 +98,7 @@ fn shift_selected_small_widgets_have_blue_tags_and_visible_outlines() {
     h.run_steps(2);
     assert_eq!(h.state().views[0].prepare.names().len(), 2);
     // Upstream draws both in its blue. This fork outlines a selected field in its on-page selection
-    // colour (lavender) and fills the tag, which carries text, with its on-page label colour (St
-    // Patrick's blue).
+    // colour and fills the tag, which carries text, with its on-page label colour. Both are NHS blue.
     let blue = pdfcraft_ui_egui::theme::ON_PAGE_SELECT;
     let tag_fill = pdfcraft_ui_egui::theme::ON_PAGE_LABEL;
     for (x, y, selected) in [(47.0, 103.0, true), (97.0, 103.0, true), (135.0, 158.0, false)] {
