@@ -1013,6 +1013,15 @@ mod tests {
         assert_eq!(unicode(b"\0<\0a\0/\0>", PacketUse::Properties), "<a/>");
         assert_eq!(unicode(b"<\0a\0/\0>\0", PacketUse::Properties), "<a/>");
 
+        // `descriptions` visits only direct `rdf:Description` children of `rdf:RDF`.
+        let nested = crate::xmp::parse(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description><x><r:Description/></x></r:Description><r:Other/></r:RDF>"#,
+        )
+        .unwrap();
+        let mut seen = 0;
+        descriptions(&nested, |_, _| seen += 1);
+        assert_eq!(seen, 1);
+
         // `named` for `Alt` and `OneOf`.
         assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");
         assert_eq!(named(Ty::OneOf(&[Ty::Integer, Ty::Text])), "Integer or Text");
