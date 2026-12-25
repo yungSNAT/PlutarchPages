@@ -1,4 +1,7 @@
 use super::*;
+use egui::epaint::text::{FallbackAlign, FontTweak, HintingTarget, SmoothHinting};
+use egui::{FontData, FontDefinitions, FontFamily, FontId};
+use std::sync::Arc;
 
 mod fork_tests;
 

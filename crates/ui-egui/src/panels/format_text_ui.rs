@@ -783,4 +783,40 @@ mod typed_size_tests {
         h.run_steps(2);
         assert_eq!(*h.state(), (6.5, 1), "later focus loss must not revive the cancelled draft");
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn installed_fonts_submenu_renders_search_icon_when_fonts_exist() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(320.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, look: &mut AddedText| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let fonts = Fonts { sources: Some(&[]), shown: "Helvetica".into(), mixed_size: false };
+                panel(ui, &Tokens::get(ui.ctx()), look, None, fonts, None);
+            },
+            AddedText::default(),
+        );
+        h.run_steps(3);
+        let inputs_before = h.query_all_by_role(egui::accesskit::Role::TextInput).count();
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Font").click();
+        h.run_steps(2);
+        h.get_by_label("Installed fonts…").hover();
+        h.run_steps(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while crate::files::installed_font_files(&h.ctx, false).is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        if crate::files::installed_font_files(&h.ctx, false).is_some_and(|l| !l.is_empty()) {
+            assert!(h.query_by_label("Reload").is_some());
+            assert!(h.query_all_by_role(egui::accesskit::Role::TextInput).count() > inputs_before);
+        }
+    }
 }

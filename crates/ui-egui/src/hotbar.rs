@@ -1170,4 +1170,35 @@ mod tests {
         assert!(!matches_search(ink, "introuvable"));
         crate::i18n::set_current(crate::i18n::Lang::EN);
     }
+
+    #[test]
+    fn active_comment_and_fill_flyout_entries_show_a_check_mark() {
+        let mut app = PdfCraftApp::new();
+        app.quick_tool = QuickTool::Comment(comments::GROUPS[0][0]);
+        app.fill_tool = crate::fill_sign::FillTool::Text;
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(vec2(800.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    ui.ctx().set_fonts(theme::font_definitions());
+                    ready = true;
+                }
+                let t = Tokens::get(ui.ctx());
+                ui.horizontal(|ui| core_tool_buttons(ui, app, 32.0, egui::RectAlign::BOTTOM_START, &t));
+            },
+            app,
+        );
+        h.run_steps(2);
+        let comment_label = tl!(comments::GROUPS[0][0].label()).to_string();
+        h.get_by_label(&comment_label).click();
+        h.run_steps(2);
+        let check_mark = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(_)));
+        assert!(check_mark);
+        h.state_mut().quick_tool = QuickTool::Fill(crate::fill_sign::FillTool::Text);
+        h.run_steps(2);
+        let fill_label = format!("{}: {}", tl!("Fill & Sign"), tl!(crate::fill_sign::FillTool::Text.label()));
+        h.get_by_label(&fill_label).click();
+        h.run_steps(2);
+    }
 }

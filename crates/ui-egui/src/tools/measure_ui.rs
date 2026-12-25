@@ -990,4 +990,26 @@ mod tests {
         }
         assert_eq!((state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit), before);
     }
+
+    #[test]
+    fn panel_shows_a_measurement_listing_error() {
+        let mut app = PdfCraftApp::new();
+        let bytes = lined_pdf(1);
+        let id = app.session.open("measure.pdf", None, bytes.into(), None).expect("open");
+        let generation = app.session.get(id).expect("doc").edit_generation();
+        let info = app.session.get(id).expect("doc").info.clone();
+        app.views.push(crate::canvas::DocView::new(id, &info, crate::canvas::ViewDefaults::default()));
+        app.active = Some(0);
+        app.views[0].measure.listing = Some((generation, Err("broken measurements".into())));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(320.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut PdfCraftApp| {
+                egui_extras::install_image_loaders(ui.ctx());
+                let t = Tokens::get(ui.ctx());
+                panel(app, ui, &t);
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(egui_kittest::kittest::Queryable::query_by_label_contains(&h, "broken measurements").is_some());
+    }
 }

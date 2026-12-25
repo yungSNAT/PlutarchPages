@@ -268,6 +268,11 @@ fn answers_are_read_and_only_our_release_pages_are_offered() {
     use craft_update::release::safe_release_html_url;
     let repo = pdfcraft_ui_egui::UPDATE_APP.repo;
     assert_eq!(pdfcraft_ui_egui::UPDATE_APP.releases_url(), pdfcraft_ui_egui::updates::RELEASES_PAGE);
+    assert!(pdfcraft_ui_egui::UPDATE_APP.icon_png.is_some_and(|png| png.starts_with(b"\x89PNG\r\n\x1a\n")));
+    assert_eq!(
+        pdfcraft_ui_egui::UPDATE_APP.accent,
+        Some([pdfcraft_ui_egui::theme::CRIMSON.r(), pdfcraft_ui_egui::theme::CRIMSON.g(), pdfcraft_ui_egui::theme::CRIMSON.b()])
+    );
     let ours = "https://github.com/yungSNAT/PlutarchPages/releases/tag/v0.2.0";
     assert_eq!(safe_release_html_url(repo, ours).as_deref(), Some(ours));
     for elsewhere in [

@@ -1149,4 +1149,33 @@ mod tests {
         assert_eq!(ranges4.len(), 1);
         assert_eq!(text.get(ranges4[0].0..ranges4[0].1), Some("İmzala"));
     }
+
+    #[test]
+    fn highlight_jobs_and_focused_pills_use_readable_palette_pairs() {
+        let (dark_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), theme::PLATINUM, true);
+        assert_eq!((dark_job.sections[0].format.color, dark_job.sections[0].format.background), (Color32::BLACK, theme::BRIGHT_GOLD));
+        let (active_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), theme::PLATINUM, false);
+        assert_eq!((active_job.sections[0].format.color, active_job.sections[0].format.background), (Color32::BLACK, theme::PLATINUM));
+        let (quiet_job, _) = create_highlight_job("Alpha", &[(0, 2)], theme::medium(12.0), Color32::BLACK, false);
+        assert_eq!((quiet_job.sections[0].format.color, quiet_job.sections[0].format.background), (theme::PLATINUM, theme::TYRIAN_PURPLE));
+
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(200.0, 80.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, active: &mut bool| {
+                if !ready {
+                    theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let t = Tokens::get(ui.ctx());
+                let (_, resp) = toggle_pill_query(ui, &t, active, "Alpha", "al");
+                resp.request_focus();
+            },
+            false,
+        );
+        h.run_steps(2);
+        let mark = Tokens::get(&h.ctx).mark;
+        let focused = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(2.0, mark)));
+        assert!(focused, "a focused pill draws its focus ring");
+    }
 }

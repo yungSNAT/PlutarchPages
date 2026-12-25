@@ -645,4 +645,28 @@ mod tests {
         let (a, _, _) = layout(area, Split { down: false, fraction: f32::NAN });
         assert_eq!(a.width(), 500.0, "a fraction that isn't a number shares evenly");
     }
+
+    #[test]
+    fn dark_drop_hint_draws_a_black_outer_stroke() {
+        let app = PdfCraftApp::new();
+        let hint = Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(200.0, 150.0));
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 300.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                crate::theme::apply(ui.ctx(), crate::theme::ThemeKind::Dark);
+                app.panes.drop_hint = Some(hint);
+                page_area(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let halo = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(5.0, egui::Color32::BLACK)));
+        assert!(halo, "the dark drop hint draws a black outer stroke for contrast over white paper");
+    }
 }

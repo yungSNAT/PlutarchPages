@@ -2469,4 +2469,31 @@ mod password_draft_tests {
             assert_eq!(sign.new_id, crate::sign_ui::NewIdDraft::default());
         }
     }
+
+    #[test]
+    fn hovering_an_unpinned_tool_button_draws_its_hover_state() {
+        let mut app = PdfCraftApp::new();
+        app.dialog = Some(Dialog::PinTool);
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(700.0, 600.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let mut req = Pending::default();
+                let _ = dialog_pin_tool(ui, app, &mut req);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let btn =
+            egui_kittest::kittest::Queryable::get_all_by_label_contains(&h, "Pin to Home:").next().expect("an unpinned tool offers a Pin button");
+        h.hover_at(btn.rect().center());
+        h.run_steps(2);
+        let hovered = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == Tokens::get(&h.ctx).hover));
+        assert!(hovered, "hovering Pin fills the button with the hover token");
+    }
 }
