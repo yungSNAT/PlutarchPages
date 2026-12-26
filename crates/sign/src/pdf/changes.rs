@@ -110,15 +110,12 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // it and draw another object than the one compared below, so the page could show new content
     // while every comparison here finds the signed object untouched. No writer has a reason to
     // add such an entry after signing: it is never a permitted change.
-    let doc_oddities = doc.xref_oddities();
-    if !doc_oddities.is_empty() {
-        let old_oddities: HashSet<_> = old.xref_oddities().iter().copied().collect();
-        let new_oddities = doc_oddities.iter().filter(|o| !old_oddities.contains(o));
-        for (_, num) in new_oddities {
-            let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
-            if !disallowed.contains(&what) {
-                disallowed.push(what);
-            }
+    let old_oddities: HashSet<_> = old.xref_oddities().iter().copied().collect();
+    let new_oddities = doc.xref_oddities().iter().filter(|o| !old_oddities.contains(o));
+    for (_, num) in new_oddities {
+        let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
+        if !disallowed.contains(&what) {
+            disallowed.push(what);
         }
     }
     refuse_unlisted_bodies(doc, &old, &signed_role, &mut disallowed);
@@ -1493,10 +1490,24 @@ mod tests {
         assert_eq!(classifier.page_change_kind(&pg_with_annot, Some(&pg_with_annot)), Some(kind::OTHER));
         assert_eq!(classifier.page_change_kind(&pg_with_annot, None), Some(kind::PAGE_CONTENT));
 
-        // only_grew dict with removed key -> false.
+        // only_grew dict with removed key -> false; multi-element arrays exercise partial match loop.
         let mut d_before = Dict::new();
         d_before.set(b"A".to_vec(), Object::Int(1));
         assert!(!only_grew(&doc, &old, &Object::Dict(d_before), &Object::Dict(Dict::new()), 0));
+        assert!(only_grew(
+            &doc,
+            &old,
+            &Object::Array(vec![Object::Int(1), Object::Int(2)]),
+            &Object::Array(vec![Object::Int(1), Object::Int(3), Object::Int(2)]),
+            0
+        ));
+        assert!(!only_grew(
+            &doc,
+            &old,
+            &Object::Array(vec![Object::Int(1), Object::Int(2)]),
+            &Object::Array(vec![Object::Int(1), Object::Int(3)]),
+            0
+        ));
 
         // added_annots with non-Sig Widget -> FORM_FILL.
         let mut w_doc = Document::new_empty();
