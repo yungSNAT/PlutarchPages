@@ -28,10 +28,11 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
 /// a packet of an array may use the `xfa` and `xdp` prefixes its XDP envelope declares, so it is
 /// read inside an element declaring them when it doesn't parse alone, and the datasets element in
 /// the XFA data namespace is preferred over another with the same local name. Reading the packet
-/// any other way could miss the values the writer put in it.
-pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
+/// any other way could miss the values the writer put in it. `Ok(None)` when it holds no data
+/// element, and an error saying why when it can't be read.
+pub(super) fn parse_datasets_packet(text: &str) -> Result<Option<DataNode>, String> {
     if crate::xml_nesting_depth(text) > crate::MAX_XML_DEPTH {
-        return None;
+        return Err(format!("its elements nest more than {} deep", crate::MAX_XML_DEPTH));
     }
     let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let wrapped;
@@ -39,16 +40,15 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         Ok(d) => d,
         Err(_) => {
             wrapped = format!("{}{text}{}", super::merge::WRAP_OPEN, super::merge::WRAP_CLOSE);
-            crate::xml::Document::parse_with_options(&wrapped, opts()).ok()?
+            crate::xml::Document::parse_with_options(&wrapped, opts())?
         }
     };
     let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name;
     let datasets = doc
         .descendants()
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
-        .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
-    let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+        .or_else(|| doc.descendants().find(|n| is(n, "datasets")));
+    Ok(datasets.and_then(|d| d.children().find(|n| is(n, "data"))).map(|data| to_node(data, 0)))
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
@@ -281,7 +281,10 @@ mod cov_tests {
     fn depth_limits_and_area_traversal_edges() {
         let deep = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH + 2), "</a>".repeat(MAX_XML_DEPTH + 2));
         assert!(parse_datasets(&deep).is_none());
-        assert!(parse_datasets_packet(&deep).is_none());
+        assert!(parse_datasets_packet(&deep).is_err());
+        assert!(parse_datasets_packet("<datasets><data>").is_err());
+        assert_eq!(parse_datasets_packet("<template/>"), Ok(None));
+        assert_eq!(parse_datasets_packet("<datasets/>"), Ok(None));
 
         // named and named_at depth guard and unnamed Area traversal.
         assert!(named(&[], "x", 65).is_none());

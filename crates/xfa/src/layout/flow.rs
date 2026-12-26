@@ -31,14 +31,11 @@ impl Layouter<'_> {
         }
         let (rect, y, _) = self.cursor();
         let first = self.pages.last().map_or(0, |p| p.items.len());
-        // What drawing it changes besides the page, to undo if it then isn't split: only a field that
-        // doesn't fit here can turn out so. The item count goes back with the items taken off the
-        // page; the measurement budget doesn't, as that work was done. (A text field draws no
-        // picture, so the picture budget is untouched.)
-        let undo = (splits && y + h > rect.bottom() + 0.01).then_some((self.fields, self.items));
-        if undo.is_some() {
-            self.name_undo = Some(Vec::new());
-        }
+        // What drawing it changes besides the page, to undo if it then isn't split. The item count
+        // goes back with the items taken off the page; the measurement budget doesn't, as that work
+        // was done. (A text field draws no picture, so the picture budget is untouched.)
+        let undo = splits.then_some((self.fields, self.items));
+        self.name_undo = splits.then(Vec::new);
         self.leaves.clear();
         self.field_border = None;
         let drawn_res = self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib);
@@ -70,19 +67,16 @@ impl Layouter<'_> {
                     p.items.truncate(first);
                 }
                 self.fields = fields;
-                if let Some(entries) = name_log {
-                    for (taken_name, prev_count) in entries.into_iter().rev() {
-                        self.taken.remove(&taken_name);
-                        if let Some((base, prev)) = prev_count {
-                            match prev {
-                                Some(n) => {
-                                    self.names.insert(base, n);
-                                }
-                                None => {
-                                    self.names.remove(&base);
-                                }
-                            }
+                for (taken_name, prev_count) in name_log.into_iter().flatten().rev() {
+                    self.taken.remove(&taken_name);
+                    match prev_count {
+                        Some((base, Some(n))) => {
+                            self.names.insert(base, n);
                         }
+                        Some((base, None)) => {
+                            self.names.remove(&base);
+                        }
+                        None => {}
                     }
                 }
                 self.items = items;
@@ -696,9 +690,9 @@ mod flow_cov_tests {
         let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
             <subform name="f" layout="tb">
                 <pageSet><pageArea name="p" w="200pt" h="80pt"><contentArea w="200pt" h="65pt"/></pageArea></pageSet>
-                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
-                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
-                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
+                <field name="notes" w="180pt" minH="60pt"><ui><textEdit multiLine="1"/></ui></field>
+                <field name="notes" w="180pt" minH="60pt"><ui><textEdit multiLine="1"/></ui></field>
+                <field name="notes" w="180pt" minH="60pt"><ui><textEdit multiLine="1"/></ui></field>
             </subform>
         </template>"#;
         let (tpl_undo, _) = parse(xml).unwrap();
@@ -707,11 +701,9 @@ mod flow_cov_tests {
             .pages
             .iter()
             .flat_map(|p| p.items.iter())
-            .filter_map(|i| match i {
-                Item::Widget(w) => Some(w.name.as_str()),
-                _ => None,
-            })
+            .filter_map(|i| if let Item::Widget(w) = i { Some(w.name.as_str()) } else { None })
             .collect();
         assert_eq!(widget_names, vec!["notes", "notes_2", "notes_3"]);
+        assert_eq!(form_undo.pages.len(), 3, "each moved on whole");
     }
 }

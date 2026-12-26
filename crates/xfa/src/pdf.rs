@@ -465,7 +465,7 @@ impl Emitter<'_> {
                 d.set(b"FT".to_vec(), Object::name("Btn"));
                 ff |= 1 << 16;
                 mk.set(b"CA".to_vec(), Object::String(PdfString::text(caption)));
-                write_button_action(w.action.as_ref(), d);
+                write_button_action(w.action.as_ref(), d, &mut self.warnings);
             }
         }
         Ok((ff, top_level, under))
@@ -946,9 +946,7 @@ impl Emitter<'_> {
             return None;
         }
         let Some(target) = link_target(href) else {
-            if !self.warnings.iter().any(|w| w.starts_with(LINK_LEFT_OUT)) {
-                self.warnings.push(format!("{LINK_LEFT_OUT}: PlutarchPages makes links only of web (http, https) and email (mailto) addresses"));
-            }
+            warn_address(&mut self.warnings, LINK_LEFT_OUT);
             return None;
         };
         let lead = s.text.len() - s.text.trim_start().len();
@@ -960,7 +958,14 @@ impl Emitter<'_> {
     }
 }
 
-fn write_button_action(action: Option<&Action>, d: &mut Dict) {
+/// Say once for the form that an address was left out, in the words `what` starts with.
+fn warn_address(warnings: &mut Vec<String>, what: &str) {
+    if !warnings.iter().any(|w| w.starts_with(what)) {
+        warnings.push(format!("{what}: PlutarchPages makes links only of web (http, https) and email (mailto) addresses"));
+    }
+}
+
+fn write_button_action(action: Option<&Action>, d: &mut Dict, warnings: &mut Vec<String>) {
     match action {
         Some(Action::Script(_)) => {
             // An XFA click script is no Acrobat JavaScript: no PDF action, which other
@@ -982,7 +987,7 @@ fn write_button_action(action: Option<&Action>, d: &mut Dict) {
                     ad.set(b"N".to_vec(), Object::name("SaveAs"));
                 }
                 Action::Url(url) => {
-                    let Some(target) = link_target(url) else { return };
+                    let Some(target) = link_target(url) else { return warn_address(warnings, BUTTON_LEFT_OUT) };
                     ad.set(b"S".to_vec(), Object::name("URI"));
                     ad.set(b"URI".to_vec(), Object::String(PdfString::literal(target.as_bytes().to_vec())));
                 }
@@ -1062,6 +1067,9 @@ struct LinkPiece {
 
 /// How the layout warning about a link left out starts.
 const LINK_LEFT_OUT: &str = "a link in the form's text was left as plain text";
+
+/// How the layout warning about a button's address left out starts.
+const BUTTON_LEFT_OUT: &str = "a button's address was left out, so it does nothing";
 
 /// The longest link address kept, in characters: as long as PdfCraft opens from a document.
 const MAX_LINK: usize = 2048;
@@ -1856,14 +1864,19 @@ mod tests {
 
         // write_button_action validates and trims launchURL targets through link_target.
         let mut ok_btn = Dict::new();
-        super::write_button_action(Some(&crate::layout::Action::Url(" https://example.com/form ".into())), &mut ok_btn);
+        let mut warnings = vec!["an earlier warning".to_string()];
+        super::write_button_action(Some(&crate::layout::Action::Url(" https://example.com/form ".into())), &mut ok_btn, &mut warnings);
+        assert_eq!(warnings.len(), 1);
         let uri = ok_btn.get(b"A").and_then(Object::as_dict).and_then(|a| a.get(b"URI")).and_then(Object::as_string).map(|s| s.to_text());
         assert_eq!(uri.as_deref(), Some("https://example.com/form"));
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"] {
             let mut bad_btn = Dict::new();
-            super::write_button_action(Some(&crate::layout::Action::Url(bad.into())), &mut bad_btn);
+            super::write_button_action(Some(&crate::layout::Action::Url(bad.into())), &mut bad_btn, &mut warnings);
             assert!(bad_btn.get(b"A").is_none(), "{bad}");
+            // Said once for the form, however many buttons it has.
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
         }
+        assert!(warnings[1].starts_with(super::BUTTON_LEFT_OUT) && warnings[1].contains("mailto"), "{warnings:?}");
 
         // CheckBox /DV compares raw default against raw `on` before state_name escapes spaces.
         let cb_tpl = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">

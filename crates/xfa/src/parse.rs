@@ -1606,6 +1606,13 @@ mod cov_tests {
         let xml_doc = crate::xml::Document::parse("<subform/>").unwrap();
         super::apply_saved_state(&mut [], xml_doc.root_element(), super::MAX_DEPTH + 1);
 
+        // Saved state goes to the object of that name, counted among its namesakes; one without a
+        // name has none.
+        let saved = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form"><draw/><field name="a"/><field name="a"/></subform></template><form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="a"/><field name="a" presence="hidden"/></subform></form></xdp:xdp>"#;
+        let (tpl_saved, _) = parse(saved).unwrap();
+        let presence: Vec<_> = tpl_saved.root.children.iter().map(|n| n.common().presence).collect();
+        assert_eq!(presence, [crate::model::Presence::Visible, crate::model::Presence::Visible, crate::model::Presence::Hidden]);
+
         // Oversized base64 image (> MAX_IMAGE / 3 * 4 + 4) is skipped with a warning.
         let too_big_b64 = "A".repeat(super::MAX_IMAGE / 3 * 4 + 5);
         let xdp_b64 = template(&format!(r#"<draw name="big1"><value><image>{too_big_b64}</image></value></draw>"#));

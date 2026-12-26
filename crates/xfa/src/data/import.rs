@@ -101,13 +101,12 @@ fn serialize_node(n: &ImportNode, xfa: &str, out: &mut String, depth: usize) {
                 let p = match decls.iter().find(|(_, u)| u == uri) {
                     Some((p, _)) => p.clone(),
                     None => {
-                        let p = loop {
-                            let candidate = format!("n{next_ns}");
-                            next_ns = next_ns.saturating_add(1);
-                            if candidate != xfa {
-                                break candidate;
-                            }
-                        };
+                        // The data namespace's prefix is the only one taken, so the next is free.
+                        if format!("n{next_ns}") == xfa {
+                            next_ns += 1;
+                        }
+                        let p = format!("n{next_ns}");
+                        next_ns += 1;
                         decls.push((p.clone(), uri.to_string()));
                         p
                     }
@@ -261,22 +260,28 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
 
 /// The datasets packet's text: from the XFA array's `datasets` item, or the whole XDP.
 pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError> {
+    Ok(packet_bytes(doc, "datasets")?.and_then(|b| crate::packets::decode(&b)).map(|(t, _)| t))
+}
+
+/// The decoded bytes of the XFA array's packet `name`, or of the whole XDP. `None` when there is
+/// no such stream.
+pub(super) fn packet_bytes(doc: &Document, name: &str) -> Result<Option<Vec<u8>>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
     let catalog = doc.get(root);
     let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(None) };
     let Some(xfa) = acro.as_dict().and_then(|a| a.get(b"XFA")).map(|x| doc.resolve(x)) else { return Ok(None) };
-    let text_of = |o: &Object| -> Result<Option<String>, XfaError> {
+    let bytes_of = |o: &Object| -> Result<Option<Vec<u8>>, XfaError> {
         match &*doc.resolve(o) {
-            Object::Stream(s) => Ok(crate::packets::decode(&s.decoded_within(64 << 20)?).map(|(t, _)| t)),
+            Object::Stream(s) => Ok(Some(s.decoded_within(crate::packets::MAX_XDP)?)),
             _ => Ok(None),
         }
     };
     match &*xfa {
-        Object::Array(items) => match super::write::datasets_array_index(items).and_then(|i| items.get(i + 1)) {
-            Some(o) => text_of(o),
+        Object::Array(items) => match super::write::packet_index(items, name).and_then(|i| items.get(i + 1)) {
+            Some(o) => bytes_of(o),
             None => Ok(None),
         },
-        Object::Stream(_) => text_of(&xfa),
+        Object::Stream(_) => bytes_of(&xfa),
         _ => Ok(None),
     }
 }
@@ -495,6 +500,18 @@ mod cov_tests {
         assert!(!out.contains("xmlns:n0="), "{out}");
         assert!(out.contains("a_b=\"first\"") && !out.contains("second"), "{out}");
         assert!(crate::xml::Document::parse(&out).is_ok(), "{out}");
+
+        // Each namespace gets a prefix of its own on either side of the one the data takes.
+        let mut two = String::new();
+        let node = ImportNode {
+            name: "item".into(),
+            ns: Some("urn:a".into()),
+            attrs: vec![(Some("urn:b".into()), "k".into(), "v".into()), (Some("urn:c".into()), "k".into(), "w".into())],
+            text: String::new(),
+            children: Vec::new(),
+        };
+        serialize_node(&node, "n1", &mut two, 0);
+        assert_eq!(two, r#"<n0:item xmlns:n0="urn:a" xmlns:n2="urn:b" xmlns:n3="urn:c" n2:k="v" n3:k="w"/>"#);
 
         // element_markup inspects declared namespaces structurally rather than by substring search.
         let xml = r#"<root xmlns="urn:outer" xmlns:p="urn:p"><child data-xmlns="1" xmlns = "urn:inner"><leaf data-xmlns="x"/></child></root>"#;

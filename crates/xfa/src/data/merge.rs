@@ -483,12 +483,10 @@ fn picture_attrs(n: crate::xml::Node, content_type: &str) -> String {
     match xfa_prefix(n) {
         Some(p) => out.push_str(&format!(" {p}:contentType=\"{ct}\"")),
         None => {
-            let mut p = "xfa".to_string();
-            let mut k = 0usize;
-            while n.namespaces().any(|ns| ns.name() == Some(p.as_str())) {
-                p = format!("xfa{k}");
-                k += 1;
-            }
+            let bound: std::collections::HashSet<&str> = n.namespaces().filter_map(|ns| ns.name()).collect();
+            // One more candidate than there are prefixes in scope, so one of them is free.
+            let mut candidates = std::iter::once("xfa".to_string()).chain((0..bound.len()).map(|k| format!("xfa{k}")));
+            let p = candidates.find(|p| !bound.contains(p.as_str())).unwrap_or_default();
             out.push_str(&format!(" xmlns:{p}=\"{XFA_DATA_NS}\" {p}:contentType=\"{ct}\""));
         }
     }
@@ -527,7 +525,7 @@ pub(super) fn readable(text: &str, within: Within, warnings: &mut Vec<String>) -
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, readable, start_tag_end};
+    use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, merge_all, readable, start_tag_end};
     use crate::MAX_XML_DEPTH;
     use crate::data::import::ImportNode;
 
@@ -636,18 +634,15 @@ mod cov_tests {
         let pic_xml = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><p:photo xmlns="urn:d" xmlns:p="urn:p"/></xfa:data></xfa:datasets>"#;
         let path = vec![("photo".to_string(), 0)];
         let mut pic_warnings = Vec::new();
-        let Merged::Changed(rewritten) = merge(pic_xml, Within::Packet, Op::Picture(&path, "image/png", "AQID"), &mut pic_warnings) else {
-            panic!("expected changed packet");
-        };
+        let picture = [Op::Picture(&path, "image/png", "AQID")];
+        let rewritten = merge_all(pic_xml, Within::Packet, &picture, &mut pic_warnings).unwrap();
         assert!(pic_warnings.is_empty(), "{pic_warnings:?}");
         assert!(rewritten.contains("xmlns=\"urn:d\"") && rewritten.contains("xmlns:p=\"urn:p\""), "{rewritten}");
         assert!(readable(&rewritten, Within::Packet, &mut pic_warnings), "{rewritten}");
 
         // Op::Picture picks a fresh prefix when `xfa` (and `xfa0`) are already bound to other URIs.
         let clash_xml = r#"<datasets><data><photo xmlns:xfa="urn:other" xmlns:xfa0="urn:other0"/></data></datasets>"#;
-        let Merged::Changed(clash_out) = merge(clash_xml, Within::Packet, Op::Picture(&path, "image/png", "AQID"), &mut pic_warnings) else {
-            panic!("expected changed packet");
-        };
+        let clash_out = merge_all(clash_xml, Within::Packet, &picture, &mut pic_warnings).unwrap();
         assert!(pic_warnings.is_empty(), "{pic_warnings:?}");
         assert!(clash_out.contains("xmlns:xfa1=") && clash_out.contains("xfa1:contentType=\"image/png\""), "{clash_out}");
         assert!(readable(&clash_out, Within::Packet, &mut pic_warnings), "{clash_out}");
