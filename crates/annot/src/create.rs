@@ -797,5 +797,29 @@ mod tests {
             let r = list[idx].as_ref().unwrap();
             assert_eq!(doc.get(r).as_dict().unwrap().int(key), Some(90));
         }
+
+        // Non-signature image custom stamp without a line must not record /PCPictureRotate (kills && -> ||).
+        let logo_idx = add_annotation(
+            &mut doc,
+            &NewAnnotation {
+                page: 0,
+                shape: Shape::CustomStamp {
+                    rect: [10.0, 10.0, 80.0, 30.0],
+                    name: "Logo".into(),
+                    picture,
+                    image: true,
+                    size: (10.0, 10.0),
+                    line: None,
+                },
+                contents: String::new(),
+                author: String::new(),
+                style: Style::default(),
+            },
+            &Meta::default(),
+        )
+        .unwrap();
+        let list = annots(&doc, page);
+        let r = list[logo_idx].as_ref().unwrap();
+        assert_eq!(doc.get(r).as_dict().unwrap().int(b"PCPictureRotate"), None);
     }
 }

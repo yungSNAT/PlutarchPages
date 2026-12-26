@@ -265,9 +265,13 @@ fn probe_files_for_resolved_outputs(parent: &Path, names: Vec<(String, std::ffi:
 }
 
 #[cfg(windows)]
-fn output_name_key(name: std::ffi::OsString) -> Vec<u32> {
-    use std::os::windows::ffi::OsStrExt;
-    std::char::decode_utf16(name.encode_wide())
+type OutputNameKey = Vec<u32>;
+#[cfg(not(windows))]
+type OutputNameKey = std::ffi::OsString;
+
+#[cfg(any(windows, test))]
+fn case_fold_utf16(units: impl IntoIterator<Item = u16>) -> Vec<u32> {
+    std::char::decode_utf16(units)
         .map(|decoded| match decoded {
             Ok(character) => {
                 let mut uppercase = character.to_uppercase();
@@ -281,9 +285,16 @@ fn output_name_key(name: std::ffi::OsString) -> Vec<u32> {
         .collect()
 }
 
-#[cfg(not(windows))]
-fn output_name_key(name: std::ffi::OsString) -> std::ffi::OsString {
-    name
+fn output_name_key(name: std::ffi::OsString) -> OutputNameKey {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        case_fold_utf16(name.encode_wide())
+    }
+    #[cfg(not(windows))]
+    {
+        name
+    }
 }
 
 fn output_probe_name(path: &Path) -> std::io::Result<std::ffi::OsString> {
@@ -397,20 +408,18 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_output_name_key_preserves_distinct_unpaired_surrogates() {
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
-
-        let s1 = super::output_name_key(OsString::from_wide(&[0xD800]));
-        let s2 = super::output_name_key(OsString::from_wide(&[0xD801]));
-        let astral = super::output_name_key(OsString::from("\u{10_0000}"));
-        let eszett = super::output_name_key(OsString::from("ß"));
+    fn case_fold_utf16_folds_single_char_uppercase_and_preserves_unpaired_surrogates() {
+        let to_utf16 = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(super::case_fold_utf16(to_utf16("Case.pdf")), super::case_fold_utf16(to_utf16("CASE.PDF")));
+        assert_ne!(super::case_fold_utf16(to_utf16("a.pdf")), super::case_fold_utf16(to_utf16("b.pdf")));
+        assert_eq!(super::case_fold_utf16(to_utf16("ß")), vec!['ß' as u32]);
+        let s1 = super::case_fold_utf16([0xD800]);
+        let s2 = super::case_fold_utf16([0xD801]);
+        let astral = super::case_fold_utf16(to_utf16("\u{10_0000}"));
         assert_ne!(s1, s2);
         assert_ne!(s1, astral);
-        assert!(s1[0] > 0x10_FFFF);
-        assert_eq!(eszett, vec!['ß' as u32]);
+        assert_eq!(s1, vec![0x11_D800]);
     }
 
     #[cfg(windows)]
