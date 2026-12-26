@@ -859,16 +859,19 @@ impl Document {
     }
 
     pub(super) fn objstm(&self, num: u32) -> Result<Arc<ObjStm>, CosError> {
-        self.objstm_within(num, self.stream_limit)
+        self.objstm_within(num, self.stream_limit, &mut 0)
     }
 
-    pub(super) fn objstm_within(&self, num: u32, limit: usize) -> Result<Arc<ObjStm>, CosError> {
+    /// The object stream `num`, decoded to at most `limit` bytes. `spent` is set to the bytes its
+    /// filters decoded, whether or not it could be read, and to at least `limit` when it holds more.
+    pub(super) fn objstm_within(&self, num: u32, limit: usize, spent: &mut usize) -> Result<Arc<ObjStm>, CosError> {
         // An edited or freed stream is this document's alone: clones share the parsed streams.
         let edited = self.overlay.contains_key(&num);
         if !edited
             && let Some(s) = self.objstms.lock().map_err(|_| CosError::Poisoned)?.get(&num)
             && !s.reads.touch(&self.overlay)
         {
+            *spent = s.data.len();
             if s.data.len() > limit {
                 return Err(CosError::Filter(crate::filters::FilterError::LimitExceeded(limit).to_string()));
             }
@@ -898,7 +901,16 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(limit)?;
+        let data = match readable.decoded_within_each_counted(limit, crate::cos::object::MAX_DECODED) {
+            Ok((data, _, n)) => {
+                *spent = n;
+                data
+            }
+            Err((e, n)) => {
+                *spent = if matches!(e, crate::filters::FilterError::LimitExceeded(_)) { n.max(limit) } else { n };
+                return Err(CosError::Filter(e.to_string()));
+            }
+        };
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n.min(data.len() / 2));
         for _ in 0..n {

@@ -683,8 +683,6 @@ impl Document {
     pub(super) fn reconstruct(&mut self, log: &mut Vec<String>) -> Result<(), CosError> {
         let data = self.data.clone();
         let mut entries: BTreeMap<u32, XrefEntry> = BTreeMap::new();
-        let mut objstms = Vec::new();
-        let mut seen_objstms = HashSet::new();
         // Offsets of objects that may be cross-reference streams: their dictionaries are the
         // trailers of files that have no `trailer` keyword (§7.5.8).
         let mut xref_streams = Vec::new();
@@ -716,9 +714,6 @@ impl Document {
                 *held = as_drawn;
                 entries.insert(num, XrefEntry::InFile { offset, generation: 0 });
             }
-            if seen_objstms.insert(num) {
-                objstms.push(num);
-            }
             // `/XRef` within the 1024 bytes after the header (the first one that is there).
             let first = xref_marks.partition_point(|&p| p < body);
             if xref_marks.get(first).is_some_and(|&p| p + 5 <= body.saturating_add(1024).min(data.len()))
@@ -733,34 +728,33 @@ impl Document {
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries.clone()), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         *self.object_notes.lock().map_err(|_| CosError::Poisoned)? = ObjectNotes::default();
-        // Objects inside object streams (deduplicated in file order and bounded by a shared decode budget).
-        const MAX_RECONSTRUCT_OBJSTM_BYTES: usize = 256 * 1024 * 1024;
-        let mut objstm_budget = self.stream_limit.saturating_mul(4).min(MAX_RECONSTRUCT_OBJSTM_BYTES);
-        for num in objstms {
-            if let Ok(o) = self.try_get(num)
+        // Objects inside object streams, each stream read once and the newest first, as the last
+        // definition of an object is the one that counts. Together they may decode only so much. A
+        // file that needs more is refused: with the rest left out, a save would write it without them.
+        let mut objstm_budget = rebuild_budget(self.stream_limit);
+        let mut seen_objstms = HashSet::new();
+        for &(num, ..) in headers.iter().rev() {
+            if seen_objstms.insert(num)
+                && let Ok(o) = self.try_get(num)
                 && let Object::Stream(s) = &*o
                 && s.dict.name(b"Type") == Some(b"ObjStm")
             {
                 if objstm_budget == 0 {
-                    log.push("reconstruction object-stream decode budget exhausted; remaining object streams skipped".into());
-                    break;
+                    return Err(CosError::RebuildLimit);
                 }
-                let limit = objstm_budget.min(self.stream_limit);
-                match self.objstm_within(num, limit) {
+                let mut spent = 0;
+                let read = self.objstm_within(num, objstm_budget.min(self.stream_limit), &mut spent);
+                objstm_budget = objstm_budget.saturating_sub(spent);
+                match read {
                     Ok(stm) => {
-                        objstm_budget = objstm_budget.saturating_sub(stm.data.len());
                         for (idx, member) in stm.index.iter().enumerate() {
                             if let Some((inner, _)) = member {
                                 entries.entry(*inner).or_insert(XrefEntry::InStream { stream: num, index: idx as u32 });
                             }
                         }
                     }
-                    Err(CosError::Filter(msg))
-                        if objstm_budget < self.stream_limit && msg == crate::filters::FilterError::LimitExceeded(limit).to_string() =>
-                    {
-                        log.push("reconstruction object-stream decode budget exhausted; remaining object streams skipped".into());
-                        break;
-                    }
+                    // What was left, not the stream's own limit, stopped it.
+                    Err(_) if objstm_budget == 0 => return Err(CosError::RebuildLimit),
                     Err(_) => {}
                 }
             }
@@ -998,6 +992,12 @@ fn shifted_subsection_end(data: &[u8], at: usize) -> Option<u32> {
         (Some(offset), b"n") if offset != 0 => u32::try_from(count).ok().filter(|n| *n > 0),
         _ => None,
     }
+}
+
+/// The bytes a rebuild may decode from all the object streams of a file together: 1 GiB, or 4 times
+/// the most one stream may be where that is less.
+pub(super) fn rebuild_budget(stream_limit: usize) -> usize {
+    stream_limit.saturating_mul(4).min(crate::cos::object::MAX_DECODED)
 }
 
 /// Every `N G obj` header in `data`, in file order, as (number, offset, generation, position

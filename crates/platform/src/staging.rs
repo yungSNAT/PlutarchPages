@@ -28,20 +28,22 @@ pub fn create_staging(
     form: StagingName,
     suffixes: impl IntoIterator<Item = u64>,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
-    create_staging_as(dir, name, form, suffixes, None)
+    create_staging_as(dir, name, form, suffixes, None, 0o666)
 }
 
 /// [`create_staging`], giving the new file the mode and group of the file `keep` describes on
 /// Unix. It is created readable and writable by its owner only and then given them, so its mode
 /// is never more open than that of the file it will replace, not even while it is still empty (a
 /// handle opened then would keep reading what is written later). The owner is the saver's. On
-/// Windows it is created with that file's [`KEPT_ATTRIBUTES`].
+/// Windows it is created with that file's [`KEPT_ATTRIBUTES`]. With no file to keep to, it is
+/// created with `mode` on Unix, less the umask.
 fn create_staging_as(
     dir: &Path,
     name: &str,
     form: StagingName,
     suffixes: impl IntoIterator<Item = u64>,
     keep: Option<&std::fs::Metadata>,
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
 ) -> std::io::Result<(PathBuf, std::fs::File)> {
     // One name, in `dir`: a separator in it would put the staging file somewhere else.
     if name.is_empty() || name.chars().any(std::path::is_separator) {
@@ -64,9 +66,9 @@ fn create_staging_as(
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
-        if keep.is_some() {
+        {
             use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+            options.mode(if keep.is_some() { 0o600 } else { mode });
         }
         // Given as the file is created, so a hidden target's staging file is never visible.
         #[cfg(windows)]
@@ -117,6 +119,14 @@ fn kept_permissions(file: &std::fs::File, keep: &std::fs::Metadata) -> std::fs::
     mode
 }
 
+/// The mode, before the umask, of a file that replaces a symbolic link to a file of `mode`. Only
+/// its owner may write it. The group and others may read it only where both may read the other
+/// file: the new one has the saver's group, so a permission meant for one group would reach another.
+#[cfg(unix)]
+fn mode_through_link(mode: u32) -> u32 {
+    mode & if mode & 0o044 == 0o044 { 0o644 } else { 0o600 }
+}
+
 /// Unpredictable staging-name suffixes, so a name can't be planted in advance. Each is the
 /// standard library's keyed hash of a counter (`RandomState::hash_one`, currently SipHash-1-3),
 /// keyed from the operating system's random source. That is all a staging name needs, but it is
@@ -135,7 +145,8 @@ pub fn staging_suffixes() -> impl Iterator<Item = u64> {
 /// a folder at the target is refused by the rename. Flushing is the staging file's own
 /// (`sync_all`); parent-directory durability after a power loss is not promised. On Unix a file
 /// that is replaced keeps its permissions and group, so a private file stays private; a new file gets the
-/// usual mode for a new file. On Windows a replaced file stays hidden or system if it was, and
+/// usual mode for a new file, and one that replaces a symbolic link never more than the file it
+/// named allows. On Windows a replaced file stays hidden or system if it was, and
 /// plain if it was plain, even where a server hides the dot-named staging file (#5001, #4593, #6029, #6119).
 /// On Windows and macOS a replaced file keeps its creation date, where
 /// the volume stores one.
@@ -147,7 +158,8 @@ pub fn write_atomically(path: &Path, bytes: &[u8], form: StagingName) -> std::io
 
 /// [`write_atomically`] with the staging-name suffixes and the flush given, so tests can plant
 /// names and refuse flushes. A failure at any step removes the staging file and leaves the
-/// target as it was. A read-only target is refused before anything is written.
+/// target as it was. A read-only target, or a symbolic link to one, is refused before anything is
+/// written.
 pub fn write_atomically_with(
     path: &Path,
     bytes: &[u8],
@@ -159,7 +171,7 @@ pub fn write_atomically_with(
     // A read-only file is not replaced. Windows refuses the rename anyway, but on Unix a rename
     // ignores the target's permissions: the file would be overwritten without a word, and come
     // out writable (#2658).
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
+    if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only; save a copy with Save As"));
     }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -167,17 +179,25 @@ pub fn write_atomically_with(
     // A file that is replaced keeps its permissions (#1790) and group on Unix, and its hidden and
     // system attributes on Windows (#4593). A save replaces a symbolic link, not the file it
     // points to, so neither platform copies metadata from a symlink's referent (and Unix filters
-    // to regular files so a symlink's 0777 mode is never copied).
+    // to regular files so a symlink's 0777 mode is never copied). On Unix the referent's mode still
+    // limits the new file's, so saving a private file through a link doesn't open it to others.
     #[cfg(unix)]
     let keep = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file());
     #[cfg(windows)]
     let keep = std::fs::symlink_metadata(path).ok();
     #[cfg(not(any(unix, windows)))]
     let keep = None;
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).map_or(0o666, |m| mode_through_link(m.permissions().mode()))
+    };
+    #[cfg(not(unix))]
+    let mode = 0o666;
     // A saved file is the same document: it keeps its creation date (#2658).
     #[cfg(any(windows, target_os = "macos"))]
     let created = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.created().ok());
-    let (tmp, file) = create_staging_as(dir, name, form, suffixes, keep.as_ref())?;
+    let (tmp, file) = create_staging_as(dir, name, form, suffixes, keep.as_ref(), mode)?;
     let result = (|| {
         // Closed at the end of the block, before the rename (required on Windows).
         {

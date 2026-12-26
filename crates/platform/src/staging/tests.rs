@@ -342,21 +342,55 @@ fn a_replaced_file_keeps_its_permissions() {
 
 #[cfg(unix)]
 #[test]
-fn a_replaced_symlink_does_not_copy_its_referents_permissions() {
+fn a_file_replacing_a_symlink_allows_no_more_than_its_referent_or_a_new_file() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = test_dir("symlink-mode");
-    let referent = dir.join("referent.pdf");
-    std::fs::write(&referent, b"OLD").unwrap();
-    std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let link = dir.join("link.pdf");
-    std::os::unix::fs::symlink(&referent, &link).unwrap();
-    write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap();
-    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
-    assert_eq!(std::fs::read(&referent).unwrap(), b"OLD");
+    let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
     let plain = dir.join("plain");
     std::fs::write(&plain, b"").unwrap();
-    let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&link), mode(&plain), "replacing a symlink uses default new-file permissions");
+    let referent = dir.join("referent.pdf");
+    std::fs::write(&referent, b"OLD").unwrap();
+    let link = dir.join("link.pdf");
+    // What the referent allows, and the most a file saved through the link then does.
+    for (target, most) in [(0o600, 0o600), (0o640, 0o600), (0o604, 0o600), (0o644, 0o644), (0o777, 0o644)] {
+        assert_eq!(mode_through_link(target), most, "{target:o}");
+        std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(target)).unwrap();
+        std::os::unix::fs::symlink(&referent, &link).unwrap();
+        let mut staged = 0;
+        write_atomically_with(&link, b"NEW", StagingName::TagThenSuffix, [7], |f| {
+            staged = f.metadata()?.permissions().mode() & 0o777;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(staged, most & mode(&plain), "{target:o}: before it is flushed");
+        assert_eq!(mode(&link), staged, "{target:o}");
+        assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"NEW");
+        assert_eq!((std::fs::read(&referent).unwrap(), mode(&referent)), (b"OLD".to_vec(), target), "the referent is untouched");
+        std::fs::remove_file(&link).unwrap();
+    }
+    // A link to nothing gets what a new file does.
+    std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
+    write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap();
+    assert_eq!(mode(&link), mode(&plain));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_to_a_read_only_file_is_refused_and_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = test_dir("symlink-readonly");
+    let referent = dir.join("referent.pdf");
+    std::fs::write(&referent, b"OLD").unwrap();
+    std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let link = dir.join("link.pdf");
+    std::os::unix::fs::symlink(&referent, &link).unwrap();
+    let e = write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink(), "the link is still there");
+    assert_eq!(std::fs::read(&referent).unwrap(), b"OLD");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no staging file is left");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
