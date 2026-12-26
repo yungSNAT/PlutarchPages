@@ -441,15 +441,17 @@ fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) 
         return cos;
     }
     let Some(mut drawn) = pdfcraft_forms::with_field_appearances(&cos) else { return cos };
+    let mut decode_budget = pdfcraft_cos::DecodeBudget::page();
     for f in pdfcraft_forms::fields(&cos) {
         if !matches!(f.kind, FieldKind::Text | FieldKind::Combo | FieldKind::List) {
             continue;
         }
         for w in &f.widgets {
-            let own = cos.get(w.obj).as_dict().filter(|d| draws_text(&cos, d)).and_then(|d| d.get(b"AP").cloned());
             // `.1`: the first character the drawing showed as `?`.
-            if let Some(ap) = own
+            if let Some(widget) = cos.get(w.obj).as_dict()
+                && let Some(ap) = widget.get(b"AP").cloned()
                 && pdfcraft_forms::appearance::field_appearance_drawn(&cos, &f, w, &f.value, true).1.is_some()
+                && draws_text(&cos, widget, &mut decode_budget)
             {
                 drawn.update_dict(w.obj, |d| d.set(b"AP".to_vec(), ap)).ok();
             }
@@ -460,18 +462,31 @@ fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) 
 
 /// Whether the widget's normal appearance stream (`/AP /N`) shows text, itself or through the
 /// form XObjects it paints (a background-only one doesn't count).
-fn draws_text(cos: &pdfcraft_cos::Document, widget: &pdfcraft_cos::Dict) -> bool {
+fn draws_text(cos: &pdfcraft_cos::Document, widget: &pdfcraft_cos::Dict, decode_budget: &mut pdfcraft_cos::DecodeBudget) -> bool {
     let ap = widget.get(b"AP").map(|ap| cos.resolve(ap));
     let normal = ap.as_deref().and_then(|ap| ap.as_dict()).and_then(|ap| ap.get(b"N")).map(|n| cos.resolve(n));
     let Some(pdfcraft_cos::Object::Stream(s)) = normal.as_deref() else { return false };
-    stream_draws_text(cos, s, &mut 16)
+    stream_draws_text(cos, s, &mut 16, decode_budget)
 }
 
 /// Whether the form stream `s` shows text, following `Do` into its form XObjects. `budget` caps
-/// the streams opened along the way; running out (deep nesting, a cycle, many XObjects) counts
-/// as text, so the field keeps its own appearance as it would without the look inside.
-fn stream_draws_text(cos: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, budget: &mut u8) -> bool {
-    let Ok(data) = s.decoded() else { return false };
+/// the streams opened along the way and `decode_budget` caps the decoded bytes across widgets;
+/// running out (deep nesting, a cycle, many XObjects or an oversize stream) counts as text, so the
+/// field keeps its own appearance as it would without the look inside.
+fn stream_draws_text(
+    cos: &pdfcraft_cos::Document,
+    s: &pdfcraft_cos::Stream,
+    budget: &mut u8,
+    decode_budget: &mut pdfcraft_cos::DecodeBudget,
+) -> bool {
+    if decode_budget.refuses(s) {
+        return true;
+    }
+    let refused_before = decode_budget.refused();
+    let data = match decode_budget.decode_with_damage(cos, s, usize::MAX) {
+        Ok((data, _)) => data,
+        Err(_) => return decode_budget.refused() > refused_before,
+    };
     let resources = s.dict.get(b"Resources").map(|r| cos.resolve(r));
     let xobjects = resources.as_deref().and_then(|r| r.as_dict()).and_then(|r| r.get(b"XObject")).map(|x| cos.resolve(x));
     for op in pdfcraft_content::ops(&data) {
@@ -488,7 +503,7 @@ fn stream_draws_text(cos: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, bud
                     return true;
                 }
                 *budget -= 1;
-                if stream_draws_text(cos, f, budget) {
+                if stream_draws_text(cos, f, budget, decode_budget) {
                     return true;
                 }
             }
@@ -532,4 +547,73 @@ fn held_text(editor: &crate::history::Editor) -> Option<pdfcraft_redact::Removed
         all.extend(r);
         all
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{DecodeBudget, Dict, Document, Object, Stream};
+
+    use super::draws_text;
+
+    fn widget_with(doc: &mut Document, stream: Stream) -> Dict {
+        let s_ref = doc.add(Object::Stream(stream));
+        Dict::from_iter([(b"AP".to_vec(), Object::Dict(Dict::from_iter([(b"N".to_vec(), Object::Ref(s_ref))])))])
+    }
+
+    #[test]
+    fn draws_text_resolves_indirect_parms_and_bounds_decoding() {
+        let mut doc = Document::new_empty();
+
+        // Non-identity PNG Sub predictor via indirect /DecodeParms: without resolving
+        // /DecodeParms the bytes are predicted deltas rather than `(Hi) Tj`.
+        let plain = b"BT (Hi) Tj ET\n";
+        let mut encoded = Vec::with_capacity(1 + plain.len());
+        encoded.push(1);
+        let mut prev = 0u8;
+        for &b in plain {
+            encoded.push(b.wrapping_sub(prev));
+            prev = b;
+        }
+        let parms = doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(11)), (b"Columns".to_vec(), Object::Int(14))])));
+        let mut pred_stream = Stream::flate(Dict::new(), &encoded);
+        pred_stream.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+        let pred_widget = widget_with(&mut doc, pred_stream);
+        assert!(draws_text(&doc, &pred_widget, &mut DecodeBudget::page()));
+
+        // Shared budget across widgets: non-text appearance fits first, then exhausts the
+        // budget mid-decode on the second widget and refuses before decoding on the third; an
+        // empty stream after exhaustion still reads as non-text.
+        let bg = widget_with(&mut doc, Stream::flate(Dict::new(), b"0.9 g 0 0 10 10 re f"));
+        let empty = widget_with(&mut doc, Stream::from_raw(Dict::new(), Vec::new()));
+        let mut shared = DecodeBudget::new(24, 1);
+        assert!(!draws_text(&doc, &bg, &mut shared));
+        assert!(draws_text(&doc, &bg, &mut shared));
+        assert!(draws_text(&doc, &bg, &mut shared));
+        assert!(!draws_text(&doc, &empty, &mut shared));
+
+        // Nested Form XObject exceeding the remaining decode budget also counts as text.
+        let inner = doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"Subtype".to_vec(), Object::name("Form"))]), b"0.5 g 0 0 10 10 re f")));
+        let outer_dict = Dict::from_iter([(
+            b"Resources".to_vec(),
+            Object::Dict(Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(inner))])))])),
+        )]);
+        let nested = widget_with(&mut doc, Stream::flate(outer_dict, b"q /F Do Q"));
+        assert!(draws_text(&doc, &nested, &mut DecodeBudget::new(12, 1)));
+
+        // Truncated Flate stream with text before the damage still decodes tolerantly.
+        let mut payload = b"BT (Hi) Tj ET\n".to_vec();
+        payload.extend_from_slice(&[b' '; 200]);
+        let mut damaged = Stream::flate(Dict::new(), &payload);
+        let mut cut = damaged.raw.to_vec();
+        cut.truncate(cut.len() - 4);
+        damaged.raw = cut.into();
+        let damaged_widget = widget_with(&mut doc, damaged);
+        assert!(draws_text(&doc, &damaged_widget, &mut DecodeBudget::page()));
+
+        // Undecodable / unsupported filter (not a budget refusal) still returns false even when
+        // the form count is zero (killing `exhausted()` substitutions).
+        let bad_dict = Dict::from_iter([(b"Filter".to_vec(), Object::name("BogusFilter"))]);
+        let bad = widget_with(&mut doc, Stream::from_raw(bad_dict, b"abc".to_vec()));
+        assert!(!draws_text(&doc, &bad, &mut DecodeBudget::new(24, 0)));
+    }
 }
