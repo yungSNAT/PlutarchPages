@@ -1632,6 +1632,22 @@ public static class InPlaceJunction {
     }
 
     #[test]
+    fn dry_run_gives_no_two_files_the_same_planned_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("input/sub")).unwrap();
+        for name in ["a (2).pdf", "a.pdf", "sub/a.pdf"] {
+            std::fs::write(dir.path().join("input").join(name), b"unread").unwrap();
+        }
+        let auto = Automation::new().with_root(dir.path()).unwrap();
+        let args = json!({"paths":["input","input/sub"],"steps":["optimize"],"out_dir":"out","dry_run":true});
+        let report = auto.doc_batch(&Args(&args)).unwrap();
+        let outputs: Vec<&str> =
+            report["files"].as_array().unwrap().iter().map(|file| file["output"].as_str().unwrap().rsplit('/').next().unwrap()).collect();
+        // Nothing is on disk yet: the second `a.pdf` skips `a (2).pdf` because another file plans it.
+        assert_eq!(outputs, ["a (2).pdf", "a.pdf", "a (3).pdf"], "{report}");
+    }
+
+    #[test]
     fn next_free_output_and_batch_publish_advance_suffix_cursor_without_rescanning() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("dup.pdf");
@@ -1656,7 +1672,9 @@ public static class InPlaceJunction {
         assert_eq!(probes, 2);
         assert_eq!(cursor.get(&(dir.path().to_path_buf(), "dup".to_string())), Some(&4));
 
-        cursor.insert((dir.path().to_path_buf(), "dup".to_string()), 10_001);
+        // Suffix 10,000 is the last one.
+        cursor.insert((dir.path().to_path_buf(), "dup".to_string()), 10_000);
+        assert_eq!(next_free_output(&mut cursor, &target, dir.path(), "dup", |_| false).unwrap(), dir.path().join("dup (10000).pdf"));
         assert!(next_free_output(&mut cursor, &target, dir.path(), "dup", |_| false).is_err());
 
         // batch_publish honours and advances the per-(dir, stem) cursor on disk.

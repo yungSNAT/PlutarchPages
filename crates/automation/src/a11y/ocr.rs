@@ -577,6 +577,9 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod ocr_option_tests {
     use super::*;
     use pdfcraft_engine::ocr::{EngineChoice, MergeStrategy, OcrPage, OcrSettings, OutputMode, PlacedWord};
@@ -654,34 +657,6 @@ mod ocr_option_tests {
         let permitted = Automation::ocr_pages_json(&pages, true);
         assert_eq!(permitted[0], restricted[0]);
         assert_eq!(permitted[1]["text"], "receipt");
-    }
-
-    #[test]
-    fn ocr_review_apply_editable_creates_parent_and_publishes_new() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut automation = Automation::new().with_root(dir.path()).unwrap();
-        let bytes = automation.session.create_blank(200.0, 200.0, 1).unwrap();
-        let doc = automation.session.open("scan.pdf", None, bytes, None).unwrap();
-        let job = automation.session.ocr_job(doc, &[0], OcrSettings::default()).unwrap();
-        let pages = vec![OcrPage {
-            page: 0,
-            words: vec![PlacedWord {
-                text: "hello".into(),
-                origin: [10.0, 100.0],
-                across: [40.0, 0.0],
-                up: [0.0, 12.0],
-                confidence: Some(95.0),
-                source: "fixture".into(),
-            }],
-            already_on_page: 0,
-            skipped: None,
-            notes: vec![],
-        }];
-        automation.ocr_reviews.insert(doc, crate::OcrReview { handle: 1, guard: job.guard, pages });
-        let out =
-            automation.ocr_review_apply(&Args(&json!({ "doc": doc.0, "review": 1, "output_mode": "editable", "out": "sub/reviewed.pdf" }))).unwrap();
-        assert_eq!(out["words"], 1);
-        assert!(dir.path().join("sub/reviewed.pdf").exists());
     }
 }
 

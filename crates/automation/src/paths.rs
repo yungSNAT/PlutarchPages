@@ -220,4 +220,12 @@ mod tests {
         let err = read_input_bytes_within(&sample, 4, "over").unwrap_err();
         assert_eq!(err.to_string(), "over");
     }
+
+    /// A device's length is not in its metadata, so only reading it finds that it passes the cap.
+    #[cfg(unix)]
+    #[test]
+    fn read_input_bytes_within_stops_at_the_cap_of_a_stream() {
+        let err = read_input_bytes_within(std::path::Path::new("/dev/zero"), 4, "over").unwrap_err();
+        assert_eq!(err.to_string(), "over");
+    }
 }

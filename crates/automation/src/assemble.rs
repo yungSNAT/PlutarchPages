@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use super::bates::publish_new;
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
 use super::paths::{MAX_INPUT, child, read_input, read_input_bytes, read_input_bytes_within, unused, write_atomic};
@@ -146,7 +147,7 @@ impl Automation {
         for &p in paths {
             let path = self.resolve(p, false)?;
             let remaining = max_bytes.saturating_sub(total);
-            let bytes = read_input_bytes_within(&path, remaining.min(MAX_INPUT), "input exceeds 512 MiB or cumulative image limit")
+            let bytes = read_input_bytes_within(&path, remaining.min(MAX_INPUT), "input exceeds 512 MiB, or the images together exceed 1 GiB")
                 .map_err(|e| failed(format!("{}: {e}", path.display())))?;
             total = total.saturating_add(bytes.len() as u64);
             images.push((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
@@ -367,11 +368,12 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                Ok((_, stem, pdf)) => {
-                    let target = unused(&dir, &stem)?;
-                    write_atomic(&target, &pdf)?;
-                    json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() })
-                }
+                // A file that can't be named or written is reported in its own entry too, and a name
+                // taken since `unused` looked is refused, not replaced.
+                Ok((_, stem, pdf)) => match unused(&dir, &stem).and_then(|target| publish_new(&target, &pdf).map(|()| target)) {
+                    Ok(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
+                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                },
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
@@ -596,73 +598,7 @@ impl Automation {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use serde_json::json;
-
-    use crate::{Args, Automation, ToolError};
-
-    fn blank_pages(n: usize) -> Vec<u8> {
-        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
-        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
-        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 200] >>", kids.join(" ")));
-        for _ in 0..n {
-            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
-        }
-        pdf.build()
-    }
-
-    #[test]
-    fn assemble_validation_and_split_branches() {
-        let mut a = Automation::new();
-        assert!(matches!(a.doc_create(&Args(&json!({ "from": "text" }))), Err(ToolError::InvalidArgs(_))));
-        assert!(matches!(a.doc_create(&Args(&json!({ "from": "csv" }))), Err(ToolError::InvalidArgs(_))));
-
-        let doc = a.session.open("two.pdf", None, Arc::new(blank_pages(2)), None).unwrap();
-
-        // page_transition_set dimension, motion, direction
-        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "horizontal", "motion": "inward" })))
-            .unwrap();
-        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "vertical" }))).unwrap();
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "diag" }))).is_err());
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "motion": "side" }))).is_err());
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Wipe", "direction": "bad" }))).is_err());
-
-        // page_set_box margins + rect conflict
-        assert!(a.page_set_box(&Args(&json!({ "doc": doc.0, "page": 1, "margins": [1, 1, 1, 1], "rect": [0, 0, 100, 100] }))).is_err());
-
-        // insert_blank invalid dimensions
-        assert!(a.insert_blank(&Args(&json!({ "doc": doc.0, "width": 0.0, "height": 100.0 }))).is_err());
-
-        // doc_create_multiple mismatched pages array
-        assert!(a.doc_create_multiple(&Args(&json!({ "paths": ["a.pdf"], "pages": "bad" }))).is_err());
-
-        // doc_split error branches and `before` split
-        let dir = tempfile::tempdir().unwrap();
-        let out_dir = dir.path().to_string_lossy().into_owned();
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "max_mb": 0.0 }))).is_err());
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "bookmarks": true }))).is_err());
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "every": 0 }))).is_err());
-        let split = a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "before": [2] }))).unwrap();
-        assert_eq!(split["files"].as_array().unwrap().len(), 2);
-
-        // read_image_inputs enforces both count and cumulative byte caps; doc_combine caps path count.
-        let img1 = dir.path().join("i1.bin");
-        let img2 = dir.path().join("i2.bin");
-        std::fs::write(&img1, b"12345").unwrap();
-        std::fs::write(&img2, b"67890").unwrap();
-        let s1 = img1.to_string_lossy().into_owned();
-        let s2 = img2.to_string_lossy().into_owned();
-        assert_eq!(a.read_image_inputs(&[&s1, &s2], 2, 10).unwrap().len(), 2);
-        assert!(matches!(a.read_image_inputs(&[&s1, &s2], 1, 10), Err(ToolError::InvalidArgs(ref m)) if m.contains("at most 1")));
-        let over = a.read_image_inputs(&[&s1, &s2], 2, 9).unwrap_err().to_string();
-        assert!(over.contains("cumulative image limit"), "{over}");
-
-        let too_many: Vec<&str> = vec!["a.pdf"; super::MAX_COMBINE_PATHS + 1];
-        assert!(matches!(a.doc_combine(&Args(&json!({ "paths": too_many }))), Err(ToolError::InvalidArgs(ref m)) if m.contains("between 2")));
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod cov_automation_tests {
