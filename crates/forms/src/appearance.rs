@@ -22,18 +22,12 @@
 //! rotation 0 leaves `/Matrix` off.
 
 use pdfcraft_cos::{Dict, Document, Object, Stream};
+use pdfcraft_fonts::content_number as n;
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{UnicodeCMap, cjk_width, helvetica_width, literal, win_ansi, wrap_with};
 
 use crate::{Field, FieldKind, Widget, acroform, flags};
-
-/// Format a number for content streams.
-fn n(v: f64) -> String {
-    let s = format!("{:.3}", if !v.is_finite() || v.abs() < 5e-4 { 0.0 } else { v });
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
-}
 
 /// Format a number for content streams (up to three decimals).
 pub fn fmt(v: f64) -> String {

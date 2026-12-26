@@ -106,14 +106,18 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     }
     // Restricted (0x0002) | preview/print-only (0x0004) | bitmap-only (0x0200).
     const DISALLOWED_FS_TYPE: u16 = 0x0206;
-    match font.os2() {
-        Ok(t) if t.fs_type() & DISALLOWED_FS_TYPE != 0 => {
-            return Err("this font's embedding permissions prohibit editable outline embedding".into());
+    // `fsType` is at offset 8 in every version of the table. It is read from there because the typed
+    // table needs fields that Apple's original 68-byte version doesn't have.
+    const FS_TYPE: usize = 8;
+    let os2 = skrifa::Tag::new(b"OS/2");
+    if font.table_directory().table_records().iter().any(|record| record.tag() == os2) {
+        match font.table_data(os2).and_then(|table| table.read_at::<u16>(FS_TYPE).ok()) {
+            Some(fs_type) if fs_type & DISALLOWED_FS_TYPE != 0 => {
+                return Err("this font's embedding permissions prohibit editable outline embedding".into());
+            }
+            Some(_) => {}
+            None => return Err("this font's OS/2 embedding permissions table cannot be read".into()),
         }
-        Err(err) if !matches!(err, skrifa::raw::ReadError::TableIsMissing(_)) => {
-            return Err("this font's OS/2 embedding permissions table cannot be read".into());
-        }
-        _ => {}
     }
     let m = font.metrics(Size::unscaled(), LocationRef::default());
     if m.units_per_em == 0 || font.charmap().mappings().next().is_none() {
@@ -540,10 +544,23 @@ mod tests {
             assert!(validate(&restricted).is_err_and(|e| e.contains("prohibit")), "flag={flag:#06x}");
         }
 
-        // Truncating the OS/2 table record makes OS/2 unreadable rather than missing -> refused.
-        let mut corrupt = base.to_vec();
-        corrupt[os2_entry + 12..os2_entry + 16].copy_from_slice(&4u32.to_be_bytes());
-        assert!(validate(&corrupt).is_err_and(|e| e.contains("OS/2")));
+        // A table long enough for fsType is read, Apple's original 68-byte one included, and its bits
+        // are honoured; a shorter one is unreadable rather than missing -> refused.
+        for (len, readable) in [(68u32, true), (10, true), (9, false), (4, false), (0, false)] {
+            let mut short = base.to_vec();
+            short[os2_entry + 12..os2_entry + 16].copy_from_slice(&len.to_be_bytes());
+            let outcome = validate(&short);
+            assert_eq!(outcome.is_ok(), readable, "len={len}: {outcome:?}");
+            assert!(readable || outcome.is_err_and(|e| e.contains("cannot be read")), "len={len}");
+            short[os2_offset + 8..os2_offset + 10].copy_from_slice(&2u16.to_be_bytes());
+            let restricted = if readable { "prohibit" } else { "cannot be read" };
+            assert!(validate(&short).is_err_and(|e| e.contains(restricted)), "len={len}");
+        }
+
+        // So is one the directory lists but places past the end of the file.
+        let mut outside = base.to_vec();
+        outside[os2_entry + 8..os2_entry + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(validate(&outside).is_err_and(|e| e.contains("cannot be read")));
 
         // Renaming the OS/2 table tag makes OS/2 genuinely missing -> still permitted.
         let mut missing = base.to_vec();
