@@ -4,6 +4,24 @@ pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// First value supplied for `name`, walking option specs so another option's value is never
+/// mistaken for `name`.
+pub(crate) fn flag_for<'a>(args: &'a [String], specs: &[OptionSpec], name: &str) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => {
+                if spec.name == name {
+                    return args.get(i + 1).map(String::as_str);
+                }
+                i += 2;
+            }
+            Some(_) | None => i += 1,
+        }
+    }
+    None
+}
+
 /// Collect every value supplied for `name`, walking option specs so another option's value is
 /// never mistaken for `name`. Fails when `name` is given without a following value.
 pub(crate) fn option_values<'a>(command: &str, args: &'a [String], specs: &[OptionSpec], name: &str) -> Result<Vec<&'a str>, CliError> {
@@ -192,5 +210,16 @@ mod tests {
         let missing: Vec<String> = ["--edit", "--forbid"].into_iter().map(String::from).collect();
         let err = option_values("audit", &missing, specs, "--forbid").unwrap_err().to_string();
         assert_eq!(err, "audit: --forbid needs a value");
+
+        // flag_for skips values of other options so `--password --forbid target` does not trigger `--forbid`,
+        // whilst boolean flags (`takes_value: false`) do not swallow the option that follows them.
+        let impersonated: Vec<String> = ["file.pdf", "--password", "--forbid", "target.png"].into_iter().map(String::from).collect();
+        let after_flag: Vec<String> = ["--edit", "--forbid", "secret"].into_iter().map(String::from).collect();
+        assert_eq!(flag_for(&impersonated, specs, "--password"), Some("--forbid"));
+        assert_eq!(flag_for(&impersonated, specs, "--forbid"), None);
+        assert_eq!(flag_for(&after_flag, specs, "--forbid"), Some("secret"));
+        assert_eq!(flag_for(&after_flag, specs, "--edit"), None);
+        assert_eq!(flag_for(&args, specs, "--forbid"), Some("--password"));
+        assert_eq!(flag_for(&missing, specs, "--forbid"), None);
     }
 }

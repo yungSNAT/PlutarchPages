@@ -5,7 +5,7 @@
 
 use serde_json::json;
 
-use crate::{CliError, OptionSpec, automation, flag, print_output, validate_options};
+use crate::{CliError, OptionSpec, automation, flag_for, print_output, validate_options};
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--data", takes_value: true },
@@ -41,11 +41,11 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
         i += 1;
     }
     let [form] = forms.as_slice() else { return Err("form-fill-batch: name one form PDF".into()) };
-    let data = flag(args, "--data").ok_or("form-fill-batch: missing --data (a CSV, tab-delimited or JSON file)")?;
-    let out = flag(args, "--out-dir").ok_or("form-fill-batch: missing --out-dir")?;
-    let mut auto = automation(args)?;
+    let data = flag_for(args, OPTIONS, "--data").ok_or("form-fill-batch: missing --data (a CSV, tab-delimited or JSON file)")?;
+    let out = flag_for(args, OPTIONS, "--out-dir").ok_or("form-fill-batch: missing --out-dir")?;
+    let mut auto = automation(args, OPTIONS)?;
     let mut open = json!({ "path": form });
-    if let Some(password) = flag(args, "--password") {
+    if let Some(password) = flag_for(args, OPTIONS, "--password") {
         open["password"] = json!(password);
     }
     let opened = auto.call("doc_open", &open).map_err(|e| format!("form-fill-batch: {form}: {e}"))?;
@@ -55,7 +55,7 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
         .ok_or("form-fill-batch: the form did not open")?;
     let mut params =
         json!({ "doc": doc, "data": data, "out_dir": out, "flatten": seen.contains("--flatten"), "verbose": seen.contains("--verbose") });
-    if let Some(column) = flag(args, "--name-column") {
+    if let Some(column) = flag_for(args, OPTIONS, "--name-column") {
         params["name_column"] = json!(column);
     }
     let content = auto.call("form_fill_batch", &params).map_err(|e| e.to_string())?;
@@ -76,7 +76,7 @@ mod tests {
         let data = dir.path().join("rows.csv").to_string_lossy().into_owned();
         let out = dir.path().join("out").to_string_lossy().into_owned();
 
-        let mut auto = automation(&["--root".into(), root.clone()]).unwrap();
+        let mut auto = automation(&["--root".into(), root.clone()], OPTIONS).unwrap();
         auto.call("doc_create", &json!({ "from": "blank", "width": 300, "height": 300 })).unwrap();
         auto.call("form_add_field", &json!({ "doc": 1, "page": 1, "type": "text", "rect": [20, 20, 200, 42], "name": "Name" })).unwrap();
         auto.call("doc_protect", &json!({ "doc": 1, "open_password": "secret" })).unwrap();

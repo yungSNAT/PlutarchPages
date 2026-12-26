@@ -33,9 +33,9 @@ craft-image-codecs = { workspace = true }
 tempfile = "3.27"
 
 [target.'cfg(unix)'.dependencies]
-# `geteuid` for `ui`'s control-file owner check: safe, so no `unsafe` libc call here.
-# Already in Cargo.lock through the GUI crates.
-rustix = { version = "1", features = ["process"] }
+# `geteuid` and `O_NOFOLLOW | O_NONBLOCK` for `ui`'s control-file check: safe, so no `unsafe` libc
+# call here. Already in Cargo.lock through the GUI and external crates.
+rustix = { version = "1", features = ["process", "fs"] }
 
 [build-dependencies]
 # VERSIONINFO for pdfcraft-cli.exe; build.rs only uses it when targeting Windows.
