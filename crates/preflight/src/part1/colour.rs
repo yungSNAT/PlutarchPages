@@ -355,7 +355,9 @@ impl Initial {
 
 /// Whether the content `data`, read from a fresh graphics state, paints in the initial DeviceGray
 /// colour ([`Initial::paints`]), with fonts, graphics states and XObjects named in `resources`.
-fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> bool {
+/// `None` when it wasn't seen to, but saved more than [`MAX_SAVED_STATES`] graphics states, so what
+/// a `Q` brings back is not known.
+fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> Option<bool> {
     let named = |kind: &[u8], name: Option<&[u8]>| -> Option<std::sync::Arc<Object>> {
         let map = doc.resolve(resources?.get(kind)?);
         map.as_dict()?.get(name?).map(|o| doc.resolve(o))
@@ -374,14 +376,17 @@ fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> 
         Some(Object::Stream(s)) => matches!(s.dict.get(b"ImageMask").map(|m| doc.resolve(m)).as_deref(), Some(Object::Bool(true))),
         _ => false,
     };
-    let (mut state, mut saved, mut unsaved) = (Initial::default(), Vec::new(), 0usize);
+    let (mut state, mut saved, mut unsaved, mut lost) = (Initial::default(), Vec::new(), 0usize, false);
     for op in pdfcraft_content::ops(data) {
         if state.paints(&op, mask) {
-            return true;
+            return Some(true);
         }
         state.apply(&op, &mut saved, &mut unsaved, type3);
+        if unsaved > 0 {
+            lost = true;
+        }
     }
-    false
+    (!lost).then_some(false)
 }
 
 /// 6.2.3.3: whether a page's content (its streams joined into one, as operands may sit in one
@@ -389,7 +394,7 @@ fn reads_initial_gray(doc: &Document, data: &[u8], resources: Option<&Dict>) -> 
 /// from a fresh graphics state, paints in its initial DeviceGray colour under resources that give
 /// no `DefaultGray`. A form XObject or Type 3 glyph takes the colour of the content that draws
 /// it, which is not followed, so neither is read here. `None` when nothing was found to paint but
-/// some content could not be decoded.
+/// some content could not be decoded or followed.
 pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], pages: &[Page]) -> Option<bool> {
     let mut budget = pdfcraft_cos::DecodeBudget::new(crate::MAX_COLOUR_DECODED, usize::MAX);
     let mut incomplete = false;
@@ -405,7 +410,7 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
         let mut joined = Vec::new();
         for r in streams {
             if let Object::Stream(s) = &*doc.get(*r) {
-                let Ok(data) = budget.decode(s) else {
+                let Ok(data) = budget.decode_within(s, crate::MAX_STREAM_DECODED.saturating_sub(joined.len())) else {
                     incomplete = true;
                     return false;
                 };
@@ -417,7 +422,10 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
                 }
             }
         }
-        reads_initial_gray(doc, &joined, resources)
+        reads_initial_gray(doc, &joined, resources).unwrap_or_else(|| {
+            incomplete = true;
+            false
+        })
     };
     let found = pages.iter().any(|p| paints(&crate::page_contents(doc, &p.dict), p.dict.get(b"Resources")))
         || all_appearances(doc, objs, pages).into_iter().any(|r| match &*doc.get(r) {
@@ -440,7 +448,7 @@ fn scan_content(objs: &[(ObjRef, std::sync::Arc<Object>)], under: &HashMap<ObjRe
             && let Object::Stream(s) = &**o
         {
             let mut used = crate::DeviceColour::default();
-            let draws = match budget.decode(s) {
+            let draws = match budget.decode_within(s, crate::MAX_STREAM_DECODED) {
                 Ok(data) => {
                     let _ = crate::content_colour(&data, &mut used);
                     inline_images(&data, &mut inline) && falls_back
@@ -643,11 +651,16 @@ mod tests {
         assert_eq!((saved.len(), unsaved, state.fill_set), (MAX_SAVED_STATES - 1, 0, false));
 
         // End-to-end check through `reads_initial_gray`: extra `q`/`Q` pairs beyond the cap do not
-        // prematurely restore the pre-`0 g` fill state, whilst one more `Q` does.
-        let safe_stream = format!("{}0 g q q Q Q f", "q ".repeat(MAX_SAVED_STATES));
-        assert!(!reads_initial_gray(&doc, safe_stream.as_bytes(), None));
+        // prematurely restore the pre-`0 g` fill state, whilst one more `Q` does. A state past the
+        // cap isn't kept, so content that needs one is reported as not followed, never as clean.
+        let followed_stream = format!("{}0 g f", "q ".repeat(MAX_SAVED_STATES));
+        assert_eq!(reads_initial_gray(&doc, followed_stream.as_bytes(), None), Some(false));
+        let unsaved_stream = format!("{}0 g q q Q Q f", "q ".repeat(MAX_SAVED_STATES));
+        assert_eq!(reads_initial_gray(&doc, unsaved_stream.as_bytes(), None), None);
+        let missed_stream = format!("{}0 g Q f", "q ".repeat(MAX_SAVED_STATES + 1));
+        assert_eq!(reads_initial_gray(&doc, missed_stream.as_bytes(), None), None, "this paints in the initial gray");
         let restored_stream = format!("{}0 g q q Q Q Q f", "q ".repeat(MAX_SAVED_STATES));
-        assert!(reads_initial_gray(&doc, restored_stream.as_bytes(), None));
+        assert_eq!(reads_initial_gray(&doc, restored_stream.as_bytes(), None), Some(true));
     }
 
     #[test]
@@ -683,11 +696,30 @@ mod tests {
         let pages = pdfcraft_model::pages(&doc_coloured);
         assert_eq!(paints_initial_gray(&doc_coloured, &crate::objects(&doc_coloured), &pages), Some(false));
 
+        // So does content nested past the states kept.
+        for (nested, expected) in [(MAX_SAVED_STATES, Some(false)), (MAX_SAVED_STATES + 1, None)] {
+            let body = format!("{}0 g {}", "q ".repeat(nested), "Q ".repeat(nested));
+            let doc_nested = make_page_doc(vec![Stream::flate(Dict::new(), body.as_bytes())]);
+            let pages = pdfcraft_model::pages(&doc_nested);
+            assert_eq!(paints_initial_gray(&doc_nested, &crate::objects(&doc_nested), &pages), expected, "{nested}");
+        }
+
         // Undecodable stream sets `incomplete` and yields `None`.
         let mut bad_dict = Dict::new();
         bad_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
         let doc_bad = make_page_doc(vec![Stream::from_raw(bad_dict, b"payload".to_vec())]);
         let pages = pdfcraft_model::pages(&doc_bad);
         assert_eq!(paints_initial_gray(&doc_bad, &crate::objects(&doc_bad), &pages), None);
+
+        // Content streams may decode to more than 256 MiB together, and the colour of all of them is
+        // seen. One stream may not, nor may a page's streams joined into one.
+        let spaces = |len: usize| Stream::flate(Dict::new(), &vec![b' '; len]);
+        let doc_large = make_page_doc(vec![spaces(crate::MAX_STREAM_DECODED), Stream::flate(Dict::new(), b"0 g")]);
+        let objs = crate::objects(&doc_large);
+        let used = crate::uses_device_colour(&doc_large, &objs);
+        assert_eq!((used.gray, used.incomplete), (true, false));
+        assert_eq!(paints_initial_gray(&doc_large, &objs, &pdfcraft_model::pages(&doc_large)), None);
+        let doc_over = make_page_doc(vec![spaces(crate::MAX_STREAM_DECODED + 1)]);
+        assert!(crate::uses_device_colour(&doc_over, &crate::objects(&doc_over)).incomplete);
     }
 }

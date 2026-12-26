@@ -1605,3 +1605,49 @@ fn part_1_requires_xmp_x_default_title_when_info_has_title() {
     );
     assert!(verify(&with_xmp(&multi_lang), Level::A1b).is_empty());
 }
+
+/// The one message a file gets when a limit of the check, or content no reader can decode, left
+/// part of it unread.
+const UNREAD: &str = "Some content could not be read";
+
+/// A file is never passed because a limit stopped the check: forms nested deeper than the check
+/// follows hide a `q`/`Q` nesting of 29 from it, and the file is then reported as not read in full.
+#[test]
+fn forms_past_the_depth_limit_are_reported_not_passed() {
+    // A page nesting 15 deep around a chain of `forms` forms, the last one nesting `last` deep.
+    let chain = |forms: usize, last: usize| {
+        let mut objs = vec![content(&format!("{}/Fm Do {}", "q ".repeat(15), "Q ".repeat(15)))];
+        for i in 1..forms {
+            objs.push(drawing_form(&format!("/Resources << /XObject << /Fm {} 0 R >> >>", 7 + i), "/Fm Do"));
+        }
+        objs.push(drawing_form("/Resources << >>", &format!("{}{}", "q ".repeat(last), "Q ".repeat(last))));
+        let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        a1b(&drawing("/XObject << /Fm 7 0 R >>"), "", &objs)
+    };
+    let within = chain(64, 13);
+    assert!(verify(&within, Level::A1b).is_empty(), "{:#?}", verify(&within, Level::A1b));
+    assert_eq!(messages(&chain(64, 14), "6.1.12"), ["Content nests graphics state (q/Q) deeper than 28 levels"]);
+    let past = chain(65, 14);
+    assert_eq!(messages(&past, "6.1.12"), [UNREAD]);
+    // Part 2 has no limit on that nesting, and every form was still read by itself.
+    assert!(verify(&past, Level::A2b).iter().all(|i| i.message != UNREAD));
+}
+
+/// Content and CMaps that can't be decoded may go past any limit, so both parts say so.
+#[test]
+fn unreadable_content_and_cmaps_are_reported_under_the_limits() {
+    let broken = |stream: String| stream.replace("<<", "<< /Filter /NoSuchDecode");
+    let font = "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 7 0 R /DescendantFonts [] >>";
+    let cmap = content("1 begincidrange <00> <00> 1 endcidrange");
+    for (label, doc, unread) in [
+        ("content", a1b(&drawing(""), "", &[&content("0 0 m")]), false),
+        ("broken content", a1b(&drawing(""), "", &[&broken(content("0 0 m"))]), true),
+        ("CMap", a1b(PAGE, "", &[font, &cmap]), false),
+        ("broken CMap", a1b(PAGE, "", &[font, &broken(cmap.clone())]), true),
+    ] {
+        for (level, clause) in [(Level::A1b, "6.1.12"), (Level::A2b, "6.1.13")] {
+            let said: Vec<String> = verify(&doc, level).into_iter().filter(|i| i.clause == clause).map(|i| i.message).collect();
+            assert_eq!(said, if unread { vec![UNREAD.to_owned()] } else { Vec::new() }, "{label}: {clause}");
+        }
+    }
+}

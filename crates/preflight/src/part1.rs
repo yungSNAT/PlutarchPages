@@ -351,8 +351,13 @@ fn check_limits(
     if over.q_depth {
         part1_issue("6.1.12", "Content nests graphics state (q/Q) deeper than 28 levels", None, None);
     }
-    if limits::cid_over_limit(doc, objs) {
+    let cid = limits::cid_over_limit(doc, objs);
+    if cid == Some(true) {
         part1_issue("6.1.12", "A CMap maps a character code to a CID above 65535", None, None);
+    }
+    // A limit of the scan itself never passes the file: what it left out may break any of these.
+    if over.unread || over.q_depth_cut || cid.is_none() {
+        part1_issue("6.1.12", "Some content could not be read", None, None);
     }
 }
 

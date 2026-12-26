@@ -234,6 +234,7 @@ pub const WORDINGS: &[&str] = &[
     "The document catalog has a Requirements entry",
     "Some content could not be read for device colour",
     "Some objects could not be read",
+    "Some content could not be read",
     // Pages, actions, annotations and fields.
     "Page {} has additional actions",
     "A {} action isn't allowed",
@@ -376,7 +377,11 @@ const MAX_IDENTIFIER_BYTES: usize = 1024;
 
 /// Decoded bytes one verification reads looking for device colour, all content streams
 /// together. Past it, content is not inspected, and the report says so.
-const MAX_COLOUR_DECODED: usize = 256 << 20;
+const MAX_COLOUR_DECODED: usize = 1 << 30;
+
+/// Decoded bytes held at once: those of one content stream, or of a page's joined into one. A
+/// larger one is not inspected, and the report says so.
+const MAX_STREAM_DECODED: usize = 256 << 20;
 
 type ReadObjects = (Vec<(ObjRef, std::sync::Arc<Object>)>, Vec<ObjRef>);
 
@@ -496,7 +501,8 @@ struct DeviceColour {
     gray: bool,
     rgb: bool,
     cmyk: bool,
-    /// Content that could not be read (undecodable, or past [`MAX_COLOUR_DECODED`]) may use
+    /// Content that could not be read (undecodable, or past [`MAX_COLOUR_DECODED`] or
+    /// [`MAX_STREAM_DECODED`]) may use
     /// device colour that was not seen.
     incomplete: bool,
 }
@@ -750,7 +756,7 @@ fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
             && let Object::Stream(s) = &**o
             && (referenced.contains(r) || is_content(&s.dict))
         {
-            match budget.decode(s) {
+            match budget.decode_within(s, MAX_STREAM_DECODED) {
                 Ok(data) => {
                     let _ = content_colour(&data, &mut used);
                 }
@@ -1191,8 +1197,12 @@ fn check_limits(
     if over.string {
         issue("6.1.13", "A string is longer than 32767 bytes", None, None, false);
     }
-    if limits::cid_over_limit(doc, objs) {
+    let cid = limits::cid_over_limit(doc, objs);
+    if cid == Some(true) {
         issue("6.1.13", "A CMap maps a character code to a CID above 65535", None, None, false);
+    }
+    if over.unread || cid.is_none() {
+        issue("6.1.13", "Some content could not be read", None, None, false);
     }
     if over.name {
         issue("6.1.13", "A name is longer than 127 bytes", None, None, false);
