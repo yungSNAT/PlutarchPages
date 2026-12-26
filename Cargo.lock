@@ -1361,7 +1361,7 @@ name = "craft-html"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0#1546550b0d4b79b8156a1fefaac8b3b317a4aee0"
 dependencies = [
- "craft-mime 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
+ "craft-mime",
 ]
 
 [[package]]
@@ -1533,16 +1533,6 @@ dependencies = [
  "chardetng",
  "chrono",
  "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
- "encoding_rs",
-]
-
-[[package]]
-name = "craft-mime"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3#b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3"
-dependencies = [
- "chrono",
- "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
  "encoding_rs",
 ]
 
@@ -4984,7 +4974,6 @@ dependencies = [
 name = "pdfcraft"
 version = "0.24.3"
 dependencies = [
- "chrono",
  "craft-update",
  "eframe",
  "egui",
@@ -5224,7 +5213,6 @@ dependencies = [
  "craft-docx",
  "craft-html 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
  "craft-markdown",
- "craft-mime 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
  "craft-pptx",
  "craft-rtf",
  "craft-wordmodel 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
@@ -5251,7 +5239,6 @@ version = "0.24.3"
 dependencies = [
  "craft-pdf",
  "proptest",
- "weezl 0.2.1",
 ]
 
 [[package]]
@@ -5477,21 +5464,14 @@ dependencies = [
  "aes",
  "aws-lc-rs",
  "base64 0.23.1",
- "bp256",
- "bp384",
  "cbc",
- "chrono",
  "craft-pkcs7",
- "crypto-bigint",
  "des",
- "ecdsa",
- "ed25519-dalek",
  "getrandom 0.4.4",
  "hmac",
  "memchr",
  "p256",
  "p384",
- "p521",
  "pbkdf2",
  "pdfcraft-annot",
  "pdfcraft-content",
@@ -5501,7 +5481,6 @@ dependencies = [
  "pdfcraft-testkit",
  "rc2",
  "ripemd",
- "rsa",
  "rustls-cng",
  "security-framework",
  "sha1 0.11.0",
@@ -9470,7 +9449,6 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "craft-image-codecs",
  "lopdf",
  "pdfcraft-cos",
