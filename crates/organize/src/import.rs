@@ -285,7 +285,7 @@ fn import_pages_mapped(
                         let (_, mut d) = field_and_widget(dst, &d);
                         d.set(b"Parent".to_vec(), Object::Ref(parent));
                         // The new widget is not a field root of its own.
-                        copier.fields.retain(|f| *f != r);
+                        copier.remove_field(r);
                         dst.set(r, Object::Dict(d));
                         add_kid(dst, parent, r)?;
                         annot_pages.insert(r, new);
@@ -305,8 +305,9 @@ fn import_pages_mapped(
                         }
                         _ => continue,
                     };
-                    if own_field && copier.fields.contains(&r) {
-                        split_own_field(dst, &mut copier.fields, r);
+                    if own_field && let Some(idx) = copier.field_index(r) {
+                        split_own_field(dst, &mut copier.fields[idx..=idx], r);
+                        copier.update_field_index(r, idx);
                     }
                     annot_pages.insert(r, new);
                     out.push(Object::Ref(r));
@@ -334,7 +335,7 @@ fn import_pages_mapped(
         // The repeat's own annotations are fixed up, its fields and layers registered, with the rest.
         if let Some(own) = own {
             copier.annots.extend(own.annots);
-            copier.fields.extend(own.fields);
+            copier.extend_fields(own.fields);
             copier.ocgs.extend(own.ocgs);
         }
         done.insert(page, new);

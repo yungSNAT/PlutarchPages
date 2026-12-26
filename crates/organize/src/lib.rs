@@ -571,6 +571,15 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
     import_pages(doc, &src, &order, at.unwrap_or(last + 1)).map(|_| ())
 }
 
+/// Indexes each page reference to its first inherited dictionary in `all` (matching `find`).
+fn first_page_dicts(all: &[(ObjRef, Dict)]) -> std::collections::HashMap<ObjRef, &Dict> {
+    let mut by_ref = std::collections::HashMap::with_capacity(all.len());
+    for (r, d) in all {
+        by_ref.entry(*r).or_insert(d);
+    }
+    by_ref
+}
+
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
 /// `src`. As in Acrobat, only what the page shows changes (contents, resources and page boxes);
 /// the original pages' links, comments, form widgets and the bookmarks pointing at them stay.
@@ -582,15 +591,16 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     }
     let imported = import_pages(doc, src, src_pages, n)?;
     let all = walk(doc)?;
+    let by_ref = first_page_dicts(&all);
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
     for (t, new) in targets.iter().zip(&imported) {
         // The imported page with its inherited attributes resolved.
-        let (_, inherited) = all.iter().find(|(r, _)| r == new).cloned().unwrap_or((*new, Dict::new()));
+        let inherited = by_ref.get(new).copied();
         let src_dict = doc.get(*new).as_dict().cloned().unwrap_or_default();
         let target = all[*t].0;
         doc.update_dict(target, |d| {
             for k in SHOWN {
-                match src_dict.get(k).or_else(|| inherited.get(k)) {
+                match src_dict.get(k).or_else(|| inherited.and_then(|inh| inh.get(k))) {
                     Some(v) => d.set(k.to_vec(), v.clone()),
                     None => {
                         d.remove(k);

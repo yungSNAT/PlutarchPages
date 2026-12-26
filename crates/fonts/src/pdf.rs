@@ -667,6 +667,71 @@ struct Unicode {
     /// One bit per code below 65 536 that has an explicit entry; empty without any. A miss then skips the
     /// hash lookup. See [`bit_set_below_64k`].
     explicit_low: Vec<u64>,
+    /// Single-unit `bfrange` records indexed by output UTF-16 unit interval (wrap-around ranges split in two).
+    bmp_ranges: UnitIntervals,
+    /// Two-unit surrogate-pair `bfrange` records keyed by high surrogate, indexed by low-surrogate interval.
+    pair_ranges: HashMap<u16, UnitIntervals>,
+}
+
+/// Sorted `(start, end, range_idx)` intervals with prefix `max_end` for overlap queries.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct UnitIntervals {
+    spans: Vec<(u16, u16, usize)>,
+    max_end: Vec<u16>,
+}
+
+impl UnitIntervals {
+    fn from_spans(mut spans: Vec<(u16, u16, usize)>) -> Self {
+        spans.sort_unstable_by_key(|&(start, end, idx)| (start, end, idx));
+        let mut max_end = Vec::with_capacity(spans.len());
+        let mut hi = 0u16;
+        for &(_, end, _) in &spans {
+            hi = hi.max(end);
+            max_end.push(hi);
+        }
+        Self { spans, max_end }
+    }
+
+    fn visit(&self, lo: u16, hi: u16, mut f: impl FnMut(usize)) {
+        if lo > hi {
+            return;
+        }
+        let first = self.max_end.partition_point(|&m| m < lo);
+        let limit = self.spans.partition_point(|&(start, _, _)| start <= hi);
+        for &(_, end, idx) in &self.spans[first..limit] {
+            if end >= lo {
+                f(idx);
+            }
+        }
+    }
+}
+
+/// Appends the 1 or 2 `u16` intervals covered by `base..=base + width` (wrapping modulo 65 536).
+fn push_unit_intervals(out: &mut Vec<(u16, u16, usize)>, base: u16, width: u32, idx: usize) {
+    let span = width.min(u32::from(u16::MAX)) as u16;
+    let end = base.wrapping_add(span);
+    if base <= end {
+        out.push((base, end, idx));
+    } else {
+        out.push((base, u16::MAX, idx));
+        out.push((0, end, idx));
+    }
+}
+
+/// Builds the BMP and surrogate-pair interval indexes for `ranges`.
+fn range_indexes(ranges: &[BfRange]) -> (UnitIntervals, HashMap<u16, UnitIntervals>) {
+    let mut bmp = Vec::new();
+    let mut pairs: HashMap<u16, Vec<(u16, u16, usize)>> = HashMap::new();
+    for (idx, range) in ranges.iter().enumerate() {
+        let Some(width) = range.hi.checked_sub(range.lo) else { continue };
+        match &*range.units {
+            [base] => push_unit_intervals(&mut bmp, *base, width, idx),
+            [lead, last] => push_unit_intervals(pairs.entry(*lead).or_default(), *last, width, idx),
+            _ => {}
+        }
+    }
+    let pair_ranges = pairs.into_iter().map(|(lead, spans)| (lead, UnitIntervals::from_spans(spans))).collect();
+    (UnitIntervals::from_spans(bmp), pair_ranges)
 }
 
 /// A sequential `bfrange`: code `lo + k` (up to `hi`) maps to `units` with its last unit moved on by `k`.
@@ -1382,10 +1447,25 @@ impl Metrics {
                 keep(&mut reverse, ch, code);
             }
         }
-        for range in &self.unicode.ranges {
-            for &c in &wanted {
-                if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
-                    keep(&mut reverse, c, code);
+        for &ch in &wanted {
+            let mut visit = |idx: usize| {
+                if let Some(range) = self.unicode.ranges.get(idx)
+                    && let Some(code) = range.first_code(ch, |m| self.shows(m, ch))
+                {
+                    keep(&mut reverse, ch, code);
+                }
+            };
+            if ch == '\u{FFFD}' {
+                self.unicode.bmp_ranges.visit(0xD800, 0xDFFF, &mut visit);
+                self.unicode.bmp_ranges.visit(0xFFFD, 0xFFFD, &mut visit);
+            } else if let Ok(unit) = u16::try_from(u32::from(ch)) {
+                self.unicode.bmp_ranges.visit(unit, unit, &mut visit);
+            } else {
+                let v = u32::from(ch) - 0x1_0000;
+                let lead = 0xD800 + (v >> 10) as u16;
+                let low = 0xDC00 + (v & 0x3FF) as u16;
+                if let Some(index) = self.unicode.pair_ranges.get(&lead) {
+                    index.visit(low, low, &mut visit);
                 }
             }
         }
@@ -1653,6 +1733,7 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+    (out.bmp_ranges, out.pair_ranges) = range_indexes(&out.ranges);
 }
 
 /// A glyph name's text, by the Adobe Glyph List *algorithm* — the published naming rules, not
@@ -2392,6 +2473,134 @@ mod encoding_tests {
         // Non-Int/non-Name item inside /Differences is ignored.
         let (doc2, diff_font) = simple("Helvetica", None, Some(differences(vec![Object::Int(0x41), Object::Null, Object::name("B")])));
         assert_eq!(Metrics::from_dict(&doc2, &diff_font).decode(b"A"), "B");
+    }
+
+    fn reference_encode(m: &Metrics, text: &str) -> Option<Vec<u8>> {
+        if m.past_allowance && !text.is_empty() {
+            return None;
+        }
+        let wanted: HashSet<char> = text.chars().collect();
+        let mut reverse: HashMap<char, u32> = HashMap::new();
+        for &ch in &wanted {
+            if let Some(&code) = m.explicit_reverse.get(&ch) {
+                keep(&mut reverse, ch, code);
+            }
+        }
+        for range in &m.unicode.ranges {
+            for &c in &wanted {
+                if let Some(code) = range.first_code(c, |code| m.shows(code, c)) {
+                    keep(&mut reverse, c, code);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(text.len() * m.code_len);
+        for ch in text.chars() {
+            let code = *reverse.get(&ch)?;
+            let bytes = code.to_be_bytes();
+            out.extend_from_slice(&bytes[4 - m.code_len.clamp(1, 4)..]);
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn unit_intervals_and_push_cover_wrap_full_and_touching_edges() {
+        let mut v = Vec::new();
+        push_unit_intervals(&mut v, 0x0041, 0, 0);
+        assert_eq!(v, vec![(0x0041, 0x0041, 0)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0x0041, 2, 1);
+        assert_eq!(v, vec![(0x0041, 0x0043, 1)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0xFFFE, 5, 2);
+        assert_eq!(v, vec![(0xFFFE, 0xFFFF, 2), (0, 0x0003, 2)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0x0041, 0x1_0000, 3);
+        assert_eq!(v, vec![(0x0041, 0xFFFF, 3), (0, 0x0040, 3)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0, 0x1_0000, 4);
+        assert_eq!(v, vec![(0, 0xFFFF, 4)]);
+
+        let idx = UnitIntervals::from_spans(vec![(1, 3, 0), (2, 10, 1), (5, 7, 2), (10, 12, 3), (15, 20, 4)]);
+        let hits = |lo: u16, hi: u16| {
+            let mut got = Vec::new();
+            idx.visit(lo, hi, |i| got.push(i));
+            got
+        };
+        assert_eq!(hits(10, 10), vec![1, 3]);
+        assert_eq!(hits(4, 4), vec![1]);
+        assert_eq!(hits(0, 0), Vec::<usize>::new());
+        assert_eq!(hits(21, 30), Vec::<usize>::new());
+        assert_eq!(hits(12, 14), vec![3]);
+        assert_eq!(hits(10, 5), Vec::<usize>::new());
+
+        let ranges = vec![
+            BfRange { lo: 10, hi: 5, seq: 1, units: Box::new([0x0041]) }, // inverted, skipped
+            BfRange { lo: 0, hi: 2, seq: 2, units: Box::new([0x0041, 0x0042, 0x0043]) }, // 3 units, skipped
+            BfRange { lo: 0, hi: 1, seq: 3, units: Box::new([0x0050]) },
+            BfRange { lo: 0, hi: 2, seq: 4, units: Box::new([0xD83D, 0xFFFE]) }, // wrap-around low surrogate
+        ];
+        let (bmp, pairs) = range_indexes(&ranges);
+        assert_eq!(bmp.spans, vec![(0x0050, 0x0051, 2)]);
+        assert_eq!(pairs.get(&0xD83D).unwrap().spans, vec![(0, 0, 3), (0xFFFE, 0xFFFF, 3)]);
+    }
+
+    #[test]
+    fn metrics_encode_matches_linear_range_scan_across_edge_cases() {
+        let metrics_for = |cmap: &[u8]| {
+            let mut m = Metrics::fallback();
+            m.composite = true;
+            m.subset = false;
+            m.code_len = 2;
+            let mut u = Unicode::default();
+            parse_to_unicode_within(cmap, &mut u, usize::MAX);
+            m.unicode = u;
+            m
+        };
+
+        // Combined BMP, wrap-around 0xFFFF->0, overlapping lower-code priority, explicit_reverse, and surrogate pairs.
+        let combined = metrics_for(
+            b"7 beginbfrange \
+              <0010><0012><0041> \
+              <0200><0202><0041> \
+              <0300><0305><FFFE> \
+              <0400><0402><D83DDDFF> \
+              <0410><0420><D83DDDFF> \
+              <0430><0440><D841DC15> \
+              <0500><0502><0061> \
+              endbfrange",
+        );
+        let samples =
+            ["", "A", "ABC", "a", "\0\u{0003}\u{FFFE}", "\u{1F600}", "\u{20417}", "A\u{1F600}\0\u{20417}", "\u{1F601}", "\u{FFFD}", "\u{00E9}"];
+        for sample in samples {
+            assert_eq!(combined.encode(sample), reference_encode(&combined, sample), "mismatch for {sample:?}");
+        }
+        assert_eq!(combined.encode("A"), Some(vec![0x00, 0x10]));
+        assert_eq!(combined.encode("\u{1F600}"), Some(vec![0x04, 0x01]));
+        assert_eq!(combined.encode("\u{20417}"), Some(vec![0x04, 0x32]));
+        assert_eq!(combined.encode("\0\u{0003}\u{FFFE}"), Some(vec![0x03, 0x02, 0x03, 0x05, 0x03, 0x00]));
+        assert_eq!(combined.encode("\u{FFFD}"), None);
+
+        // U+FFFD via surrogate range only (0xD800..=0xDFFF).
+        let surr_only = metrics_for(b"1 beginbfrange <0100><0102><D800> endbfrange");
+        assert_eq!(surr_only.encode("\u{FFFD}"), reference_encode(&surr_only, "\u{FFFD}"));
+        assert_eq!(surr_only.encode("\u{FFFD}"), Some(vec![0x01, 0x00]));
+
+        // U+FFFD via 0xFFFD only (range ends right at 0xFFFD, disjoint from 0xD800..=0xDFFF).
+        let fffd_only = metrics_for(b"1 beginbfrange <0200><21FD><E000> endbfrange");
+        assert_eq!(fffd_only.encode("\u{FFFD}"), reference_encode(&fffd_only, "\u{FFFD}"));
+        assert_eq!(fffd_only.encode("\u{FFFD}"), Some(vec![0x21, 0xFD]));
+
+        // Refused read past allowance: non-empty returns None, empty still encodes.
+        let mut refused = metrics_for(b"1 beginbfrange <0010><0012><0041> endbfrange");
+        refused.past_allowance = true;
+        assert_eq!(refused.encode("A"), reference_encode(&refused, "A"));
+        assert_eq!(refused.encode("A"), None);
+        assert_eq!(refused.encode(""), reference_encode(&refused, ""));
+        assert_eq!(refused.encode(""), Some(Vec::new()));
     }
 }
 
