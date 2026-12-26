@@ -120,11 +120,12 @@ fn kept_permissions(file: &std::fs::File, keep: &std::fs::Metadata) -> std::fs::
 }
 
 /// The mode, before the umask, of a file that replaces a symbolic link to a file of `mode`. Only
-/// its owner may write it. The group and others may read it only where both may read the other
-/// file: the new one has the saver's group, so a permission meant for one group would reach another.
+/// its owner may write it, and always may. The group and others may read it only where both may read
+/// the other file: the new one has the saver's group, so a permission meant for one group would reach
+/// another.
 #[cfg(unix)]
 fn mode_through_link(mode: u32) -> u32 {
-    mode & if mode & 0o044 == 0o044 { 0o644 } else { 0o600 }
+    if mode & 0o044 == 0o044 { 0o644 } else { 0o600 }
 }
 
 /// Unpredictable staging-name suffixes, so a name can't be planted in advance. Each is the
@@ -145,8 +146,8 @@ pub fn staging_suffixes() -> impl Iterator<Item = u64> {
 /// a folder at the target is refused by the rename. Flushing is the staging file's own
 /// (`sync_all`); parent-directory durability after a power loss is not promised. On Unix a file
 /// that is replaced keeps its permissions and group, so a private file stays private; a new file gets the
-/// usual mode for a new file, and one that replaces a symbolic link never more than the file it
-/// named allows. On Windows a replaced file stays hidden or system if it was, and
+/// usual mode for a new file, and one that replaces a symbolic link allows nobody but its owner more
+/// than the file it named does. On Windows a replaced file stays hidden or system if it was, and
 /// plain if it was plain, even where a server hides the dot-named staging file (#5001, #4593, #6029, #6119).
 /// On Windows and macOS a replaced file keeps its creation date, where
 /// the volume stores one.
@@ -190,7 +191,12 @@ pub fn write_atomically_with(
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::metadata(path).map_or(0o666, |m| mode_through_link(m.permissions().mode()))
+        match std::fs::metadata(path) {
+            Ok(m) => mode_through_link(m.permissions().mode()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0o666,
+            // The link names something that can't be looked at, so it may be private.
+            Err(_) => 0o600,
+        }
     };
     #[cfg(not(unix))]
     let mode = 0o666;

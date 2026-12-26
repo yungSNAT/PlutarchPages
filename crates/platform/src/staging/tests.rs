@@ -352,7 +352,7 @@ fn a_file_replacing_a_symlink_allows_no_more_than_its_referent_or_a_new_file() {
     std::fs::write(&referent, b"OLD").unwrap();
     let link = dir.join("link.pdf");
     // What the referent allows, and the most a file saved through the link then does.
-    for (target, most) in [(0o600, 0o600), (0o640, 0o600), (0o604, 0o600), (0o644, 0o644), (0o777, 0o644)] {
+    for (target, most) in [(0o600, 0o600), (0o640, 0o600), (0o460, 0o600), (0o604, 0o600), (0o644, 0o644), (0o777, 0o644)] {
         assert_eq!(mode_through_link(target), most, "{target:o}");
         std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(target)).unwrap();
         std::os::unix::fs::symlink(&referent, &link).unwrap();
@@ -373,6 +373,11 @@ fn a_file_replacing_a_symlink_allows_no_more_than_its_referent_or_a_new_file() {
     std::os::unix::fs::symlink(dir.join("missing"), &link).unwrap();
     write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap();
     assert_eq!(mode(&link), mode(&plain));
+    // A link that can't be followed may name a private file.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap();
+    assert_eq!(mode(&link), 0o600 & mode(&plain));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

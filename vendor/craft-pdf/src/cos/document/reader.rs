@@ -728,8 +728,9 @@ impl Document {
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries.clone()), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         *self.object_notes.lock().map_err(|_| CosError::Poisoned)? = ObjectNotes::default();
-        // Objects inside object streams, each stream read once and the newest first, as the last
-        // definition of an object is the one that counts. Together they may decode only so much. A
+        // Objects inside object streams, each stream read once and the newest first, so the last
+        // compressed copy of an object is kept. One the file also holds outside a stream keeps that
+        // copy, as in the renderer's rebuilt table. Together they may decode only so much. A
         // file that needs more is refused: with the rest left out, a save would write it without them.
         let mut objstm_budget = rebuild_budget(self.stream_limit);
         let mut seen_objstms = HashSet::new();
@@ -743,7 +744,7 @@ impl Document {
                     return Err(CosError::RebuildLimit);
                 }
                 let mut spent = 0;
-                let read = self.objstm_within(num, objstm_budget.min(self.stream_limit), &mut spent);
+                let read = self.objstm_within(num, objstm_budget.min(self.stream_limit), objstm_budget, &mut spent);
                 objstm_budget = objstm_budget.saturating_sub(spent);
                 match read {
                     Ok(stm) => {

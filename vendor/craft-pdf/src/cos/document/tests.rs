@@ -3021,20 +3021,37 @@ fn a_rebuild_pays_for_what_unreadable_streams_decoded() {
         let mut damaged = crate::filters::encode_flate(&one_member(200 + i, 1, 100));
         damaged.truncate(damaged.len() - 6);
         streams.push((10 + i, FLATE, damaged));
+        // One whose filter can't be decoded at all pays nothing.
+        streams.push((40 + i, "/Filter /DCTDecode", one_member(300 + i, 1, 1024)));
     }
     let doc = Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024).unwrap();
     assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7));
 
     // A stream already decoded counts the same, and is held to the limit asked for.
     let mut spent = 0;
-    assert!(doc.objstm_within(9, 1024, &mut spent).is_ok());
+    assert!(doc.objstm_within(9, 1024, 4096, &mut spent).is_ok());
     assert_eq!(spent, 1024);
-    assert!(matches!(doc.objstm_within(9, 1023, &mut spent), Err(CosError::Filter(_))));
+    assert!(matches!(doc.objstm_within(9, 1023, 4096, &mut spent), Err(CosError::Filter(_))));
     assert_eq!(spent, 1024);
 }
 
-/// The last definition of an object is its newest, as the renderer's rebuilt table has it, whatever
-/// the numbers of the streams that hold them.
+/// Every filter stage counts, and all of them together are held to what is left of the allowance.
+#[test]
+fn a_rebuild_counts_each_filter_stage_of_a_stream() {
+    // 1024 bytes of hexadecimal, then the 512 it stands for: 1536 of the 4096 allowed.
+    let two_stages = |i: u32| {
+        let hex: String = one_member(100 + i, i.into(), 512).iter().map(|b| format!("{b:02x}")).collect();
+        (10 + i, "/Filter [/FlateDecode /ASCIIHexDecode]", crate::filters::encode_flate(hex.as_bytes()))
+    };
+    let open = |n: u32| Document::open_with_stream_limit(file_to_rebuild(&(0..n).map(two_stages).collect::<Vec<_>>()), None, 1024);
+    let doc = open(2).unwrap();
+    assert_eq!((&*doc.get(ObjRef::new(100, 0)), &*doc.get(ObjRef::new(101, 0))), (&Object::Int(0), &Object::Int(1)));
+    // The third has 1024 left: enough for its first stage alone.
+    assert_eq!(open(3).err(), Some(CosError::RebuildLimit));
+}
+
+/// The last compressed copy of an object is its newest, as the renderer's rebuilt table has it,
+/// whatever the numbers of the streams that hold them.
 #[test]
 fn a_rebuild_keeps_the_newest_compressed_copy_of_an_object() {
     let held = |streams: &[(u32, i64)]| {

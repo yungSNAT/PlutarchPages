@@ -555,6 +555,22 @@ mod tail_cov_tests {
         assert_eq!(ip.block(&eval_body).err().as_deref(), Some(RAN_TOO_LONG));
         assert_eq!(ip.block(&list_body).err().as_deref(), Some(RAN_TOO_LONG));
 
+        // `resolveNodes` and `resolveNode` search under the same budget and give the same error.
+        let bodies = [
+            r#"Count(xfa.resolveNodes("row[*]..keep"))"#,
+            r#"Count($form.resolveNodes("row[*]..keep"))"#,
+            r#"Count(xfa.resolveNode("row[*]..keep"))"#,
+        ]
+        .map(|s| parse(s).unwrap());
+        for body in &bodies {
+            assert_eq!(ip.block(body).err().as_deref(), Some(RAN_TOO_LONG));
+        }
+        let mut ip = interp(&mut h_ok);
+        for body in &bodies {
+            let (_, c) = ip.block(body).unwrap();
+            assert_eq!(ip.to_num(&c), 1.0);
+        }
+
         // Descendant visits charge the interpreter's step budget: 30 misses over 1,000 nodes
         // stay well below MAX_STEPS (killing `-` -> `+`), while 6,000 misses exceed it.
         let mut h_loop = build(1, 1_000);
