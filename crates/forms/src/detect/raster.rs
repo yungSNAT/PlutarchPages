@@ -78,6 +78,9 @@ pub fn shapes(rgba: &[u8], width: u32, height: u32, px_per_pt: f64) -> Shapes {
             .any(|y| (x.saturating_sub(tol)..x.saturating_add(tol + 1).min(w)).any(|x| vertical.get(y * w + x).copied().unwrap_or(false)))
     };
     for l in components(&horizontal, w, h) {
+        if out.rules.len() >= MAX_SHAPES {
+            break;
+        }
         let len = l.x1 - l.x0;
         let thick = l.count as f64 / len.max(1) as f64;
         if (len as f64) < MIN_RULE * px_per_pt || thick > MAX_THICKNESS * px_per_pt {
@@ -93,9 +96,7 @@ pub fn shapes(rgba: &[u8], width: u32, height: u32, px_per_pt: f64) -> Shapes {
             continue;
         }
         let y = (h as f64 - y) / px_per_pt;
-        if out.rules.len() < MAX_SHAPES {
-            out.rules.push([l.x0 as f64 / px_per_pt, y, l.x1 as f64 / px_per_pt, y]);
-        }
+        out.rules.push([l.x0 as f64 / px_per_pt, y, l.x1 as f64 / px_per_pt, y]);
     }
     out
 }

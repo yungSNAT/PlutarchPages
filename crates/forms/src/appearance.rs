@@ -30,7 +30,7 @@ use crate::{Field, FieldKind, Widget, acroform, flags};
 
 /// Format a number for content streams.
 fn n(v: f64) -> String {
-    let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
+    let s = format!("{:.3}", if !v.is_finite() || v.abs() < 5e-4 { 0.0 } else { v });
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" { "0".into() } else { s.into() }
 }
@@ -425,6 +425,9 @@ fn color_array(doc: &Document, mk: Option<&Dict>, key: &[u8]) -> Option<String> 
     } else {
         a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()
     };
+    if !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
     match v.as_slice() {
         [g] => Some(format!("{} g", n(*g))),
         [r, g, b] => Some(format!("{} {} {} rg", n(*r), n(*g), n(*b))),
@@ -447,7 +450,7 @@ fn stroke_op(fill: &str) -> String {
 fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
     let mk = wd.get(b"MK").map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned());
     let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
+    let bw = line_width(doc, wd);
     let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
     let mut c = String::new();
     if is_round(doc, wd) {
@@ -605,8 +608,8 @@ fn border_width(doc: &Document, wd: &Dict) -> f64 {
 /// The widget's border line width, `/BS /W` (default 1, Table 168), as [`frame`] strokes it.
 fn line_width(doc: &Document, wd: &Dict) -> f64 {
     let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    // `f64::max` turns NaN into 0, as it does a negative width.
-    bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0)
+    // Non-finite or negative widths become 0.
+    bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).map_or(1.0, |w| if w.is_finite() { w.max(0.0) } else { 0.0 })
 }
 
 /// Comb fields stop drawing their cells past this many; they would be a solid block anyway.
@@ -1304,5 +1307,37 @@ mod tests {
             comb: false,
         };
         assert_eq!(fit.font_switch(&['\u{3a9}'], &['a'], &[]), None);
+
+        // Non-finite numbers never leak into content streams, colour operators or border widths.
+        assert_eq!(fmt(f64::NAN), "0");
+        assert_eq!(fmt(f64::INFINITY), "0");
+        assert_eq!(fmt(f64::NEG_INFINITY), "0");
+        assert_eq!(fmt(1.25), "1.25");
+
+        let mut mk_bad = Dict::new();
+        mk_bad.set(b"BC".to_vec(), Object::Array(vec![Object::Real(f64::NAN), Object::Real(0.0), Object::Real(0.0)]));
+        mk_bad.set(b"BG".to_vec(), Object::Array(vec![Object::Real(f64::INFINITY)]));
+        assert_eq!(color_array(&doc, Some(&mk_bad), b"BC"), None);
+        assert_eq!(color_array(&doc, Some(&mk_bad), b"BG"), None);
+
+        let mut wd_inf = Dict::new();
+        let mut bs_inf = Dict::new();
+        bs_inf.set(b"W".to_vec(), Object::Real(f64::INFINITY));
+        let mut mk_bc = Dict::new();
+        mk_bc.set(b"BC".to_vec(), Object::Array(vec![Object::Real(0.0)]));
+        wd_inf.set(b"BS".to_vec(), Object::Dict(bs_inf));
+        wd_inf.set(b"MK".to_vec(), Object::Dict(mk_bc));
+        assert_eq!(line_width(&doc, &wd_inf), 0.0);
+        assert_eq!(frame(&doc, &wd_inf, 100.0, 20.0), (String::new(), 0.0));
+        let mut wd_nan = Dict::new();
+        let mut bs_nan = Dict::new();
+        bs_nan.set(b"W".to_vec(), Object::Real(f64::NAN));
+        wd_nan.set(b"BS".to_vec(), Object::Dict(bs_nan));
+        assert_eq!(line_width(&doc, &wd_nan), 0.0);
+        let mut wd_ok = Dict::new();
+        let mut bs_ok = Dict::new();
+        bs_ok.set(b"W".to_vec(), Object::Real(2.5));
+        wd_ok.set(b"BS".to_vec(), Object::Dict(bs_ok));
+        assert_eq!(line_width(&doc, &wd_ok), 2.5);
     }
 }

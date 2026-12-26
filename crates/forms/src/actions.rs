@@ -168,6 +168,8 @@ pub fn field_actions(doc: &Document, name: &str) -> Result<Vec<(Trigger, FieldAc
 
 /// Most chained actions [`field_action_chains`] walks per trigger.
 const MAX_CHAIN: usize = 1000;
+/// Most `/Next` nodes popped per trigger (4x `MAX_CHAIN`), bounding nested or non-action array bombs.
+const MAX_CHAIN_STEPS: usize = 4_000;
 
 /// How many actions follow `action` through `/Next` (a dictionary or an array of them, each with
 /// its own `/Next`), counting each object once.
@@ -178,17 +180,22 @@ fn chained(doc: &Document, action: &Object) -> usize {
     }
     let mut stack: Vec<Object> = doc.resolve(action).as_dict().and_then(|d| d.get(b"Next").cloned()).into_iter().collect();
     let mut count = 0;
+    let mut steps = 0;
     while let Some(o) = stack.pop() {
-        if count >= MAX_CHAIN {
+        if count >= MAX_CHAIN || steps >= MAX_CHAIN_STEPS {
             break;
         }
+        steps += 1;
         if let Object::Ref(r) = &o
             && !seen.insert(*r)
         {
             continue;
         }
         match &*doc.resolve(&o) {
-            Object::Array(items) => stack.extend(items.iter().cloned()),
+            Object::Array(items) => {
+                let room = MAX_CHAIN_STEPS.saturating_sub(steps.saturating_add(stack.len()));
+                stack.extend(items.iter().take(room).cloned());
+            }
             Object::Dict(d) => {
                 count += 1;
                 stack.extend(d.get(b"Next").cloned());
@@ -493,6 +500,39 @@ mod tests {
         head.set(b"S".to_vec(), Object::name("Named"));
         head.set(b"Next".to_vec(), Object::Array(chain_items));
         assert_eq!(chained(&doc, &Object::Dict(head)), MAX_CHAIN);
+
+        // Non-action /Next entries are bounded by MAX_CHAIN_STEPS (array pop + filler pops + trailing action).
+        let mut leaf = Dict::new();
+        leaf.set(b"S".to_vec(), Object::name("Named"));
+        let mut at_limit = vec![Object::Dict(leaf.clone())];
+        at_limit.extend(std::iter::repeat_n(Object::Null, MAX_CHAIN_STEPS - 2));
+        let mut ok_head = Dict::new();
+        ok_head.set(b"S".to_vec(), Object::name("Named"));
+        ok_head.set(b"Next".to_vec(), Object::Array(at_limit));
+        assert_eq!(chained(&doc, &Object::Dict(ok_head)), 1);
+
+        // An array longer than remaining steps truncates before trailing actions.
+        let mut truncated: Vec<Object> = std::iter::repeat_n(Object::Null, MAX_CHAIN_STEPS - 1).collect();
+        truncated.push(Object::Dict(leaf.clone()));
+        let mut trunc_head = Dict::new();
+        trunc_head.set(b"S".to_vec(), Object::name("Named"));
+        trunc_head.set(b"Next".to_vec(), Object::Array(truncated));
+        assert_eq!(chained(&doc, &Object::Dict(trunc_head)), 0);
+
+        // Nested arrays account for already-queued stack items so stack size cannot grow quadratically.
+        let mut nested_cap: Vec<Object> = std::iter::repeat_n(Object::Null, MAX_CHAIN_STEPS - 3).collect();
+        nested_cap.push(Object::Dict(leaf.clone()));
+        let mut nested_head = Dict::new();
+        nested_head.set(b"S".to_vec(), Object::name("Named"));
+        nested_head.set(b"Next".to_vec(), Object::Array(vec![Object::Null, Object::Array(nested_cap)]));
+        assert_eq!(chained(&doc, &Object::Dict(nested_head)), 0);
+
+        let mut nested_fit: Vec<Object> = std::iter::repeat_n(Object::Null, MAX_CHAIN_STEPS - 4).collect();
+        nested_fit.push(Object::Dict(leaf));
+        let mut nested_ok = Dict::new();
+        nested_ok.set(b"S".to_vec(), Object::name("Named"));
+        nested_ok.set(b"Next".to_vec(), Object::Array(vec![Object::Null, Object::Array(nested_fit)]));
+        assert_eq!(chained(&doc, &Object::Dict(nested_ok)), 1);
 
         // set_field_actions skips FieldAction::Other entries.
         let mut btn = Dict::new();
