@@ -1,3 +1,4 @@
+use super::reader::rebuild_budget;
 use super::*;
 
 /// What [`crate::cos::reachable_objects`] gives is what a full save keeps: not an object nothing refers to, nor one
@@ -2955,32 +2956,112 @@ fn objstm_large_n_does_not_preallocate_past_stream_bytes() {
     assert!(obj3.as_dict().is_some_and(|d| d.get(b"Title").is_some()), "{obj3:?}");
 }
 
-#[test]
-fn reconstruct_deduplicates_headers_and_bounds_total_objstm_bytes() {
+/// A file with no cross-reference data, so it is rebuilt: a catalog, an empty page tree and
+/// `streams` in file order, each its number, `/Filter` and stored bytes with `/First` after 8.
+fn file_to_rebuild(streams: &[(u32, &str, Vec<u8>)]) -> Arc<Vec<u8>> {
     let mut out = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n".to_vec();
-    let pad = "x".repeat(900);
-    // Repeat object 10 header to verify deduplication, then emit 6 object streams of ~920 bytes each.
-    for (idx, num) in [10u32, 10, 11, 12, 13, 14, 15].into_iter().enumerate() {
-        let inner = 100 + idx as u32;
-        let payload = format!("{inner} 0 << /V ({pad}) >>");
-        let first = format!("{inner} 0 ").len();
-        out.extend_from_slice(
-            format!("{num} 0 obj\n<< /Type /ObjStm /N 1 /First {first} /Length {} >>\nstream\n{payload}\nendstream\nendobj\n", payload.len())
-                .as_bytes(),
-        );
+    for (num, filter, data) in streams {
+        out.extend_from_slice(format!("{num} 0 obj\n<< /Type /ObjStm /N 1 /First 8 {filter} /Length {} >>\nstream\n", data.len()).as_bytes());
+        out.extend_from_slice(data);
+        out.extend_from_slice(b"\nendstream\nendobj\n");
     }
     out.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    // Stream limit 1024 -> reconstruction total objstm budget 4096 (at most 4 streams of ~920 bytes).
+    Arc::new(out)
+}
+
+/// An object stream's data, `len` bytes of it: object `inner`, an integer `value`, then spaces.
+fn one_member(inner: u32, value: i64, len: usize) -> Vec<u8> {
+    let mut data = format!("{inner:<5} 0 {value}").into_bytes();
+    data.resize(len.max(data.len()), b' ');
+    data
+}
+
+const FLATE: &str = "/Filter /FlateDecode";
+
+#[test]
+fn a_rebuild_reads_its_whole_allowance_and_refuses_a_file_that_needs_more() {
+    assert_eq!(rebuild_budget(1024), 4096);
+    assert_eq!(rebuild_budget(256 << 20), 1 << 30);
+    assert_eq!(rebuild_budget(crate::cos::object::MAX_DECODED), 1 << 30);
+    // 4 streams of 1024 bytes are the whole allowance at this limit. A header met twice is read once.
+    let mut streams: Vec<(u32, &str, Vec<u8>)> = vec![(10, "", one_member(100, 0, 1024))];
+    streams.extend((0..4).map(|i| (10 + i, "", one_member(100 + i, i.into(), 1024))));
     OBJSTM_DECODES.with(|d| d.set(0));
-    let doc = Document::open_with_stream_limit(Arc::new(out), None, 1024).unwrap();
-    let decodes = OBJSTM_DECODES.with(|d| d.get());
+    let doc = Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024).unwrap();
+    assert_eq!(OBJSTM_DECODES.with(|d| d.get()), 4);
     assert!(doc.reconstructed());
-    assert!(decodes <= 5, "decoded {decodes} object streams past shared budget");
-    assert!(
-        doc.repair_log().iter().any(|line| line.contains("reconstruction object-stream decode budget exhausted")),
-        "missing budget log: {:?}",
-        doc.repair_log()
-    );
+    for i in 0..4 {
+        assert_eq!(*doc.get(ObjRef::new(100 + i, 0)), Object::Int(i.into()));
+    }
+    // One stream more, however small, and the file does not open with that stream left out.
+    streams.insert(0, (14, "", one_member(104, 4, 0)));
+    assert_eq!(Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024).err(), Some(CosError::RebuildLimit));
+    // Nor does it when what is left covers part of a stream: read newest first, the last is the big one.
+    let mut streams: Vec<(u32, &str, Vec<u8>)> = vec![(10, "", one_member(100, 0, 1024))];
+    streams.extend((1..5).map(|i| (10 + i, "", one_member(100 + i, i.into(), 1000))));
+    assert_eq!(Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024).err(), Some(CosError::RebuildLimit));
+}
+
+/// A stream past its own limit is decoded that far and refused, so it pays for that much. One
+/// that is merely damaged pays for what it decoded, and leaves the rest of the file its allowance.
+#[test]
+fn a_rebuild_pays_for_what_unreadable_streams_decoded() {
+    let whole = (9, "", one_member(100, 7, 1024));
+    let bomb = |num: u32| (num, FLATE, crate::filters::encode_flate(&one_member(200, 1, 1 << 16)));
+    let with_bombs = |n: u32| {
+        let mut streams = vec![whole.clone()];
+        streams.extend((0..n).map(|i| bomb(10 + i)));
+        Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024)
+    };
+    assert_eq!(*with_bombs(3).unwrap().get(ObjRef::new(100, 0)), Object::Int(7));
+    assert_eq!(with_bombs(4).err(), Some(CosError::RebuildLimit));
+
+    let mut streams = vec![whole.clone()];
+    for i in 0..20u32 {
+        let mut damaged = crate::filters::encode_flate(&one_member(200 + i, 1, 100));
+        damaged.truncate(damaged.len() - 6);
+        streams.push((10 + i, FLATE, damaged));
+        // One whose filter can't be decoded at all pays nothing.
+        streams.push((40 + i, "/Filter /DCTDecode", one_member(300 + i, 1, 1024)));
+    }
+    let doc = Document::open_with_stream_limit(file_to_rebuild(&streams), None, 1024).unwrap();
+    assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7));
+
+    // A stream already decoded counts the same, and is held to the limit asked for.
+    let mut spent = 0;
+    assert!(doc.objstm_within(9, 1024, 4096, &mut spent).is_ok());
+    assert_eq!(spent, 1024);
+    assert!(matches!(doc.objstm_within(9, 1023, 4096, &mut spent), Err(CosError::Filter(_))));
+    assert_eq!(spent, 1024);
+}
+
+/// Every filter stage counts, and all of them together are held to what is left of the allowance.
+#[test]
+fn a_rebuild_counts_each_filter_stage_of_a_stream() {
+    // 1024 bytes of hexadecimal, then the 512 it stands for: 1536 of the 4096 allowed.
+    let two_stages = |i: u32| {
+        let hex: String = one_member(100 + i, i.into(), 512).iter().map(|b| format!("{b:02x}")).collect();
+        (10 + i, "/Filter [/FlateDecode /ASCIIHexDecode]", crate::filters::encode_flate(hex.as_bytes()))
+    };
+    let open = |n: u32| Document::open_with_stream_limit(file_to_rebuild(&(0..n).map(two_stages).collect::<Vec<_>>()), None, 1024);
+    let doc = open(2).unwrap();
+    assert_eq!((&*doc.get(ObjRef::new(100, 0)), &*doc.get(ObjRef::new(101, 0))), (&Object::Int(0), &Object::Int(1)));
+    // The third has 1024 left: enough for its first stage alone.
+    assert_eq!(open(3).err(), Some(CosError::RebuildLimit));
+}
+
+/// The last compressed copy of an object is its newest, as the renderer's rebuilt table has it,
+/// whatever the numbers of the streams that hold them.
+#[test]
+fn a_rebuild_keeps_the_newest_compressed_copy_of_an_object() {
+    let held = |streams: &[(u32, i64)]| {
+        let streams: Vec<_> = streams.iter().map(|&(num, value)| (num, "", one_member(5, value, 0))).collect();
+        Document::open(file_to_rebuild(&streams)).unwrap().get(ObjRef::new(5, 0)).as_ref().clone()
+    };
+    assert_eq!(held(&[(10, 1), (20, 2)]), Object::Int(2));
+    assert_eq!(held(&[(20, 1), (10, 2)]), Object::Int(2));
+    // The stream itself was written again last.
+    assert_eq!(held(&[(10, 1), (20, 2), (10, 3)]), Object::Int(3));
 }
 
 #[test]

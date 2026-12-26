@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use crate::xfa::{
     HNode, MAX_SOM_VISITS, XHost, XfaDoc, XfaEffect, XfaEvent, XfaKind, XfaNode, XfaOutcome, child_named, clip, clip_result,
-    descendant_instances_within, instances, reset_names, resolve_som, run_within,
+    descendant_instances_within, instances, reset_names, resolve_som, resolve_som_within, run_within,
 };
 use crate::{Limits, Message, MessageButtons, MessageIcon};
 

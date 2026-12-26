@@ -859,16 +859,20 @@ impl Document {
     }
 
     pub(super) fn objstm(&self, num: u32) -> Result<Arc<ObjStm>, CosError> {
-        self.objstm_within(num, self.stream_limit)
+        self.objstm_within(num, self.stream_limit, crate::cos::object::MAX_DECODED, &mut 0)
     }
 
-    pub(super) fn objstm_within(&self, num: u32, limit: usize) -> Result<Arc<ObjStm>, CosError> {
+    /// The object stream `num`, no filter stage decoding more than `limit` bytes nor all of them
+    /// more than `total`. `spent` is set to the bytes they decoded, whether or not it could be read:
+    /// a stage stopped by either bound pays for all it was allowed.
+    pub(super) fn objstm_within(&self, num: u32, limit: usize, total: usize, spent: &mut usize) -> Result<Arc<ObjStm>, CosError> {
         // An edited or freed stream is this document's alone: clones share the parsed streams.
         let edited = self.overlay.contains_key(&num);
         if !edited
             && let Some(s) = self.objstms.lock().map_err(|_| CosError::Poisoned)?.get(&num)
             && !s.reads.touch(&self.overlay)
         {
+            *spent = s.data.len();
             if s.data.len() > limit {
                 return Err(CosError::Filter(crate::filters::FilterError::LimitExceeded(limit).to_string()));
             }
@@ -898,7 +902,16 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(limit)?;
+        let data = match readable.decoded_within_each_counted(limit, total) {
+            Ok((data, _, n)) => {
+                *spent = n;
+                data
+            }
+            Err((e, n)) => {
+                *spent = if matches!(e, crate::filters::FilterError::LimitExceeded(_)) { n.saturating_add(limit).min(total) } else { n };
+                return Err(CosError::Filter(e.to_string()));
+            }
+        };
         let mut lx = Lexer::new(&data, 0);
         let mut index = Vec::with_capacity(n.min(data.len() / 2));
         for _ in 0..n {

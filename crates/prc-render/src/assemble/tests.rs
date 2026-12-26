@@ -77,12 +77,13 @@ fn auxiliary_mesh_entries_and_mesh_count_are_budgeted() {
     heavy.triangle_normals = vec![[0, 0, 0]; 3];
     heavy.triangle_styles = vec![craft_prc::TriangleStyle::default(); 4];
     heavy.triangle_uvs = vec![vec![None; 5], vec![Some([0, 1, 2]); 6]];
-    // 2 faces + 3 triangle_normals + 4 triangle_styles + 2 uv sets + (5 + 6) uv entries = 22.
+    // 2 faces + 2 uv sets + (5 + 6) uv entries = 15. The triangle ceiling bounds the normals and
+    // styles, so they take nothing from this one.
     let mut b = Budget::default();
     b.spend(&heavy).unwrap();
-    assert_eq!((b.meshes, b.triangles, b.vertices, b.entries), (1, 0, 0, 22));
+    assert_eq!((b.meshes, b.triangles, b.vertices, b.entries), (1, 0, 0, 15));
 
-    let mut exact = Budget { entries: MAX_ASSEMBLED_ENTRIES - 22, ..Default::default() };
+    let mut exact = Budget { entries: MAX_ASSEMBLED_ENTRIES - 15, ..Default::default() };
     assert!(exact.spend(&heavy).is_ok());
     assert_eq!(exact.entries, MAX_ASSEMBLED_ENTRIES);
     assert_eq!(exact.spend(&heavy), Err(RenderError::TooManyMeshEntries));
@@ -91,6 +92,8 @@ fn auxiliary_mesh_entries_and_mesh_count_are_budgeted() {
     let mut overflow = Budget { entries: usize::MAX, ..Default::default() };
     assert_eq!(overflow.spend(&heavy), Err(RenderError::TooManyMeshEntries));
 
+    // Every placement the decoder allows can be a mesh.
+    assert_eq!(MAX_ASSEMBLED_MESHES, 1 << 20);
     let empty = TriangleMesh::default();
     let mut at_mesh_limit = Budget { meshes: MAX_ASSEMBLED_MESHES - 1, ..Default::default() };
     assert!(at_mesh_limit.spend(&empty).is_ok());
