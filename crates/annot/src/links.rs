@@ -152,12 +152,25 @@ fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
     o.map(|o| doc.resolve(o)).and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect())).unwrap_or_default()
 }
 
-/// Index the distinct pages from `page_refs` only as far as link destinations require.
-/// Repeated lookups share one pass. Documents without page links allocate no index.
-fn page_lookup(pages: impl Iterator<Item = ObjRef>) -> impl FnMut(ObjRef) -> Option<usize> {
+/// A few direct scans cost less than indexing every page for a single distant link.
+/// Cache those destinations (including misses) on the stack. Further targets share
+/// one lazy pass over the distinct page references.
+fn page_lookup(pages: impl Iterator<Item = ObjRef> + Clone) -> impl FnMut(ObjRef) -> Option<usize> {
+    let mut direct = [None; 8];
     let mut numbers = HashMap::new();
-    let mut remaining = pages.enumerate();
+    let mut remaining = pages.clone().enumerate();
     move |target| {
+        for slot in &mut direct {
+            match *slot {
+                Some((page, number)) if page == target => return number,
+                Some(_) => continue,
+                None => {
+                    let number = pages.clone().position(|page| page == target);
+                    *slot = Some((target, number));
+                    return number;
+                }
+            }
+        }
         numbers.get(&target).copied().or_else(|| {
             remaining.find_map(|(index, page)| {
                 numbers.insert(page, index);
@@ -687,11 +700,17 @@ mod tests {
     }
 
     #[test]
-    fn link_destinations_visit_each_page_at_most_once() {
+    fn sparse_destinations_cache_hits_and_misses_before_one_lazy_index_pass() {
         let visits = Cell::new(0);
         let pages = [ObjRef::new(9, 0), ObjRef::new(3, 1), ObjRef::new(7, 0)];
         let mut lookup = page_lookup(pages.into_iter().inspect(|_| visits.set(visits.get() + 1)));
         assert_eq!(visits.get(), 0);
+        for id in 10..18 {
+            let missing = ObjRef::new(id, 0);
+            assert_eq!(lookup(missing), None);
+            assert_eq!(lookup(missing), None);
+        }
+        assert_eq!(visits.replace(0), 8 * pages.len(), "only distinct misses scan the page list");
         assert_eq!(lookup(pages[0]), Some(0));
         assert_eq!(lookup(pages[0]), Some(0));
         assert_eq!(visits.get(), 1);
@@ -699,6 +718,24 @@ mod tests {
         assert_eq!(lookup(ObjRef::new(3, 0)), None);
         assert_eq!(lookup(pages[1]), Some(1));
         assert_eq!(visits.get(), pages.len());
+    }
+
+    #[test]
+    fn repeated_and_cyclic_kids_keep_page_numbers_after_a_bad_destination() {
+        let mut doc = two_page_doc(
+            "[<< /Subtype /Link /Rect [0 0 5 5] /Dest [5 0 R /Fit] >> \
+              << /Subtype /Link /Rect [0 0 5 5] /A << /S /GoTo /D [4 0 R /Fit] >> >> \
+              << /Subtype /Link /Rect [0 0 5 5] /Dest [4 0 R /Fit] >> \
+              << /Subtype /Link /Rect [0 0 5 5] /A << /S /GoTo /D [3 0 R /Fit] >> >>]",
+        );
+        doc.update_dict(ObjRef::new(2, 0), |pages| {
+            let kids = [3, 3, 2, 4, 3].map(|id| Object::Ref(ObjRef::new(id, 0)));
+            pages.set(b"Kids".to_vec(), Object::Array(kids.to_vec()));
+        })
+        .unwrap();
+        let actions: Vec<_> = list(&doc).into_iter().map(|item| item.action).collect();
+        let page = |page| LinkAction::Page { page, zoom: LinkZoom::FitPage };
+        assert_eq!(actions, [LinkAction::Other("named destination".into()), page(1), page(1), page(0)]);
     }
 
     #[test]
