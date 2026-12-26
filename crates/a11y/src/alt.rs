@@ -283,16 +283,9 @@ pub(crate) fn content_bboxes(doc: &Document, page: &Dict, ids: &HashSet<i64>) ->
                     *t = m.then(&top);
                 }
             }
-            b"BMC" => {
+            b"BMC" | b"BDC" => {
                 if marks.len() < MAX_SAVED {
-                    marks.push(Mark { id: None, drawn: None });
-                } else {
-                    untracked += 1;
-                }
-            }
-            b"BDC" => {
-                if marks.len() < MAX_SAVED {
-                    let id = bdc_mcid(doc, &props, &op).filter(|n| ids.contains(n));
+                    let id = if op.op == b"BDC" { bdc_mcid(doc, &props, &op).filter(|n| ids.contains(n)) } else { None };
                     matching += usize::from(id.is_some());
                     marks.push(Mark { id, drawn: None });
                 } else {
@@ -761,6 +754,14 @@ mod tests {
         tag.set(b"K".to_vec(), exact);
         assert!(!has_child_structure(&dag, &tag));
 
+        // Indirect Ref chain crosses MAX_DEPTH (kills `+` -> `*` on Object::Ref depth increment).
+        let mut ref_chain = dag.add(Object::Int(0));
+        for _ in 0..257 {
+            ref_chain = dag.add(Object::Ref(ref_chain));
+        }
+        tag.set(b"K".to_vec(), Object::Ref(ref_chain));
+        assert!(has_child_structure(&dag, &tag));
+
         tag.set(b"K".to_vec(), Object::Array(vec![Object::Int(0); 99_999]));
         assert!(!has_child_structure(&dag, &tag));
         tag.set(b"K".to_vec(), Object::Array(vec![Object::Int(0); 100_000]));
@@ -769,10 +770,11 @@ mod tests {
 
     #[test]
     fn content_bboxes_bounds_q_and_marked_content_stacks() {
+        // 0. Leading unmatched `Q` when ctm.len() == 1 must keep the base matrix so `cm` shifts by +5.
         // 1. At exact MAX_SAVED (256) q saves, cm inside the 256th save is restored by Q;
         //    at 257 q saves, the 257th is unsaved so cm leaks onto ctm[256] after its Q,
-        //    and all 257 Qs unwind cleanly back to identity.
-        let mut ops = String::from("/Figure << /MCID 0 >> BDC 0 0 99 99 re n ");
+        //    and all 257 Qs unwind cleanly back to the base (+5) matrix.
+        let mut ops = String::from("Q 1 0 0 1 5 0 cm /Figure << /MCID 0 >> BDC 0 0 99 99 re n ");
         for _ in 0..256 {
             ops.push_str("q ");
         }
@@ -790,7 +792,9 @@ mod tests {
         for _ in 0..255 {
             ops.push_str("EMC ");
         }
-        ops.push_str("10 20 m 30 40 l 0 0 0 0 50 60 c S EMC");
+        // Close MCID 0, then draw a huge rect outside it: if `untracked -= 1` failed to unwind
+        // back to 0, MCID 0 would remain open and absorb `0 0 90 90 re f`.
+        ops.push_str("10 20 m 30 40 l 0 0 0 0 50 60 c S EMC 0 0 90 90 re f");
         let doc = pdf(
             &[
                 "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
@@ -805,10 +809,10 @@ mod tests {
         );
         let figs = figures(&doc);
         assert_eq!(figs.len(), 2);
-        // If the 256th q failed to save, the +100 shift would expand x2 to 110; if unsaved failed
-        // to protect ctm[256], the 257th Q would drop +60 (x2=50) or keep +60 past all Qs (x2=110);
-        // if `n` drew, bbox would reach 99.
-        assert_eq!(figs[0].bbox, Some([0.0, 0.0, 70.0, 60.0]));
+        // Base matrix has +5 X translation (proving leading Q did not pop ctm[0]); if the 256th q
+        // failed to save, +100 expands x2 to 115; if unsaved failed, x2 is 55 or 115; if `n` drew,
+        // bbox reaches 104; if untracked EMC failed to close MCID 0, trailing rect expands to 95.
+        assert_eq!(figs[0].bbox, Some([5.0, 0.0, 75.0, 60.0]));
         assert_eq!(figs[1].bbox, None);
     }
 }

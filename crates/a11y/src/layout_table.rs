@@ -488,6 +488,64 @@ mod tests {
         let table4_ref = table_doc_with_k(&mut d4, Object::Ref(huge));
         assert_eq!(layout_table_to_blocks(&mut d4, table4_ref), Err(LayoutTableError::TooLarge));
     }
+
+    #[test]
+    fn has_tags_and_convert_kids_enforce_depth_indirect_arrays_and_tag_guard() {
+        let mut d = Document::new_empty();
+        let mut p_tag = Dict::new();
+        p_tag.set(b"S".to_vec(), Object::name("P"));
+        let p_ref = d.add(Object::Dict(p_tag.clone()));
+        let mut mcr = Dict::new();
+        mcr.set(b"Type".to_vec(), Object::name("MCR"));
+        mcr.set(b"MCID".to_vec(), Object::Int(0));
+        let mcr_ref = d.add(Object::Dict(mcr));
+        let arr_with_p = d.add(Object::Array(vec![Object::Ref(p_ref)]));
+
+        // Build indirect Ref->Array chains:
+        // - `half_deep` (MAX_DEPTH/2 + 1 layers) crosses MAX_DEPTH only when BOTH `Ref` (line 90)
+        //   and `Array` (line 78) increment depth by +1 (kills `+ -> *` at either site).
+        // - `deep_indirect` (MAX_DEPTH + 1 layers) crosses MAX_DEPTH in `convert_kids` (kills `+ -> *`).
+        let mut half_deep = arr_with_p;
+        for _ in 0..(MAX_DEPTH / 2) {
+            half_deep = d.add(Object::Array(vec![Object::Ref(half_deep)]));
+        }
+        let mut deep_indirect = half_deep;
+        for _ in (MAX_DEPTH / 2)..=MAX_DEPTH {
+            deep_indirect = d.add(Object::Array(vec![Object::Ref(deep_indirect)]));
+        }
+
+        // Direct nested Array of depth MAX_DEPTH (exact limit) vs MAX_DEPTH + 1 (over limit).
+        let mut exact_direct = Object::Dict(p_tag.clone());
+        for _ in 0..MAX_DEPTH {
+            exact_direct = Object::Array(vec![exact_direct]);
+        }
+        let over_direct = Object::Array(vec![exact_direct.clone()]);
+
+        let mut retag = Retag {
+            doc: &d,
+            role_map: Dict::new(),
+            queue: Vec::new(),
+            changed: 0,
+            visits: 0,
+            unchanged_arrays: HashSet::new(),
+            rewritten_arrays: HashSet::new(),
+        };
+        // Indirect array holding a tag returns true at depth 0 (kills deleting `array @ Object::Array(_)`).
+        assert_eq!(retag.has_tags(&Object::Ref(arr_with_p), 0, &mut HashSet::new()), Ok(true));
+        // Direct nested array exact boundary: MAX_DEPTH succeeds, MAX_DEPTH + 1 and + 2 return false.
+        assert_eq!(retag.has_tags(&exact_direct, 0, &mut HashSet::new()), Ok(true));
+        assert_eq!(retag.has_tags(&over_direct, 0, &mut HashSet::new()), Ok(false));
+        assert_eq!(retag.has_tags(&Object::Dict(p_tag), MAX_DEPTH + 2, &mut HashSet::new()), Ok(false));
+        // Indirect Ref->Array chain stops at MAX_DEPTH in has_tags and returns TooLarge in convert_kids.
+        assert_eq!(retag.has_tags(&Object::Ref(half_deep), 0, &mut HashSet::new()), Ok(false));
+        assert_eq!(retag.convert_kids(&Object::Ref(deep_indirect), 0), Err(LayoutTableError::TooLarge));
+        // Indirect dict without `/S` (MCR) must not be queued by `convert_kids` (kills `d.contains(b"S") -> true`).
+        retag.queue.clear();
+        assert_eq!(retag.convert_kids(&Object::Ref(mcr_ref), 0), Ok(Object::Ref(mcr_ref)));
+        assert!(retag.queue.is_empty());
+        assert_eq!(retag.convert_kids(&Object::Ref(p_ref), 0), Ok(Object::Ref(p_ref)));
+        assert_eq!(retag.queue, vec![p_ref]);
+    }
 }
 
 #[cfg(test)]
