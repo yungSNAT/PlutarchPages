@@ -21,5 +21,3 @@ toml = "1"
 # fork-check reads Rust source as tokens and items, with byte offsets.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 syn = { version = "3", features = ["full", "visit"] }
-# The demo-PDF time stamp goes through chrono (no hand-rolled calendar code).
-chrono = { workspace = true }
