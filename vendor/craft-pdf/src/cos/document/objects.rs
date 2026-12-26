@@ -71,13 +71,34 @@ impl Document {
     /// ends only ever increase. Empty for a reconstructed file.
     pub fn revision_ends(&self) -> Vec<usize> {
         let d = &self.data[..];
-        let mut ends: Vec<usize> = Vec::with_capacity(self.revisions.len());
-        for r in self.revisions.iter() {
+        if self.revisions.is_empty() {
+            return Vec::new();
+        }
+        let start_of = |r: &super::xref::Revision| {
             let shift = if r.header_relative { self.header_offset } else { 0 };
-            let from = (r.xref_offset as usize).saturating_add(shift).min(d.len());
-            let Some(at) = d[from..].windows(5).position(|w| w == b"%%EOF") else { continue };
-            let mut end = from + at + 5;
-            while end < d.len() && matches!(d[end], b'\r' | b'\n') && end - (from + at + 5) < 2 {
+            usize::try_from(r.xref_offset).unwrap_or(d.len()).saturating_add(shift).min(d.len())
+        };
+        let mut order: Vec<(usize, usize)> = self.revisions.iter().enumerate().map(|(i, r)| (start_of(r), i)).collect();
+        order.sort_unstable();
+        let mut found = vec![None; self.revisions.len()];
+        let mut cursor = 0usize;
+        let mut cached: Option<usize> = None;
+        for (from, i) in order {
+            let at = match cached {
+                Some(p) if p >= from => Some(p),
+                _ => {
+                    let next = find(d, b"%%EOF", from.max(cursor), d.len());
+                    cursor = next.map_or(d.len(), |p| p + 5);
+                    cached = next;
+                    next
+                }
+            };
+            found[i] = at;
+        }
+        let mut ends: Vec<usize> = Vec::with_capacity(self.revisions.len());
+        for at in found.into_iter().flatten() {
+            let mut end = at + 5;
+            while end < d.len() && matches!(d[end], b'\r' | b'\n') && end - (at + 5) < 2 {
                 end += 1;
             }
             match ends.last_mut() {
@@ -415,7 +436,8 @@ impl Document {
         let p = s.dict.get(b"DecodeParms")?;
         let crypt = |f: &Object| matches!(f.as_name(), Some(b"Crypt"));
         let filters: Vec<bool> = match s.dict.get(b"Filter") {
-            Some(Object::Array(a)) => a.iter().map(crypt).collect(),
+            Some(Object::Array(a)) if a.len() <= crate::filters::MAX_CHAIN + 1 => a.iter().map(crypt).collect(),
+            Some(Object::Array(_)) => return None,
             Some(f) => vec![crypt(f)],
             None => Vec::new(),
         };
@@ -837,12 +859,19 @@ impl Document {
     }
 
     pub(super) fn objstm(&self, num: u32) -> Result<Arc<ObjStm>, CosError> {
+        self.objstm_within(num, self.stream_limit)
+    }
+
+    pub(super) fn objstm_within(&self, num: u32, limit: usize) -> Result<Arc<ObjStm>, CosError> {
         // An edited or freed stream is this document's alone: clones share the parsed streams.
         let edited = self.overlay.contains_key(&num);
         if !edited
             && let Some(s) = self.objstms.lock().map_err(|_| CosError::Poisoned)?.get(&num)
             && !s.reads.touch(&self.overlay)
         {
+            if s.data.len() > limit {
+                return Err(CosError::Filter(crate::filters::FilterError::LimitExceeded(limit).to_string()));
+            }
             note_read(num, Some(&s.reads));
             return Ok(s.clone());
         }
@@ -869,9 +898,9 @@ impl Document {
         let readable = crate::cos::security::following(Cow::Borrowed(s), || self.with_direct_parms(s));
         #[cfg(test)]
         super::tests::OBJSTM_DECODES.with(|decodes| decodes.set(decodes.get() + 1));
-        let data = readable.decoded_within(self.stream_limit)?;
+        let data = readable.decoded_within(limit)?;
         let mut lx = Lexer::new(&data, 0);
-        let mut index = Vec::with_capacity(n);
+        let mut index = Vec::with_capacity(n.min(data.len() / 2));
         for _ in 0..n {
             let (Some(Object::Int(onum)), Some(Object::Int(off))) = (lx.object().ok(), lx.object().ok()) else { break };
             index.push(objstm_member(onum, off, first, data.len()));

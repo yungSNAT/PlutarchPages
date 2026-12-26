@@ -1,21 +1,24 @@
 # Releasing PdfCraft
 
-A release is made from a tag and the `release` branch. Pushing the `release` branch runs
-`.github/workflows/release.yml`. It builds and tests the packages for macOS, Windows, Linux, FreeBSD
-and the web, signs every file with Sigstore, and creates a **draft** GitHub Release named
-`PlutarchPages v<version>`. Nobody sees a draft until a maintainer publishes it. The workflow does
-not create the tag: a person does, before pushing `release`.
+A release is made from a signed annotated tag (`v<version>`), enforced by maintainer policy and
+repository rulesets rather than the workflow script. Pushing a `v*` tag runs
+`.github/workflows/release.yml` on `refs/tags/v<version>`. It builds and tests the packages for
+macOS, Windows, Linux, FreeBSD and the web, generates a validated repository source-tree `SPDX-2.3`
+SBOM (`pdfcraft-v<version>.spdx.json`; excludes optional build inputs fetched separately such as
+`craft-fonts`, `craft-i18n` and OCR models), signs every file with Sigstore, records build
+provenance and SBOM attestations bound to `refs/tags/v<version>`, and creates a **draft** GitHub
+Release named `PlutarchPages v<version>`. Nobody sees a draft until a maintainer publishes it.
 
 The workflow builds the packages without platform certificates (no Authenticode or Developer ID
-signing, no notarisation). What it adds is a Sigstore bundle per file, a build provenance
-attestation and `SHA256SUMS.txt`.
+signing, no notarisation). What it adds is a Sigstore bundle per file, a validated SPDX-2.3 SBOM,
+tag-bound build provenance and SBOM attestations and `SHA256SUMS.txt`.
 
 The pipeline was ported from PhotoCraft's. User-facing names say **PdfCraft**; files, binaries and
 ids stay lowercase (`pdfcraft-<version>-<platform>-<arch>.<ext>`, `ai.storyteller.pdfcraft`).
 
 ## Cutting a release
 
-This is the sequence used for v0.23.0 and v0.24.0.
+This is the sequence for cutting a release.
 
 1. **Open a version-bump pull request.** It changes only `Cargo.toml` and `Cargo.lock` (see #418).
    The version lives only in `[workspace.package] version` in the root `Cargo.toml`:
@@ -28,47 +31,53 @@ This is the sequence used for v0.23.0 and v0.24.0.
    Before merging, its hosted checks must pass and so must a release dry run. A push to a
    `ryan/release-*` branch is a dry run (see **Test runs** below).
 2. **Merge it and wait for `ci.yml` on `main`.** The run for the merge commit must pass. The
-   workflow's `version` job refuses a push to `release` whose commit has no passing `ci.yml` run on
-   `main`.
-3. **Tag the merge commit.** Set `merge_sha` to the full commit ID from the passing run in step 2.
-   Use the release version in place of `0.3.0` in these commands.
+   workflow's `version` job refuses a `v*` tag whose commit has no passing `ci.yml` run on `main`,
+   or whose tag name does not match `Cargo.toml`.
+3. **Tag the merge commit and push the tag.** Set `merge_sha` to the full commit ID from the
+   passing run in step 2. Use the release version in place of `0.3.0` in these commands.
 
    ```sh
    git tag -s -a v0.3.0 -m "PdfCraft v0.3.0" "${merge_sha:?}"
    git push origin v0.3.0
    ```
-4. **Fast-forward the protected `release` branch to the same commit.** Never force it:
-   `git push origin "${merge_sha:?}:refs/heads/release"`. A merge commit made on `release` would have no `ci.yml`
-   run on `main` and would stop at step 2's check.
-5. **Wait for the draft.** The workflow builds and tests every package, which takes about an hour.
-   The `draft` job refuses a tag that sits on any other commit than the one pushed, and refuses a
-   version that is already published. It writes `SHA256SUMS.txt`, signs it and every package, creates
-   the draft `PlutarchPages v0.3.0` targeting the pushed commit with the notes generated from the
-   merged PRs, then attests the files. Versions with a pre-release suffix (`-rc.1`) are marked as
-   pre-releases. The Windows x64 install test sometimes fails for reasons unrelated to the change;
-   re-run the failed jobs.
-6. **Check the draft** before publishing:
-   - the asset names match the previous release's, apart from the version;
-   - `sha256sum -c SHA256SUMS.txt` passes in a directory holding the downloaded assets;
-   - `gh attestation verify <file> --repo yungSNAT/PlutarchPages` passes for a few packages.
+
+   Optionally fast-forward the protected `release` branch pointer (`git push origin "${merge_sha:?}:refs/heads/release"`)
+   afterwards for reference; pushing the tag itself triggers the workflow so attestations carry
+   `refs/tags/v0.3.0`.
+4. **Wait for the draft.** The workflow builds and tests every package and generates the SPDX-2.3
+   SBOM, which takes about an hour. The `draft` job refuses a tag that sits on any other commit
+   than the one built, and refuses a version that is already published. It writes `SHA256SUMS.txt`,
+   signs it, the SBOM and every package, creates the draft `PlutarchPages v0.3.0` targeting the
+   tagged commit with the notes generated from the merged PRs, then attests provenance and the SBOM.
+   Versions with a pre-release suffix (`-rc.1`) are marked as pre-releases. The Windows x64 install
+   test uploads `windows-install-stage-log` even on failure; re-run failed jobs if a runner flakes.
+5. **Check the draft** before publishing:
+   - the asset names match the previous release's, apart from the version (64 assets: 30 packages,
+     `pdfcraft-v<v>.spdx.json`, `SHA256SUMS.txt` and their 32 `.sigstore.json` bundles; up from 62
+     before the SBOM was added);
+   - `sha256sum --strict -c SHA256SUMS.txt` passes in a directory holding the downloaded assets;
+   - `gh attestation verify <file> --repo yungSNAT/PlutarchPages --source-ref refs/tags/v<v>` passes
+     for sample packages, `SHA256SUMS.txt` and `pdfcraft-v<v>.spdx.json`;
+   - `gh attestation verify <package> --repo yungSNAT/PlutarchPages --source-ref refs/tags/v<v> --predicate-type https://spdx.dev/Document/v2.3`
+     passes for sample packages.
 
    If the attestation step failed, re-run the `draft` job before publishing: the draft then exists
    without attestations.
-7. **Publish** the draft in the GitHub UI, or through the API. In the API, send `tag_name` with
+6. **Publish** the draft in the GitHub UI, or through the API. In the API, send `tag_name` with
    `draft=false` in the same request. Sending `draft=false` alone renamed the v0.24.0 release to
    `untagged-…` and created a stray tag of that name, which then had to be repaired.
-8. **VirusTotal.** Publishing starts `.github/workflows/virustotal.yml`, which uploads each file and
+7. **VirusTotal.** Publishing starts `.github/workflows/virustotal.yml`, which uploads each file and
    links the reports in the release notes. To run it by hand for a published tag, use
    *Actions ▸ VirusTotal ▸ Run workflow* with the `tag` input.
 
-Pushing to `release` again before you publish rebuilds the same draft and replaces its assets. Once
-the draft is published, the workflow refuses to touch that version again, so bump it first.
+Re-running the tag workflow before you publish rebuilds the same draft and replaces its assets.
+Once the draft is published, the workflow refuses to touch that version again, so bump it first.
 
 **Test runs:** a push to a `ryan/release-*` branch, a manual run (*Actions ▸ Release ▸ Run workflow*)
 on any branch and the nightly schedule are **dry runs**. They build and test the same packages but
 skip the CI-on-`main` check and the `draft` job, so nothing is signed or published. A full run takes
 300 to 700 runner-minutes (macOS counted at 10), so make one full dry run of the commit before
-pushing to `release`: a push to `ryan/release-*`, or a manual run with `targets` empty. The optional
+tagging a release: a push to `ryan/release-*`, or a manual run with `targets` empty. The optional
 `targets` input (`windows linux macos riscv64 freebsd web`; `linux` includes Flatpak and Arch) limits
 a manual run to the packages being worked on; the package-list check is skipped for such a run. The
 optional `version` input (such as `0.3.0-rc.1`) overrides `Cargo.toml` for that run only; each job
