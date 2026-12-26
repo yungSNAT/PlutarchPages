@@ -169,7 +169,7 @@ impl Document {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
         if !ok {
-            doc.reconstruct(&mut log)?;
+            doc.reconstruct(&credentials, &mut log)?;
         }
         // Header generations are plaintext, including in encrypted files. Inspect only the
         // bounded headers, not object bodies, and retain the compact xref representation.
@@ -217,7 +217,7 @@ impl Document {
         !catalog.get(b"Pages").is_some_and(|pages| matches!(&*self.resolve(pages), Object::Dict(_))) && earlier_sections(&self.data)
     }
 
-    fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
+    pub(super) fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
         // Authentication can change how the same input is decoded.
         self.source_identity = Arc::new(());
         let (num, dict) = match enc {
