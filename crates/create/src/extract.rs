@@ -969,5 +969,9 @@ mod tests {
         assert!(unpack(&[], usize::MAX, 1, 2, 1).is_none());
         assert!(unpack(&[], usize::MAX, 2, 1, 8).is_none());
         assert!(unpack(&[], 1, usize::MAX, 2, 8).is_none());
+        // Exactly the bytes the size needs are enough, more are ignored and fewer are refused.
+        assert_eq!(unpack(&[7, 8], 2, 1, 1, 8), Some(vec![7, 8]));
+        assert_eq!(unpack(&[7, 8, 9], 2, 1, 1, 8), Some(vec![7, 8]));
+        assert_eq!(unpack(&[7], 2, 1, 1, 8), None);
     }
 }

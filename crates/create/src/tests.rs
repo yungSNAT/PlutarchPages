@@ -106,6 +106,16 @@ fn image_resolution_override_changes_size_without_resampling() {
 }
 
 #[test]
+fn an_image_larger_than_a_pdf_page_is_scaled_down_in_proportion() {
+    let img = craft_image_codecs::Image::from_u8(400, 100, craft_image_codecs::ChannelLayout::Rgb, vec![200; 400 * 100 * 3]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    // 400×100 px at 1 dpi is 28,800×7,200 pt: halved, its width is the largest a page allows.
+    let doc = reopen(&from_images_with_resolution(&[("wide.png".into(), png)], ImageResolution::Dpi(1.0)).unwrap());
+    let m = media(&pages(&doc)[0]);
+    assert!((m[2] - MAX_SIDE).abs() < 0.001 && (m[3] - MAX_SIDE / 4.0).abs() < 0.001, "{m:?}");
+}
+
+#[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
     let doc = reopen(&from_text("notes", &format!("{long}\u{c}After a form feed"), LETTER, 11.0).unwrap());

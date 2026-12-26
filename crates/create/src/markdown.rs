@@ -50,10 +50,8 @@ impl State {
             alt.push_str(t);
             return;
         }
-        if let Some((_, row, cell)) = self.table.as_mut() {
-            if row.len() < MAX_COLUMNS {
-                cell.push_str(t);
-            }
+        if let Some((_, _, cell)) = self.table.as_mut() {
+            cell.push_str(t);
             return;
         }
         let link = self.links.last().cloned().flatten();
@@ -262,6 +260,10 @@ mod tests {
         assert_eq!(p.first().map(String::as_str), Some("Title"));
         assert!(p.contains(&"Some em and strong and code with a link.".to_string()), "{p:?}");
         assert!(b.iter().any(|b| matches!(b, Block::Rule)));
+        let face_of =
+            |text: &str| b.iter().find_map(|b| if let Block::Para(p) = b { p.spans.iter().find(|s| s.text == text).map(|s| s.face) } else { None });
+        assert_eq!(face_of("em"), Some(Face::Italic));
+        assert_eq!(face_of("strong"), Some(Face::Bold));
         let items: Vec<&Para> = b
             .iter()
             .filter_map(|b| match b {
@@ -302,18 +304,9 @@ mod tests {
         let sep = format!("|{}|\n", vec!["---"; MAX_COLUMNS + 5].join("|"));
         let body = format!("|{}|\n", (0..MAX_COLUMNS + 5).map(|i| format!("r{i}")).collect::<Vec<_>>().join("|"));
         let wide_md = blocks(&format!("{hdr}{sep}{body}"));
-        let tables: Vec<_> = wide_md
-            .iter()
-            .filter_map(|b| match b {
-                Block::Table(t) => Some(t),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(tables.len(), 1);
-        assert_eq!(tables[0].rows.len(), 2);
-        assert_eq!(tables[0].rows[0].len(), MAX_COLUMNS);
-        assert_eq!(tables[0].rows[1].len(), MAX_COLUMNS);
-        assert_eq!(tables[0].rows[0][0], "c0");
-        assert_eq!(tables[0].rows[1][0], "r0");
+        let [Block::Table(table)] = wide_md.as_slice() else { panic!("one table and nothing else") };
+        assert_eq!(table.rows.iter().map(Vec::len).collect::<Vec<_>>(), [MAX_COLUMNS, MAX_COLUMNS]);
+        assert_eq!((table.rows[0][0].as_str(), table.rows[1][0].as_str()), ("c0", "r0"));
+        assert_eq!(table.rows[1][MAX_COLUMNS - 1], format!("r{}", MAX_COLUMNS - 1));
     }
 }

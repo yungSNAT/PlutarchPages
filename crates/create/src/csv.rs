@@ -146,13 +146,12 @@ fn parse(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>, usize, 
             _ => push_char(&mut field, &mut field_chars, c, keep),
         }
     }
-    if field_chars > 0 || col_count > 0 {
-        if col_count < MAX_COLUMNS {
-            row.push(field);
-        }
-        col_count = col_count.saturating_add(1);
-        end_row(&mut row, &mut col_count, &mut rows, &mut dropped, &mut max_seen_cols, max_rows);
+    // The last record needs no line break. After one, this is a blank line, which `end_row` skips.
+    if col_count < MAX_COLUMNS {
+        row.push(field);
     }
+    col_count = col_count.saturating_add(1);
+    end_row(&mut row, &mut col_count, &mut rows, &mut dropped, &mut max_seen_cols, max_rows);
     (rows, dropped, max_seen_cols)
 }
 
@@ -197,6 +196,19 @@ mod tests {
         let (rows, dropped, _) = parse("a,\"b, with comma\",c\r\n1,\"two\nlines\",\"say \"\"hi\"\"\"\n\nlast", ',', 10);
         assert_eq!(dropped, 0);
         assert_eq!(rows, vec![vec!["a", "b, with comma", "c"], vec!["1", "two\nlines", "say \"hi\""], vec!["last"]]);
+    }
+
+    #[test]
+    fn the_last_record_needs_no_line_break() {
+        for text in ["a,b", "a,b\n", "a,b\r\n"] {
+            assert_eq!(parse(text, ',', 10), (vec![vec!["a".to_string(), "b".into()]], 0, 2), "{text:?}");
+        }
+        // A trailing delimiter still ends in an empty cell, and a row past the cap is still counted.
+        assert_eq!(parse("a,", ',', 10), (vec![vec!["a".to_string(), String::new()]], 0, 2));
+        assert_eq!(parse("a\nb", ',', 1), (vec![vec!["a".to_string()]], 1, 1));
+        // The end of the text is not a row of its own, kept or dropped.
+        assert_eq!(parse("a\n", ',', 1), (vec![vec!["a".to_string()]], 0, 1));
+        assert_eq!(parse("", ',', 10), (vec![], 0, 0));
     }
 
     #[test]
