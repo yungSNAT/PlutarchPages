@@ -1,5 +1,5 @@
 use super::commands::{parse_dpi, read};
-use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag_for, positional, validate_options};
+use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag_for, has_flag_for, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
 };
@@ -49,7 +49,7 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     };
     // `--edit` (fuzzing): also run our own object layer end to end, with no panic safety net,
     // so a panic in cos shows up as a crash of this process.
-    if args.iter().any(|a| a == "--edit") {
+    if has_flag_for(args, CHECK_ONE_OPTIONS, "--edit") {
         edit_round_trip(&bytes);
     }
     let line = serde_json::json!({ "file": path, "status": status, "pages": pages, "failed_pages": failed, "warnings": warnings,
