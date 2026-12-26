@@ -556,19 +556,14 @@ mod tail_cov_tests {
         assert_eq!(ip.block(&list_body).err().as_deref(), Some(RAN_TOO_LONG));
 
         // `resolveNodes` and `resolveNode` search under the same budget and give the same error.
-        let bodies = [
-            r#"Count(xfa.resolveNodes("row[*]..keep"))"#,
-            r#"Count($form.resolveNodes("row[*]..keep"))"#,
-            r#"Count(xfa.resolveNode("row[*]..keep"))"#,
-        ]
-        .map(|s| parse(s).unwrap());
-        for body in &bodies {
-            assert_eq!(ip.block(body).err().as_deref(), Some(RAN_TOO_LONG));
-        }
-        let mut ip = interp(&mut h_ok);
-        for body in &bodies {
-            let (_, c) = ip.block(body).unwrap();
-            assert_eq!(ip.to_num(&c), 1.0);
+        // The first always gives a list, the second the one node it finds.
+        let mut enough = interp(&mut h_ok);
+        for (call, list) in [("xfa.resolveNodes", true), ("$form.resolveNodes", true), ("xfa.resolveNode", false), ("$form.resolveNode", false)] {
+            let body = parse(&format!(r#"{call}("row[*]..keep")"#)).unwrap();
+            assert_eq!(ip.block(&body).err().as_deref(), Some(RAN_TOO_LONG), "{call}");
+            let (_, found) = enough.block(&body).unwrap();
+            assert_eq!(matches!(found, Val::List(_)), list, "{call}");
+            assert_eq!(enough.to_str(&found), "found", "{call}");
         }
 
         // Descendant visits charge the interpreter's step budget: 30 misses over 1,000 nodes
