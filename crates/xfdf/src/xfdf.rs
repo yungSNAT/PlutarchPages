@@ -16,37 +16,37 @@ use craft_xfdf::grammar::{
 /// their own, and those copy too.
 fn annots_with_replies(doc: &Document, which: &[(usize, usize)]) -> HashSet<(usize, usize)> {
     let pages = pdfcraft_model::pages(doc);
-    let annots = |p: &pdfcraft_model::Page| -> Vec<Object> {
-        p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default()
-    };
-    /// An annotation's position, its reference (when it has one) and its parent's (`/IRT`).
-    struct Entry {
-        pos: (usize, usize),
-        obj: Option<ObjRef>,
-        parent: Option<ObjRef>,
-    }
-    let all: Vec<Entry> = pages
-        .iter()
-        .enumerate()
-        .flat_map(|(pi, p)| {
-            annots(p).into_iter().enumerate().map(move |(ai, a)| {
-                let parent = doc.resolve(&a).as_dict().and_then(|d| d.get(b"IRT")).and_then(Object::as_ref);
-                Entry { pos: (pi, ai), obj: a.as_ref(), parent }
-            })
-        })
-        .collect();
-    let mut set: HashSet<(usize, usize)> = which.iter().copied().filter(|w| all.iter().any(|e| e.pos == *w)).collect();
-    // Replies point at their parent through /IRT: a pass per reply depth, bounded by the count.
-    for _ in 0..all.len() {
-        let before = set.len();
-        let parents: HashSet<ObjRef> = all.iter().filter(|e| set.contains(&e.pos)).filter_map(|e| e.obj).collect();
-        for e in &all {
-            if e.parent.is_some_and(|parent| parents.contains(&parent)) {
-                set.insert(e.pos);
+    let mut by_pos: HashMap<(usize, usize), Option<ObjRef>> = HashMap::new();
+    let mut children: HashMap<ObjRef, Vec<(usize, usize)>> = HashMap::new();
+    for (pi, p) in pages.iter().enumerate() {
+        let Some(list) = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) else {
+            continue;
+        };
+        for (ai, a) in list.into_iter().enumerate() {
+            let pos = (pi, ai);
+            by_pos.insert(pos, a.as_ref());
+            if let Some(parent) = doc.resolve(&a).as_dict().and_then(|d| d.get(b"IRT")).and_then(Object::as_ref) {
+                children.entry(parent).or_default().push(pos);
             }
         }
-        if set.len() == before {
-            break;
+    }
+    let mut set: HashSet<(usize, usize)> = HashSet::new();
+    let mut queue: Vec<(usize, usize)> = Vec::new();
+    for &pos in which {
+        if by_pos.contains_key(&pos) && set.insert(pos) {
+            queue.push(pos);
+        }
+    }
+    // Replies point at their parent through /IRT: DFS visits each annotation at most once.
+    while let Some(pos) = queue.pop() {
+        if let Some(Some(obj)) = by_pos.get(&pos)
+            && let Some(kids) = children.get(obj)
+        {
+            for &kid in kids {
+                if set.insert(kid) {
+                    queue.push(kid);
+                }
+            }
         }
     }
     set
@@ -337,7 +337,7 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
     if let Some(pd) = d.get(b"Popup").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
         let r = nums_of(doc, pd.get(b"Rect"));
         if r.len() == 4 {
-            let open = matches!(pd.get(b"Open"), Some(Object::Bool(true)));
+            let open = pd.get(b"Open").is_some_and(|o| matches!(&*doc.resolve(o), Object::Bool(true)));
             let _ = write!(
                 out,
                 "<popup page=\"{pi}\" rect=\"{},{},{},{}\" open=\"{}\"/>",
@@ -683,8 +683,16 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
 /// line ends and callout leader (what a copy placed elsewhere needs).
 fn translate(d: &mut Dict, dx: f64, dy: f64) {
     let shift = |o: &Object| -> Option<Object> {
-        let v: Vec<f64> = o.as_array()?.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()?;
-        Some(arr(&v.iter().enumerate().map(|(i, x)| if i % 2 == 0 { x + dx } else { x + dy }).collect::<Vec<f64>>()))
+        let moved: Option<Vec<f64>> = o
+            .as_array()?
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let v = x.as_f64()? + if i % 2 == 0 { dx } else { dy };
+                v.is_finite().then_some(v)
+            })
+            .collect();
+        Some(arr(&moved?))
     };
     for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL"] {
         if let Some(moved) = d.get(key).and_then(shift) {
@@ -725,6 +733,8 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for (i, f) in all.iter().enumerate() {
         by_name.entry(f.name.as_str()).or_insert(i);
     }
+    let mut batch: Vec<(String, FieldValue)> = Vec::new();
+    let mut unlocked: HashMap<ObjRef, u32> = HashMap::new();
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
@@ -754,16 +764,25 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
             FieldKind::PushButton | FieldKind::Signature => continue,
         };
         // Read-only fields still take imported data, as in Acrobat.
-        let ro = f.read_only();
-        if ro {
-            let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int((f.flags & !pdfcraft_forms::flags::READ_ONLY) as i64)));
+        if f.read_only() {
+            unlocked.entry(f.obj).or_insert(f.flags);
         }
-        match pdfcraft_forms::set_value(doc, name, &v) {
-            Ok(()) => report.fields += 1,
-            Err(_) => report.rejected.push(name.clone()),
-        }
-        if ro {
-            let _ = doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(f.flags as i64)));
+        batch.push((name.clone(), v));
+    }
+    if batch.is_empty() {
+        return;
+    }
+    for (&obj, &flags) in &unlocked {
+        let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int((flags & !pdfcraft_forms::flags::READ_ONLY) as i64)));
+    }
+    let results = pdfcraft_forms::set_values(doc, &batch).unwrap_or_default();
+    for (&obj, &flags) in &unlocked {
+        let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags as i64)));
+    }
+    for (i, (name, _)) in batch.into_iter().enumerate() {
+        match results.get(i) {
+            Some(Ok(())) => report.fields += 1,
+            _ => report.rejected.push(name),
         }
     }
 }
@@ -806,7 +825,7 @@ fn annot_from_xml(node: &craft_xml::El, ns: &[(String, String)], subtype: &str, 
     if let Some(c) = node.attr("interior-color").and_then(parse_hex) {
         d.set(b"IC".to_vec(), arr(&c));
     }
-    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()) {
+    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()).filter(|o| o.is_finite()) {
         d.set(b"CA".to_vec(), Object::Real(o.clamp(0.0, 1.0)));
     }
     read_format(node, &mut d);
@@ -855,7 +874,11 @@ fn annot_from_xml(node: &craft_xml::El, ns: &[(String, String)], subtype: &str, 
             "inklist" => {
                 let list: Vec<Object> = child
                     .children(craft_xml::Local("gesture"))
-                    .map(|g| arr(&g.text().split(';').flat_map(|p| csv(p).into_iter()).collect::<Vec<_>>()))
+                    .map(|g| {
+                        let mut v: Vec<f64> = g.text().split(';').flat_map(csv).collect();
+                        v.truncate(v.len() - v.len() % 2);
+                        arr(&v)
+                    })
                     .collect();
                 d.set(b"InkList".to_vec(), Object::Array(list));
             }
@@ -897,10 +920,7 @@ fn read_rich_text(rich: &craft_xml::El, ns: &[(String, String)], has_contents: b
         }
         return;
     }
-    let markup = match elements.as_slice() {
-        [el] => standalone(el, ns),
-        _ => elements.iter().map(|e| e.to_xml()).collect(),
-    };
+    let markup: String = elements.iter().map(|e| standalone(e, ns)).collect();
     // Rich text is an XML document of its own; export left its declaration out.
     d.set(b"RC".to_vec(), PdfString::text(&format!("<?xml version=\"1.0\"?>{markup}")));
     if !has_contents {
@@ -945,7 +965,66 @@ pub(crate) fn is_field(doc: &Document, x: &Dict) -> bool {
     false
 }
 
-pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result<ObjRef, DataError> {
+struct PageAnnotCache {
+    items: Vec<Option<Object>>,
+    by_name: HashMap<String, Vec<(usize, ObjRef)>>,
+    popups_by_parent: HashMap<ObjRef, Vec<usize>>,
+}
+
+/// Per-page annotation index kept across one import batch so replacing by `/NM`, dropping replaced
+/// pop-ups and appending new comments stay linear in the number of annotations.
+#[derive(Default)]
+pub(crate) struct PageAnnots {
+    pages: HashMap<ObjRef, PageAnnotCache>,
+}
+
+impl PageAnnots {
+    fn entry_mut(&mut self, doc: &Document, page_ref: ObjRef) -> &mut PageAnnotCache {
+        self.pages.entry(page_ref).or_insert_with(|| {
+            let annots: Vec<Object> = doc
+                .get(page_ref)
+                .as_dict()
+                .and_then(|p| p.get(b"Annots").cloned())
+                .map(|a| doc.resolve(&a))
+                .and_then(|a| a.as_array().cloned())
+                .unwrap_or_default();
+            let mut by_name: HashMap<String, Vec<(usize, ObjRef)>> = HashMap::new();
+            let mut popups_by_parent: HashMap<ObjRef, Vec<usize>> = HashMap::new();
+            for (idx, a) in annots.iter().enumerate() {
+                let Some(r) = a.as_ref() else { continue };
+                let held = doc.get(r);
+                let Some(x) = held.as_dict() else { continue };
+                if let Some(nm) = x.get(b"NM").and_then(|n| doc.resolve(n).as_string().map(|s| s.to_text())) {
+                    by_name.entry(nm).or_default().push((idx, r));
+                }
+                if x.name(b"Subtype") == Some(b"Popup".as_slice())
+                    && let Some(parent) = x.reference(b"Parent")
+                {
+                    popups_by_parent.entry(parent).or_default().push(idx);
+                }
+            }
+            PageAnnotCache { items: annots.into_iter().map(Some).collect(), by_name, popups_by_parent }
+        })
+    }
+
+    pub(crate) fn flush(self, doc: &mut Document) -> Result<(), DataError> {
+        for (page_ref, cache) in self.pages {
+            let kept: Vec<Object> = cache.items.into_iter().flatten().collect();
+            doc.update_dict(page_ref, |p| p.set(b"Annots".to_vec(), Object::Array(kept)))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, d: Dict) -> Result<ObjRef, DataError> {
+    let mut annots = PageAnnots::default();
+    let r = place_with(doc, page_ref, d, &mut annots)?;
+    annots.flush(doc)?;
+    Ok(r)
+}
+
+pub(crate) fn place_with(doc: &mut Document, page_ref: ObjRef, mut d: Dict, page_annots: &mut PageAnnots) -> Result<ObjRef, DataError> {
     // A redaction mark the import carries is always made visible: clear any Invisible/Hidden/NoView
     // flag so it cannot remove content the user never sees.
     if d.name(b"Subtype") == Some(b"Redact".as_slice()) {
@@ -1020,41 +1099,40 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     let marks = redact && d.contains(b"QuadPoints");
     let keep_appearance = !redact && super::appearance::has_appearance(doc, &d);
     let nm = d.get(b"NM").and_then(|n| n.as_string().map(|s| s.to_text()));
-    let annots: Vec<Object> = doc
-        .get(page_ref)
-        .as_dict()
-        .and_then(|p| p.get(b"Annots").cloned())
-        .map(|a| doc.resolve(&a))
-        .and_then(|a| a.as_array().cloned())
-        .unwrap_or_default();
-    let mut kept = Vec::new();
+    let cache = page_annots.entry_mut(doc, page_ref);
     let mut removed: Vec<ObjRef> = Vec::new();
     // Never let a same-name import replace a protected annotation (`import_protected`): keep it,
     // and add the imported dict beside it under no name of its own.
     let mut clash = false;
-    for a in annots {
-        // Borrowed: the page's annotations are read once per imported one, never copied.
-        let held = a.as_ref().map(|r| doc.get(r));
-        let existing = held.as_deref().and_then(Object::as_dict);
-        let same = nm.is_some() && existing.and_then(|x| x.get(b"NM").and_then(|n| doc.resolve(n).as_string().map(|s| s.to_text()))) == nm;
-        if same && existing.is_some_and(|x| import_protected(doc, x)) {
-            clash = true;
-            kept.push(a);
-        } else if same {
-            removed.extend(a.as_ref());
-        } else {
-            kept.push(a);
+    if let Some(nm_key) = nm.as_deref()
+        && let Some(indices) = cache.by_name.remove(nm_key)
+    {
+        let mut protected_indices = Vec::new();
+        for (idx, existing_ref) in indices {
+            let held = doc.get(existing_ref);
+            if held.as_dict().is_some_and(|x| import_protected(doc, x)) {
+                clash = true;
+                protected_indices.push((idx, existing_ref));
+            } else {
+                cache.items[idx] = None;
+                removed.push(existing_ref);
+            }
+        }
+        if !protected_indices.is_empty() {
+            cache.by_name.insert(nm_key.to_owned(), protected_indices);
         }
     }
     if clash {
         d.remove(b"NM");
     }
     // The replaced note's pop-up goes with it; otherwise it stays on the page pointing at a note that is no longer there.
-    kept.retain(|a| {
-        let Some(held) = a.as_ref().map(|r| doc.get(r)) else { return true };
-        let Some(x) = held.as_dict() else { return true };
-        x.name(b"Subtype") != Some(b"Popup".as_slice()) || x.reference(b"Parent").is_none_or(|p| !removed.contains(&p))
-    });
+    for rem_ref in &removed {
+        if let Some(popups) = cache.popups_by_parent.remove(rem_ref) {
+            for pidx in popups {
+                cache.items[pidx] = None;
+            }
+        }
+    }
     // Keep the replaced comment's identity: replies and review statuses not included in a
     // partial import still point at it through /IRT. Allocating a new object would detach
     // those comments and leave their parent outside the page's annotation list.
@@ -1076,13 +1154,31 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
             return Err(DataError::Malformed(format!("a redaction mark could not be drawn, so what it removes would not show ({why})")));
         }
     }
-    kept.push(Object::Ref(r));
-    doc.update_dict(page_ref, |p| p.set(b"Annots".to_vec(), Object::Array(kept)))?;
+    let new_idx = cache.items.len();
+    cache.items.push(Some(Object::Ref(r)));
+    if !clash && let Some(nm_key) = nm {
+        cache.by_name.entry(nm_key).or_default().push((new_idx, r));
+    }
     Ok(r)
 }
 
 /// A pop-up window for the comment `parent`, on its page.
+#[cfg(test)]
 pub(crate) fn add_popup(doc: &mut Document, page: ObjRef, parent: ObjRef, rect: &[f64], open: bool) -> Result<(), DataError> {
+    let mut annots = PageAnnots::default();
+    add_popup_with(doc, page, parent, rect, open, &mut annots)?;
+    annots.flush(doc)
+}
+
+/// Add a pop-up window for `parent` and register it in `page_annots` for the current import batch.
+pub(crate) fn add_popup_with(
+    doc: &mut Document,
+    page: ObjRef,
+    parent: ObjRef,
+    rect: &[f64],
+    open: bool,
+    page_annots: &mut PageAnnots,
+) -> Result<(), DataError> {
     let mut p = Dict::new();
     p.set(b"Type".to_vec(), Object::name("Annot"));
     p.set(b"Subtype".to_vec(), Object::name("Popup"));
@@ -1091,11 +1187,10 @@ pub(crate) fn add_popup(doc: &mut Document, page: ObjRef, parent: ObjRef, rect: 
     p.set(b"Open".to_vec(), Object::Bool(open));
     let pr = doc.add(Object::Dict(p));
     doc.update_dict(parent, |d| d.set(b"Popup".to_vec(), Object::Ref(pr)))?;
-    doc.update_dict(page, |pd| {
-        if let Some(Object::Array(a)) = pd.get_mut(b"Annots") {
-            a.push(Object::Ref(pr));
-        }
-    })?;
+    let cache = page_annots.entry_mut(doc, page);
+    let pidx = cache.items.len();
+    cache.items.push(Some(Object::Ref(pr)));
+    cache.popups_by_parent.entry(parent).or_default().push(pidx);
     Ok(())
 }
 
@@ -1169,6 +1264,7 @@ pub(crate) fn import_xfdf_with(
         }
     }
     if let Some(annots) = root.child(craft_xml::Local("annots")) {
+        let mut page_annots = PageAnnots::default();
         let mut annot_ns = root_ns;
         annot_ns.extend(annots.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
         for (n, node) in annots.elements().enumerate() {
@@ -1197,7 +1293,7 @@ pub(crate) fn import_xfdf_with(
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
             }
-            let r = place(doc, page, d)?;
+            let r = place_with(doc, page, d, &mut page_annots)?;
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
             if let Some(name) = assigned.clone().or_else(|| node.attr("name").map(str::to_owned)) {
@@ -1222,10 +1318,11 @@ pub(crate) fn import_xfdf_with(
                         *v += if i % 2 == 0 { dx } else { dy };
                     }
                 }
-                add_popup(doc, page, r, &rect, pop.attr("open") == Some("yes"))?;
+                add_popup_with(doc, page, r, &rect, pop.attr("open") == Some("yes"), &mut page_annots)?;
             }
             report.comments += 1;
         }
+        page_annots.flush(doc)?;
     }
     let mut existing: Option<HashMap<String, ObjRef>> = None;
     for (r, irt) in later {
@@ -1322,5 +1419,113 @@ mod cov_tests {
         let idx = index_by_name(&doc);
         assert_eq!(idx.get("dup"), Some(&r1));
         assert_eq!(find_by_name(&doc, "dup"), Some(r1));
+    }
+
+    #[test]
+    fn hardening_covers_opacity_inklist_rich_text_popup_translate_and_batch_place() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut p = Dict::new();
+        p.set(b"Type".to_vec(), Object::name("Page"));
+        p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        let page = doc.add(p);
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        // 1. opacity rejects NaN/inf, inklist drops odd trailing coord, multi-element rich text keeps inherited ns.
+        let xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/" xmlns:p="urn:p"><annots>
+            <ink page="0" name="k1" rect="0,0,10,10" opacity="NaN">
+                <inklist><gesture>1,2;3,4;5</gesture></inklist>
+                <contents-richtext><p:a>one</p:a><p:b>two</p:b></contents-richtext>
+            </ink>
+            <text page="0" name="n1" rect="0,0,10,10" opacity="0.5"><popup rect="10,10,50,50" open="yes"/></text>
+            <text page="0" name="n1" rect="5,5,15,15"><popup rect="20,20,60,60" open="no"/></text>
+            <text page="0" name="n2" rect="0,0,10,10" inreplyto="n1"/>
+            <text page="0" name="n3" rect="0,0,10,10" inreplyto="n2"/>
+        </annots></xfdf>"#;
+        let rep = import_xfdf(&mut doc, xml).unwrap();
+        assert_eq!(rep.comments, 5);
+        let k1 = doc.get(find_by_name(&doc, "k1").unwrap()).as_dict().unwrap().clone();
+        assert!(k1.get(b"CA").is_none());
+        let strokes = k1.get(b"InkList").unwrap().as_array().unwrap();
+        assert_eq!(strokes[0].as_array().unwrap().len(), 4);
+        let rc = k1.get(b"RC").unwrap().as_string().unwrap().to_text();
+        assert_eq!(rc.matches("xmlns:p=\"urn:p\"").count(), 2, "{rc}");
+
+        // 2. Replacing n1 inside the same batch dropped its first popup (only the second popup remains).
+        let annots = doc.get(page).as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+        let popups: Vec<ObjRef> =
+            annots.iter().filter_map(Object::as_ref).filter(|r| doc.get(*r).as_dict().and_then(|d| d.name(b"Subtype")) == Some(b"Popup")).collect();
+        assert_eq!(popups.len(), 1);
+        // Indirect /Open on popup is resolved on export.
+        let open_true = doc.add(Object::Bool(true));
+        doc.update_dict(popups[0], |d| d.set(b"Open".to_vec(), Object::Ref(open_true))).unwrap();
+        let exported = export_xfdf(&doc, true, false, "a.pdf");
+        assert!(exported.contains("open=\"yes\""), "{exported}");
+
+        // 3. annots_with_replies walks a 2-hop reply chain in linear time and skips missing positions.
+        let n1_ref = find_by_name(&doc, "n1").unwrap();
+        let n1_pos = annots.iter().position(|o| o.as_ref() == Some(n1_ref)).unwrap();
+        let thread = annots_with_replies(&doc, &[(0, n1_pos), (0, n1_pos), (9, 0)]);
+        assert_eq!(thread.len(), 3);
+
+        // 4. translate refuses non-finite overflow.
+        let mut td = Dict::new();
+        td.set(b"Rect".to_vec(), arr(&[f64::MAX, 0.0, f64::MAX, 10.0]));
+        translate(&mut td, f64::MAX, 1.0);
+        assert_eq!(td.get(b"Rect").unwrap().as_array().unwrap()[0].as_f64(), Some(f64::MAX));
+
+        // 5. Empty apply_values is a no-op; read-only field batch import records rejections,
+        // accepts valid options and restores every /Ff bit afterwards.
+        let mut empty_rep = Report::default();
+        apply_values(&mut doc, &[], &mut empty_rep);
+        assert_eq!(empty_rep.fields, 0);
+
+        let flags_orig = (pdfcraft_forms::flags::READ_ONLY | (1 << 12)) as i64;
+        let mut field = Dict::new();
+        field.set(b"Type".to_vec(), Object::name("Annot"));
+        field.set(b"Subtype".to_vec(), Object::name("Widget"));
+        field.set(b"FT".to_vec(), Object::name("Ch"));
+        field.set(b"T".to_vec(), PdfString::text("choice"));
+        field.set(b"Ff".to_vec(), Object::Int(flags_orig));
+        field.set(b"Opt".to_vec(), Object::Array(vec![Object::String(PdfString::text("A")), Object::String(PdfString::text("B"))]));
+        field.set(b"Rect".to_vec(), arr(&[0.0, 0.0, 40.0, 20.0]));
+        field.set(b"P".to_vec(), Object::Ref(page));
+        let fref = doc.add(Object::Dict(field));
+        let mut acro = Dict::new();
+        acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(fref)]));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+        let mut val_rep = Report::default();
+        apply_values(&mut doc, &[("choice".into(), vec!["Z".into()]), ("choice".into(), vec!["A".into()])], &mut val_rep);
+        assert_eq!(val_rep.fields, 1);
+        assert_eq!(val_rep.rejected, vec!["choice".to_string()]);
+        assert_eq!(doc.get(fref).as_dict().unwrap().int(b"Ff"), Some(flags_orig));
+
+        // 6. Importing 2 comments clashing with the same locked /NM in 1 batch preserves the locked
+        // comment and adds 2 separate nameless copies beside it.
+        let mut locked = Dict::new();
+        locked.set(b"Type".to_vec(), Object::name("Annot"));
+        locked.set(b"Subtype".to_vec(), Object::name("Text"));
+        locked.set(b"Rect".to_vec(), arr(&[0.0, 0.0, 10.0, 10.0]));
+        locked.set(b"NM".to_vec(), PdfString::text("prot"));
+        locked.set(b"F".to_vec(), Object::Int(LOCKED));
+        let locked_ref = doc.add(Object::Dict(locked));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(locked_ref)]))).unwrap();
+        let clash_xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+            <text page="0" name="prot" rect="10,10,20,20"><contents>c1</contents></text>
+            <text page="0" name="prot" rect="30,30,40,40"><contents>c2</contents></text>
+        </annots></xfdf>"#;
+        let clash_rep = import_xfdf(&mut doc, clash_xml).unwrap();
+        assert_eq!(clash_rep.comments, 2);
+        let after = doc.get(page).as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0].as_ref(), Some(locked_ref));
+        assert!(doc.get(after[1].as_ref().unwrap()).as_dict().unwrap().get(b"NM").is_none());
+        assert!(doc.get(after[2].as_ref().unwrap()).as_dict().unwrap().get(b"NM").is_none());
     }
 }

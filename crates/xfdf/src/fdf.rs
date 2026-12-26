@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, index_by_name, place};
+use super::xfdf::{PageAnnots, add_popup_with, apply_values, index_by_name, place_with};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -103,7 +103,7 @@ impl<'a> FdfCopy<'a> {
     /// The dictionary and every retained entry are charged before any owned copy is made.
     fn annotation_dict(&mut self, dict: &Dict) -> Result<Dict, DataError> {
         self.charge_value(0)?;
-        let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
+        let stamp = dict.get(b"Subtype").is_some_and(|s| self.doc.resolve(s).as_name() == Some(b"Stamp".as_slice()));
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
             if fdf_annot_skip_key(key.as_slice(), stamp) {
@@ -273,7 +273,9 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
                 for (ai, a) in values.iter().enumerate() {
                     let value = FdfValue::resolve(doc, a);
                     let Some(d) = value.object().as_dict() else { continue };
-                    if d.name(b"Subtype").is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub)) {
+                    if d.get(b"Subtype").is_some_and(|s| {
+                        FdfValue::resolve(doc, s).object().as_name().is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub))
+                    }) {
                         if picked.len() >= MAX_FDF_OBJECTS {
                             return Err(DataError::ExportLimit("100,000 comments"));
                         }
@@ -539,6 +541,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
     let mut later: HashMap<ObjRef, (Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
+    let mut page_annots = PageAnnots::default();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
         // Only a comment of a known type on a page of this document is copied in: its streams
@@ -565,6 +568,11 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // anyway points into the file and is replaced below, so it is not copied (nor what it
         // reaches).
         src.remove(b"P");
+        // Strip actions and form-field linkage from imported comments so an FDF annotation cannot
+        // inject /AA or /A scripts or masquerade as a form field/widget.
+        for key in [&b"AA"[..], b"A", b"Parent", b"FT"] {
+            src.remove(key);
+        }
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
@@ -576,11 +584,11 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         let Object::Dict(mut d) = copy? else { continue };
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
-        let r = place(doc, page, d)?;
+        let r = place_with(doc, page, d, &mut page_annots)?;
         later.remove(&r);
         if let Some(rect) = popup.as_ref().and_then(|p| rect_strict(&fdf, p.get(b"Rect"))) {
             let open = popup.as_ref().and_then(|p| p.get(b"Open")).is_some_and(|o| matches!(&*fdf.resolve(o), Object::Bool(true)));
-            add_popup(doc, page, r, &rect, open)?;
+            add_popup_with(doc, page, r, &rect, open, &mut page_annots)?;
         }
         if let Some(fr) = a.as_ref() {
             placed.insert(fr, r);
@@ -591,6 +599,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         report.comments += 1;
     }
+    page_annots.flush(doc)?;
     let mut existing: Option<HashMap<String, ObjRef>> = None;
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.
@@ -797,5 +806,34 @@ mod cov_tests {
         let Object::Stream(s) = &*copied_stream else { panic!("expected stream") };
         assert_eq!(s.dict.get(b"Self"), Some(&Object::Null));
         assert_eq!(d1.get(b"PCArray"), Some(&Object::Array(vec![Object::Null])));
+
+        // FDF import strips /AA, /A, /Parent and /FT from comments.
+        let hostile_fdf = concat!(
+            "%FDF-1.2\n",
+            "1 0 obj\n<< /FDF << /Annots [2 0 R] >> >>\nendobj\n",
+            "2 0 obj\n<< /Subtype /Text /Page 0 /Rect [0 0 10 10] /NM (sanitised) /AA << /E << /S /JavaScript /JS (alert(1)) >> >> /A << /S /URI /URI (https://example.com) >> /Parent 1 0 R /FT /Tx >>\nendobj\n",
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let rep = import_fdf(&mut doc, hostile_fdf.as_bytes()).unwrap();
+        assert_eq!(rep.comments, 1);
+        let san = doc.get(find_by_name(&doc, "sanitised").unwrap()).as_dict().unwrap().clone();
+        for stripped in [&b"AA"[..], b"A", b"Parent", b"FT"] {
+            assert!(san.get(stripped).is_none(), "expected {stripped:?} to be stripped");
+        }
+
+        // FDF export resolves indirect /Subtype when deciding whether to keep a stamp's /AP.
+        let sub_ref = doc.add(Object::name("Stamp"));
+        let ap_stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"q Q")));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(ap_stream));
+        let mut stamp = Dict::new();
+        stamp.set(b"Type".to_vec(), Object::name("Annot"));
+        stamp.set(b"Subtype".to_vec(), Object::Ref(sub_ref));
+        stamp.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+        stamp.set(b"AP".to_vec(), Object::Dict(ap));
+        let stamp_ref = doc.add(Object::Dict(stamp));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(stamp_ref)]))).unwrap();
+        let exported = export_fdf(&doc, true, false, "a.pdf").unwrap();
+        assert!(String::from_utf8_lossy(&exported).contains("/AP"));
     }
 }
