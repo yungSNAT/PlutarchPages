@@ -524,6 +524,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         objects: Default::default(),
         field_keys: Default::default(),
         fields: Arc::new(Vec::new()),
+        field_index: Default::default(),
         changed: BTreeSet::new(),
         formatted: BTreeSet::new(),
         alerts: Vec::new(),

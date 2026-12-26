@@ -112,3 +112,21 @@ fn a_page_or_dpi_the_renderer_cannot_use_is_refused_before_reading_the_file() {
         assert!(!out.exists(), "{option} {value}: no output may be written");
     }
 }
+
+#[test]
+fn render_fails_closed_on_unreadable_encrypted_file_without_writing_output() {
+    let pdf = tmp("enc-fail-closed", "bad-enc.pdf");
+    let out = tmp("enc-fail-closed", "out.png");
+    let _ = std::fs::remove_file(&out);
+    std::fs::write(&pdf, b"%PDF-1.4\n<< /Encrypt 1 0 R >>\n").unwrap();
+    let r = render(&pdf, &out);
+    assert!(!r.status.success());
+    let stderr = String::from_utf8_lossy(&r.stderr);
+    assert!(stderr.contains("render: can't check this encrypted document's permissions"), "{stderr}");
+    assert!(!out.exists(), "no output image may be written on fail-closed refusal");
+
+    let t = Command::new(BIN).args(["text", pdf.to_str().unwrap()]).output().unwrap();
+    assert!(!t.status.success(), "text must also fail closed on unreadable encrypted file");
+    let t_stderr = String::from_utf8_lossy(&t.stderr);
+    assert!(t_stderr.contains("text: can't check this encrypted document's permissions"), "{t_stderr}");
+}

@@ -243,25 +243,38 @@ fn xobject_bbox(doc: &Document, xobjects: &Dict, op: &pdfcraft_content::Op, top:
 /// Where each of the marked content `ids` is drawn on a page (images, forms and paths), in one pass
 /// over the page. What a sequence draws counts for every sequence of `ids` around it too.
 pub(crate) fn content_bboxes(doc: &Document, page: &Dict, ids: &HashSet<i64>) -> HashMap<i64, [f64; 4]> {
+    const MAX_SAVED: usize = 256;
     let res = page.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let xobjects = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     let props = page_properties(doc, page);
     #[cfg(test)]
     crate::BOUNDS_PASSES.with(|c| c.set(c.get() + 1));
     let mut ctm = vec![Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])];
+    let mut unsaved = 0usize;
     // The open marked-content sequences, and how many of them are one of `ids`.
     let mut marks: Vec<Mark> = Vec::new();
+    let mut untracked = 0usize;
     let mut matching = 0usize;
     let mut out = HashMap::new();
-    let mut path: Vec<(f64, f64)> = Vec::new();
+    let mut path_bbox: Option<[f64; 4]> = None;
     for op in pdfcraft_content::parse(&page_content(doc, page)).ops {
         crate::count_mark_reads(1);
         let inside = matching > 0;
         let top = ctm.last().copied().unwrap_or(Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
         match op.op.as_slice() {
-            b"q" => ctm.push(top),
-            b"Q" if ctm.len() > 1 => {
-                ctm.pop();
+            b"q" => {
+                if ctm.len() <= MAX_SAVED {
+                    ctm.push(top);
+                } else {
+                    unsaved += 1;
+                }
+            }
+            b"Q" => {
+                if unsaved > 0 {
+                    unsaved -= 1;
+                } else if ctm.len() > 1 {
+                    ctm.pop();
+                }
             }
             b"cm" => {
                 if let Some(m) = Matrix::from_operands(&op.operands)
@@ -270,37 +283,46 @@ pub(crate) fn content_bboxes(doc: &Document, page: &Dict, ids: &HashSet<i64>) ->
                     *t = m.then(&top);
                 }
             }
-            b"BMC" => marks.push(Mark { id: None, drawn: None }),
-            b"BDC" => {
-                let id = bdc_mcid(doc, &props, &op).filter(|n| ids.contains(n));
-                matching += usize::from(id.is_some());
-                marks.push(Mark { id, drawn: None });
+            b"BMC" | b"BDC" => {
+                if marks.len() < MAX_SAVED {
+                    let id = if op.op == b"BDC" { bdc_mcid(doc, &props, &op).filter(|n| ids.contains(n)) } else { None };
+                    matching += usize::from(id.is_some());
+                    marks.push(Mark { id, drawn: None });
+                } else {
+                    untracked += 1;
+                }
             }
-            b"EMC" => close(&mut marks, &mut matching, &mut out),
+            b"EMC" => {
+                if untracked > 0 {
+                    untracked -= 1;
+                } else {
+                    close(&mut marks, &mut matching, &mut out);
+                }
+            }
             b"m" | b"l" => {
                 if let Some([x, y]) = op.nums::<2>() {
-                    path.push(top.apply(x, y));
+                    let (px, py) = top.apply(x, y);
+                    path_bbox = Some(union(path_bbox, [px, py, px, py]));
                 }
             }
             b"c" => {
                 if let Some([_, _, _, _, x, y]) = op.nums::<6>() {
-                    path.push(top.apply(x, y));
+                    let (px, py) = top.apply(x, y);
+                    path_bbox = Some(union(path_bbox, [px, py, px, py]));
                 }
             }
             b"re" => {
                 if let Some([x, y, w, h]) = op.nums::<4>() {
-                    let b = top.bbox([x, y, x + w, y + h]);
-                    path.push((b[0], b[1]));
-                    path.push((b[2], b[3]));
+                    path_bbox = Some(union(path_bbox, top.bbox([x, y, x + w, y + h])));
                 }
             }
             b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
-                if inside && !matches!(op.op.as_slice(), b"n") {
-                    for (x, y) in &path {
-                        draw(&mut marks, [*x, *y, *x, *y]);
-                    }
+                if let Some(b) = path_bbox.take()
+                    && inside
+                    && !matches!(op.op.as_slice(), b"n")
+                {
+                    draw(&mut marks, b);
                 }
-                path.clear();
             }
             b"Do" if inside => {
                 let Some(unit) = xobject_bbox(doc, &xobjects, &op, &top) else { continue };
@@ -584,15 +606,30 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
 }
 
 fn has_child_structure(doc: &Document, tag: &Dict) -> bool {
-    fn child(doc: &Document, item: &Object) -> bool {
+    const MAX_DEPTH: usize = 256;
+    const MAX_VISITS: usize = 100_000;
+    let Some(root) = tag.get(b"K") else { return false };
+    let mut seen = HashSet::new();
+    let mut stack = vec![(root.clone(), 0usize)];
+    let mut visits = 0usize;
+    while let Some((item, depth)) = stack.pop() {
+        visits += 1;
+        if depth > MAX_DEPTH || visits > MAX_VISITS {
+            return true;
+        }
         match item {
-            Object::Array(items) => items.iter().any(|item| child(doc, item)),
-            Object::Ref(r) => doc.get(*r).as_dict().is_some_and(|d| d.contains(b"S")),
-            Object::Dict(d) => d.contains(b"S"),
-            _ => false,
+            Object::Array(items) => {
+                if items.len() > MAX_VISITS.saturating_sub(visits.saturating_add(stack.len())) {
+                    return true;
+                }
+                stack.extend(items.into_iter().map(|i| (i, depth + 1)));
+            }
+            Object::Ref(r) if seen.insert(r) => stack.push(((*doc.get(r)).clone(), depth + 1)),
+            Object::Dict(d) if d.contains(b"S") => return true,
+            _ => {}
         }
     }
-    tag.get(b"K").is_some_and(|items| child(doc, items))
+    false
 }
 
 fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Object, ArtifactError> {
@@ -673,6 +710,110 @@ mod tests {
         );
         mark_decorative(&mut doc, ObjRef::new(6, 0)).unwrap();
         mark_decorative(&mut doc, ObjRef::new(7, 0)).unwrap();
+    }
+
+    #[test]
+    fn mark_tag_artifact_detects_indirect_child_arrays_and_caps_depth_and_visits() {
+        // Indirect /K array holding a child structure element must be refused with HasChildren.
+        let mut doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+                stream("/P << /MCID 0 >> BDC 0 0 10 10 re f EMC"),
+                "<< /Type /StructTreeRoot /K [6 0 R] >>".into(),
+                "<< /Type /StructElem /S /Div /P 5 0 R /Pg 3 0 R /K [0 7 0 R] >>".into(),
+                "[8 0 R]".into(),
+                "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".into(),
+            ],
+            "",
+        );
+        assert_eq!(mark_tag_artifact(&mut doc, ObjRef::new(6, 0)), Err(ArtifactError::HasChildren));
+
+        // 30-deep DAG of non-tag indirect arrays finishes in O(depth) and returns false; depth > 256 fails closed.
+        let mut dag = Document::new_empty();
+        let mut cur = dag.add(Object::Array(vec![Object::Int(0)]));
+        for _ in 0..30 {
+            cur = dag.add(Object::Array(vec![Object::Ref(cur), Object::Ref(cur)]));
+        }
+        let mut tag = Dict::new();
+        tag.set(b"K".to_vec(), Object::Ref(cur));
+        assert!(!has_child_structure(&dag, &tag));
+
+        let mut deep = Object::Int(0);
+        for _ in 0..257 {
+            deep = Object::Array(vec![deep]);
+        }
+        tag.set(b"K".to_vec(), deep);
+        assert!(has_child_structure(&dag, &tag));
+
+        let mut exact = Object::Int(0);
+        for _ in 0..256 {
+            exact = Object::Array(vec![exact]);
+        }
+        tag.set(b"K".to_vec(), exact);
+        assert!(!has_child_structure(&dag, &tag));
+
+        // Indirect Ref chain crosses MAX_DEPTH (kills `+` -> `*` on Object::Ref depth increment).
+        let mut ref_chain = dag.add(Object::Int(0));
+        for _ in 0..257 {
+            ref_chain = dag.add(Object::Ref(ref_chain));
+        }
+        tag.set(b"K".to_vec(), Object::Ref(ref_chain));
+        assert!(has_child_structure(&dag, &tag));
+
+        tag.set(b"K".to_vec(), Object::Array(vec![Object::Int(0); 99_999]));
+        assert!(!has_child_structure(&dag, &tag));
+        tag.set(b"K".to_vec(), Object::Array(vec![Object::Int(0); 100_000]));
+        assert!(has_child_structure(&dag, &tag));
+    }
+
+    #[test]
+    fn content_bboxes_bounds_q_and_marked_content_stacks() {
+        // 0. Leading unmatched `Q` when ctm.len() == 1 must keep the base matrix so `cm` shifts by +5.
+        // 1. At exact MAX_SAVED (256) q saves, cm inside the 256th save is restored by Q;
+        //    at 257 q saves, the 257th is unsaved so cm leaks onto ctm[256] after its Q,
+        //    and all 257 Qs unwind cleanly back to the base (+5) matrix.
+        let mut ops = String::from("Q 1 0 0 1 5 0 cm /Figure << /MCID 0 >> BDC 0 0 99 99 re n ");
+        for _ in 0..256 {
+            ops.push_str("q ");
+        }
+        ops.push_str("1 0 0 1 100 0 cm Q 0 0 10 10 re f ");
+        ops.push_str("q q 1 0 0 1 60 0 cm Q 0 0 10 10 re f ");
+        for _ in 0..256 {
+            ops.push_str("Q ");
+        }
+        // 2. 255 BMC + 1 outer BDC fills marks to MAX_SAVED (256), so the 257th mark (MCID 1)
+        //    is untracked and does not collect a separate bbox for Figure 2.
+        for _ in 0..255 {
+            ops.push_str("/Span BMC ");
+        }
+        ops.push_str("/Figure << /MCID 1 >> BDC 0 0 5 5 re f EMC ");
+        for _ in 0..255 {
+            ops.push_str("EMC ");
+        }
+        // Close MCID 0, then draw a huge rect outside it: if `untracked -= 1` failed to unwind
+        // back to 0, MCID 0 would remain open and absorb `0 0 90 90 re f`.
+        ops.push_str("10 20 m 30 40 l 0 0 0 0 50 60 c S EMC 0 0 90 90 re f");
+        let doc = pdf(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R >>".into(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>".into(),
+                stream(&ops),
+                "<< /Type /StructTreeRoot /K [6 0 R 7 0 R] >>".into(),
+                "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 0 >>".into(),
+                "<< /Type /StructElem /S /Figure /P 5 0 R /Pg 3 0 R /K 1 >>".into(),
+            ],
+            "",
+        );
+        let figs = figures(&doc);
+        assert_eq!(figs.len(), 2);
+        // Base matrix has +5 X translation (proving leading Q did not pop ctm[0]); if the 256th q
+        // failed to save, +100 expands x2 to 115; if unsaved failed, x2 is 55 or 115; if `n` drew,
+        // bbox reaches 104; if untracked EMC failed to close MCID 0, trailing rect expands to 95.
+        assert_eq!(figs[0].bbox, Some([5.0, 0.0, 75.0, 60.0]));
+        assert_eq!(figs[1].bbox, None);
     }
 }
 

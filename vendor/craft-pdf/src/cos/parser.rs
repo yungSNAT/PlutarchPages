@@ -96,7 +96,8 @@ impl<'a> Lexer<'a> {
         self.object_depth(0)
     }
 
-    fn over_budget(&self) -> bool {
+    /// Whether the last [`Lexer::object`] call failed because the object exceeded `MAX_NODES`.
+    pub fn over_budget(&self) -> bool {
         self.nodes > MAX_NODES
     }
 

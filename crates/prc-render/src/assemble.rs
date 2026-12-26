@@ -11,6 +11,14 @@ pub const MAX_ASSEMBLED_TRIANGLES: usize = 1 << 24;
 /// The most positions, normals and texture coordinates [`assemble`] copies, over every placement.
 pub const MAX_ASSEMBLED_VERTICES: usize = 1 << 24;
 
+/// The most per-triangle or per-face auxiliary entries (faces, triangle normals, triangle styles
+/// and per-triangle texture coordinate indices) and decoded structure/non-mesh slots [`assemble`]
+/// retains per phase (decoding and placement each have their own ceiling).
+pub const MAX_ASSEMBLED_ENTRIES: usize = 1 << 24;
+
+/// The most meshes [`assemble`] decodes or places per phase.
+pub const MAX_ASSEMBLED_MESHES: usize = 1 << 18;
+
 /// A triangle mesh in world coordinates with the colours it draws in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WorldMesh {
@@ -49,19 +57,17 @@ pub fn place(mesh: &TriangleMesh, matrix: &Matrix, colour: Option<[u8; 4]>, tria
 /// # Errors
 /// [`RenderError::Model`] when a tessellation section or the tree cannot be read, or the tree
 /// places a tessellation its file structure does not have; [`RenderError::TooManyTriangles`] past
-/// [`MAX_ASSEMBLED_TRIANGLES`] and [`RenderError::TooManyVertices`] past [`MAX_ASSEMBLED_VERTICES`],
-/// counting both what is decoded and what is placed.
+/// [`MAX_ASSEMBLED_TRIANGLES`], [`RenderError::TooManyVertices`] past [`MAX_ASSEMBLED_VERTICES`]
+/// and [`RenderError::TooManyMeshEntries`] past [`MAX_ASSEMBLED_ENTRIES`] or
+/// [`MAX_ASSEMBLED_MESHES`], enforced separately for decoding and for tree placement (treeless
+/// files move their decoded meshes directly without cloning).
 pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
     let tessellations = decode(prc.file_structures.iter().map(|fs| fs.tessellations()), Budget::default())?;
+    if !prc.stores_tree() {
+        return Ok(tessellations.into_iter().flatten().flatten().map(|mesh| WorldMesh::new(*mesh)).collect());
+    }
     let mut budget = Budget::default();
     let mut out = Vec::new();
-    if !prc.stores_tree() {
-        for mesh in tessellations.iter().flatten().filter_map(as_mesh) {
-            budget.spend(mesh)?;
-            out.push(WorldMesh::new(mesh.clone()));
-        }
-        return Ok(out);
-    }
     let items = prc.placements()?.into_iter().map(|p| Item {
         file_structure: p.file_structure,
         tessellation: p.tessellation,
@@ -73,19 +79,30 @@ pub fn assemble(prc: &PrcFile) -> Result<Vec<WorldMesh>, RenderError> {
     Ok(out)
 }
 
-/// Each file structure's tessellations, decoded one structure at a time and charged to `budget`
-/// as they are, so decoding stops at the structure that passes a ceiling.
+/// Each file structure's triangle meshes, decoded one structure at a time and charged to `budget`
+/// as they are, so decoding stops at the structure that passes a ceiling and non-mesh
+/// tessellations (wires, markups, compressed) are dropped immediately instead of retained.
 pub(crate) fn decode(
     structures: impl IntoIterator<Item = Result<Vec<Tessellation>, craft_prc::PrcError>>,
     mut budget: Budget,
-) -> Result<Vec<Vec<Tessellation>>, RenderError> {
+) -> Result<Vec<Vec<Option<Box<TriangleMesh>>>>, RenderError> {
     let mut out = Vec::new();
     for tessellations in structures {
-        let tessellations = tessellations?;
-        for mesh in tessellations.iter().filter_map(as_mesh) {
-            budget.spend(mesh)?;
+        budget.spend_slot()?;
+        let mut kept = Vec::new();
+        for tessellation in tessellations? {
+            match tessellation {
+                Tessellation::Mesh(mesh) => {
+                    budget.spend(&mesh)?;
+                    kept.push(Some(Box::new(mesh)));
+                }
+                _ => {
+                    budget.spend_slot()?;
+                    kept.push(None);
+                }
+            }
         }
-        out.push(tessellations);
+        out.push(kept);
     }
     Ok(out)
 }
@@ -107,17 +124,17 @@ type FaceColours<'a> = dyn Fn(&TriangleMesh) -> Option<Vec<Option<Rgba>>> + 'a;
 /// markup or compressed tessellation are skipped; an item naming no tessellation at all is
 /// [`PrcError::Malformed`](craft_prc::PrcError::Malformed).
 pub(crate) fn place_items<'a>(
-    tessellations: &[Vec<Tessellation>],
+    tessellations: &[Vec<Option<Box<TriangleMesh>>>],
     items: impl IntoIterator<Item = Item<'a>>,
     budget: &mut Budget,
     out: &mut Vec<WorldMesh>,
 ) -> Result<(), RenderError> {
     for p in items {
-        let Some(tessellation) = tessellations.get(p.file_structure).and_then(|t| t.get(p.tessellation)) else {
+        let Some(slot) = tessellations.get(p.file_structure).and_then(|t| t.get(p.tessellation)) else {
             let what = format!("tessellation {} of file structure {}, which has none by that index", p.tessellation, p.file_structure);
             return Err(craft_prc::PrcError::Malformed(what).into());
         };
-        let Some(mesh) = as_mesh(tessellation) else {
+        let Some(mesh) = slot.as_deref() else {
             continue;
         };
         budget.spend(mesh)?;
@@ -127,15 +144,23 @@ pub(crate) fn place_items<'a>(
     Ok(())
 }
 
-/// Triangles and vertex entries (positions, normals, texture coordinates) placed so far.
+/// Triangles, vertices, auxiliary mesh entries/slots and meshes accounted for in one phase.
 #[derive(Debug, Default)]
 pub(crate) struct Budget {
     pub(crate) triangles: usize,
     pub(crate) vertices: usize,
+    pub(crate) entries: usize,
+    pub(crate) meshes: usize,
 }
 
 impl Budget {
+    fn spend_slot(&mut self) -> Result<(), RenderError> {
+        self.entries = self.entries.checked_add(1).filter(|&n| n <= MAX_ASSEMBLED_ENTRIES).ok_or(RenderError::TooManyMeshEntries)?;
+        Ok(())
+    }
+
     fn spend(&mut self, mesh: &TriangleMesh) -> Result<(), RenderError> {
+        let meshes = self.meshes.checked_add(1).filter(|&n| n <= MAX_ASSEMBLED_MESHES).ok_or(RenderError::TooManyMeshEntries)?;
         let triangles =
             self.triangles.checked_add(mesh.triangles.len()).filter(|&n| n <= MAX_ASSEMBLED_TRIANGLES).ok_or(RenderError::TooManyTriangles)?;
         let vertices = [mesh.positions.len(), mesh.normals.len(), mesh.uvs.len()]
@@ -143,15 +168,14 @@ impl Budget {
             .try_fold(self.vertices, usize::checked_add)
             .filter(|&n| n <= MAX_ASSEMBLED_VERTICES)
             .ok_or(RenderError::TooManyVertices)?;
-        (self.triangles, self.vertices) = (triangles, vertices);
+        let entries = [mesh.faces.len(), mesh.triangle_normals.len(), mesh.triangle_styles.len(), mesh.triangle_uvs.len()]
+            .into_iter()
+            .chain(mesh.triangle_uvs.iter().map(Vec::len))
+            .try_fold(self.entries, usize::checked_add)
+            .filter(|&n| n <= MAX_ASSEMBLED_ENTRIES)
+            .ok_or(RenderError::TooManyMeshEntries)?;
+        (self.meshes, self.triangles, self.vertices, self.entries) = (meshes, triangles, vertices, entries);
         Ok(())
-    }
-}
-
-fn as_mesh(t: &Tessellation) -> Option<&TriangleMesh> {
-    match t {
-        Tessellation::Mesh(m) => Some(m),
-        _ => None,
     }
 }
 

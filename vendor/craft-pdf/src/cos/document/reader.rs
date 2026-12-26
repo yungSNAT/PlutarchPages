@@ -7,6 +7,13 @@ use super::xref::{
 use super::{Arc, BTreeMap, CosError, Dict, Document, HashMap, HashSet, Lexer, ObjRef, Object, is_whitespace, parse_indirect, parse_indirect_shared};
 use crate::cos::writer::collect_refs;
 
+fn xref_pos(off: u64, shift: usize, data_len: usize) -> Result<usize, CosError> {
+    usize::try_from(off)
+        .ok()
+        .and_then(|pos| pos.checked_add(shift))
+        .ok_or_else(|| CosError::Syntax { offset: data_len, detail: "xref offset out of range".into() })
+}
+
 impl Document {
     #[allow(clippy::type_complexity)]
     pub(super) fn read_xref_chain(&self, log: &mut Vec<String>) -> Result<(XrefIndex, Dict, Vec<Revision>, Vec<(u64, u32)>), CosError> {
@@ -44,12 +51,14 @@ impl Document {
                 log.push(format!("cross-reference chain loops at offset {off}; stopped"));
                 break;
             }
-            let ((primary, sect_trailer, is_stream), header_relative) = match self.read_compact_section(off as usize) {
+            let off_pos = xref_pos(off, 0, data.len())?;
+            let ((primary, sect_trailer, is_stream), header_relative) = match self.read_compact_section(off_pos) {
                 Ok(Some(v)) => (v, false),
                 Ok(None) => return Ok(None),
                 Err(e) if self.header_offset > 0 => {
                     log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
-                    match self.read_compact_section(off as usize + self.header_offset)? {
+                    let shifted = xref_pos(off, self.header_offset, data.len())?;
+                    match self.read_compact_section(shifted)? {
                         Some(v) => (v, true),
                         None => return Ok(None),
                     }
@@ -69,7 +78,7 @@ impl Document {
             retained_rows = rows;
             retained_bytes = bytes;
             let hybrid = if let Some(x) = sect_trailer.int(b"XRefStm").filter(|x| *x >= 0) {
-                match self.read_compact_section(x as usize) {
+                match xref_pos(x as u64, 0, data.len()).and_then(|pos| self.read_compact_section(pos)) {
                     Ok(Some((section, _, _))) => {
                         let Some(rows) = retained_rows.checked_add(section.row_count).filter(|rows| *rows <= MAX_COMPACT_XREF_ROWS) else {
                             return Ok(None);
@@ -377,14 +386,16 @@ impl Document {
             // Object numbers whose entry in this section was set aside ([`Self::xref_oddities`]).
             let mut odd = Vec::new();
             let rows_before = merged_rows;
-            let ((sect_trailer, is_stream), header_relative) = match self.read_section(off as usize, &mut sect, &mut odd, &mut merged_rows, log) {
+            let off_pos = xref_pos(off, 0, data.len())?;
+            let ((sect_trailer, is_stream), header_relative) = match self.read_section(off_pos, &mut sect, &mut odd, &mut merged_rows, log) {
                 Ok(v) => (v, false),
                 Err(e) if self.header_offset > 0 => {
                     log.push(format!("xref at {off} unreadable ({e}); retrying relative to the header"));
                     sect.clear();
                     odd.clear();
                     merged_rows = rows_before;
-                    (self.read_section(off as usize + self.header_offset, &mut sect, &mut odd, &mut merged_rows, log)?, true)
+                    let shifted = xref_pos(off, self.header_offset, data.len())?;
+                    (self.read_section(shifted, &mut sect, &mut odd, &mut merged_rows, log)?, true)
                 }
                 Err(e) => {
                     // An unreadable older section loses every object only it locates (the page
@@ -419,7 +430,7 @@ impl Document {
                 }
             } else if let Some(x) = hybrid {
                 let mut stm = BTreeMap::new();
-                let read = match self.read_section(x as usize, &mut stm, &mut odd, &mut merged_rows, log) {
+                let read = match xref_pos(x as u64, 0, data.len()).and_then(|pos| self.read_section(pos, &mut stm, &mut odd, &mut merged_rows, log)) {
                     Ok(_) => {
                         for (&num, &entry) in &stm {
                             if !diagnose {
@@ -673,6 +684,7 @@ impl Document {
         let data = self.data.clone();
         let mut entries: BTreeMap<u32, XrefEntry> = BTreeMap::new();
         let mut objstms = Vec::new();
+        let mut seen_objstms = HashSet::new();
         // Offsets of objects that may be cross-reference streams: their dictionaries are the
         // trailers of files that have no `trailer` keyword (§7.5.8).
         let mut xref_streams = Vec::new();
@@ -704,7 +716,9 @@ impl Document {
                 *held = as_drawn;
                 entries.insert(num, XrefEntry::InFile { offset, generation: 0 });
             }
-            objstms.push(num);
+            if seen_objstms.insert(num) {
+                objstms.push(num);
+            }
             // `/XRef` within the 1024 bytes after the header (the first one that is there).
             let first = xref_marks.partition_point(|&p| p < body);
             if xref_marks.get(first).is_some_and(|&p| p + 5 <= body.saturating_add(1024).min(data.len()))
@@ -719,17 +733,35 @@ impl Document {
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries.clone()), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
         *self.object_notes.lock().map_err(|_| CosError::Poisoned)? = ObjectNotes::default();
-        // Objects inside object streams.
+        // Objects inside object streams (deduplicated in file order and bounded by a shared decode budget).
+        const MAX_RECONSTRUCT_OBJSTM_BYTES: usize = 256 * 1024 * 1024;
+        let mut objstm_budget = self.stream_limit.saturating_mul(4).min(MAX_RECONSTRUCT_OBJSTM_BYTES);
         for num in objstms {
             if let Ok(o) = self.try_get(num)
                 && let Object::Stream(s) = &*o
                 && s.dict.name(b"Type") == Some(b"ObjStm")
-                && let Ok(stm) = self.objstm(num)
             {
-                for (idx, member) in stm.index.iter().enumerate() {
-                    if let Some((inner, _)) = member {
-                        entries.entry(*inner).or_insert(XrefEntry::InStream { stream: num, index: idx as u32 });
+                if objstm_budget == 0 {
+                    log.push("reconstruction object-stream decode budget exhausted; remaining object streams skipped".into());
+                    break;
+                }
+                let limit = objstm_budget.min(self.stream_limit);
+                match self.objstm_within(num, limit) {
+                    Ok(stm) => {
+                        objstm_budget = objstm_budget.saturating_sub(stm.data.len());
+                        for (idx, member) in stm.index.iter().enumerate() {
+                            if let Some((inner, _)) = member {
+                                entries.entry(*inner).or_insert(XrefEntry::InStream { stream: num, index: idx as u32 });
+                            }
+                        }
                     }
+                    Err(CosError::Filter(msg))
+                        if objstm_budget < self.stream_limit && msg == crate::filters::FilterError::LimitExceeded(limit).to_string() =>
+                    {
+                        log.push("reconstruction object-stream decode budget exhausted; remaining object streams skipped".into());
+                        break;
+                    }
+                    Err(_) => {}
                 }
             }
         }
