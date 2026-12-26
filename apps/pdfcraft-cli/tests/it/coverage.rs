@@ -136,4 +136,21 @@ fn ui_reports_bad_parameters_app_errors_and_an_undecodable_screenshot() {
     assert!(stderr(&out).contains(&reason), "{}", stderr(&out));
     assert!(!png.exists(), "nothing is written for a reply that isn't base64");
     assert!(app.join().unwrap().contains(r#""method":"ui.screenshot""#));
+
+    // A valid base64 screenshot writes the decoded bytes atomically; a missing parent directory fails cleanly.
+    let (port, app) = stand_in_app(r#"{"jsonrpc":"2.0","id":2,"result":{"png_base64":"iVBORw0K"}}"#);
+    let file = control_file(d, port);
+    let out = run(&[os("ui"), os("--control"), file.as_os_str(), os("--out"), png.as_os_str(), os("screenshot")]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("written to"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(std::fs::read(&png).unwrap(), b"\x89PNG\r\n");
+    assert!(app.join().unwrap().contains(r#""method":"ui.screenshot""#));
+
+    let (port, app) = stand_in_app(r#"{"jsonrpc":"2.0","id":2,"result":{"png_base64":"iVBORw0K"}}"#);
+    let file = control_file(d, port);
+    let bad_png = d.join("missing-dir").join("shot.png");
+    let out = run(&[os("ui"), os("--control"), file.as_os_str(), os("--out"), bad_png.as_os_str(), os("screenshot")]);
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(stderr(&out).contains("shot.png"), "{}", stderr(&out));
+    assert!(app.join().unwrap().contains(r#""method":"ui.screenshot""#));
 }

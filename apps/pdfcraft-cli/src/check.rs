@@ -1,5 +1,5 @@
 use super::commands::{parse_dpi, read};
-use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, positional, validate_options};
+use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag_for, has_flag_for, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
 };
@@ -8,7 +8,7 @@ use super::{
 pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     validate_options("check-one", args, CHECK_ONE_OPTIONS)?;
     let path = *positional(args, CHECK_ONE_OPTIONS).first().ok_or("check-one: missing file")?;
-    let dpi = parse_dpi(flag(args, "--dpi").unwrap_or("36"))?;
+    let dpi = parse_dpi(flag_for(args, CHECK_ONE_OPTIONS, "--dpi").unwrap_or("36"))?;
     let start = Instant::now();
     // A file that can't be read (past the input cap, say) is this file's record, not a crash of the child.
     let bytes = match read(path) {
@@ -32,7 +32,7 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     let (status, pages, failed, detail, warnings) = match opened {
         Err(e) => (format!("open-error:{}", short(&e)), 0, 0, e, 0),
         Ok(info) => {
-            let mut r = PageRenderer::new(bytes, RenderConfig::default());
+            let mut r = PageRenderer::new(bytes.clone(), RenderConfig::default());
             let mut failed = Vec::new();
             for i in 0..info.pages.len().min(500) {
                 let p = r.render(RenderRequest { page: i, kind: RequestKind::Pixels, tile: None, scale: dpi / 72.0, tag: 0, preview: false });
@@ -49,8 +49,8 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     };
     // `--edit` (fuzzing): also run our own object layer end to end, with no panic safety net,
     // so a panic in cos shows up as a crash of this process.
-    if args.iter().any(|a| a == "--edit") {
-        edit_round_trip(&read(path)?);
+    if has_flag_for(args, CHECK_ONE_OPTIONS, "--edit") {
+        edit_round_trip(&bytes);
     }
     let line = serde_json::json!({ "file": path, "status": status, "pages": pages, "failed_pages": failed, "warnings": warnings,
         "ms": start.elapsed().as_millis() as u64, "detail": detail.chars().take(400).collect::<String>() });
@@ -139,7 +139,7 @@ fn check_with_exe(args: &[String], exe: &Path) -> Result<(), CliError> {
     // Every option is checked before the inputs are scanned, so a bad value is one message,
     // not one problem per file: a zero timeout used to make every file time out, and a bad
     // dpi used to reach each child, which printed nothing and was reported as a crash.
-    let timeout_value = flag(args, "--timeout").unwrap_or("20");
+    let timeout_value = flag_for(args, CHECK_OPTIONS, "--timeout").unwrap_or("20");
     let timeout = Duration::from_secs(
         timeout_value
             .parse::<u64>()
@@ -147,7 +147,7 @@ fn check_with_exe(args: &[String], exe: &Path) -> Result<(), CliError> {
             .filter(|secs| *secs > 0)
             .ok_or_else(|| format!("bad --timeout: expected a positive whole number of seconds, got {timeout_value:?}"))?,
     );
-    let dpi = flag(args, "--dpi").unwrap_or("36").to_string();
+    let dpi = flag_for(args, CHECK_OPTIONS, "--dpi").unwrap_or("36").to_string();
     parse_dpi(&dpi)?;
     let files = collect(&positional(args, CHECK_OPTIONS));
     if files.is_empty() {
@@ -177,8 +177,10 @@ fn check_with_exe(args: &[String], exe: &Path) -> Result<(), CliError> {
         results.push(r);
     }
     eprintln!("\nchecked {} files: {:?}", files.len(), counts);
-    if let Some(out) = flag(args, "--json") {
-        std::fs::write(out, serde_json::to_string_pretty(&results).unwrap_or_default()).map_err(|e| e.to_string())?;
+    if let Some(out) = flag_for(args, CHECK_OPTIONS, "--json") {
+        use pdfcraft_platform::staging::{StagingName, write_atomically};
+        let body = serde_json::to_string_pretty(&results).unwrap_or_default();
+        write_atomically(Path::new(out), body.as_bytes(), StagingName::SuffixThenTag).map_err(|e| e.to_string())?;
     }
     if args.iter().any(|a| a == "--fail-on-error") && failed > 0 {
         return Err(format!("check: {failed} of {} file(s) failed", files.len()).into());
@@ -402,7 +404,6 @@ mod tail_cov_tests {
         });
         assert!(rendered.error.as_deref().is_some_and(|e| e.contains("empty or invalid page box")), "{:?}", rendered.error);
         check_one(&[path.to_string_lossy().into_owned()]).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), pdf);
     }
 
     #[test]

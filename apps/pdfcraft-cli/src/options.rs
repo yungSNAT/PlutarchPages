@@ -4,6 +4,39 @@ pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// First value supplied for `name`, walking option specs so another option's value is never
+/// mistaken for `name`.
+pub(crate) fn flag_for<'a>(args: &'a [String], specs: &[OptionSpec], name: &str) -> Option<&'a str> {
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        if let Some(spec) = specs.iter().find(|spec| spec.name == a.as_str())
+            && spec.takes_value
+        {
+            let val = iter.next();
+            if spec.name == name {
+                return val.map(String::as_str);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `name` was supplied as a boolean flag, walking option specs so another option's value
+/// is never mistaken for `name`.
+pub(crate) fn has_flag_for(args: &[String], specs: &[OptionSpec], name: &str) -> bool {
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => {
+                let _ = iter.next();
+            }
+            Some(spec) if spec.name == name => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Collect every value supplied for `name`, walking option specs so another option's value is
 /// never mistaken for `name`. Fails when `name` is given without a following value.
 pub(crate) fn option_values<'a>(command: &str, args: &'a [String], specs: &[OptionSpec], name: &str) -> Result<Vec<&'a str>, CliError> {
@@ -182,6 +215,7 @@ mod tests {
     fn option_values_skips_flag_specs_and_other_option_values() {
         let specs = &[
             OptionSpec { name: "--edit", takes_value: false },
+            OptionSpec { name: "--verbose", takes_value: false },
             OptionSpec { name: "--password", takes_value: true },
             OptionSpec { name: "--forbid", takes_value: true },
         ];
@@ -192,5 +226,25 @@ mod tests {
         let missing: Vec<String> = ["--edit", "--forbid"].into_iter().map(String::from).collect();
         let err = option_values("audit", &missing, specs, "--forbid").unwrap_err().to_string();
         assert_eq!(err, "audit: --forbid needs a value");
+
+        // flag_for skips values of other options so `--password --forbid target` does not trigger `--forbid`,
+        // whilst boolean flags (`takes_value: false`) do not swallow the option that follows them.
+        let impersonated: Vec<String> = ["file.pdf", "--password", "--forbid", "target.png"].into_iter().map(String::from).collect();
+        let after_flag: Vec<String> = ["--edit", "--forbid", "secret"].into_iter().map(String::from).collect();
+        assert_eq!(flag_for(&impersonated, specs, "--password"), Some("--forbid"));
+        assert_eq!(flag_for(&impersonated, specs, "--forbid"), None);
+        assert_eq!(flag_for(&after_flag, specs, "--forbid"), Some("secret"));
+        assert_eq!(flag_for(&after_flag, specs, "--edit"), None);
+        assert_eq!(flag_for(&args, specs, "--forbid"), Some("--password"));
+        assert_eq!(flag_for(&missing, specs, "--forbid"), None);
+
+        // has_flag_for matches only boolean flags and skips values of other options.
+        let hidden_flag: Vec<String> = ["--password", "--edit"].into_iter().map(String::from).collect();
+        let other_flag: Vec<String> = ["--verbose"].into_iter().map(String::from).collect();
+        let file_only: Vec<String> = ["file.pdf"].into_iter().map(String::from).collect();
+        assert!(!has_flag_for(&hidden_flag, specs, "--edit"));
+        assert!(!has_flag_for(&other_flag, specs, "--edit"));
+        assert!(!has_flag_for(&file_only, specs, "--edit"));
+        assert!(has_flag_for(&after_flag, specs, "--edit"));
     }
 }

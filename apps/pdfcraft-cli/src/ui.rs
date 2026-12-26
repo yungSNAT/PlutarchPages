@@ -1,13 +1,36 @@
-use super::options::{UI_OPTIONS, flag, positional, validate_options};
-use super::{CliError, Duration, stdout_line};
+use super::options::{UI_OPTIONS, flag_for, positional, validate_options};
+use super::{CliError, Duration, Path, stdout_line};
 
 // ---- UI control channel client -----------------------------------------------------------------
+
+/// Most bytes one JSON-RPC reply line from the UI control channel may hold.
+const MAX_RPC_REPLY: usize = 64 << 20;
+
+/// Read one newline-delimited JSON-RPC reply without buffering past `max` bytes.
+fn read_rpc_line(reader: &mut impl std::io::BufRead, max: usize) -> Result<Option<String>, String> {
+    use std::io::{BufRead as _, Read as _};
+    let mut buf = Vec::new();
+    let n = reader.take(max.saturating_add(1) as u64).read_until(b'\n', &mut buf).map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max {
+        return Err("the app sent a reply that is too large".into());
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    String::from_utf8(buf).map(Some).map_err(|e| e.to_string())
+}
 
 /// One request to a running app's control channel (`pdfcraft --control FILE`).
 pub(crate) fn ui(args: &[String]) -> Result<(), CliError> {
     validate_options("ui", args, UI_OPTIONS)?;
-    use std::io::{BufRead, BufReader, Write as _};
-    let file = flag(args, "--control").ok_or("ui: missing --control FILE (start the app with `pdfcraft --control FILE`)")?;
+    use std::io::{BufReader, Write as _};
+    let file = flag_for(args, UI_OPTIONS, "--control").ok_or("ui: missing --control FILE (start the app with `pdfcraft --control FILE`)")?;
     let info = read_control_file(file)?;
     let port = info["port"].as_u64().ok_or(format!("{file}: no port"))?;
     // Refused rather than truncated, which would quietly reach some other port.
@@ -25,10 +48,10 @@ pub(crate) fn ui(args: &[String]) -> Result<(), CliError> {
         std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("can't reach the app on port {port}: {e} (is it still running?)"))?;
     stream.set_read_timeout(Some(Duration::from_secs(40))).map_err(|e| e.to_string())?;
     let mut write = stream.try_clone().map_err(|e| e.to_string())?;
-    let mut lines = BufReader::new(stream).lines();
+    let mut reader = BufReader::new(stream);
     let mut rpc = |id: u64, method: &str, params: serde_json::Value| -> Result<serde_json::Value, String> {
         writeln!(write, "{}", serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).map_err(|e| e.to_string())?;
-        let line = lines.next().ok_or("the app closed the connection")?.map_err(|e| e.to_string())?;
+        let line = read_rpc_line(&mut reader, MAX_RPC_REPLY)?.ok_or("the app closed the connection")?;
         let reply: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         match reply.get("error") {
             Some(e) => Err(e["message"].as_str().unwrap_or("error").to_string()),
@@ -37,10 +60,11 @@ pub(crate) fn ui(args: &[String]) -> Result<(), CliError> {
     };
     rpc(1, "auth", serde_json::json!({ "token": token }))?;
     let mut result = rpc(2, &method, serde_json::Value::Object(params))?;
-    if let (Some(out), Some(data)) = (flag(args, "--out"), result.get("png_base64").and_then(|d| d.as_str())) {
+    if let (Some(out), Some(data)) = (flag_for(args, UI_OPTIONS, "--out"), result.get("png_base64").and_then(|d| d.as_str())) {
         use base64::Engine as _;
+        use pdfcraft_platform::staging::{StagingName, write_atomically};
         let png = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
-        std::fs::write(out, png).map_err(|e| format!("{out}: {e}"))?;
+        write_atomically(Path::new(out), &png, StagingName::SuffixThenTag).map_err(|e| format!("{out}: {e}"))?;
         result["png_base64"] = serde_json::json!(format!("written to {out}"));
     }
     stdout_line(format_args!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()))?;
@@ -77,13 +101,22 @@ fn read_control_file(file: &str) -> Result<serde_json::Value, String> {
     #[cfg(not(windows))]
     let text = {
         use std::io::Read as _;
+        #[cfg(unix)]
+        let f = {
+            use rustix::fs::{Mode, OFlags};
+            // Open without following a symlink or blocking on a FIFO swapped in after symlink_metadata.
+            let flags = OFlags::RDONLY.union(OFlags::CLOEXEC).union(OFlags::NOFOLLOW).union(OFlags::NONBLOCK);
+            let fd = rustix::fs::open(file, flags, Mode::empty()).map_err(|e| format!("{file}: {e}"))?;
+            std::fs::File::from(fd)
+        };
+        #[cfg(not(unix))]
         let f = std::fs::File::open(file).map_err(|e| format!("{file}: {e}"))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             // Checked on the open file, so nothing swapped in after `symlink_metadata` gets through.
             let opened = f.metadata().map_err(|e| format!("{file}: {e}"))?;
-            if (opened.dev(), opened.ino()) != (at_path.dev(), at_path.ino()) {
+            if control_file_replaced(opened.is_file(), (opened.dev(), opened.ino()), (at_path.dev(), at_path.ino())) {
                 return Err(format!("{file}: was replaced while being opened. {CONTROL_FILE_ADVICE}"));
             }
             if let Some(problem) = control_file_problem(opened.uid(), opened.mode(), current_uid()) {
@@ -113,6 +146,12 @@ fn read_control_file(file: &str) -> Result<serde_json::Value, String> {
         return Err(format!("{file}: too large for a control file (over {} KiB)", CONTROL_FILE_MAX / 1024));
     }
     serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))
+}
+
+/// Whether the open handle no longer refers to the regular file checked at the path.
+#[cfg(any(test, unix))]
+fn control_file_replaced(opened_is_file: bool, opened_id: (u64, u64), path_id: (u64, u64)) -> bool {
+    !opened_is_file || opened_id != path_id
 }
 
 /// Why user `me` can't trust a control file with this owner and mode, if they can't.
@@ -184,5 +223,20 @@ mod tests {
             assert!(open.contains("other users"), "{mode:o}: {open}");
         }
         assert!(control_file_problem(1000, 0o100644, 1000).unwrap_or_default().contains("mode 644"));
+        assert!(!super::control_file_replaced(true, (1, 2), (1, 2)));
+        assert!(super::control_file_replaced(false, (1, 2), (1, 2)));
+        assert!(super::control_file_replaced(true, (1, 3), (1, 2)));
+        assert!(super::control_file_replaced(true, (2, 2), (1, 2)));
+    }
+
+    #[test]
+    fn rpc_line_reader_bounds_reply_size_and_strips_line_endings() {
+        use std::io::Cursor;
+        assert_eq!(super::read_rpc_line(&mut Cursor::new(b""), 16).unwrap(), None);
+        assert_eq!(super::read_rpc_line(&mut Cursor::new(b"ok\n"), 3).unwrap().as_deref(), Some("ok"));
+        assert_eq!(super::read_rpc_line(&mut Cursor::new(b"ok\r\n"), 4).unwrap().as_deref(), Some("ok"));
+        assert_eq!(super::read_rpc_line(&mut Cursor::new(b"exact"), 5).unwrap().as_deref(), Some("exact"));
+        assert!(super::read_rpc_line(&mut Cursor::new(b"toolong\n"), 5).unwrap_err().contains("too large"));
+        assert!(super::read_rpc_line(&mut Cursor::new(b"\xff\n"), 5).is_err());
     }
 }

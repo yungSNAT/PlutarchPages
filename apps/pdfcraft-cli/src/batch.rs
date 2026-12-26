@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use crate::{CliError, OptionSpec, automation, flag, print_output, validate_options};
+use crate::{CliError, OptionSpec, automation, flag_for, print_output, validate_options};
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--root", takes_value: true },
@@ -38,22 +38,22 @@ pub(super) fn run(args: &[String]) -> Result<(), CliError> {
         }
         i += 1;
     }
-    let steps: Vec<_> = flag(args, "--steps").ok_or("batch: missing --steps (convert, ocr, optimize)")?.split(',').collect();
-    let out = flag(args, "--out-dir").ok_or("batch: missing --out-dir")?;
+    let steps: Vec<_> = flag_for(args, OPTIONS, "--steps").ok_or("batch: missing --steps (convert, ocr, optimize)")?.split(',').collect();
+    let out = flag_for(args, OPTIONS, "--out-dir").ok_or("batch: missing --out-dir")?;
     let mut params =
         json!({"paths":paths,"steps":steps,"out_dir":out,"recursive":seen.contains("--recursive"),"stop_on_error":seen.contains("--stop-on-error")});
     for (option, key) in [("--ppi", "ppi"), ("--quality", "quality"), ("--dpi", "dpi")] {
-        if let Some(v) = flag(args, option) {
+        if let Some(v) = flag_for(args, OPTIONS, option) {
             params[key] = serde_json::from_str(v).map_err(|_| format!("batch: {option} needs a number"))?;
         }
     }
-    if let Some(lang) = flag(args, "--language") {
+    if let Some(lang) = flag_for(args, OPTIONS, "--language") {
         params["language"] = json!(lang);
     }
     if seen.contains("--ocr-all-pages") {
         params["skip_text_pages"] = json!(false);
     }
-    let mut auto = automation(args)?;
+    let mut auto = automation(args, OPTIONS)?;
     let content = auto.call("doc_batch", &params).map_err(|e| e.to_string())?;
     let failed = content.iter().any(|c| matches!(c, pdfcraft_automation::Content::Json(v) if v["failed"].as_u64().is_some_and(|n| n > 0)));
     print_output(&auto, content, None)?;
