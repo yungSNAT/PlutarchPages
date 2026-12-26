@@ -206,6 +206,88 @@ pub(crate) fn title_x_default(xmp: &str) -> Option<String> {
     walk(&root, &NsScope::root())
 }
 
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_xml_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Splits a processing instruction body from what follows its closing `?>` outside quotes.
+fn split_pi_end(s: &str) -> Option<(&str, &str)> {
+    let mut quote = 0u8;
+    for (i, b) in s.bytes().enumerate() {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if let Some((head, tail)) = s.split_at_checked(i)
+            && let Some(rest) = tail.strip_prefix("?>")
+        {
+            return Some((head, rest));
+        }
+    }
+    None
+}
+
+/// ISO 19005-1 6.7.5: whether the opening `<?xpacket ...?>` header carries a forbidden `bytes`
+/// or `encoding` attribute.
+pub(crate) fn packet_header_has_forbidden_attr(xmp: &str) -> bool {
+    let mut rest = xmp.trim_start_matches('\u{feff}');
+    loop {
+        rest = trim_xml_ws(rest);
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else { return false };
+            rest = tail;
+            continue;
+        }
+        let Some(after) = rest.strip_prefix("<?") else { return false };
+        let Some((pi, tail)) = split_pi_end(after) else { return false };
+        if let Some(body) = pi.strip_prefix("xpacket")
+            && body.as_bytes().first().is_none_or(|&b| is_xml_ws(b))
+        {
+            return pi_has_forbidden_attr(body);
+        }
+        rest = tail;
+    }
+}
+
+fn pi_has_forbidden_attr(mut s: &str) -> bool {
+    loop {
+        s = trim_xml_ws(s);
+        if s.is_empty() {
+            return false;
+        }
+        let (name, rest) = match s.find([' ', '\t', '\r', '\n', '=', '"', '\'']) {
+            Some(0) => {
+                s = s.get(1..).unwrap_or("");
+                continue;
+            }
+            Some(n) => s.split_at(n),
+            None => (s, ""),
+        };
+        let after_ws = trim_xml_ws(rest);
+        let Some(after_eq) = after_ws.strip_prefix('=') else {
+            s = after_ws;
+            continue;
+        };
+        let val = trim_xml_ws(after_eq);
+        let quoted = val.strip_prefix('"').map(|r| ('"', r)).or_else(|| val.strip_prefix('\'').map(|r| ('\'', r)));
+        let Some((quote, after_open)) = quoted else {
+            s = val.split_once([' ', '\t', '\r', '\n']).map_or("", |(_, tail)| tail);
+            continue;
+        };
+        let Some((_, tail)) = after_open.split_once(quote) else { return false };
+        if matches!(name, "bytes" | "encoding") {
+            return true;
+        }
+        s = tail;
+    }
+}
+
 /// The value of a simple XMP property, written either as an attribute (`pdfaid:part="2"`) or
 /// as an element (`<pdfaid:part>2</pdfaid:part>`, or inside an `rdf:Alt`/`rdf:Seq`).
 pub fn value(xmp: &str, key: &str) -> Option<String> {
@@ -345,6 +427,8 @@ mod tests {
         assert_eq!(identifier(r#"<root foo:bar="1"/>"#, PDFA_ID, "part"), None);
         // `xml_limits_ok` skips CDATA and `<!...>` declarations.
         assert!(xml_limits_ok("<!DOCTYPE root><root><![CDATA[x]]></root>"));
+        // Trailing bare token in `<?xpacket ...?>` hits the no-separator arm cleanly.
+        assert!(!packet_header_has_forbidden_attr(r#"<?xpacket begin="" stray?>"#));
 
         // `packet` emits Author, Subject, Keywords and Creator from trailer /Info.
         let mut out = b"%PDF-1.7\n".to_vec();

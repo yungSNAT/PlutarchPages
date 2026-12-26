@@ -599,7 +599,7 @@ const SCHEMAS: &[Schema] = &[
 
 /// Calls `f` with every metadata stream among the indirect objects `objs` (ISO 32000-1 14.3.2) that
 /// parses as XML, and the stream's object, each decoded once within one allowance.
-pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &El)) {
+pub(crate) fn for_each_packet_text(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &str)) {
     let mut budget = DecodeBudget::new(MAX_METADATA_BYTES, 0);
     for (r, o) in objs {
         let Object::Stream(s) = &**o else { continue };
@@ -611,10 +611,16 @@ pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: 
         }
         let Ok(bytes) = budget.decode_within(s, crate::xmp::MAX_XMP_BYTES) else { continue };
         let text = unicode(&bytes, PacketUse::Properties);
-        if let Some(parsed) = crate::xmp::parse(&text) {
-            f(*r, &parsed);
-        }
+        f(*r, &text);
     }
+}
+
+pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &El)) {
+    for_each_packet_text(objs, |r, text| {
+        if let Some(parsed) = crate::xmp::parse(text) {
+            f(r, &parsed);
+        }
+    });
 }
 
 pub(super) enum PacketUse {
