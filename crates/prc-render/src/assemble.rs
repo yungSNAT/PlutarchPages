@@ -11,13 +11,14 @@ pub const MAX_ASSEMBLED_TRIANGLES: usize = 1 << 24;
 /// The most positions, normals and texture coordinates [`assemble`] copies, over every placement.
 pub const MAX_ASSEMBLED_VERTICES: usize = 1 << 24;
 
-/// The most per-triangle or per-face auxiliary entries (faces, triangle normals, triangle styles
-/// and per-triangle texture coordinate indices) and decoded structure/non-mesh slots [`assemble`]
-/// retains per phase (decoding and placement each have their own ceiling).
+/// The most auxiliary entries (faces and per-triangle texture coordinate indices) and decoded
+/// structure/non-mesh slots [`assemble`] retains per phase (decoding and placement each have their
+/// own ceiling). Triangle normals and styles are not counted: a mesh has at most one of each per
+/// triangle, so [`MAX_ASSEMBLED_TRIANGLES`] bounds them.
 pub const MAX_ASSEMBLED_ENTRIES: usize = 1 << 24;
 
-/// The most meshes [`assemble`] decodes or places per phase.
-pub const MAX_ASSEMBLED_MESHES: usize = 1 << 18;
+/// The most meshes [`assemble`] decodes or places per phase: as many as a product tree may place.
+pub const MAX_ASSEMBLED_MESHES: usize = craft_prc::MAX_PLACEMENTS;
 
 /// A triangle mesh in world coordinates with the colours it draws in.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -168,7 +169,7 @@ impl Budget {
             .try_fold(self.vertices, usize::checked_add)
             .filter(|&n| n <= MAX_ASSEMBLED_VERTICES)
             .ok_or(RenderError::TooManyVertices)?;
-        let entries = [mesh.faces.len(), mesh.triangle_normals.len(), mesh.triangle_styles.len(), mesh.triangle_uvs.len()]
+        let entries = [mesh.faces.len(), mesh.triangle_uvs.len()]
             .into_iter()
             .chain(mesh.triangle_uvs.iter().map(Vec::len))
             .try_fold(self.entries, usize::checked_add)
