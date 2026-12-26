@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect, XfaKind};
+use super::model::{MAX_DEPTH, MAX_NODES, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -97,6 +97,12 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
+    let mut remaining = MAX_SOM_VISITS;
+    resolve_som_within(h, from, expr, &mut remaining)
+}
+
+/// Like [`resolve_som`], sharing a caller-owned descendant visit budget across calls.
+pub(crate) fn resolve_som_within(h: &XHost, from: usize, expr: &str, remaining: &mut usize) -> Vec<usize> {
     let expr = expr.trim();
     if expr.is_empty() {
         return vec![from];
@@ -149,7 +155,14 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend {
+                        if *remaining == 0 {
+                            break;
+                        }
+                        descendant_instances_within(h, c, name, 0, remaining)
+                    } else {
+                        instances(h, c, name)
+                    };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -191,23 +204,37 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     cur
 }
 
+/// Total descendant nodes one SOM resolution or FormCalc `..` step may inspect.
+pub(crate) const MAX_SOM_VISITS: usize = MAX_NODES;
+
 /// The first live descendant named `name` and its siblings of that name, in document order. The
 /// children of a nameless container or an area count as its parent's (XFA 3.3 p. 95), but not when
 /// `name` is a class such as `#subform`, which counts true siblings only (p. 96).
+#[cfg(test)]
 pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+    let mut remaining = MAX_SOM_VISITS;
+    descendant_instances_within(h, from, name, depth, &mut remaining)
+}
+
+/// Like [`descendant_instances`], sharing a caller-owned node visit budget across calls.
+pub(crate) fn descendant_instances_within(h: &XHost, from: usize, name: &str, depth: usize, remaining: &mut usize) -> Vec<usize> {
     let mut found = Vec::new();
-    gather_descendants(h, from, name, depth, &mut found);
+    gather_descendants(h, from, name, depth, remaining, &mut found);
     found
 }
 
 /// Add to `found` what [`descendant_instances`] gives under `from`, visiting each node at most
 /// once. True when the matches belong to a named container, so that no sibling of `from` adds more.
-fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, found: &mut Vec<usize>) -> bool {
+fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, remaining: &mut usize, found: &mut Vec<usize>) -> bool {
     if depth > MAX_DEPTH {
         return false;
     }
     let Some(parent) = h.nodes.get(from) else { return false };
     for &child in parent.children.iter() {
+        if *remaining == 0 {
+            break;
+        }
+        *remaining -= 1;
         let Some(node) = h.nodes.get(child).filter(|n| !n.gone) else { continue };
         if &*node.name == name {
             found.push(child);
@@ -224,7 +251,9 @@ fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, found: &
                 _ => node.name.starts_with('#'),
             };
         // Once a match is found, only its siblings are wanted: no named container is entered.
-        if (transparent || found.is_empty()) && (gather_descendants(h, child, name, depth + 1, found) || (!transparent && !found.is_empty())) {
+        if (transparent || found.is_empty())
+            && (gather_descendants(h, child, name, depth + 1, remaining, found) || (!transparent && !found.is_empty()))
+        {
             return true;
         }
     }

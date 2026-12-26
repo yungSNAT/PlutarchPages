@@ -711,6 +711,7 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
     if segs.len() > super::model::MAX_DEPTH {
         return Vec::new();
     }
+    let mut remaining = super::MAX_SOM_VISITS;
     for i in (0..segs.len()).rev() {
         let (Some(head), Some(rest)) = (segs.get(..i), segs.get(i..)) else { continue };
         let first = rest.first().map_or("", |s| s.trim());
@@ -723,7 +724,7 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
         if !(NODE_PROPS.contains(&first) || first == "value") {
             continue;
         }
-        let nodes = if head.is_empty() { vec![from] } else { super::resolve_som(h, from, &head.join(".")) };
+        let nodes = if head.is_empty() { vec![from] } else { super::resolve_som_within(h, from, &head.join("."), &mut remaining) };
         let rest = rest.join(".");
         let found: Vec<(usize, String)> = nodes
             .into_iter()
@@ -738,7 +739,7 @@ pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usi
                 // The child shadows the property for the whole rest: what the child lacks names nothing
                 // here (a property of the child is found where the head names the child).
                 if named {
-                    super::resolve_som(h, n, &rest).into_iter().map(|c| (c, String::new())).collect()
+                    super::resolve_som_within(h, n, &rest, &mut remaining).into_iter().map(|c| (c, String::new())).collect()
                 } else {
                     resolve(h, n, "", &rest).into_iter().map(|p| (n, p)).collect::<Vec<_>>()
                 }
