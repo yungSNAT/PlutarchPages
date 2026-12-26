@@ -3109,6 +3109,71 @@ mod javascript_links_tests {
             assert_eq!(script, source);
         }
     }
+
+    #[test]
+    fn valid_page_dims_callout_validation_and_name_tree_boundaries() {
+        use super::super::Inspector;
+        use super::super::core::valid_page_dims;
+        use super::super::navigation::NameTreeSeen;
+        use std::collections::HashMap;
+
+        // valid_page_dims rejects non-finite or < 1.0 dimensions in either axis.
+        assert_eq!(valid_page_dims(1.0, 1.0), (1.0, 1.0));
+        for bad in [(f32::INFINITY, 100.0), (100.0, f32::INFINITY), (f32::NAN, 100.0), (0.5, 100.0), (100.0, 0.5)] {
+            assert_eq!(valid_page_dims(bad.0, bad.1), (612.0, 792.0), "{bad:?}");
+        }
+
+        let doc = Document::with_version("1.7");
+        let inspector = Inspector::new(&doc);
+        let rect = [0.0, 0.0, 100.0, 100.0];
+        let mk = |cl: Vec<f32>, rd: Vec<f32>| {
+            dictionary! {
+                "CL" => cl.into_iter().map(Object::Real).collect::<Vec<_>>(),
+                "RD" => rd.into_iter().map(Object::Real).collect::<Vec<_>>(),
+            }
+        };
+        assert!(inspector.callout(&mk(vec![10.0, 10.0, 50.0, 50.0], vec![0.0, 0.0, 0.0, 0.0]), rect).is_some());
+        assert!(inspector.callout(&mk(vec![10.0, 10.0, 30.0, 30.0, 50.0, 50.0], vec![1.0, 2.0, 3.0, 4.0]), rect).is_some());
+        for bad in [
+            mk(vec![10.0, 10.0, 30.0, 30.0, 50.0], vec![1.0, 1.0, 1.0, 1.0]),
+            mk(vec![f32::INFINITY, 0.0, 10.0, 10.0], vec![1.0, 1.0, 1.0, 1.0]),
+            mk(vec![10.0, 10.0, 50.0, 50.0], vec![1.0, 1.0, 1.0]),
+            mk(vec![10.0, 10.0, 50.0, 50.0], vec![1.0, 1.0, 1.0, 1.0, 1.0]),
+            mk(vec![10.0, 10.0, 50.0, 50.0], vec![1.0, -1.0, 1.0, 1.0]),
+            mk(vec![10.0, 10.0, 50.0, 50.0], vec![f32::INFINITY, 0.0, 0.0, 0.0]),
+        ] {
+            assert!(inspector.callout(&bad, rect).is_none());
+        }
+
+        // name_tree_raw and name_tree honor depth == 32, stop at depth == 33, budget == 0, and revisit.
+        let node = dictionary! { "Names" => vec![Object::string_literal("a"), Object::Integer(1)] };
+        let mut out_raw = HashMap::new();
+        let mut seen = NameTreeSeen::default();
+        let mut budget = 10usize;
+        inspector.name_tree_raw(&node, &mut seen, 32, &mut out_raw, &mut budget);
+        assert_eq!(out_raw.len(), 1);
+        // Revisit with same `seen` is a no-op.
+        let mut revisit_raw = HashMap::new();
+        inspector.name_tree_raw(&node, &mut seen, 0, &mut revisit_raw, &mut budget);
+        assert!(revisit_raw.is_empty());
+        // Depth 33 rejected.
+        let mut deep_raw = HashMap::new();
+        let mut budget_deep = 10usize;
+        inspector.name_tree_raw(&node, &mut NameTreeSeen::default(), 33, &mut deep_raw, &mut budget_deep);
+        assert!(deep_raw.is_empty());
+        // Zero budget rejected.
+        let mut zero_raw = HashMap::new();
+        let mut budget_zero = 0usize;
+        inspector.name_tree_raw(&node, &mut NameTreeSeen::default(), 0, &mut zero_raw, &mut budget_zero);
+        assert!(zero_raw.is_empty());
+
+        let mut seen_nt = NameTreeSeen::default();
+        let mut b_nt = 10usize;
+        assert_eq!(inspector.name_tree(&node, &mut seen_nt, 32, &mut b_nt).len(), 1);
+        assert!(inspector.name_tree(&node, &mut seen_nt, 0, &mut b_nt).is_empty());
+        assert!(inspector.name_tree(&node, &mut NameTreeSeen::default(), 33, &mut 10usize).is_empty());
+        assert!(inspector.name_tree(&node, &mut NameTreeSeen::default(), 0, &mut 0usize).is_empty());
+    }
 }
 
 mod fork_tests;

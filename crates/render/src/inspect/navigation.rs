@@ -87,15 +87,18 @@ impl<'a> Inspector<'a> {
     pub(super) fn name_tree_raw(
         &self,
         node: &'a Dictionary,
-        seen: &mut HashSet<*const Dictionary>,
+        seen: &mut NameTreeSeen,
         depth: u32,
         out: &mut HashMap<Vec<u8>, &'a Object>,
         key_budget: &mut usize,
     ) {
-        if depth > 32 || !seen.insert(node as *const _) {
+        if depth > 32 || *key_budget == 0 || !seen.nodes.insert(node as *const _) {
             return;
         }
-        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
+        if let Ok(names) = node.get(b"Names")
+            && self.resolved_id(names).is_none_or(|id| seen.objects.insert(id))
+            && let Object::Array(pairs) = self.resolve(names)
+        {
             for pair in pairs.chunks(2) {
                 if let [k, v] = pair {
                     let key = match self.resolve(k) {
@@ -103,10 +106,15 @@ impl<'a> Inspector<'a> {
                         Object::Name(n) => n,
                         _ => continue,
                     };
-                    // Every key is hashed, so its bytes are spent from one allowance for the whole
-                    // tree (a key repeated by reference is charged each time); one past it is
-                    // not indexed. Only a first occurrence is copied.
-                    let Some(left) = key_budget.checked_sub(key.len()) else { continue };
+                    // Every key is hashed, so its bytes (at least 1) are spent from one allowance
+                    // for the whole tree (a key repeated by reference is charged each time); one
+                    // past it is not indexed. Only a first occurrence is copied.
+                    let Some(left) = key_budget.checked_sub(key.len().max(1)) else {
+                        if *key_budget == 0 {
+                            return;
+                        }
+                        continue;
+                    };
                     *key_budget = left;
                     if !out.contains_key(key.as_slice()) {
                         out.insert(key.clone(), v);
@@ -123,28 +131,30 @@ impl<'a> Inspector<'a> {
         }
     }
 
-    /// The entries of an embedded-files name tree. Each string key is spent from `text_budget`
-    /// (see [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]), and an entry whose key does not fit is left out.
-    pub(super) fn name_tree(
-        &self,
-        node: &'a Dictionary,
-        seen: &mut HashSet<*const Dictionary>,
-        depth: u32,
-        text_budget: &mut usize,
-    ) -> Vec<(String, &'a Object)> {
+    /// The entries of an embedded-files name tree. Each key spends at least 1 byte from
+    /// `text_budget` (see [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]), and an entry whose key does not
+    /// fit is left out.
+    pub(super) fn name_tree(&self, node: &'a Dictionary, seen: &mut NameTreeSeen, depth: u32, text_budget: &mut usize) -> Vec<(String, &'a Object)> {
         let mut out = Vec::new();
-        if depth > 32 || !seen.insert(node as *const _) {
+        if depth > 32 || *text_budget == 0 || !seen.nodes.insert(node as *const _) {
             return out;
         }
-        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
+        if let Ok(names) = node.get(b"Names")
+            && self.resolved_id(names).is_none_or(|id| seen.objects.insert(id))
+            && let Object::Array(pairs) = self.resolve(names)
+        {
             for pair in pairs.chunks(2) {
                 if let [k, v] = pair {
                     let key = match self.resolve(k) {
-                        Object::String(bytes, _) => match spend(bytes, text_budget, text_string) {
+                        Object::String(bytes, _) if !bytes.is_empty() => match spend(bytes, text_budget, text_string) {
                             Some(key) => key,
                             None => continue,
                         },
-                        _ => String::new(),
+                        _ => {
+                            let Some(left) = text_budget.checked_sub(1) else { return out };
+                            *text_budget = left;
+                            String::new()
+                        }
                     };
                     out.push((key, v));
                 }
@@ -413,8 +423,8 @@ pub(super) fn text_string(bytes: &[u8]) -> String {
     pdfcraft_cos::PdfString::literal(bytes).to_text()
 }
 
-/// What [`Inspector::name_tree_find`] has visited: node dictionaries, and the key and `/Names`
-/// array objects it reached by reference.
+/// What [`Inspector::name_tree_raw`], [`Inspector::name_tree`] and [`Inspector::name_tree_find`]
+/// have visited: node dictionaries, and the key and `/Names` array objects reached by reference.
 #[derive(Default)]
 pub(super) struct NameTreeSeen {
     nodes: HashSet<*const Dictionary>,
@@ -428,8 +438,12 @@ pub(super) struct NameTreeSeen {
 pub(crate) fn outline_color(values: impl Iterator<Item = Option<f32>>) -> Option<[f32; 3]> {
     let v: Vec<Option<f32>> = values.take(4).collect();
     let [Some(r), Some(g), Some(b)] = v.as_slice() else { return None };
+    let raw = [*r, *g, *b];
+    if !raw.iter().all(|c| c.is_finite()) {
+        return None;
+    }
     // A number past the range, however large, is kept at its edge.
-    let rgb = [*r, *g, *b].map(|c| c.clamp(0.0, 1.0));
+    let rgb = raw.map(|c| c.clamp(0.0, 1.0));
     (rgb != [0.0; 3]).then_some(rgb)
 }
 
@@ -654,7 +668,7 @@ mod open_dest_tests {
     fn name_trees_page_labels_and_outline_edge_cases() {
         use super::{Inspector, MAX_PREFIX_BYTES, NameTreeSeen, PageInfo, close_outline};
         use lopdf::{Dictionary, Document, Object, Stream, dictionary};
-        use std::collections::{HashMap, HashSet};
+        use std::collections::HashMap;
 
         let mut doc = Document::with_version("1.7");
         let child_id = doc.add_object(lopdf::dictionary! {
@@ -675,13 +689,13 @@ mod open_dest_tests {
 
         let mut raw = HashMap::new();
         let mut budget = 1024;
-        insp.name_tree_raw(&root, &mut HashSet::new(), 0, &mut raw, &mut budget);
+        insp.name_tree_raw(&root, &mut NameTreeSeen::default(), 0, &mut raw, &mut budget);
         assert!(raw.contains_key(b"nm".as_slice()));
 
         let mut text_budget = 1024;
-        let entries = insp.name_tree(&root, &mut HashSet::new(), 0, &mut text_budget);
+        let entries = insp.name_tree(&root, &mut NameTreeSeen::default(), 0, &mut text_budget);
         assert_eq!(entries.len(), 3);
-        assert!(insp.name_tree(&root, &mut HashSet::new(), 33, &mut text_budget).is_empty());
+        assert!(insp.name_tree(&root, &mut NameTreeSeen::default(), 33, &mut text_budget).is_empty());
 
         assert!(insp.name_tree_find(&root, "hit", &mut NameTreeSeen::default(), 0).is_some());
         assert!(insp.name_tree_find(&root, "", &mut NameTreeSeen::default(), 0).is_some());
@@ -711,5 +725,66 @@ mod open_dest_tests {
         assert!(insp.page_labels(&catalog_long, &mut pages).is_err());
 
         close_outline(&mut Vec::new(), &mut Vec::new());
+
+        // Three kids sharing one indirect /Names array only traverse that array once.
+        let shared_names = doc.add_object(Object::Array(vec![Object::String(b"ab".to_vec(), lopdf::StringFormat::Literal), Object::Integer(7)]));
+        let k1 = doc.add_object(dictionary! { "Names" => shared_names });
+        let k2 = doc.add_object(dictionary! { "Names" => shared_names });
+        let k3 = doc.add_object(dictionary! { "Names" => shared_names });
+        let shared_root = dictionary! { "Kids" => vec![Object::Reference(k1), Object::Reference(k2), Object::Reference(k3)] };
+        let insp = Inspector::new(&doc);
+
+        let mut raw_shared = HashMap::new();
+        let mut raw_budget = 10;
+        insp.name_tree_raw(&shared_root, &mut NameTreeSeen::default(), 0, &mut raw_shared, &mut raw_budget);
+        assert_eq!(raw_shared.len(), 1);
+        assert_eq!(raw_budget, 8);
+
+        let mut text_shared_budget = 10;
+        let shared_entries = insp.name_tree(&shared_root, &mut NameTreeSeen::default(), 0, &mut text_shared_budget);
+        assert_eq!(shared_entries.len(), 1);
+        assert_eq!(text_shared_budget, 8);
+
+        // Empty and non-string keys still spend at least 1 byte each from the budget.
+        let empty_tree = dictionary! {
+            "Names" => vec![
+                Object::String(Vec::new(), lopdf::StringFormat::Literal),
+                Object::Integer(1),
+                Object::Integer(99),
+                Object::Integer(2),
+                Object::String(Vec::new(), lopdf::StringFormat::Literal),
+                Object::Integer(3),
+            ],
+        };
+        let mut raw_empty = HashMap::new();
+        let mut empty_raw_budget = 1;
+        insp.name_tree_raw(&empty_tree, &mut NameTreeSeen::default(), 0, &mut raw_empty, &mut empty_raw_budget);
+        assert_eq!(empty_raw_budget, 0);
+        // Skipping an oversized key while budget > 0 still indexes a shorter key after it.
+        let skip_then_fit = dictionary! {
+            "Names" => vec![
+                Object::String(b"toolong".to_vec(), lopdf::StringFormat::Literal),
+                Object::Integer(1),
+                Object::String(b"a".to_vec(), lopdf::StringFormat::Literal),
+                Object::Integer(2),
+            ],
+        };
+        let mut raw_fit = HashMap::new();
+        let mut fit_budget = 1;
+        insp.name_tree_raw(&skip_then_fit, &mut NameTreeSeen::default(), 0, &mut raw_fit, &mut fit_budget);
+        assert!(raw_fit.contains_key(b"a".as_slice()) && fit_budget == 0);
+        insp.name_tree_raw(&skip_then_fit, &mut NameTreeSeen::default(), 0, &mut raw_fit, &mut fit_budget);
+
+        let mut empty_text_budget = 2;
+        let empty_entries = insp.name_tree(&empty_tree, &mut NameTreeSeen::default(), 0, &mut empty_text_budget);
+        assert_eq!(empty_entries.len(), 2);
+        assert_eq!(empty_text_budget, 0);
+        assert!(insp.name_tree(&empty_tree, &mut NameTreeSeen::default(), 0, &mut empty_text_budget).is_empty());
+
+        // outline_color rejects NaN and infinite components instead of propagating NaN.
+        assert_eq!(super::outline_color([Some(f32::NAN), Some(0.0), Some(0.0)].into_iter()), None);
+        assert_eq!(super::outline_color([Some(0.0), Some(f32::INFINITY), Some(0.0)].into_iter()), None);
+        assert_eq!(super::outline_color([Some(0.0), Some(0.0), Some(f32::NEG_INFINITY)].into_iter()), None);
+        assert_eq!(super::outline_color([Some(2.0), Some(-1.0), Some(0.5)].into_iter()), Some([1.0, 0.0, 0.5]));
     }
 }
