@@ -5,9 +5,41 @@ use super::{
     RefCell, xfa,
 };
 
+/// First-match indices over [`Host::fields`] so repeated script lookups stay O(1).
+#[derive(Default)]
+pub(crate) struct FieldIndex {
+    pub(crate) by_id: std::collections::HashMap<(u64, u64), usize>,
+    pub(crate) by_object_id: std::collections::HashMap<u64, usize>,
+    pub(crate) by_name: std::collections::HashMap<String, usize>,
+    pub(crate) idless_by_name: std::collections::HashMap<String, usize>,
+}
+
+impl FieldIndex {
+    pub(crate) fn build(fields: &[FieldState]) -> Self {
+        let mut by_id = std::collections::HashMap::new();
+        let mut by_object_id = std::collections::HashMap::new();
+        let mut by_name = std::collections::HashMap::with_capacity(fields.len());
+        let mut idless_by_name = std::collections::HashMap::new();
+        for (i, f) in fields.iter().enumerate() {
+            by_name.entry(f.name.clone()).or_insert(i);
+            match f.object_id {
+                Some(id) => {
+                    by_id.entry((id, f.instance_id)).or_insert(i);
+                    by_object_id.entry(id).or_insert(i);
+                }
+                None => {
+                    idless_by_name.entry(f.name.clone()).or_insert(i);
+                }
+            }
+        }
+        Self { by_id, by_object_id, by_name, idless_by_name }
+    }
+}
+
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
+    pub(crate) field_index: FieldIndex,
     pub(crate) icons: Vec<(super::JsObject, u64)>,
     pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,
     pub(crate) field_keys: std::collections::HashSet<(String, Option<u64>, u64)>,
@@ -243,13 +275,12 @@ pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> (Strin
 }
 
 fn field_index(ctx: &Context, name: &FieldKey) -> JsResult<usize> {
-    let n = name.0.to_std_string_escaped();
-    host(ctx)?
-        .borrow()
-        .fields
-        .iter()
-        .position(|f| name.1.map_or(f.name == n, |id| f.object_id == Some(id) && f.instance_id == name.2))
-        .ok_or_else(|| error(format!("no field named {n}")))
+    let h = host(ctx)?.borrow();
+    let idx = match name.1 {
+        Some(id) => h.field_index.by_id.get(&(id, name.2)).copied(),
+        None => h.field_index.by_name.get(&name.0.to_std_string_escaped()).copied(),
+    };
+    idx.ok_or_else(|| error(format!("no field named {}", name.0.to_std_string_escaped())))
 }
 
 pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {

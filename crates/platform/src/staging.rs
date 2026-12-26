@@ -159,23 +159,24 @@ pub fn write_atomically_with(
     // A read-only file is not replaced. Windows refuses the rename anyway, but on Unix a rename
     // ignores the target's permissions: the file would be overwritten without a word, and come
     // out writable (#2658).
-    if std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the file is read-only; save a copy with Save As"));
     }
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let name = path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("save");
     // A file that is replaced keeps its permissions (#1790) and group on Unix, and its hidden and
     // system attributes on Windows (#4593). A save replaces a symbolic link, not the file it
-    // points to, so on Windows the attributes are the link's own.
+    // points to, so neither platform copies metadata from a symlink's referent (and Unix filters
+    // to regular files so a symlink's 0777 mode is never copied).
     #[cfg(unix)]
-    let keep = std::fs::metadata(path).ok();
+    let keep = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file());
     #[cfg(windows)]
     let keep = std::fs::symlink_metadata(path).ok();
     #[cfg(not(any(unix, windows)))]
     let keep = None;
     // A saved file is the same document: it keeps its creation date (#2658).
     #[cfg(any(windows, target_os = "macos"))]
-    let created = std::fs::metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.created().ok());
+    let created = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).and_then(|m| m.created().ok());
     let (tmp, file) = create_staging_as(dir, name, form, suffixes, keep.as_ref())?;
     let result = (|| {
         // Closed at the end of the block, before the rename (required on Windows).

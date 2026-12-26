@@ -768,7 +768,7 @@ fn fits<'a>(ty: Ty, e: &'a El, scope: &NsScope<'a>, depth: usize) -> bool {
         return false;
     }
     let deeper = depth + 1;
-    let children: Vec<(&'a El, NsScope<'a>)> = e.elements().map(|c| (c, scope.child(c))).collect();
+    let children: Vec<(&'a El, NsScope<'a>)> = e.elements().take(2).map(|c| (c, scope.child(c))).collect();
     // A qualified value: `rdf:value` holds the value itself (ISO 16684-1 7.9.2.5).
     let resource = scope.attr(e, RDF, "parseType") == Some("Resource");
     // `parseType="Resource"` is the only parse type XMP has (ISO 16684-1 7.9.2.5); an
@@ -786,7 +786,7 @@ fn fits<'a>(ty: Ty, e: &'a El, scope: &NsScope<'a>, depth: usize) -> bool {
     let node = if resource { Some((e, scope.clone())) } else { description.clone() };
     if let Some((n, ns)) = node {
         // A qualified value has one `rdf:value`: an element, or an attribute in its place.
-        let vals: Vec<_> = n.elements().filter(|c| is(c, &ns.child(c), RDF, "value")).collect();
+        let vals: Vec<_> = n.elements().filter(|c| is(c, &ns.child(c), RDF, "value")).take(2).collect();
         match vals.as_slice() {
             [] => {}
             [v] => {
@@ -811,17 +811,19 @@ fn fits<'a>(ty: Ty, e: &'a El, scope: &NsScope<'a>, depth: usize) -> bool {
             }
             children.is_empty() && !resource && field_attributes(e, scope).next().is_none() && simple(ty, &text(e))
         }
-        Ty::LangAlt => match array(e, scope, &children, "Alt") {
-            Some(items) => items.iter().all(|(i, iscope)| iscope.attr(i, XML, "lang").is_some() && fits(Ty::Text, i, iscope, deeper)),
-            None => false,
-        },
+        Ty::LangAlt => array(e, scope, &children, "Alt").is_some_and(|(a, ascope)| {
+            a.elements().all(|i| {
+                let iscope = ascope.child(i);
+                iscope.attr(i, XML, "lang").is_some() && fits(Ty::Text, i, &iscope, deeper)
+            })
+        }),
         Ty::Seq(item) | Ty::Bag(item) | Ty::Alt(item) => {
             let kind = match ty {
                 Ty::Seq(_) => "Seq",
                 Ty::Bag(_) => "Bag",
                 _ => "Alt",
             };
-            array(e, scope, &children, kind).is_some_and(|items| items.iter().all(|(i, iscope)| fits(*item, i, iscope, deeper)))
+            array(e, scope, &children, kind).is_some_and(|(a, ascope)| a.elements().all(|i| fits(*item, i, &ascope.child(i), deeper)))
         }
         Ty::Struct(_, fields) => {
             let Some((holder, hscope)) = structure(e, scope, &children, resource, description.as_ref()) else { return false };
@@ -868,8 +870,8 @@ fn field(fields: &[Field], ns: &str, name: &str) -> Option<Ty> {
     fields.iter().find(|(n, l, _)| *n == ns && *l == name).map(|(_, _, t)| *t)
 }
 
-/// The items of `e`'s value when it is an `rdf:<kind>` array.
-fn array<'a>(e: &'a El, scope: &NsScope<'a>, children: &[(&'a El, NsScope<'a>)], kind: &str) -> Option<Vec<(&'a El, NsScope<'a>)>> {
+/// The `rdf:<kind>` array element of `e`'s value when every item is `rdf:li`.
+fn array<'a>(e: &'a El, scope: &NsScope<'a>, children: &[(&'a El, NsScope<'a>)], kind: &str) -> Option<(&'a El, NsScope<'a>)> {
     match children {
         // Items are `rdf:li` (ISO 16684-1 7.9.2.4); any other element, or character data around
         // them, breaks the array, and so does `rdf:parseType` or `rdf:resource` on the property,
@@ -877,8 +879,7 @@ fn array<'a>(e: &'a El, scope: &NsScope<'a>, children: &[(&'a El, NsScope<'a>)],
         [(a, ascope)]
             if is(a, ascope, RDF, kind) && field_attributes(e, scope).next().is_none() && blank(e) && blank(a) && !other_value_form(e, scope) =>
         {
-            let items: Vec<(&'a El, NsScope<'a>)> = a.elements().map(|i| (i, ascope.child(i))).collect();
-            items.iter().all(|(i, iscope)| is(i, iscope, RDF, "li")).then_some(items)
+            a.elements().all(|i| is(i, &ascope.child(i), RDF, "li")).then_some((*a, ascope.clone()))
         }
         _ => None,
     }

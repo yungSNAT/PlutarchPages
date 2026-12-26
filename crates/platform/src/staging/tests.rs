@@ -340,6 +340,26 @@ fn a_replaced_file_keeps_its_permissions() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_replaced_symlink_does_not_copy_its_referents_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = test_dir("symlink-mode");
+    let referent = dir.join("referent.pdf");
+    std::fs::write(&referent, b"OLD").unwrap();
+    std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("link.pdf");
+    std::os::unix::fs::symlink(&referent, &link).unwrap();
+    write_atomically(&link, b"NEW", StagingName::TagThenSuffix).unwrap();
+    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::read(&referent).unwrap(), b"OLD");
+    let plain = dir.join("plain");
+    std::fs::write(&plain, b"").unwrap();
+    let mode = |p: &Path| std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&link), mode(&plain), "replacing a symlink uses default new-file permissions");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A replaced file keeps its group as well as its mode, so group permissions never reach a
 /// group that couldn't read the file before (the saver's own group, by default).
 #[cfg(target_os = "linux")]
