@@ -325,7 +325,7 @@ fn file_url(_path: &Path, _dir: bool) -> Option<url::Url> {
 fn tail(path: &Path, n: u64) -> Option<Vec<u8>> {
     let mut f = open_result(path).ok()?;
     let meta = f.metadata().ok()?;
-    if !is_regular_file(&meta) {
+    if !meta.file_type().is_file() {
         return None;
     }
     let len = meta.len();
@@ -339,33 +339,6 @@ fn ends_with_eof(path: &Path) -> bool {
     tail(path, 1024).is_some_and(|t| t.windows(5).any(|w| w == b"%%EOF"))
 }
 
-#[cfg(windows)]
-fn open_result_windows(options: &mut std::fs::OpenOptions) {
-    use std::os::windows::fs::OpenOptionsExt;
-    /// `FILE_FLAG_OPEN_REPARSE_POINT`, so links and junctions are opened as reparse points rather
-    /// than followed to their target.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-}
-
-#[cfg(windows)]
-fn is_regular_file_windows(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    meta.file_type().is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-}
-
-fn is_regular_file(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        is_regular_file_windows(meta)
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_file()
-    }
-}
-
 /// Open the result without following a link or blocking on a FIFO, so a link or special file
 /// planted at the name can't redirect or hang the read.
 fn open_result(path: &Path) -> std::io::Result<std::fs::File> {
@@ -376,8 +349,6 @@ fn open_result(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NOFOLLOW.union(rustix::fs::OFlags::NONBLOCK).bits() as i32);
     }
-    #[cfg(windows)]
-    open_result_windows(&mut options);
     options.open(path)
 }
 
@@ -387,7 +358,7 @@ fn open_result(path: &Path) -> std::io::Result<std::fs::File> {
 fn read_output(path: &Path, max: u64) -> Result<Vec<u8>, ExternalError> {
     let file = open_result(path).map_err(|_| ExternalError::InvalidOutput("the program wrote no PDF".into()))?;
     let meta = file.metadata().map_err(io("couldn't read the result"))?;
-    if !is_regular_file(&meta) {
+    if !meta.file_type().is_file() {
         return Err(ExternalError::InvalidOutput("the program's result is not a regular file".into()));
     }
     if meta.len() > max {
@@ -521,7 +492,7 @@ fn run_browser(browser: &Path, target: &str, offline: bool, stage: &Stage, limit
             oversized = true;
             return true;
         }
-        let len = std::fs::symlink_metadata(&out).ok().filter(is_regular_file).map(|m| m.len());
+        let len = std::fs::symlink_metadata(&out).ok().filter(|m| m.file_type().is_file()).map(|m| m.len());
         let stable = len.is_some() && len == last && ends_with_eof(&out);
         last = len;
         stable
@@ -626,7 +597,7 @@ fn office_version_with_timeout(soffice: &Path, timeout: Duration) -> Result<(u32
     let ended = supervise::wait(&mut child, Instant::now() + timeout, &AtomicBool::new(false), || false);
     let mut version_bytes = Vec::new();
     if let Ok(file) = open_result(&out_path)
-        && file.metadata().is_ok_and(|m| is_regular_file(&m))
+        && file.metadata().is_ok_and(|m| m.file_type().is_file())
     {
         let _ = file.take(4096).read_to_end(&mut version_bytes);
     }

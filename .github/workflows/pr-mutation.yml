@@ -38,7 +38,7 @@ env:
     ^apps/pdfcraft/src/main\.rs:.*(replace | in )(taskbar_icon|install_taskbar_icon|set_taskbar_icon|windows_display_gpus)( |$)
     ^apps/pdfcraft/src/single_instance\.rs:.*(replace | in )session_id( |$)
     ^crates/automation/src/bates\.rs:.*(replace | in )probe_files_for_resolved_outputs( |$)
-    ^crates/external/src/lib\.rs:.*(replace | in )(windows_system_root|open_result_windows|is_regular_file_windows)( |$)
+    ^crates/external/src/lib\.rs:.*(replace | in )windows_system_root( |$)
     ^crates/platform/src/owner_only\.rs:.*(replace | in )(system_tool|sid_lookups_on_this_thread|current_user_sid|restrict_to_owner|create_private_dir|set_access_list|icacls|read_with_sddl|sddl_of)( |$)
     ^crates/platform/src/zone\.rs:.*(replace | in )(read_zone|has_zone_id|zone_stream)( |$)
     ^crates/print/src/spool\.rs:.*(replace | in )(missing_print_dll_in|missing_print_dll|unavailable|print_ticket_provider|printer_papers_internal|resolve_paper_name)( |$)
