@@ -827,9 +827,9 @@ impl Document {
             }
         }
         // The object streams of an encrypted file don't decode without its key, so until it is known
-        // neither a /Root that can't be read nor the allowance counts. (Every encryption dictionary
-        // has a /Filter, ISO 32000-2 Table 20: another dictionary doesn't ask for a password.)
-        let is_encrypt = |o: &Object| matches!(o, Object::Dict(d) if d.contains(b"Filter"));
+        // neither a /Root that can't be read nor the allowance counts. (No password opens a file
+        // without the /O and /U of ISO 32000-2 Table 21: another dictionary doesn't ask for one.)
+        let is_encrypt = |o: &Object| matches!(o, Object::Dict(d) if d.contains(b"O") && d.contains(b"U"));
         let needs_key = self.security.is_none()
             && trailer.as_ref().and_then(|(_, t)| t.get(b"Encrypt")).is_some_and(|enc| match enc {
                 Object::Ref(r) => read(*r).is_some_and(|o| is_encrypt(&o)),

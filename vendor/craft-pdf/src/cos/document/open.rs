@@ -540,15 +540,16 @@ impl Document {
     }
 }
 
+/// Why a file doesn't open when its key is known but the rebuilt index can't reach the dictionary
+/// the key came from, as where another object with its number is in use as well.
+pub(super) const UNREACHED_ENCRYPT: &str = "the /Encrypt dictionary can't be reached once the cross-reference data is rebuilt";
+
 /// The repair-log line for an R5/R6 `/Perms` whose byte 8 isn't the `T` or `F` `/EncryptMetadata`
 /// gives (Algorithm 13, ISO 32000-2 §7.6.4.4.12).
 pub(super) const PERMS_MISMATCH: &str =
     "the encryption dictionary's /Perms disagrees with its /EncryptMetadata (Algorithm 13); metadata is read as /EncryptMetadata says";
 
 /// The repair-log line for a file rebuilt because its last update has no `/Prev`.
-/// Why a file doesn't open when its key is known but the rebuilt index can't reach the dictionary
-/// the key came from: another object with its number is in use as well.
-pub(super) const UNREACHED_ENCRYPT: &str = "the /Encrypt dictionary shares its object number with another object";
 const UNLINKED_UPDATE: &str = "the file's last update has no /Prev link to its earlier revisions, so their objects (the page tree among them) are unreachable through the cross-reference chain; rebuilding from object headers";
 
 /// Whether `data` has more than one `startxref`: an update was appended to it, or it is

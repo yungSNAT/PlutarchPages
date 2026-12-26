@@ -3250,6 +3250,18 @@ fn a_rebuild_keeps_the_encryption_its_key_came_from() {
     }
 }
 
+/// An `/ID` the key was made without isn't taken from a later trailer.
+#[test]
+fn a_rebuild_takes_no_id_its_key_was_made_without() {
+    let mut bytes = encrypted_to_rebuild("user", 1, &[(10, "", catalog_member())]);
+    let at = rfind(&bytes, b"/ID", 0).unwrap();
+    bytes[at..at + 3].copy_from_slice(b"/No");
+    bytes.extend_from_slice(b"trailer\n<< /Root 5 0 R /ID [<00> <00>] >>\n%%EOF\n");
+    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+    assert_eq!(doc.root(), Some(ObjRef::new(5, 0)));
+    assert!(doc.trailer().contains(b"Encrypt") && !doc.trailer().contains(b"ID"));
+}
+
 /// `/Encrypt` and `/ID` can be objects whose numbers are used again: the generation the trailer names
 /// is the one read. Where the other is in use too, only one can be kept, and the file doesn't open:
 /// read as unencrypted, a save would lose what its object streams hold.
@@ -3274,7 +3286,7 @@ fn a_rebuild_reads_the_generation_of_encrypt_the_trailer_names() {
 /// `/Root` can't be read counts for nothing, as before.
 #[test]
 fn a_rebuild_takes_no_other_dictionary_for_encrypt() {
-    for enc in ["2 0 R", "99 0 R", "<< /Type /Pages >>", "null", "7"] {
+    for enc in ["2 0 R", "99 0 R", "<< /Type /Pages >>", "<< /Filter /Adobe.PPKLite >>", "null", "7"] {
         let mut bytes = file_to_rebuild(&[(10, "", one_member(100, 7, 0))]).to_vec();
         bytes.truncate(rfind(&bytes, b"trailer", 0).unwrap());
         bytes.extend_from_slice(format!("trailer\n<< /Root 98 0 R /Encrypt {enc} >>\n%%EOF\n").as_bytes());
@@ -3283,6 +3295,12 @@ fn a_rebuild_takes_no_other_dictionary_for_encrypt() {
         assert!(doc.security().is_none(), "{enc}");
         assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7), "{enc}");
     }
+    // One that leaves its /Filter out still opens the file, so it still counts.
+    let mut bytes = encrypted_to_rebuild("user", 1, &[(10, "", one_member(100, 7, 0))]);
+    let at = rfind(&bytes, b"/Filter", 0).unwrap();
+    bytes[at..at + 7].copy_from_slice(b"/Unused");
+    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+    assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7));
 }
 
 /// A document whose embedded files alone are encrypted has its object streams in the clear: what they
