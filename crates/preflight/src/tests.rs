@@ -3385,6 +3385,7 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
         ("bare-before-bytes", "<?xpacket bare bytes=\"10\"?>", "<?xpacket end=\"w\"?>", true),
         ("unquoted-before-encoding", "<?xpacket foo=bar encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
         ("lone-question-and-unquoted-token", "<?other foo?bar?><?xpacket foo=encoding=\"1\"?>", "<?xpacket end=\"w\"?>", false),
+        ("xpacket2-ignored", "<?xpacket2 bytes=\"1\"?><?xpacket begin=\"\"?>", "<?xpacket end=\"w\"?>", false),
         ("stray-punct-before-bytes", "<?xpacket = bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
     ] {
         let doc = xmp_doc(header, trailer);
@@ -3430,7 +3431,7 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
                /F3 << /Type /Font /Subtype /Type1 /BaseFont /EmbeddedOk /FontDescriptor << /FontFile 6 0 R >> >> \
                /F4 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] \
                       /Resources << /Font << /Nested << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >> \
-               /Skip << /Subtype /Type1 >> \
+               /Skip << /BaseFont /ShouldNotFlag >> \
              >>",
             "<< /Length 1 >>\nstream\nx\nendstream",
             "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
