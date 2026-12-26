@@ -206,6 +206,83 @@ pub(crate) fn title_x_default(xmp: &str) -> Option<String> {
     walk(&root, &NsScope::root())
 }
 
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_xml_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Splits a processing instruction body from what follows its closing `?>` outside quotes.
+fn split_pi_end(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'?' && bytes.get(i + 1) == Some(&b'>') {
+            return s.get(..i).zip(s.get(i + 2..));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// ISO 19005-1 6.7.5: whether the opening `<?xpacket ...?>` header carries a forbidden `bytes`
+/// or `encoding` attribute.
+pub(crate) fn packet_header_has_forbidden_attr(xmp: &str) -> bool {
+    let mut rest = xmp.trim_start_matches('\u{feff}');
+    loop {
+        rest = trim_xml_ws(rest);
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else { return false };
+            rest = tail;
+            continue;
+        }
+        let Some(after) = rest.strip_prefix("<?") else { return false };
+        let Some((pi, tail)) = split_pi_end(after) else { return false };
+        if let Some(body) = pi.strip_prefix("xpacket")
+            && body.as_bytes().first().is_none_or(|&b| is_xml_ws(b))
+        {
+            return pi_has_forbidden_attr(body);
+        }
+        rest = tail;
+    }
+}
+
+fn pi_has_forbidden_attr(mut s: &str) -> bool {
+    loop {
+        s = trim_xml_ws(s);
+        let name_len = s.bytes().take_while(|&b| !is_xml_ws(b) && !matches!(b, b'=' | b'"' | b'\'')).count();
+        let Some((name, after_name)) = s.split_at_checked(name_len).filter(|(n, _)| !n.is_empty()) else {
+            return false;
+        };
+        let after_ws = trim_xml_ws(after_name);
+        let Some(after_eq) = after_ws.strip_prefix('=') else {
+            s = after_ws;
+            continue;
+        };
+        let val = trim_xml_ws(after_eq);
+        let quoted = val.strip_prefix('"').map(|r| ('"', r)).or_else(|| val.strip_prefix('\'').map(|r| ('\'', r)));
+        let Some((quote, after_open)) = quoted else {
+            let skip = val.bytes().take_while(|&b| !is_xml_ws(b)).count();
+            s = val.get(skip..).unwrap_or("");
+            continue;
+        };
+        let Some((_, tail)) = after_open.split_once(quote) else { return false };
+        if matches!(name, "bytes" | "encoding") {
+            return true;
+        }
+        s = tail;
+    }
+}
+
 /// The value of a simple XMP property, written either as an attribute (`pdfaid:part="2"`) or
 /// as an element (`<pdfaid:part>2</pdfaid:part>`, or inside an `rdf:Alt`/`rdf:Seq`).
 pub fn value(xmp: &str, key: &str) -> Option<String> {

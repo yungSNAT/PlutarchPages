@@ -3282,3 +3282,161 @@ fn unreadable_xfa_needs_rendering_and_requirements_fail_closed() {
     let cycle = build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "4 0 R"], "/ID [<01> <02>]");
     assert!(protected_unreadable(&cycle, &catalog(&cycle)).is_empty());
 }
+
+#[test]
+fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>"];
+
+    // 6.1.10: inline image LZW via `/F`, `/Filter`, array forms, and `/F` paired with `/Filter`.
+    for (label, content, expect_lzw) in [
+        ("short-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /F /LZW ID x EI", true),
+        ("long-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /Filter /LZWDecode ID x EI", true),
+        ("short-array-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /F [/LZW] ID x EI", true),
+        ("array-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /Filter [/FlateDecode /LZWDecode] ID x EI", true),
+        ("both-keys", "BI /W 1 /H 1 /CS /G /BPC 8 /F /FlateDecode /Filter /LZWDecode ID x EI", true),
+        ("flate-ok", "BI /W 1 /H 1 /CS /G /BPC 8 /F /FlateDecode ID x EI", false),
+    ] {
+        let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+        let doc = build(
+            &["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", &stream],
+            "/ID [<01> <02>]",
+        );
+        let has_lzw = verify(&doc, Level::A1b).iter().any(|i| i.clause == "6.1.10" && i.pattern == "A stream uses LZW compression");
+        assert_eq!(has_lzw, expect_lzw, "{label}");
+    }
+
+    // 6.1.12: `q`/`Q` nesting > 28 (PDF/A-1b only); `28 q, 28 Q, 1 q` passes (kills deleting `Q` decrement).
+    for (label, body, expect_over) in [
+        ("at-limit-then-reset", format!("Q {}{} q Q", "q ".repeat(28), "Q ".repeat(28)), false),
+        ("over-limit", format!("{}{}", "q ".repeat(29), "Q ".repeat(29)), true),
+    ] {
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let doc = build(
+            &["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", &stream],
+            "/ID [<01> <02>]",
+        );
+        let a1 = verify(&doc, Level::A1b);
+        let a2 = verify(&doc, Level::A2b);
+        assert_eq!(
+            a1.iter().any(|i| i.clause == "6.1.12" && i.pattern == "Content nests graphics state (q/Q) deeper than 28 levels"),
+            expect_over,
+            "{label}"
+        );
+        assert!(a2.iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"), "{label}");
+    }
+
+    // 6.1.12: cumulative `q`/`Q` depth across `Do` Form XObjects (memoised + cycle-safe).
+    let form_doc = |page_q: usize, form_q: usize, cyclic: bool| {
+        let page_body = format!("{}/Fm Do /Fm Do {}", "q ".repeat(page_q), "Q ".repeat(page_q));
+        let form_body = if cyclic {
+            format!("{}/Fm Do {}", "q ".repeat(form_q), "Q ".repeat(form_q))
+        } else {
+            format!("{}{}", "q ".repeat(form_q), "Q ".repeat(form_q))
+        };
+        let page_stream = format!("<< /Length {} >>\nstream\n{page_body}\nendstream", page_body.len());
+        let form_stream = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Fm 5 0 R >> >> /Length {} >>\nstream\n{form_body}\nendstream",
+            form_body.len()
+        );
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                base_pages[0],
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>",
+                &page_stream,
+                &form_stream,
+            ],
+            "/ID [<01> <02>]",
+        )
+    };
+    assert!(verify(&form_doc(20, 8, false), Level::A1b).iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"));
+    assert!(
+        verify(&form_doc(20, 9, false), Level::A1b)
+            .iter()
+            .any(|i| i.clause == "6.1.12" && i.pattern == "Content nests graphics state (q/Q) deeper than 28 levels")
+    );
+    assert!(verify(&form_doc(5, 5, true), Level::A1b).iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"));
+
+    // 6.7.5: forbidden `bytes` / `encoding` attributes in opening `<?xpacket ...?>` across metadata streams.
+    let xmp_packet = |header: &str, trailer: &str| {
+        format!(
+            "{header}<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
+             pdfaid:part=\"1\" pdfaid:conformance=\"B\"/></rdf:RDF></x:xmpmeta>{trailer}"
+        )
+    };
+    let xmp_doc = |header: &str, trailer: &str| {
+        let packet = xmp_packet(header, trailer);
+        let meta = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R >>", &meta], "/ID [<01> <02>]")
+    };
+    for (label, header, trailer, expect_bad) in [
+        (
+            "clean-with-xml-encoding",
+            "\u{feff}<!-- c --><?xml version=\"1.0\" encoding=\"UTF-8\"?><?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>",
+            "<?xpacket end=\"w\"?>",
+            false,
+        ),
+        ("quoted-value-ok", "<?xpacket begin=\"bytes\" id='encoding'?>", "<?xpacket end=\"w\"?>", false),
+        ("empty-header-stops", "<?xpacket?>", "<?xpacket bytes=\"10\" end=\"w\"?>", false),
+        ("bytes-attr", "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\" bytes=\"1024\"?>", "<?xpacket end=\"w\"?>", true),
+        ("encoding-attr", "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\" encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
+        ("quoted-pi-end", "<?xpacket begin=\"?>\" bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
+        ("bare-before-bytes", "<?xpacket bare bytes=\"10\"?>", "<?xpacket end=\"w\"?>", true),
+        ("unquoted-before-encoding", "<?xpacket foo=bar encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
+    ] {
+        let doc = xmp_doc(header, trailer);
+        let has = verify(&doc, Level::A1b)
+            .iter()
+            .any(|i| i.clause == "6.7.5" && i.pattern == "The XMP packet header uses a forbidden bytes or encoding attribute");
+        assert_eq!(has, expect_bad, "{label}");
+    }
+    // Embedded object metadata stream with forbidden attribute is checked too.
+    let obj_meta_packet = xmp_packet("<?xpacket begin=\"\" encoding=\"UTF-8\"?>", "<?xpacket end=\"w\"?>");
+    let obj_meta = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{obj_meta_packet}\nendstream", obj_meta_packet.len());
+    let clean_cat_packet = xmp_packet("<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>", "<?xpacket end=\"w\"?>");
+    let clean_cat = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{clean_cat_packet}\nendstream", clean_cat_packet.len());
+    let embedded_meta_doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+            base_pages[0],
+            "<< /Type /Page /Parent 2 0 R /Metadata 5 0 R >>",
+            &clean_cat,
+            &obj_meta,
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(verify(&embedded_meta_doc, Level::A1b).iter().any(|i| i.clause == "6.7.5"));
+
+    assert!(!xmp::packet_header_has_forbidden_attr("<x:xmpmeta/>"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<!-- unterminated"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<?xpacket unterminated"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<?xpacket bytes=\"unclosed?>"));
+
+    // 6.3.4: direct fonts in `/Resources /Font` (indirect `/Font` dict, embedded vs unembedded,
+    // unnamed, and direct Type 3 font holding a nested direct unembedded font).
+    let direct_fonts = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            base_pages[0],
+            "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
+            "<< /Font 5 0 R >>",
+            "<< \
+               /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+               /F2 << /Type /Font /Subtype /Type1 >> \
+               /F3 << /Type /Font /Subtype /Type1 /BaseFont /EmbeddedOk /FontDescriptor << /FontFile 6 0 R >> >> \
+               /F4 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] \
+                      /Resources << /Font << /Nested << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >> \
+             >>",
+            "<< /Length 1 >>\nstream\nx\nendstream",
+        ],
+        "/ID [<01> <02>]",
+    );
+    let issues = verify(&direct_fonts, Level::A1b);
+    let font_msgs: Vec<&str> = issues.iter().filter(|i| i.clause == "6.3.4").map(|i| i.message.as_str()).collect();
+    assert!(font_msgs.contains(&"The font Helvetica isn't embedded"), "{font_msgs:#?}");
+    assert!(font_msgs.contains(&"A font isn't embedded"), "{font_msgs:#?}");
+    assert!(font_msgs.contains(&"The font Courier isn't embedded"), "{font_msgs:#?}");
+    assert!(!font_msgs.iter().any(|m| m.contains("EmbeddedOk")), "{font_msgs:#?}");
+    assert_eq!(font_msgs.len(), 3, "{font_msgs:#?}");
+}
