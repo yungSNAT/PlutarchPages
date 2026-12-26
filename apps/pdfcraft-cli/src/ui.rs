@@ -1,3 +1,4 @@
+use super::commands::write_report;
 use super::options::{UI_OPTIONS, flag_for, positional, validate_options};
 use super::{CliError, Duration, Path, stdout_line};
 
@@ -62,9 +63,8 @@ pub(crate) fn ui(args: &[String]) -> Result<(), CliError> {
     let mut result = rpc(2, &method, serde_json::Value::Object(params))?;
     if let (Some(out), Some(data)) = (flag_for(args, UI_OPTIONS, "--out"), result.get("png_base64").and_then(|d| d.as_str())) {
         use base64::Engine as _;
-        use pdfcraft_platform::staging::{StagingName, write_atomically};
         let png = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
-        write_atomically(Path::new(out), &png, StagingName::SuffixThenTag).map_err(|e| format!("{out}: {e}"))?;
+        write_report(Path::new(out), &png).map_err(|e| format!("{out}: {e}"))?;
         result["png_base64"] = serde_json::json!(format!("written to {out}"));
     }
     stdout_line(format_args!("{}", serde_json::to_string_pretty(&result).unwrap_or_default()))?;

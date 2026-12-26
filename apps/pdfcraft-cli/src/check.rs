@@ -1,4 +1,4 @@
-use super::commands::{parse_dpi, read};
+use super::commands::{parse_dpi, read, write_report};
 use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag_for, has_flag_for, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
@@ -178,11 +178,10 @@ fn check_with_exe(args: &[String], exe: &Path) -> Result<(), CliError> {
     }
     eprintln!("\nchecked {} files: {:?}", files.len(), counts);
     if let Some(out) = flag_for(args, CHECK_OPTIONS, "--json") {
-        use pdfcraft_platform::staging::{StagingName, write_atomically};
         let body = serde_json::to_string_pretty(&results).unwrap_or_default();
-        write_atomically(Path::new(out), body.as_bytes(), StagingName::SuffixThenTag).map_err(|e| e.to_string())?;
+        write_report(Path::new(out), body.as_bytes()).map_err(|e| e.to_string())?;
     }
-    if args.iter().any(|a| a == "--fail-on-error") && failed > 0 {
+    if has_flag_for(args, CHECK_OPTIONS, "--fail-on-error") && failed > 0 {
         return Err(format!("check: {failed} of {} file(s) failed", files.len()).into());
     }
     Ok(())
@@ -404,6 +403,7 @@ mod tail_cov_tests {
         });
         assert!(rendered.error.as_deref().is_some_and(|e| e.contains("empty or invalid page box")), "{:?}", rendered.error);
         check_one(&[path.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), pdf);
     }
 
     #[test]

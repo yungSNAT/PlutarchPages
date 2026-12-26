@@ -146,6 +146,20 @@ fn ui_reports_bad_parameters_app_errors_and_an_undecodable_screenshot() {
     assert_eq!(std::fs::read(&png).unwrap(), b"\x89PNG\r\n");
     assert!(app.join().unwrap().contains(r#""method":"ui.screenshot""#));
 
+    // A symbolic link, as `/dev/stdout` is, is written through rather than replaced.
+    #[cfg(unix)]
+    {
+        let (port, app) = stand_in_app(r#"{"jsonrpc":"2.0","id":2,"result":{"png_base64":"iVBORw0K"}}"#);
+        let file = control_file(d, port);
+        let (link, target) = (d.join("link.png"), d.join("target.png"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let out = run(&[os("ui"), os("--control"), file.as_os_str(), os("--out"), link.as_os_str(), os("screenshot")]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"\x89PNG\r\n");
+        assert!(app.join().unwrap().contains(r#""method":"ui.screenshot""#));
+    }
+
     let (port, app) = stand_in_app(r#"{"jsonrpc":"2.0","id":2,"result":{"png_base64":"iVBORw0K"}}"#);
     let file = control_file(d, port);
     let bad_png = d.join("missing-dir").join("shot.png");

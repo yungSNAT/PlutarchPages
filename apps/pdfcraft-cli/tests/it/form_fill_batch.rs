@@ -49,6 +49,22 @@ fn cli_form_fill_batch_writes_a_pdf_per_row_and_fails_when_a_row_does() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("Cy"), "the flattened value is page text");
 }
 
+/// A password may be any text, `--root` too, and the real `--root` still confines the run.
+#[test]
+fn cli_form_fill_batch_takes_a_password_that_reads_as_the_root_option() {
+    let dir = tempfile::tempdir().unwrap();
+    form(dir.path());
+    std::fs::write(dir.path().join("rows.csv"), "Name\nAda\n").unwrap();
+    let fill = |out_dir: &str| {
+        cli(dir.path(), &["form-fill-batch", "form.pdf", "--password", "--root", "--root", ".", "--data", "rows.csv", "--out-dir", out_dir])
+    };
+    let out = fill("out");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dir.path().join("out/form-1.pdf").exists());
+    let outside = fill("../plutarch-form-fill-outside");
+    assert!(!outside.status.success(), "{}", String::from_utf8_lossy(&outside.stdout));
+}
+
 /// The tool through `run --script`, as an agent's script calls it.
 #[test]
 fn run_script_fills_a_form_per_row() {

@@ -1,9 +1,5 @@
 use super::CliError;
 
-pub(crate) fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
-}
-
 /// First value supplied for `name`, walking option specs so another option's value is never
 /// mistaken for `name`.
 pub(crate) fn flag_for<'a>(args: &'a [String], specs: &[OptionSpec], name: &str) -> Option<&'a str> {
@@ -87,20 +83,7 @@ pub(crate) fn needs_value(command: &str, name: &str, value: Option<&str>) -> Str
 
 /// Refuse unknown options and malformed confinement flags before any file is read.
 pub(crate) fn validate_options(command: &str, args: &[String], specs: &[OptionSpec]) -> Result<(), CliError> {
-    if specs.iter().any(|spec| spec.name == "--root") {
-        // `flag` searches every token, including another option's value. Match that lookup so
-        // a malformed confinement flag cannot be hidden there and fall back to no root.
-        let mut root_seen = false;
-        for (i, _) in args.iter().enumerate().filter(|(_, arg)| arg.as_str() == "--root") {
-            if root_seen {
-                return Err(format!("{command}: --root may only be supplied once").into());
-            }
-            root_seen = true;
-            if args.get(i + 1).is_none_or(|value| value.is_empty() || value.starts_with("--")) {
-                return Err(format!("{command}: --root needs a directory value").into());
-            }
-        }
-    }
+    let mut root_seen = false;
     let mut i = 0;
     while let Some(arg) = args.get(i) {
         if let Some(name) = arg.strip_prefix("--") {
@@ -113,6 +96,15 @@ pub(crate) fn validate_options(command: &str, args: &[String], specs: &[OptionSp
             // own terms (`text` and `extract` explain what a page value must be).
             i += if spec.takes_value {
                 let value = args.get(i + 1).map(String::as_str);
+                if spec.name == "--root" {
+                    if root_seen {
+                        return Err(format!("{command}: --root may only be supplied once").into());
+                    }
+                    root_seen = true;
+                    if !can_be_path_value(spec.name, value) {
+                        return Err(format!("{command}: --root needs a directory value").into());
+                    }
+                }
                 if !can_be_path_value(spec.name, value) {
                     return Err(needs_value(command, spec.name, value).into());
                 }
@@ -246,5 +238,31 @@ mod tests {
         assert!(!has_flag_for(&other_flag, specs, "--edit"));
         assert!(!has_flag_for(&file_only, specs, "--edit"));
         assert!(has_flag_for(&after_flag, specs, "--edit"));
+    }
+
+    /// A password of `--root` is a password, as [`flag_for`] reads it, whilst `--root` itself is still
+    /// refused twice, without a folder, or as the value of a path option.
+    #[test]
+    fn root_is_checked_where_it_is_an_option_and_not_where_it_is_a_value() {
+        let specs = &[
+            OptionSpec { name: "--password", takes_value: true },
+            OptionSpec { name: "--out-dir", takes_value: true },
+            OptionSpec { name: "--root", takes_value: true },
+        ];
+        let check = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            validate_options("fill", &args, specs).map_err(|e| e.to_string())
+        };
+        assert_eq!(check(&["--password", "--root"]), Ok(()));
+        assert_eq!(check(&["--password", "--root", "--root", "."]), Ok(()));
+        assert_eq!(check(&["--root", ".", "--password", "--root"]), Ok(()));
+        let once = Err("fill: --root may only be supplied once".to_owned());
+        assert_eq!(check(&["--root", ".", "--root", "."]), once);
+        assert_eq!(check(&["--password", "--root", "--root", ".", "--root"]), once);
+        let folder = Err("fill: --root needs a directory value".to_owned());
+        for args in [&["--root"][..], &["--root", ""], &["--root", "--out-dir", "out"], &["--password", "--root", "--root"]] {
+            assert_eq!(check(args), folder, "{args:?}");
+        }
+        assert!(check(&["--out-dir", "--root"]).unwrap_err().contains("--out-dir needs a value"));
     }
 }
