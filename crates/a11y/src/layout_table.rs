@@ -44,6 +44,12 @@ struct Retag<'a> {
     queue: Vec<ObjRef>,
     /// How many elements changed.
     changed: usize,
+    /// Total array/element visits across `has_tags` and `convert_kids`.
+    visits: usize,
+    /// Indirect child arrays already visited and found to need no inline rewrite.
+    unchanged_arrays: HashSet<ObjRef>,
+    /// Indirect child arrays that required an inline rewrite (re-expanding them would amplify memory).
+    rewritten_arrays: HashSet<ObjRef>,
 }
 
 impl Retag<'_> {
@@ -51,22 +57,43 @@ impl Retag<'_> {
         Some(alt::standard(self.doc, &self.role_map, d.name(b"S")?))
     }
 
+    fn spend_visit(&mut self) -> Result<(), LayoutTableError> {
+        self.visits += 1;
+        if self.visits > MAX_ELEMENTS {
+            return Err(LayoutTableError::TooLarge);
+        }
+        Ok(())
+    }
+
     /// Whether children `k` include structure elements (indirect or direct, also in an indirect
     /// array of children).
-    fn has_tags(&self, k: &Object, depth: usize) -> bool {
+    fn has_tags(&mut self, k: &Object, depth: usize, seen: &mut HashSet<ObjRef>) -> Result<bool, LayoutTableError> {
         if depth > MAX_DEPTH {
-            return false;
+            return Ok(false);
         }
-        match k {
-            Object::Array(items) => items.iter().any(|i| self.has_tags(i, depth + 1)),
-            Object::Ref(r) => match &*self.doc.get(*r) {
-                Object::Dict(d) => d.contains(b"S"),
-                array @ Object::Array(_) => self.has_tags(array, depth + 1),
-                _ => false,
-            },
+        self.spend_visit()?;
+        Ok(match k {
+            Object::Array(items) => {
+                for item in items {
+                    if self.has_tags(item, depth + 1, seen)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            Object::Ref(r) => {
+                if !seen.insert(*r) {
+                    return Ok(false);
+                }
+                match &*self.doc.get(*r) {
+                    Object::Dict(d) => d.contains(b"S"),
+                    array @ Object::Array(_) => self.has_tags(array, depth + 1, seen)?,
+                    _ => false,
+                }
+            }
             Object::Dict(d) => d.contains(b"S"),
             _ => false,
-        }
+        })
     }
 
     /// Element `d` as a block when it is a part of the table (`root`: the table itself), with its
@@ -78,7 +105,10 @@ impl Retag<'_> {
         let Some(ty) = self.standard(d) else { return Ok(None) };
         // As written: a single child is often a reference to it, which must stay one.
         let kids = d.get(b"K").cloned();
-        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k, 0));
+        let has_tags = match kids.as_ref() {
+            Some(k) => self.has_tags(k, 0, &mut HashSet::new())?,
+            None => false,
+        };
         let Some(block) = block_type(&ty, has_tags, root) else { return Ok(None) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
@@ -98,19 +128,34 @@ impl Retag<'_> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
         }
+        self.spend_visit()?;
         Ok(match k {
             Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth)).collect::<Result<_, _>>()?),
-            Object::Ref(r) => match &*self.doc.get(*r) {
-                Object::Dict(d) if d.contains(b"S") => {
-                    self.queue.push(*r);
-                    k.clone()
+            Object::Ref(r) => {
+                if self.unchanged_arrays.contains(r) {
+                    return Ok(k.clone());
                 }
-                array @ Object::Array(_) => {
-                    let converted = self.convert_kids(array, depth + 1)?;
-                    if converted == *array { k.clone() } else { converted }
+                if self.rewritten_arrays.contains(r) {
+                    return Err(LayoutTableError::TooLarge);
                 }
-                _ => k.clone(),
-            },
+                match &*self.doc.get(*r) {
+                    Object::Dict(d) if d.contains(b"S") => {
+                        self.queue.push(*r);
+                        k.clone()
+                    }
+                    array @ Object::Array(_) => {
+                        let converted = self.convert_kids(array, depth + 1)?;
+                        if converted == *array {
+                            self.unchanged_arrays.insert(*r);
+                            k.clone()
+                        } else {
+                            self.rewritten_arrays.insert(*r);
+                            converted
+                        }
+                    }
+                    _ => k.clone(),
+                }
+            }
             Object::Dict(d) if d.contains(b"S") => match self.convert(d, false, depth)? {
                 Some(block) => Object::Dict(block),
                 None => k.clone(),
@@ -161,7 +206,8 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(LayoutTableError::NotATag(table));
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), changed: 0 };
+    let mut retag =
+        Retag { doc: &*doc, role_map, queue: Vec::new(), changed: 0, visits: 0, unchanged_arrays: HashSet::new(), rewritten_arrays: HashSet::new() };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
@@ -175,9 +221,6 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
     while let Some(r) = retag.queue.pop() {
         if !seen.insert(r) {
             continue;
-        }
-        if seen.len() > MAX_ELEMENTS {
-            return Err(LayoutTableError::TooLarge);
         }
         let Some(d) = retag.doc.get(r).as_dict().cloned() else { continue };
         if let Some(block) = retag.convert(&d, false, 0)? {
@@ -381,10 +424,69 @@ mod tests {
         assert_eq!(ty(&d, 8), b"P");
 
         // Depth limits on Retag helpers.
-        let mut retag = Retag { doc: &d, role_map: Dict::new(), queue: Vec::new(), changed: 0 };
-        assert!(!retag.has_tags(&Object::Int(0), MAX_DEPTH + 1));
+        let mut retag = Retag {
+            doc: &d,
+            role_map: Dict::new(),
+            queue: Vec::new(),
+            changed: 0,
+            visits: 0,
+            unchanged_arrays: HashSet::new(),
+            rewritten_arrays: HashSet::new(),
+        };
+        assert_eq!(retag.has_tags(&Object::Int(0), MAX_DEPTH + 1, &mut HashSet::new()), Ok(false));
         assert_eq!(retag.convert(&Dict::new(), false, MAX_DEPTH + 1), Err(LayoutTableError::TooLarge));
         assert_eq!(retag.convert_kids(&Object::Int(0), MAX_DEPTH + 1), Err(LayoutTableError::TooLarge));
+    }
+
+    fn table_doc_with_k(doc: &mut Document, k: Object) -> ObjRef {
+        let mut table = Dict::new();
+        table.set(b"S".to_vec(), Object::name("Table"));
+        table.set(b"K".to_vec(), k);
+        let table_ref = doc.add(Object::Dict(table));
+        let mut sr = Dict::new();
+        sr.set(b"Type".to_vec(), Object::name("StructTreeRoot"));
+        sr.set(b"K".to_vec(), Object::Ref(table_ref));
+        let sr_ref = doc.add(Object::Dict(sr));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"StructTreeRoot".to_vec(), Object::Ref(sr_ref))).unwrap();
+        table_ref
+    }
+
+    #[test]
+    fn shared_indirect_array_dags_finish_or_refuse_within_budget() {
+        // 1. 30-level binary DAG of unchanged indirect arrays under a cell finishes in O(depth).
+        let mut d = Document::new_empty();
+        let mut cur = d.add(Object::Array(vec![Object::Int(0)]));
+        for _ in 0..30 {
+            cur = d.add(Object::Array(vec![Object::Ref(cur), Object::Ref(cur)]));
+        }
+        let mut cell = Dict::new();
+        cell.set(b"S".to_vec(), Object::name("TD"));
+        cell.set(b"K".to_vec(), Object::Ref(cur));
+        let cell_ref = d.add(Object::Dict(cell));
+        let table_ref = table_doc_with_k(&mut d, Object::Ref(cell_ref));
+        assert_eq!(layout_table_to_blocks(&mut d, table_ref), Ok(2));
+        assert_eq!(ty(&d, cell_ref.num), b"P");
+
+        // 2. Shared indirect array holding a rewritten inline TD refuses duplication (no 2^k memory amplification).
+        let mut d2 = Document::new_empty();
+        let mut inline_td = Dict::new();
+        inline_td.set(b"S".to_vec(), Object::name("TD"));
+        let leaf = d2.add(Object::Array(vec![Object::Dict(inline_td)]));
+        let top = d2.add(Object::Array(vec![Object::Ref(leaf), Object::Ref(leaf)]));
+        let table2_ref = table_doc_with_k(&mut d2, Object::Ref(top));
+        assert_eq!(layout_table_to_blocks(&mut d2, table2_ref), Err(LayoutTableError::TooLarge));
+
+        // 3. Exact MAX_ELEMENTS visit boundary succeeds (50,000 in has_tags + 50,000 in convert_kids);
+        //    an indirect array of MAX_ELEMENTS non-tag entries fails in has_tags.
+        let mut d3 = Document::new_empty();
+        let table3_ref = table_doc_with_k(&mut d3, Object::Array(vec![Object::Int(0); 49_999]));
+        assert_eq!(layout_table_to_blocks(&mut d3, table3_ref), Ok(1));
+
+        let mut d4 = Document::new_empty();
+        let huge = d4.add(Object::Array(vec![Object::Int(0); MAX_ELEMENTS]));
+        let table4_ref = table_doc_with_k(&mut d4, Object::Ref(huge));
+        assert_eq!(layout_table_to_blocks(&mut d4, table4_ref), Err(LayoutTableError::TooLarge));
     }
 }
 
