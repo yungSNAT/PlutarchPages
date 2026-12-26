@@ -6,6 +6,7 @@ pub(super) struct Arguments {
     pub files: Vec<String>,
     pub options: Vec<(String, String)>,
     pub control_file: Option<String>,
+    pub error: Option<String>,
     pub create_images: bool,
     /// `--combine`: the files go to the Combine files tab.
     pub combine: bool,
@@ -17,7 +18,13 @@ pub(super) struct Arguments {
 
 impl Arguments {
     pub fn may_hand_off(&self) -> bool {
-        !self.new_window && !self.files.is_empty() && self.options.is_empty() && self.control_file.is_none() && !self.create_images && !self.two_paged
+        !self.new_window
+            && !self.files.is_empty()
+            && self.options.is_empty()
+            && self.control_file.is_none()
+            && self.error.is_none()
+            && !self.create_images
+            && !self.two_paged
     }
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> Self {
@@ -25,6 +32,10 @@ impl Arguments {
         let mut args = args.into_iter();
         while let Some(a) = args.next() {
             match a.as_str() {
+                "--" => {
+                    parsed.files.extend(args.map(super::path_from_arg));
+                    break;
+                }
                 "--version" => {
                     parsed.version = true;
                     break;
@@ -33,7 +44,10 @@ impl Arguments {
                     parsed.help = true;
                     break;
                 }
-                "--control" => parsed.control_file = args.next(),
+                "--control" => match args.next() {
+                    Some(path) if !path.is_empty() && !path.starts_with("--") => parsed.control_file = Some(path),
+                    _ => parsed.error = Some("--control requires a file path".into()),
+                },
                 "--create-images" => parsed.create_images = true,
                 // File Explorer's "Combine files in PdfCraft" (#585): the files go to the Combine
                 // files tab, of the running PdfCraft when there is one.
@@ -44,11 +58,14 @@ impl Arguments {
                     // It has no value: do not consume the following filename on malformed use.
                     log::warn!("{flag}: use --two-paged without a value");
                 }
-                flag if flag.starts_with("--") => {
-                    let value = args.next().unwrap_or_default();
-                    parsed.options.push((flag.trim_start_matches("--").to_string(), value));
+                flag => {
+                    if let Some(name) = flag.strip_prefix("--") {
+                        let value = args.next().unwrap_or_default();
+                        parsed.options.push((name.to_string(), value));
+                    } else {
+                        parsed.files.push(super::path_from_arg(a));
+                    }
                 }
-                _ => parsed.files.push(super::path_from_arg(a)),
             }
         }
         parsed
@@ -137,6 +154,23 @@ mod tests {
         assert!(!args.two_paged);
         assert_eq!(args.files, ["first.pdf", "second.pdf"]);
         assert_eq!(args.options, [("layout".into(), "single".into())]);
+    }
+
+    #[test]
+    fn control_requires_value_and_double_dash_stops_option_parsing() {
+        for bad in [&["--control"][..], &["--control", ""], &["--control", "--new-window"], &["first.pdf", "--control"]] {
+            let parsed = parse(bad);
+            assert!(parsed.error.is_some(), "{bad:?}");
+            assert!(parsed.control_file.is_none(), "{bad:?}");
+            assert!(!parsed.may_hand_off(), "{bad:?}");
+        }
+        let end = parse(&["--", "--report.pdf", "--version"]);
+        assert!(end.error.is_none() && !end.version);
+        assert_eq!(end.files, ["--report.pdf", "--version"]);
+        assert!(end.may_hand_off());
+
+        let extra_dashes = parse(&["----layout", "single"]);
+        assert_eq!(extra_dashes.options, [("--layout".into(), "single".into())]);
     }
 
     #[test]

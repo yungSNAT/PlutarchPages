@@ -247,6 +247,11 @@ fn main() -> eframe::Result {
         }
     }));
     let mut startup = startup::Arguments::parse(std::env::args().skip(1));
+    if let Some(err) = startup.error {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "pdfcraft: {err}");
+        std::process::exit(2);
+    }
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
@@ -260,8 +265,21 @@ fn main() -> eframe::Result {
     // GNOME on Wayland leaves the window frame to the app (src/decorations.rs).
     let window_controls = if cfg!(any(target_os = "macos", target_os = "windows")) { None } else { decorations::app_drawn() };
     migrate_legacy_folders();
+    // Windows, Linux and the BSDs: a launch that only names files (an Outlook attachment, an
+    // Explorer double-click, a file manager or `xdg-open`) hands them to the PdfCraft already
+    // running and exits (#282, #317, #1726) before rotating the primary instance's logs. Any
+    // option means the caller wants this launch's own window.
+    // Absolute for this instance too: links relative to a document resolve against its folder,
+    // never the working directory.
+    let files = single_instance::absolute(&files);
+    let instance = match single_instance::claim(&files, may_hand_off, combine) {
+        single_instance::Claim::HandedOff => return Ok(()),
+        single_instance::Claim::Primary(server) => Some(server),
+        single_instance::Claim::Alone => None,
+    };
     // The log file stays in the data folder; opened after the arguments (so `--version` leaves
-    // no file behind) and after the PrintCraft migration (which a fresh folder would block).
+    // no file behind), after the PrintCraft migration (which a fresh folder would block) and
+    // after single-instance hand-off (so a hand-off never rotates the live primary's log).
     // Records logged until now are written to it first.
     if let (Some(logger), Some(dir)) =
         (logger, pdfcraft_ui_egui::portable::data_dir().map(std::path::Path::to_path_buf).or_else(|| eframe::storage_dir("PdfCraft")))
@@ -272,18 +290,6 @@ fn main() -> eframe::Result {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
-    // Windows, Linux and the BSDs: a launch that only names files (an Outlook attachment, an
-    // Explorer double-click, a file manager or `xdg-open`) hands them to the PdfCraft already
-    // running and exits (#282, #317, #1726). Any option means the caller wants this launch's own
-    // window.
-    // Absolute for this instance too: links relative to a document resolve against its folder,
-    // never the working directory.
-    let files = single_instance::absolute(&files);
-    let instance = match single_instance::claim(&files, may_hand_off, combine) {
-        single_instance::Claim::HandedOff => return Ok(()),
-        single_instance::Claim::Primary(server) => Some(server),
-        single_instance::Claim::Alone => None,
-    };
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
     let launch = Launch { launched, files, options, control_file, create_images, combine, integrated, window_controls, two_paged };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one

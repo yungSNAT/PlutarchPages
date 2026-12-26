@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static STAGING_ID: AtomicU64 = AtomicU64::new(0);
+/// Maximum size of a legacy `app.ron` preferences file migrated to XDG config.
+const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn directory(
     xdg: bool,
@@ -27,13 +29,36 @@ pub fn directory(
     }
     create_private_directory(&preferred)?;
     if let Some(source) = legacy.map(|p| p.join("app.ron")) {
-        match std::fs::File::open(&source) {
-            Ok(mut source) => migrate(&mut source, &preferred, &target)?,
+        match std::fs::symlink_metadata(&source) {
+            Ok(at_path) if !at_path.file_type().is_file() => {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings is not a regular file"));
+            }
+            Ok(at_path) => {
+                let mut file = std::fs::File::open(&source)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    let opened = file.metadata()?;
+                    check_opened_settings(opened.file_type().is_file(), (opened.dev(), opened.ino()), (at_path.dev(), at_path.ino()))?;
+                }
+                #[cfg(not(unix))]
+                let _ = at_path;
+                migrate(&mut file, &preferred, &target)?;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
     Ok(Some(preferred))
+}
+
+/// Verify that the opened legacy settings handle still refers to the regular file checked at the path.
+#[cfg(any(test, unix))]
+fn check_opened_settings(opened_is_file: bool, opened_id: (u64, u64), path_id: (u64, u64)) -> std::io::Result<()> {
+    if !opened_is_file || opened_id != path_id {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings was replaced while being opened"));
+    }
+    Ok(())
 }
 
 /// Create private configuration directories without changing existing directory permissions.
@@ -51,6 +76,14 @@ fn create_private_directory(directory: &Path) -> std::io::Result<()> {
 /// Publish a complete copy without replacing a concurrent launch's preferences. Keep the
 /// original file and all other data (especially recovery and digital IDs) where they were.
 fn migrate(source: &mut std::fs::File, directory: &Path, target: &Path) -> std::io::Result<()> {
+    migrate_bounded(source, directory, target, MAX_SETTINGS_BYTES)
+}
+
+fn migrate_bounded(source: &mut std::fs::File, directory: &Path, target: &Path, max_bytes: u64) -> std::io::Result<()> {
+    use std::io::Read as _;
+    if !source.metadata()?.file_type().is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings is not a regular file"));
+    }
     create_private_directory(directory)?;
     for _ in 0..32 {
         let id = STAGING_ID.fetch_add(1, Ordering::Relaxed);
@@ -68,7 +101,10 @@ fn migrate(source: &mut std::fs::File, directory: &Path, target: &Path) -> std::
             Err(e) => return Err(e),
         };
         let result = (|| {
-            std::io::copy(source, &mut file)?;
+            let copied = std::io::copy(&mut source.by_ref().take(max_bytes.saturating_add(1)), &mut file)?;
+            if copied > max_bytes {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings file is too large"));
+            }
             file.sync_all()?;
             // Both files are in the same directory/filesystem. Unlike rename, hard_link
             // atomically refuses an existing destination on Unix as well as Windows.
@@ -157,6 +193,48 @@ mod tests {
         migrate(&mut std::fs::File::open(source).unwrap(), &config, &target).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"CURRENT");
         assert_eq!(std::fs::read_dir(config).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn migration_rejects_oversized_and_non_regular_legacy_settings() {
+        let f = Fixture::new();
+        let config = f.0.join("config/pdfcraft");
+        let exact = f.0.join("exact.ron");
+        let too_big = f.0.join("big.ron");
+        std::fs::write(&exact, b"0123456789abcdef").unwrap();
+        std::fs::write(&too_big, b"0123456789abcdefX").unwrap();
+
+        let target = config.join("app.ron");
+        let err = migrate_bounded(&mut std::fs::File::open(&too_big).unwrap(), &config, &target, 16).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_dir(&config).unwrap().count(), 0);
+
+        migrate_bounded(&mut std::fs::File::open(&exact).unwrap(), &config, &target, 16).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"0123456789abcdef");
+
+        // A non-regular legacy entry (directory or Unix symlink) is refused before opening.
+        let bad_data = f.0.join("bad-data");
+        std::fs::create_dir_all(bad_data.join("app.ron")).unwrap();
+        let err = directory(true, None, Some(bad_data), Some(f.0.join("cfg2")), None).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+
+        assert!(check_opened_settings(true, (1, 2), (1, 2)).is_ok());
+        assert_eq!(check_opened_settings(false, (1, 2), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(check_opened_settings(true, (1, 3), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(check_opened_settings(true, (2, 2), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+        #[cfg(unix)]
+        {
+            let link_data = f.0.join("link-data");
+            std::fs::create_dir_all(&link_data).unwrap();
+            std::os::unix::fs::symlink(&exact, link_data.join("app.ron")).unwrap();
+            let err = directory(true, None, Some(link_data), Some(f.0.join("cfg3")), None).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            let mut dir_file = std::fs::File::open(&f.0).unwrap();
+            let err = migrate_bounded(&mut dir_file, &config, &f.0.join("never.ron"), 16).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]

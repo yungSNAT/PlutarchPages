@@ -40,7 +40,15 @@ use pdfcraft_ui_egui::{OsEvent, OsEventsFn};
 
 /// Longest request read: one line of JSON, far longer than any real list of paths.
 #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-const MAX_REQUEST: u64 = 1 << 20;
+const MAX_REQUEST: usize = 1 << 20;
+
+/// Most paths one hand-off request may carry.
+#[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
+const MAX_OPEN_PATHS: usize = 256;
+
+/// Most paths kept queued before the UI drains them.
+#[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
+const MAX_QUEUED_PATHS: usize = 1024;
 
 /// How long either side waits for the other before giving up.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -64,6 +72,7 @@ struct Inbox {
     /// [`OsEvent::Combine`]. One queue, so the UI handles an Open that came after a Combine after
     /// it, and that Open comes to the front instead of opening behind the Combine files tab.
     events: Vec<OsEvent>,
+    queued_paths: usize,
     wake: Option<Box<dyn Fn() + Send>>,
 }
 
@@ -80,12 +89,18 @@ impl Server {
     }
 
     /// Queue files from another launch (to open, or to combine) and wake the UI.
+    /// Returns `false` without modifying the queue if accepting `paths` would exceed
+    /// [`MAX_QUEUED_PATHS`], so the caller opens its own window instead of dropping files.
     #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn deliver(&self, paths: Vec<String>, combine: bool) {
+    fn deliver(&self, paths: Vec<String>, combine: bool) -> bool {
         if paths.is_empty() {
-            return;
+            return true;
         }
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if paths.len() > MAX_QUEUED_PATHS.saturating_sub(inbox.queued_paths) {
+            return false;
+        }
+        inbox.queued_paths = inbox.queued_paths.saturating_add(paths.len());
         // A run of requests of one kind (File Explorer starts one launch per selected file) stays
         // one event; a request of the other kind starts a new one after it.
         match (inbox.events.last_mut(), combine) {
@@ -96,6 +111,7 @@ impl Server {
         if let Some(wake) = &inbox.wake {
             wake();
         }
+        true
     }
 
     /// The queue the UI drains every frame (`PdfCraftApp::os_events`). Files that arrived before
@@ -109,7 +125,10 @@ impl Server {
         let inbox = Arc::clone(&self.inbox);
         let ctx = ctx.clone();
         Box::new(move || {
-            let events = std::mem::take(&mut inbox.lock().unwrap_or_else(PoisonError::into_inner).events);
+            let mut guard = inbox.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.queued_paths = 0;
+            let events = std::mem::take(&mut guard.events);
+            drop(guard);
             if events.is_empty() {
                 return Vec::new();
             }
@@ -143,12 +162,15 @@ pub fn request(paths: &[String], combine: bool) -> String {
 pub fn parse_request(line: &str) -> Option<(Vec<String>, bool)> {
     let value: serde_json::Value = serde_json::from_str(line.trim_end()).ok()?;
     let open = value.get("open")?.as_array()?;
+    if open.is_empty() || open.len() > MAX_OPEN_PATHS {
+        return None;
+    }
     let paths = open.iter().map(|p| p.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect::<Option<Vec<String>>>()?;
     let combine = match value.get("combine") {
         None => false,
         Some(c) => c.as_bool()?,
     };
-    (!paths.is_empty()).then_some((paths, combine))
+    Some((paths, combine))
 }
 
 /// File arguments made absolute against this launch's working folder, which the running app
@@ -186,6 +208,13 @@ pub fn claim(files: &[String], may_hand_off: bool, combine: bool) -> Claim {
     }
 }
 
+/// Build `<base>/<subdir>/<name>` only when `base` is an absolute path, so a relative
+/// `XDG_RUNTIME_DIR` can never place the socket in an untrusted folder.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+fn runtime_socket_path(base: Option<std::path::PathBuf>, subdir: &str, name: &str) -> Option<std::path::PathBuf> {
+    base.filter(|p| p.is_absolute()).map(|d| d.join(subdir).join(name))
+}
+
 /// The socket in `%LOCALAPPDATA%\PdfCraft` (beside the crash-recovery folder); none when
 /// `%LOCALAPPDATA%` is unset.
 #[cfg(windows)]
@@ -199,15 +228,73 @@ fn socket_path() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|d| std::path::PathBuf::from(d).join("PdfCraft").join(name))
 }
 
-/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`; none when `$XDG_RUNTIME_DIR` is unset. Never `/tmp`
-/// instead: other accounts can create files there, and so could listen in this user's place.
+/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`; none when `$XDG_RUNTIME_DIR` is unset, relative or
+/// not private to this user. Never `/tmp` instead: other accounts can create files there, and so
+/// could listen in this user's place.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn socket_path() -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let name = display_socket_name(var("WAYLAND_DISPLAY").or_else(|| var("DISPLAY")).as_deref());
-    // The XDG base directory spec makes it the user's own (mode 0700), so the folder inside it is
-    // out of other accounts' reach whatever the umask.
-    var("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("pdfcraft").join(name))
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
+    validated_unix_socket_path(base, &name)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn validated_unix_socket_path(base: Option<std::path::PathBuf>, name: &str) -> Option<std::path::PathBuf> {
+    let path = runtime_socket_path(base, "pdfcraft", name)?;
+    let runtime_dir = path.parent()?.parent()?;
+    check_unix_private_dir(runtime_dir).ok()?;
+    Some(path)
+}
+
+/// Why a Unix socket directory cannot be trusted, if it cannot.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn unix_dir_problem(is_dir: bool, mode: u32) -> Option<&'static str> {
+    if !is_dir {
+        return Some("socket directory is not a directory");
+    }
+    if mode & 0o077 != 0 {
+        return Some("socket directory is accessible to other users");
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn check_unix_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if let Some(problem) = unix_dir_problem(meta.file_type().is_dir(), meta.mode()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, problem));
+    }
+    Ok(())
+}
+
+/// Create `dir` with owner-only permissions on Unix and verify it is a real private directory.
+/// An existing non-symlink directory left with looser permissions by an earlier release is
+/// tightened to `0o700` before verification.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.file_type().is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "socket directory is not a directory"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if (meta.mode() & 0o077) != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        check_unix_private_dir(dir)?;
+    }
+    Ok(())
 }
 
 /// The socket's file name for a display (`WAYLAND_DISPLAY`, else `DISPLAY`): a launch opens its
@@ -256,10 +343,20 @@ fn socket_name(session: Option<u32>, session_name: Option<&str>) -> String {
 /// however it ends. Best effort: without the lock the launch goes on as before.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn election(socket: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let lock = socket.with_extension("lock");
+    if let Ok(meta) = std::fs::symlink_metadata(&lock)
+        && !meta.file_type().is_file()
+    {
+        return None;
     }
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(socket.with_extension("lock")).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(&lock).ok()?;
     let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
         match file.try_lock() {
@@ -273,16 +370,41 @@ fn election(socket: &std::path::Path) -> Option<std::fs::File> {
     }
 }
 
+/// Whether a failed `connect` indicates a dead socket left behind by a previous run (safe to
+/// unlink) rather than a busy or unreachable live primary.
+#[cfg(any(test, windows, all(unix, not(target_os = "macos"))))]
+fn is_stale_socket_error(kind: std::io::ErrorKind) -> bool {
+    kind == std::io::ErrorKind::ConnectionRefused
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn path_is_non_socket(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::FileTypeExt as _;
+    std::fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_socket())
+}
+
 /// [`claim`] with the socket at `path`.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combine: bool) -> Claim {
-    // Released when this function returns: by then this launch listens, or has handed over.
-    let _election = election(path);
+    if let Some(dir) = path.parent()
+        && let Err(e) = ensure_private_dir(dir)
+    {
+        log::info!("single instance off: unsafe socket directory {} ({e})", dir.display());
+        return Claim::Alone;
+    }
+    // Released once this launch listens or connects to a live primary.
+    let election_guard = election(path);
     // Two launches can start together: the one that loses the race to bind hands over to the
     // one that won. A third round is for a socket that vanishes in between.
     for _ in 0..3 {
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Claim::Alone;
+        }
         match UnixStream::connect(path) {
             Ok(stream) => {
+                drop(election_guard);
                 if !may_hand_off {
                     return Claim::Alone;
                 }
@@ -294,6 +416,15 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                     }
                 };
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // A busy primary (`WouldBlock`, `TimedOut`, `Interrupted`) or access error must not
+            // have its socket unlinked.
+            Err(e) if !is_stale_socket_error(e.kind()) => {
+                log::info!("single instance off: can't reach {} ({e})", path.display());
+                return Claim::Alone;
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Err(_) if path_is_non_socket(path) => return Claim::Alone,
             // Nobody is listening: no socket yet, or one left by a PdfCraft that didn't exit
             // cleanly (connecting to it is refused). Clear it and become the first. Removed
             // without asking `path.exists()` first: on Windows that follows the socket's reparse
@@ -312,9 +443,6 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                 }
             },
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         match UnixListener::bind(path) {
             Ok(listener) => return serve(listener),
             // Another launch bound it first: hand over to that one on the next round.
@@ -330,16 +458,50 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
     Claim::Alone
 }
 
+/// Read one newline-delimited UTF-8 message up to `max_bytes` before wall-clock `deadline`,
+/// defeating slow-drip peers that send one byte every few seconds to reset a per-read timeout.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn read_line_until(stream: &UnixStream, max_bytes: usize, deadline: std::time::Instant) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut reader = stream;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out waiting for single-instance message"))?;
+        stream.set_read_timeout(Some(remaining))?;
+        let room = max_bytes.saturating_add(1).saturating_sub(out.len()).min(buf.len());
+        let n = reader.read(&mut buf[..room])?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buf[..n];
+        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(nl) => (&chunk[..=nl], true),
+            None => (chunk, false),
+        };
+        out.extend_from_slice(take);
+        if out.len() > max_bytes {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "single-instance message too large"));
+        }
+        if done {
+            break;
+        }
+    }
+    String::from_utf8(out).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Send `files` over `stream` and wait for the running app's `ok`.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Result<()> {
-    use std::io::{BufRead, Read, Write};
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    use std::io::Write;
+    let deadline = std::time::Instant::now() + TIMEOUT;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut writer = stream;
     writer.write_all(request(files, combine).as_bytes())?;
-    let mut reply = String::new();
-    std::io::BufReader::new(stream.take(16)).read_line(&mut reply)?;
+    let reply = read_line_until(stream, 16, deadline)?;
     if reply == "ok\n" { Ok(()) } else { Err(std::io::Error::other("the running PlutarchPages didn't confirm")) }
 }
 
@@ -370,17 +532,18 @@ fn serve(listener: UnixListener) -> Claim {
 /// Read one launch's request, queue its files and confirm.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn receive(stream: &UnixStream, server: &Server) -> std::io::Result<()> {
-    use std::io::{BufRead, Read, Write};
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    use std::io::Write;
+    let deadline = std::time::Instant::now() + TIMEOUT;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    let mut line = String::new();
-    std::io::BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut line)?;
+    let line = read_line_until(stream, MAX_REQUEST, deadline)?;
     // A launch that wanted its own window only checked that this one is running.
     if line.is_empty() {
         return Ok(());
     }
     let (paths, combine) = parse_request(&line).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request"))?;
-    server.deliver(paths, combine);
+    if !server.deliver(paths, combine) {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "single-instance queue full"));
+    }
     let mut writer = stream;
     writer.write_all(b"ok\n")
 }
@@ -576,5 +739,194 @@ mod tests {
         // `symlink_metadata`, not `exists`, which follows the socket's reparse point and can fail.
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
+    }
+
+    #[test]
+    fn request_count_and_inbox_queue_are_bounded() {
+        let exact: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("{i}.pdf")).collect();
+        assert_eq!(parse_request(&request(&exact, false)).map(|(p, _)| p.len()), Some(MAX_OPEN_PATHS));
+        let mut too_many = exact;
+        too_many.push("extra.pdf".into());
+        assert_eq!(parse_request(&request(&too_many, false)), None);
+
+        let server = Server::new();
+        assert!(server.deliver(Vec::new(), false));
+        let batch: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("b{i}.pdf")).collect();
+        for _ in 0..4 {
+            assert!(server.deliver(batch.clone(), false));
+        }
+        // Queue is now at MAX_QUEUED_PATHS (1024): any further request is rejected without losing files.
+        assert!(!server.deliver(vec!["overflow.pdf".into()], false));
+        let mut poll = server.connect(&egui::Context::default(), false);
+        let events = poll();
+        let total: usize = events
+            .iter()
+            .map(|e| match e {
+                OsEvent::Open(p) | OsEvent::Combine(p) => p.len(),
+                OsEvent::Quit => 0,
+            })
+            .sum();
+        assert_eq!(total, MAX_QUEUED_PATHS);
+        // Draining resets the queue budget so later launches are accepted again.
+        assert!(server.deliver(vec!["after.pdf".into()], false));
+        assert!(matches!(poll().as_slice(), [OsEvent::Open(p)] if p == &["after.pdf"]));
+    }
+
+    #[test]
+    fn socket_path_and_stale_error_helpers_enforce_invariants() {
+        assert_eq!(runtime_socket_path(None, "pdfcraft", "a.sock"), None);
+        assert_eq!(runtime_socket_path(Some(std::path::PathBuf::new()), "pdfcraft", "a.sock"), None);
+        assert_eq!(runtime_socket_path(Some(std::path::PathBuf::from("relative")), "pdfcraft", "a.sock"), None);
+        let abs = std::env::temp_dir();
+        assert_eq!(runtime_socket_path(Some(abs.clone()), "pdfcraft", "a.sock"), Some(abs.join("pdfcraft").join("a.sock")));
+
+        assert!(is_stale_socket_error(std::io::ErrorKind::ConnectionRefused));
+        assert!(!is_stale_socket_error(std::io::ErrorKind::NotFound));
+        assert!(!is_stale_socket_error(std::io::ErrorKind::WouldBlock));
+        assert!(!is_stale_socket_error(std::io::ErrorKind::TimedOut));
+        assert!(!is_stale_socket_error(std::io::ErrorKind::Interrupted));
+        assert!(!is_stale_socket_error(std::io::ErrorKind::PermissionDenied));
+
+        assert_eq!(unix_dir_problem(true, 0o40700), None);
+        assert_eq!(unix_dir_problem(true, 0o700), None);
+        assert!(unix_dir_problem(false, 0o700).is_some());
+        assert!(unix_dir_problem(true, 0o750).is_some());
+        assert!(unix_dir_problem(true, 0o705).is_some());
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn unsafe_directory_non_regular_lock_and_non_stale_connect_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-guard", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_file(&dir);
+        // A regular file where the socket directory should be fails ensure_private_dir.
+        std::fs::write(&dir, b"not a dir").unwrap();
+        assert!(matches!(claim_at(&dir.join("instance.sock"), &["a.pdf".into()], true, false), Claim::Alone));
+        let _ = std::fs::remove_file(&dir);
+
+        // A directory at the `.lock` path is refused by `election`.
+        ensure_private_dir(&dir).unwrap();
+        let sock = dir.join("instance.sock");
+        std::fs::create_dir(sock.with_extension("lock")).unwrap();
+        assert!(election(&sock).is_none());
+
+        // An overlong socket path fails `connect` with a non-stale error (InvalidInput) and returns Alone.
+        let long_sock = dir.join(format!("{}.sock", "a".repeat(200)));
+        assert!(matches!(claim_at(&long_sock, &["a.pdf".into()], true, false), Claim::Alone));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn unix_socket_validation_rejects_shared_runtime_dir_and_non_socket_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-unix-sec", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(validated_unix_socket_path(Some(dir.clone()), "instance.sock"), None);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(validated_unix_socket_path(Some(dir.clone()), "instance.sock"), Some(dir.join("pdfcraft/instance.sock")));
+
+        // An existing 0o755 subdir is tightened to 0o700 by ensure_private_dir; a symlink to a dir is refused.
+        let sock_dir = dir.join("pdfcraft");
+        std::fs::create_dir_all(&sock_dir).unwrap();
+        std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&sock_dir).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&sock_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let dir_link = dir.join("pdfcraft-link");
+        std::os::unix::fs::symlink(&sock_dir, &dir_link).unwrap();
+        assert_eq!(ensure_private_dir(&dir_link).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+
+        // A regular file or symlink at the socket path must not be unlinked or connected to.
+        let regular = sock_dir.join("regular.sock");
+        std::fs::write(&regular, b"keep").unwrap();
+        assert!(matches!(claim_at(&regular, &["a.pdf".into()], true, false), Claim::Alone));
+        assert_eq!(std::fs::read(&regular).unwrap(), b"keep");
+
+        let link = sock_dir.join("link.sock");
+        std::os::unix::fs::symlink(&regular, &link).unwrap();
+        assert!(matches!(claim_at(&link, &["a.pdf".into()], true, false), Claim::Alone));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn receive_refuses_when_queue_is_full_without_confirming() {
+        use std::io::Write as _;
+        let path = socket("queue-full");
+        ensure_private_dir(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = Server::new();
+        assert!(server.deliver(Vec::new(), false));
+        let batch: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("b{i}.pdf")).collect();
+        for _ in 0..4 {
+            assert!(server.deliver(batch.clone(), false));
+        }
+        let mut client = UnixStream::connect(&path).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        client.write_all(request(&["extra.pdf".into()], false).as_bytes()).unwrap();
+        let err = receive(&peer, &server).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn bounded_deadline_reader_rejects_oversized_invalid_utf8_and_slow_drip() {
+        use std::io::Write as _;
+        let path = socket("read-deadline");
+        ensure_private_dir(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let pair = || {
+            let client = UnixStream::connect(&path).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            (client, server)
+        };
+
+        // Exact limit with newline succeeds; one byte over fails with InvalidData.
+        let (mut client, server) = pair();
+        client.write_all(b"1234\n").unwrap();
+        assert_eq!(read_line_until(&server, 5, std::time::Instant::now() + TIMEOUT).unwrap(), "1234\n");
+
+        let (mut client, server) = pair();
+        client.write_all(b"12345\n").unwrap();
+        assert_eq!(read_line_until(&server, 5, std::time::Instant::now() + TIMEOUT).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+        // Invalid UTF-8 fails with InvalidData; immediate EOF returns empty string.
+        let (mut client, server) = pair();
+        client.write_all(b"\xff\n").unwrap();
+        assert_eq!(read_line_until(&server, 16, std::time::Instant::now() + TIMEOUT).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+
+        let (client, server) = pair();
+        drop(client);
+        assert_eq!(read_line_until(&server, 16, std::time::Instant::now() + TIMEOUT).unwrap(), "");
+
+        // An already-expired deadline times out immediately without waiting on the socket.
+        let (_client, server) = pair();
+        assert_eq!(
+            read_line_until(&server, 16, std::time::Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(std::time::Instant::now))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::TimedOut
+        );
+
+        // Slow-drip peer sending one byte every 25ms hits the 60ms wall-clock deadline.
+        let (mut client, server) = pair();
+        let drip = std::thread::spawn(move || {
+            for _ in 0..8 {
+                if client.write_all(b"a").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let err = read_line_until(&server, 64, std::time::Instant::now() + Duration::from_millis(60)).unwrap_err();
+        assert!(matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock), "{err:?}");
+        drop(server);
+        let _ = drip.join();
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
