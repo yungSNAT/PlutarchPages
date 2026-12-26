@@ -597,8 +597,14 @@ mod tests {
             b"Resources".to_vec(),
             Object::Dict(Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"F".to_vec(), Object::Ref(inner))])))])),
         )]);
-        let nested = widget_with(&mut doc, Stream::flate(outer_dict, b"q /F Do Q"));
+        let nested = widget_with(&mut doc, Stream::flate(outer_dict.clone(), b"q /F Do Q"));
         assert!(draws_text(&doc, &nested, &mut DecodeBudget::new(12, 1)));
+
+        // Per-widget form budget (16): 16 background Form draws fit, 17th conservatively counts as text.
+        let draws_16 = widget_with(&mut doc, Stream::flate(outer_dict.clone(), &b"/F Do ".repeat(16)));
+        let draws_17 = widget_with(&mut doc, Stream::flate(outer_dict, &b"/F Do ".repeat(17)));
+        assert!(!draws_text(&doc, &draws_16, &mut DecodeBudget::page()));
+        assert!(draws_text(&doc, &draws_17, &mut DecodeBudget::page()));
 
         // Truncated Flate stream with text before the damage still decodes tolerantly.
         let mut payload = b"BT (Hi) Tj ET\n".to_vec();
