@@ -531,7 +531,8 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
 
 fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &FieldProps) -> Result<(), FormError> {
     if let Some(l) = &props.look {
-        let arr = |c: [f64; 3]| Object::Array(c.iter().map(|v| Object::Real(v.clamp(0.0, 1.0))).collect());
+        let arr = |c: [f64; 3]| Object::Array(c.iter().map(|v| Object::Real(if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })).collect());
+        let width = if l.width.is_finite() { l.width.clamp(0.0, 12.0) } else { 0.0 };
         for w in &f.widgets {
             // Resolved first: an indirect /MK keeps its mark, rotation and other entries.
             let mut mk = doc.get(w.obj).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m).as_dict().cloned())).flatten().unwrap_or_default();
@@ -550,7 +551,7 @@ fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &F
                 }
                 d.set(b"MK".to_vec(), Object::Dict(mk));
                 let mut bs = Dict::new();
-                bs.set(b"W".to_vec(), Object::Real(l.width.clamp(0.0, 12.0)));
+                bs.set(b"W".to_vec(), Object::Real(width));
                 bs.set(b"S".to_vec(), Object::name(l.style.code()));
                 if l.style == BorderStyle::Dashed {
                     bs.set(b"D".to_vec(), Object::Array(vec![Object::Int(3)]));
@@ -861,5 +862,29 @@ mod cov_gap_tests {
         let updated = fields(&doc).into_iter().find(|f| f.name == cb).unwrap();
         assert_eq!(updated.tooltip.as_deref(), Some("Check me"));
         assert_eq!(updated.export_of(0), Some("CustomOn"));
+
+        // Non-finite look colours and border widths clamp to finite 0.0 instead of writing NaN.
+        set_props(
+            &mut doc,
+            &cb,
+            &FieldProps {
+                look: Some(crate::author::Look {
+                    border: Some([f64::NAN, 0.5, 2.0]),
+                    fill: Some([f64::INFINITY, -1.0, 0.25]),
+                    width: f64::NAN,
+                    style: crate::author::BorderStyle::Solid,
+                    text: [0.0; 3],
+                    font: crate::author::FieldFont::Helvetica,
+                }),
+                ..FieldProps::default()
+            },
+        )
+        .unwrap();
+        let wobj = doc.get(updated.widgets[0].obj);
+        let wd = wobj.as_dict().unwrap();
+        let mk = wd.get(b"MK").unwrap().as_dict().unwrap();
+        assert_eq!(mk.get(b"BC"), Some(&Object::Array(vec![Object::Real(0.0), Object::Real(0.5), Object::Real(1.0)])));
+        assert_eq!(mk.get(b"BG"), Some(&Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(0.25)])));
+        assert_eq!(wd.get(b"BS").unwrap().as_dict().unwrap().get(b"W"), Some(&Object::Real(0.0)));
     }
 }

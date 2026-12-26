@@ -214,7 +214,7 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let (a, b) = (last.block, first.block);
     let size = a.size;
     let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
-    if !alike || a.rect[3] - a.rect[1] > ONE_LINE * size || list_item(&first.text) || ends_sentence(&last.text) {
+    if !alike || a.rect[3] - a.rect[1] > ONE_LINE * size || on_one_line(a.rect, b.rect) || list_item(&first.text) || ends_sentence(&last.text) {
         return false;
     }
     // The last line: the runs at the end of `prev` that share the last run's line.
@@ -232,7 +232,29 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, opens_line};
+    use super::{Block, Run, opens_line, wraps_into};
+
+    #[test]
+    fn wraps_into_rejects_paragraphs_on_the_same_line() {
+        let mk_block = |text: &str, rect: [f64; 4]| Block {
+            text: text.into(),
+            rect,
+            size: 12.0,
+            bold: false,
+            italic: false,
+            color: [0.0; 3],
+            rotation: 0.0,
+            space_around: [false; 2],
+        };
+        let b_prev = mk_block("first line reaching right margin", [72.0, 700.0, 540.0, 712.0]);
+        let b_below = mk_block("next line below", [72.0, 686.0, 220.0, 698.0]);
+        let b_same = mk_block("overlapping same line", [72.0, 695.0, 220.0, 705.5]);
+        let prev = [Run { text: b_prev.text.clone(), block: &b_prev }];
+        let below = [Run { text: b_below.text.clone(), block: &b_below }];
+        let same_line = [Run { text: b_same.text.clone(), block: &b_same }];
+        assert!(wraps_into(&prev, &below, [72.0, 540.0]));
+        assert!(!wraps_into(&prev, &same_line, [72.0, 540.0]));
+    }
 
     #[test]
     fn opens_line_stops_when_budget_is_exhausted() {
