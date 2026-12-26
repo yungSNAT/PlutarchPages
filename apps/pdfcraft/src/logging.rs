@@ -33,6 +33,8 @@ pub const KEEP: usize = 2;
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Records kept in memory until the log file is attached.
 pub const MAX_PENDING: usize = 512;
+/// Total bytes kept in memory until the log file is attached.
+pub const MAX_PENDING_BYTES: usize = 1024 * 1024;
 /// The built-in filter when `RUST_LOG` is unset or empty.
 pub const DEFAULT_FILTER: &str = "warn,pdfcraft*=info";
 
@@ -115,9 +117,16 @@ fn numbered(dir: &Path, n: usize) -> PathBuf {
 }
 
 /// Shift the previous logs up one (`.log` → `.1.log` → … → `.<KEEP>.log`, the oldest dropped)
-/// and create a fresh, empty log file in `dir` (created if missing).
+/// and create a fresh, empty log file in `dir` (created with owner-only permissions on Unix).
 pub fn rotate(dir: &Path) -> std::io::Result<(PathBuf, File)> {
-    std::fs::create_dir_all(dir)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
     for n in (1..=KEEP).rev() {
         match std::fs::rename(numbered(dir, n - 1), numbered(dir, n)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -125,13 +134,42 @@ pub fn rotate(dir: &Path) -> std::io::Result<(PathBuf, File)> {
         }
     }
     let path = numbered(dir, 0);
-    let file = File::create(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let file = options.open(&path)?;
     Ok((path, file))
+}
+
+/// Escape terminal control characters (`\r`, ESC, C0/DEL/C1) so untrusted PDF fields or file
+/// names cannot spoof log entries or inject ANSI sequences; tabs and (for multi-line panic
+/// backtraces) newlines in messages are preserved.
+fn sanitize_log_text(s: &str, allow_newline: bool) -> std::borrow::Cow<'_, str> {
+    let bad = |c: char| c.is_control() && c != '\t' && !(allow_newline && c == '\n');
+    if !s.chars().any(bad) {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if bad(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// One formatted log line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`.
 pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, message: &str) -> String {
     let message = message.strip_suffix('\n').unwrap_or(message);
+    let thread = sanitize_log_text(thread, false);
+    let target = sanitize_log_text(target, false);
+    let message = sanitize_log_text(message, true);
     format!("{ts} {level:<5} [{thread}] {target}: {message}\n")
 }
 
@@ -140,6 +178,7 @@ pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, mess
 pub struct Sink {
     file: Option<File>,
     pending: Vec<String>,
+    pending_bytes: usize,
     dropped: usize,
     written: u64,
     max_bytes: u64,
@@ -148,13 +187,17 @@ pub struct Sink {
 
 impl Sink {
     pub fn new(max_bytes: u64) -> Sink {
-        Sink { file: None, pending: Vec::new(), dropped: 0, written: 0, max_bytes, capped: false }
+        Sink { file: None, pending: Vec::new(), pending_bytes: 0, dropped: 0, written: 0, max_bytes, capped: false }
     }
 
     /// Append `line` to the file, or keep it until [`Sink::attach`].
     pub fn write(&mut self, line: &str) {
+        if self.capped {
+            return;
+        }
         if self.file.is_none() {
-            if self.pending.len() < MAX_PENDING {
+            if self.pending.len() < MAX_PENDING && self.pending_bytes.saturating_add(line.len()) <= MAX_PENDING_BYTES {
+                self.pending_bytes = self.pending_bytes.saturating_add(line.len());
                 self.pending.push(line.to_owned());
             } else {
                 self.dropped = self.dropped.saturating_add(1);
@@ -167,6 +210,7 @@ impl Sink {
     /// Start writing to `file`, first the lines kept so far.
     pub fn attach(&mut self, file: File) {
         self.file = Some(file);
+        self.pending_bytes = 0;
         for line in std::mem::take(&mut self.pending) {
             self.append(&line);
         }
@@ -359,6 +403,12 @@ mod tests {
         assert_eq!(read(&dir.join("pdfcraft.1.log")), "run 3");
         assert_eq!(read(&dir.join("pdfcraft.2.log")), "run 2");
         assert!(!dir.join("pdfcraft.3.log").exists(), "only {KEEP} old logs are kept");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(dir.join(LOG_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -379,6 +429,9 @@ mod tests {
         );
         // A multi-line message (a panic with a backtrace) keeps its lines; the record still ends in one newline.
         assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+        // Terminal escapes, CR and C1 controls are escaped; newlines are escaped in thread/target but tabs stay.
+        let escaped = format_line("t", log::Level::Warn, "th\n1", "mod\r2", "ok\t\x1b[31mred\r\u{009b}end\n");
+        assert_eq!(escaped, "t WARN  [th\\n1] mod\\r2: ok\t\\u{1b}[31mred\\r\\u{9b}end\n");
     }
 
     #[test]
@@ -407,6 +460,25 @@ mod tests {
         assert_eq!(text.lines().filter(|l| l.starts_with("line ")).count(), MAX_PENDING);
         assert_eq!(text.matches("5 earlier log lines were dropped").count(), 1, "{text}");
         assert!(text.contains("line 0\n") && !text.contains(&format!("line {MAX_PENDING}\n")));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The pending buffer also caps total bytes even when few records are buffered.
+        let dir = temp_dir("bounded-bytes");
+        let (path, file) = rotate(&dir).expect("rotate");
+        let mut sink = Sink::new(MAX_FILE_BYTES);
+        let half = format!("{}\n", "x".repeat(MAX_PENDING_BYTES / 2 - 1));
+        sink.write(&half);
+        sink.write(&half);
+        sink.write("overflow\n");
+        sink.attach(file);
+        let text = read(&path);
+        assert!(text.contains("1 earlier log lines were dropped"), "{text}");
+        assert!(!text.contains("overflow\n"));
+        // Once capped after a write failure drops the file sink, writes must not buffer again.
+        let mut dropped_sink = Sink::new(MAX_FILE_BYTES);
+        dropped_sink.capped = true;
+        dropped_sink.write("never buffered\n");
+        assert!(dropped_sink.pending.is_empty() && dropped_sink.dropped == 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -47,6 +47,13 @@ fn version_prints_the_version_and_exits() {
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("pdfcraft "), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
+#[test]
+fn missing_control_value_exits_with_an_error() {
+    let out = run(&["--control"], Stdio::piped());
+    assert_eq!(out.status.code(), Some(2), "{:?} {}", out.status, String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--control requires a file path"), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// An `OPENSSL_ia32cap` that asks for a CPU feature the processor lacks (CPUID leaf 1, EDX bit
 /// 10, reserved on every x86) doesn't stop the app (#2916): aws-lc aborted before `main`, with no
 /// window and nothing in the log.
