@@ -462,7 +462,6 @@ struct UntilDeadline<'a> {
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 impl std::io::Read for UntilDeadline<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::io::Read as _;
         let remaining = self
             .deadline
             .checked_duration_since(std::time::Instant::now())
@@ -478,7 +477,7 @@ impl std::io::Read for UntilDeadline<'_> {
 /// a signal interrupted, so a signal during the reply doesn't open the files here as well.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn read_message(reader: impl std::io::Read, max_bytes: usize) -> std::io::Result<String> {
-    use std::io::{BufRead as _, Read as _};
+    use std::io::BufRead as _;
     let mut line = String::new();
     std::io::BufReader::new(reader.take(max_bytes.saturating_add(1) as u64)).read_line(&mut line)?;
     if line.len() > max_bytes {
@@ -956,7 +955,6 @@ mod tests {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn a_read_interrupted_by_a_signal_is_retried() {
-        use std::io::Read as _;
         /// Every other read is interrupted; the rest give one byte.
         struct Interrupted {
             left: &'static [u8],
