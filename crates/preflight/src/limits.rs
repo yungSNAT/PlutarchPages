@@ -12,7 +12,7 @@
 //! (or one it uses through `/UseCMap`) that maps a code to a CID above 65535. An integer token too
 //! long even for a real reads as one past that range, and is reported as a real.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
@@ -33,6 +33,8 @@ const MAX_CMAP_CHAIN: usize = 8;
 const MAX_STRING: usize = 32767;
 /// Table C.1: the longest name, in bytes.
 const MAX_NAME: usize = 127;
+/// PDF Reference 1.4 Table C.1: the deepest `q`/`Q` graphics state nesting (ISO 19005-1 6.1.12).
+const MAX_Q_DEPTH: usize = 28;
 /// The smallest and largest page boundary, in default user space units.
 const MIN_PAGE: f64 = 3.0;
 const MAX_PAGE: f64 = 14400.0;
@@ -76,6 +78,7 @@ pub(crate) struct Exceeded {
     pub(crate) real: bool,
     pub(crate) string: bool,
     pub(crate) name: bool,
+    pub(crate) q_depth: bool,
     table: Table,
 }
 
@@ -112,27 +115,78 @@ impl Exceeded {
         }
     }
 
-    /// The operands of one content stream, inline images' dictionaries included.
-    fn content(&mut self, data: &[u8]) {
-        for op in pdfcraft_content::ops(data) {
-            if op.is("ri") {
-                self.intents.operator(op.operands.last());
-            }
-            for v in &op.operands {
-                self.value(v, 0);
-            }
-            if let Some((image, _)) = &op.inline {
-                self.intents.image(image.get(b"Intent"));
-                self.dict(image, 0);
-            }
-        }
-    }
-
     fn dict(&mut self, d: &Dict, depth: u8) {
         for (k, v) in d.iter() {
             self.name(k);
             self.value(v, depth.saturating_add(1));
         }
+    }
+}
+
+/// Scans content streams for limits, rendering intents and cumulative `q`/`Q` depth across
+/// referenced Form XObjects (each Form XObject is decoded and measured at most once).
+struct ContentScanner<'a> {
+    doc: &'a Document,
+    found: &'a mut Exceeded,
+    budget: &'a mut DecodeBudget,
+    read: HashSet<ObjRef>,
+    form_peak: HashMap<ObjRef, usize>,
+    visiting: HashSet<ObjRef>,
+}
+
+impl ContentScanner<'_> {
+    fn scan(&mut self, data: &[u8], resources: Option<&Object>) -> usize {
+        let xobjects =
+            resources.map(|r| self.doc.resolve(r)).and_then(|r| r.as_dict().and_then(|d| d.get(b"XObject")).cloned()).map(|x| self.doc.resolve(&x));
+        let mut depth = 0usize;
+        let mut peak = 0usize;
+        for op in pdfcraft_content::ops(data) {
+            if op.is("q") {
+                depth = depth.saturating_add(1);
+                peak = peak.max(depth);
+                self.found.q_depth |= depth > MAX_Q_DEPTH;
+            } else if op.is("Q") {
+                depth = depth.saturating_sub(1);
+            } else if op.is("ri") {
+                self.found.intents.operator(op.operands.last());
+            } else if op.is("Do")
+                && let Some(name) = op.operands.first().and_then(Object::as_name)
+                && let Some(r) = xobjects.as_deref().and_then(Object::as_dict).and_then(|x| x.get(name)).and_then(Object::as_ref)
+            {
+                let nested = self.form_depth(crate::font_object(self.doc, r), resources);
+                let combined = depth.saturating_add(nested);
+                peak = peak.max(combined);
+                self.found.q_depth |= combined > MAX_Q_DEPTH;
+            }
+            for v in &op.operands {
+                self.found.value(v, 0);
+            }
+            if let Some((image, _)) = &op.inline {
+                self.found.intents.image(image.get(b"Intent"));
+                self.found.dict(image, 0);
+            }
+        }
+        peak
+    }
+
+    fn form_depth(&mut self, form: ObjRef, fallback_resources: Option<&Object>) -> usize {
+        if let Some(&peak) = self.form_peak.get(&form) {
+            return peak;
+        }
+        if !self.visiting.insert(form) {
+            return 0;
+        }
+        let mut peak = 0;
+        if let Object::Stream(s) = &*self.doc.get(form)
+            && s.dict.name(b"Subtype") == Some(b"Form")
+            && let Ok((data, _)) = self.budget.decode_with_damage(self.doc, s, usize::MAX)
+        {
+            self.read.insert(form);
+            peak = self.scan(&data, s.dict.get(b"Resources").or(fallback_resources));
+        }
+        self.visiting.remove(&form);
+        self.form_peak.insert(form, peak);
+        peak
     }
 }
 
@@ -153,34 +207,36 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         found.value(o, 0);
     }
     let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
-    let mut read: HashSet<ObjRef> = HashSet::new();
+    let mut scanner =
+        ContentScanner { doc, found: &mut found, budget: &mut budget, read: HashSet::new(), form_peak: HashMap::new(), visiting: HashSet::new() };
     for page in pdfcraft_model::pages(doc) {
-        if budget.remaining() == 0 {
+        if scanner.budget.remaining() == 0 {
             return found;
         }
         let refs = crate::page_contents(doc, &page.dict);
         let mut joined = Vec::new();
         for r in &refs {
             if let Object::Stream(s) = &*doc.get(*r)
-                && let Ok((data, _)) = budget.decode_with_damage(doc, s, usize::MAX)
+                && let Ok((data, _)) = scanner.budget.decode_with_damage(doc, s, usize::MAX)
             {
                 joined.extend_from_slice(&data);
                 joined.push(b' ');
             }
         }
-        read.extend(refs);
-        found.content(&joined);
+        scanner.read.extend(refs);
+        scanner.scan(&joined, page.dict.get(b"Resources"));
     }
     for (r, o) in objs {
-        if budget.remaining() == 0 {
+        if scanner.budget.remaining() == 0 {
             break;
         }
         if let Object::Stream(s) = &**o
-            && !read.contains(r)
+            && !scanner.read.contains(r)
             && (content.contains(r) || crate::is_content(&s.dict))
-            && let Ok((data, _)) = budget.decode_with_damage(doc, s, usize::MAX)
+            && let Ok((data, _)) = scanner.budget.decode_with_damage(doc, s, usize::MAX)
         {
-            found.content(&data);
+            scanner.read.insert(*r);
+            scanner.scan(&data, s.dict.get(b"Resources"));
         }
     }
     found
@@ -283,7 +339,17 @@ mod tests {
     fn limits_short_circuits_and_cmap_edge_cases() {
         // A later intent must still be checked after all four limits are exceeded.
         let mut ex = Exceeded { table: PDF_1_7, ..Exceeded::default() };
-        ex.content(&[all_four_ops(), b" /Later ri".to_vec()].concat());
+        let empty_doc = Document::new_empty();
+        let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
+        let mut scanner = ContentScanner {
+            doc: &empty_doc,
+            found: &mut ex,
+            budget: &mut budget,
+            read: HashSet::new(),
+            form_peak: HashMap::new(),
+            visiting: HashSet::new(),
+        };
+        scanner.scan(&[all_four_ops(), b" /Later ri".to_vec()].concat(), None);
         assert!(ex.intents.content.contains("Later"));
         assert!(ex.all());
 

@@ -17,9 +17,10 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // file's slot accepts two generations (#1143), and a page signed as `3 5 R` and edited as
     // `3 0 R` is still that page. The loop over changed objects refuses any slot whose accepted
     // generations changed, so a number names the same slot in both revisions.
-    let old_content: HashSet<u32> = pdfcraft_annot::page_refs(&old)
-        .unwrap_or_default()
-        .into_iter()
+    let signed_page_refs = pdfcraft_annot::page_refs(&old).unwrap_or_default();
+    let old_content: HashSet<u32> = signed_page_refs
+        .iter()
+        .copied()
         .flat_map(|pg| {
             let c = old.get(pg).as_dict().and_then(|d| d.get(b"Contents").cloned());
             match c {
@@ -41,7 +42,6 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // object is judged by the role it held when signed, never by the labels or keys its new,
     // attacker-written version carries (relabelling a signed page /Type /Sig, or dropping its
     // /Type and adding /ModDate, must not reclassify it away from page content).
-    let signed_page_refs = pdfcraft_annot::page_refs(&old).unwrap_or_default();
     let signed_pages: HashSet<u32> = signed_page_refs.iter().map(|r| r.num).collect();
     // The signed pages' /Annots arrays that are objects of their own. Adding an annotation updates
     // such an array in place (the page dictionary does not change), so it is judged like a
@@ -110,7 +110,9 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // it and draw another object than the one compared below, so the page could show new content
     // while every comparison here finds the signed object untouched. No writer has a reason to
     // add such an entry after signing: it is never a permitted change.
-    for (_, num) in doc.xref_oddities().iter().filter(|o| !old.xref_oddities().contains(o)) {
+    let old_oddities: HashSet<_> = old.xref_oddities().iter().copied().collect();
+    let new_oddities = doc.xref_oddities().iter().filter(|o| !old_oddities.contains(o));
+    for (_, num) in new_oddities {
         let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
         if !disallowed.contains(&what) {
             disallowed.push(what);
@@ -514,11 +516,52 @@ fn dss_walk(doc: &Document) -> Vec<(ObjRef, DssRole)> {
     out
 }
 
+/// Canonical key implementing [`same_object`] equivalence for O(N) array subset checks.
+#[derive(PartialEq, Eq, Hash)]
+enum CanonicalObject<'a> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Real(u64),
+    String(&'a [u8]),
+    Name(&'a [u8]),
+    Ref(ObjRef),
+    Array(Vec<CanonicalObject<'a>>),
+    Dict(Vec<(&'a [u8], CanonicalObject<'a>)>),
+    Stream(&'a [u8], Vec<(&'a [u8], CanonicalObject<'a>)>),
+}
+
+impl<'a> CanonicalObject<'a> {
+    fn try_from_object(o: &'a Object) -> Option<Self> {
+        match o {
+            Object::Null => Some(Self::Null),
+            Object::Bool(b) => Some(Self::Bool(*b)),
+            Object::Int(i) => Some(Self::Int(*i)),
+            Object::Real(r) if r.is_nan() => None,
+            Object::Real(r) if r.fract() == 0.0 => Some(i64::try_from(*r as i128).map_or_else(|_| Self::Real(r.to_bits()), Self::Int)),
+            Object::Real(r) => Some(Self::Real(r.to_bits())),
+            Object::String(s) => Some(Self::String(&s.bytes)),
+            Object::Name(n) => Some(Self::Name(n)),
+            Object::Ref(r) => Some(Self::Ref(*r)),
+            Object::Array(a) => a.iter().map(Self::try_from_object).collect::<Option<_>>().map(Self::Array),
+            Object::Dict(d) => Self::dict(d).map(Self::Dict),
+            Object::Stream(s) => Self::dict(&s.dict).map(|d| Self::Stream(&s.raw, d)),
+        }
+    }
+
+    fn dict(d: &'a Dict) -> Option<Vec<(&'a [u8], Self)>> {
+        let mut entries: Vec<(&'a [u8], Self)> =
+            d.iter().map(|(k, v)| Self::try_from_object(v).map(|cv| (k.as_slice(), cv))).collect::<Option<_>>()?;
+        entries.sort_by_key(|a| a.0);
+        Some(entries)
+    }
+}
+
 /// Whether `now` only adds to `before`: an array keeps every element, a dictionary keeps every
 /// entry (an entry that is an array or dictionary may itself have grown).
 pub(crate) fn only_grew(doc: &Document, old: &Document, before: &Object, now: &Object, depth: u8) -> bool {
-    /// Arrays of anything but references are compared element by element (quadratic), so only
-    /// up to this size; a store's `/Certs`/`/CRLs`/`/OCSPs` are references, compared as sets.
+    /// Arrays of anything but references are canonicalised into a set up to this size; a store's
+    /// `/Certs`/`/CRLs`/`/OCSPs` are references, compared as sets without this cap.
     const MAX_COMPARED: usize = 10_000;
     match (before, now) {
         (Object::Array(b), Object::Array(n)) => {
@@ -528,7 +571,26 @@ pub(crate) fn only_grew(doc: &Document, old: &Document, before: &Object, now: &O
             let refs = |a: &[Object]| a.iter().map(Object::as_ref).collect::<Option<HashSet<ObjRef>>>();
             match (refs(b), refs(n)) {
                 (Some(b), Some(n)) => b.is_subset(&n),
-                _ => b.len() <= MAX_COMPARED && n.len() <= MAX_COMPARED && b.iter().all(|x| n.iter().any(|y| same_object(x, y))),
+                _ => {
+                    if n.len() > MAX_COMPARED {
+                        return false;
+                    }
+                    if b.is_empty() {
+                        return true;
+                    }
+                    let Some(mut missing) = b.iter().map(CanonicalObject::try_from_object).collect::<Option<HashSet<_>>>() else {
+                        return false;
+                    };
+                    for y in n {
+                        if let Some(key) = CanonicalObject::try_from_object(y) {
+                            missing.remove(&key);
+                            if missing.is_empty() {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                }
             }
         }
         (Object::Dict(b), Object::Dict(n)) => b.iter().all(|(k, v)| match n.get(k) {
@@ -1273,19 +1335,11 @@ mod tests {
 
     /// A PDF of `objs` (numbered from 1) whose trailer also holds `trailer_extra`.
     fn pdf(objs: &[&str], trailer_extra: &str) -> Vec<u8> {
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        let mut pdf = pdfcraft_testkit::Pdf::new().objs(objs.iter().copied());
+        if !trailer_extra.is_empty() {
+            pdf = pdf.trailer_entry(trailer_extra);
         }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        out
+        pdf.build()
     }
 
     /// A P=1 signed revision whose catalog `/Perms` and trailer `/Info` are one indirect
@@ -1436,10 +1490,24 @@ mod tests {
         assert_eq!(classifier.page_change_kind(&pg_with_annot, Some(&pg_with_annot)), Some(kind::OTHER));
         assert_eq!(classifier.page_change_kind(&pg_with_annot, None), Some(kind::PAGE_CONTENT));
 
-        // only_grew dict with removed key -> false.
+        // only_grew dict with removed key -> false; multi-element arrays exercise partial match loop.
         let mut d_before = Dict::new();
         d_before.set(b"A".to_vec(), Object::Int(1));
         assert!(!only_grew(&doc, &old, &Object::Dict(d_before), &Object::Dict(Dict::new()), 0));
+        assert!(only_grew(
+            &doc,
+            &old,
+            &Object::Array(vec![Object::Int(1), Object::Int(2)]),
+            &Object::Array(vec![Object::Real(f64::NAN), Object::Int(1), Object::Int(3), Object::Int(2)]),
+            0
+        ));
+        assert!(!only_grew(
+            &doc,
+            &old,
+            &Object::Array(vec![Object::Int(1), Object::Int(2)]),
+            &Object::Array(vec![Object::Int(1), Object::Int(3)]),
+            0
+        ));
 
         // added_annots with non-Sig Widget -> FORM_FILL.
         let mut w_doc = Document::new_empty();
@@ -1575,20 +1643,7 @@ mod cov_gap_tests {
     use std::sync::Arc;
 
     fn minimal_pdf() -> Vec<u8> {
-        let objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"];
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        out
+        pdfcraft_testkit::Pdf::new().objs(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"]).build()
     }
 
     fn startxref_value(pdf: &[u8]) -> String {

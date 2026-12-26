@@ -2839,12 +2839,64 @@ fn verify_reports_and_convert_nulls_unreadable_open_action() {
         assert!(!report.remaining.iter().any(|i| i.message == "Some objects could not be read"), "{label}: {:#?}", report.remaining);
         assert_eq!(*doc.try_get(4).unwrap(), Object::Null, "{label}");
         assert!(doc.unreadable_objects().is_empty(), "{label}: {:?}", doc.unreadable_objects());
+        assert!(doc.full_save_required(), "{label}: replacing unreadable objects must require a full save");
 
         let saved = pdfcraft_cos::write_incremental(&doc, &Default::default()).unwrap();
+        assert!(!saved.windows(body.len()).any(|w| w == body.as_bytes()), "{label}: full save must drop unreadable payload");
         let reopened = Document::open(std::sync::Arc::new(saved)).unwrap();
-        assert_eq!(*reopened.try_get(4).unwrap(), Object::Null, "{label}");
+        let root = reopened.get(reopened.root().unwrap());
+        assert_eq!(*reopened.resolve(root.as_dict().unwrap().get(b"OpenAction").unwrap()), Object::Null, "{label}");
         assert!(!verify(&reopened, Level::A2b).iter().any(|i| i.message == "Some objects could not be read"), "{label}");
     }
+}
+
+#[test]
+fn convert_requires_full_save_when_removing_actions_or_multimedia() {
+    // A compliant-header file with no removed actions, multimedia annotations or unreadable
+    // objects does not force a full save inside `preflight::convert` itself.
+    let mut clean = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    convert(&mut clean, Level::A2b).unwrap();
+    assert!(!clean.full_save_required());
+
+    // Removing a forbidden action forces a full save so the action does not stay in an earlier revision.
+    let mut with_action = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (secret-action-payload) >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(!with_action.full_save_required());
+    let report = convert(&mut with_action, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f.contains("removed forbidden or additional actions")));
+    assert!(with_action.full_save_required());
+    let saved = pdfcraft_cos::write_incremental(&with_action, &Default::default()).unwrap();
+    assert!(!saved.windows(b"secret-action-payload".len()).any(|w| w == b"secret-action-payload"));
+
+    // Removing a forbidden multimedia annotation forces a full save too.
+    let mut with_movie = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Movie /Rect [0 0 10 10] /T (secret-movie-payload) >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(!with_movie.full_save_required());
+    let report = convert(&mut with_movie, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f.contains("removed multimedia annotations")));
+    assert!(with_movie.full_save_required());
+    let saved = pdfcraft_cos::write_incremental(&with_movie, &Default::default()).unwrap();
+    assert!(!saved.windows(b"secret-movie-payload".len()).any(|w| w == b"secret-movie-payload"));
 }
 
 #[test]
@@ -2889,4 +2941,524 @@ fn push_object_read_propagates_poisoned_lock() {
     assert!(matches!(err, Err(pdfcraft_cos::CosError::Poisoned)));
     assert!(objs.is_empty());
     assert!(unreadable.is_empty());
+}
+
+fn add_action_chain(doc: &mut Document, len: usize, tail_forbidden: bool) -> ObjRef {
+    let mut prev: Option<ObjRef> = None;
+    for i in 0..len {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name(if i == 0 && tail_forbidden { "JavaScript" } else { "URI" }));
+        if let Some(next) = prev {
+            d.set(b"Next".to_vec(), Object::Ref(next));
+        }
+        prev = Some(doc.add(Object::Dict(d)));
+    }
+    prev.expect("non-empty chain")
+}
+
+fn uri_action() -> Dict {
+    let mut d = Dict::new();
+    d.set(b"S".to_vec(), Object::name("URI"));
+    d
+}
+
+#[test]
+fn shared_inline_action_chains_are_walked_once_per_search() {
+    // Many fields with inline `/A` dictionaries sharing one indirect `/Next` chain must walk
+    // that chain once per search rather than once per field.
+    let chain_len = 100usize;
+    let fields = 200usize;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ];
+    for i in 0..chain_len {
+        let next = if i + 1 < chain_len { format!(" /Next {} 0 R", 4 + i + 1) } else { String::new() };
+        objs.push(format!("<< /S /URI{next} >>"));
+    }
+    for _ in 0..fields {
+        objs.push("<< /FT /Btn /A << /S /URI /Next 4 0 R >> >>".to_string());
+    }
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let doc = build(&refs, "");
+    for (level, clause) in [(Level::A2b, "6.5.1"), (Level::A1b, "6.6.1")] {
+        ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+        let issues = verify(&doc, level);
+        assert!(messages_of(&issues, clause).is_empty(), "{level:?}: {issues:#?}");
+        assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), chain_len, "{level:?}");
+    }
+
+    // A shared forbidden chain is also walked once across many inline action holders.
+    let mut bad_objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+    ];
+    for i in 0..10usize {
+        if i + 1 < 10 {
+            bad_objs.push(format!("<< /S /URI /Next {} 0 R >>", 4 + i + 1));
+        } else {
+            bad_objs.push("<< /S /JavaScript /JS (1) >>".to_string());
+        }
+    }
+    for _ in 0..20 {
+        bad_objs.push("<< /FT /Btn /A << /S /URI /Next 4 0 R >> >>".to_string());
+    }
+    let bad_refs: Vec<&str> = bad_objs.iter().map(String::as_str).collect();
+    let bad_doc = build(&bad_refs, "");
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    let issues = verify(&bad_doc, Level::A2b);
+    assert!(messages_of(&issues, "6.5.1").iter().any(|m| m.contains("JavaScript")), "{issues:#?}");
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 10);
+}
+
+#[test]
+fn cached_chain_preserves_exact_boundaries_and_reuses_too_deep() {
+    let mut doc = Document::new_empty();
+    let mut cache = ChainCache::new(part2_forbidden);
+
+    // Clean boundary (1 + 1023 == 1024) and over-limit (2 + 1023 == 1025) both stay cached.
+    let clean_max = add_action_chain(&mut doc, MAX_ACTION_CHAIN - 1, false);
+    let mut one_direct = uri_action();
+    one_direct.set(b"Next".to_vec(), Object::Ref(clean_max));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &one_direct, &mut cache), None);
+    assert_eq!(chain_forbidden_cached(&doc, &one_direct, &mut cache), None);
+    let mut two_direct = uri_action();
+    two_direct.set(b"Next".to_vec(), Object::Dict(one_direct));
+    assert_eq!(chain_forbidden_cached(&doc, &two_direct, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(chain_forbidden_cached(&doc, &two_direct, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), MAX_ACTION_CHAIN - 1);
+
+    // Forbidden boundary: 1 + 1023 == 1024 and 2 + 600 == 602 (< 2 * 600) stay cached; 2 + 1023 is too deep.
+    let forb_max = add_action_chain(&mut doc, MAX_ACTION_CHAIN - 1, true);
+    let mut one_forb = uri_action();
+    one_forb.set(b"Next".to_vec(), Object::Ref(forb_max));
+    assert_eq!(chain_forbidden_by(&doc, &one_forb, part2_forbidden).as_deref(), Some("JavaScript"));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &one_forb, &mut cache).as_deref(), Some("JavaScript"));
+    let mut two_forb = uri_action();
+    two_forb.set(b"Next".to_vec(), Object::Dict(one_forb));
+    assert_eq!(chain_forbidden_cached(&doc, &two_forb, &mut cache).as_deref(), Some("too deeply chained"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), MAX_ACTION_CHAIN - 1);
+    assert_eq!(chain_forbidden_by(&doc, &two_forb, part2_forbidden).as_deref(), Some("too deeply chained"));
+
+    let forb_600 = add_action_chain(&mut doc, 600, true);
+    let mut inner = uri_action();
+    inner.set(b"Next".to_vec(), Object::Ref(forb_600));
+    let mut outer = uri_action();
+    outer.set(b"Next".to_vec(), Object::Dict(inner));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &outer, &mut cache).as_deref(), Some("JavaScript"));
+    assert_eq!(chain_forbidden_cached(&doc, &outer, &mut cache).as_deref(), Some("JavaScript"));
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 600);
+
+    // Indirect `/Next` arrays at exact boundary (1 + 1 + 1022 == 1024 vs 1 + 1 + 1023 == 1025) and non-dict target.
+    let ok_arr = doc.add(Object::Array(vec![Object::Null; MAX_ACTION_CHAIN - 2]));
+    let bad_arr = doc.add(Object::Array(vec![Object::Null; MAX_ACTION_CHAIN - 1]));
+    let null_ref = doc.add(Object::Null);
+    for (target, expected) in [(ok_arr, None), (bad_arr, Some("too deeply chained")), (null_ref, None)] {
+        let mut a = uri_action();
+        a.set(b"Next".to_vec(), Object::Ref(target));
+        assert_eq!(chain_forbidden_by(&doc, &a, part2_forbidden).as_deref(), expected);
+        assert_eq!(chain_forbidden_cached(&doc, &a, &mut cache).as_deref(), expected);
+    }
+}
+
+#[test]
+fn cached_chain_matches_uncached_on_multi_ref_dags_and_sibling_order() {
+    let mut doc = Document::new_empty();
+    let mut cache = ChainCache::new(part2_forbidden);
+
+    // Three small disjoint chains stay on the cached fast path without fallback.
+    let (s1, s2, s3) = (add_action_chain(&mut doc, 40, false), add_action_chain(&mut doc, 40, false), add_action_chain(&mut doc, 10, false));
+    let mut three = uri_action();
+    three.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(s1), Object::Ref(s2), Object::Ref(s3)]));
+    ACTION_CHAIN_REFS_READ.with(|c| c.set(0));
+    assert_eq!(chain_forbidden_cached(&doc, &three, &mut cache), None);
+    assert_eq!(ACTION_CHAIN_REFS_READ.with(std::cell::Cell::get), 90);
+
+    // Two 600-node disjoint chains exceed the limit; two branches sharing a 600-node tail stay clean.
+    let (d1, d2) = (add_action_chain(&mut doc, 600, false), add_action_chain(&mut doc, 600, false));
+    let mut disjoint = uri_action();
+    disjoint.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(d1), Object::Ref(d2)]));
+    assert_eq!(chain_forbidden_cached(&doc, &disjoint, &mut cache).as_deref(), Some("too deeply chained"));
+
+    let tail = add_action_chain(&mut doc, 600, false);
+    let mut branch = |t: ObjRef| {
+        let mut d = uri_action();
+        d.set(b"Next".to_vec(), Object::Ref(t));
+        doc.add(Object::Dict(d))
+    };
+    let (b1, b2) = (branch(tail), branch(tail));
+    let mut diamond = uri_action();
+    diamond.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(b1), Object::Ref(b2)]));
+    assert_eq!(chain_forbidden_cached(&doc, &diamond, &mut cache), None);
+
+    // When a sibling reference is already in `seen`, a multi-ref `/Next` must fall back rather
+    // than returning a standalone `Forbidden` result from the sibling.
+    let mut js = Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    let r_js = doc.add(Object::Dict(js));
+    let mut launch = Dict::new();
+    launch.set(b"S".to_vec(), Object::name("Launch"));
+    let r_launch = doc.add(Object::Dict(launch));
+    let mut second = uri_action();
+    second.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(r_launch), Object::Ref(r_js)]));
+    let r_second = doc.add(Object::Dict(second));
+    let mut root = uri_action();
+    root.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(r_js), Object::Ref(r_second)]));
+    assert_eq!(chain_forbidden_by(&doc, &root, part2_forbidden).as_deref(), Some("Launch"));
+    assert_eq!(chain_forbidden_cached(&doc, &root, &mut cache).as_deref(), Some("Launch"));
+}
+
+#[test]
+fn verify_and_convert_handle_xfa_needs_rendering_and_requirements() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R >>"];
+
+    // ISO 19005-2 6.4.2: `/XFA` in `/AcroForm` (direct or indirect) is reported unfixable and kept by `convert`.
+    for (label, objs) in [
+        (
+            "direct-xfa",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> >>",
+                base_pages[0],
+                base_pages[1],
+                "<< /Length 4 >>\nstream\n<a/>\nendstream",
+            ],
+        ),
+        (
+            "indirect-acroform-xfa",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+                base_pages[0],
+                base_pages[1],
+                "<< /XFA [(xdp) 5 0 R] >>",
+                "<< /Length 0 >>\nstream\n\nendstream",
+            ],
+        ),
+    ] {
+        let mut doc = build(&objs, "/ID [<01> <02>]");
+        for level in [Level::A2b, Level::A3b] {
+            let issues = verify(&doc, level);
+            assert!(
+                issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The form uses XFA, which isn't allowed" && !i.fixable),
+                "{label} {level:?}: {issues:#?}"
+            );
+        }
+        let report = convert(&mut doc, Level::A2b).unwrap();
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The form uses XFA, which isn't allowed"), "{label}");
+        assert!(doc.resolve(catalog(&doc).get(b"AcroForm").unwrap()).as_dict().unwrap().get(b"XFA").is_some(), "{label}");
+    }
+
+    // Direct and indirect null `/XFA`, `/NeedsRendering` and `/Requirements` entries are ignored per ISO 32000-1 7.3.7.
+    for (label, objs) in [
+        (
+            "indirect-null",
+            vec![
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> /NeedsRendering 4 0 R /Requirements 4 0 R >>",
+                base_pages[0],
+                base_pages[1],
+                "null",
+            ],
+        ),
+        (
+            "direct-null",
+            vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA null >> /NeedsRendering null /Requirements null >>", base_pages[0], base_pages[1]],
+        ),
+    ] {
+        let mut null_doc = build(&objs, "/ID [<01> <02>]");
+        let issues = verify(&null_doc, Level::A2b);
+        assert!(issues.iter().all(|i| i.clause != "6.4.2" && i.clause != "6.11"), "{label}: {issues:#?}");
+        let report = convert(&mut null_doc, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("NeedsRendering") || f.contains("Requirements")), "{label}: {:?}", report.fixed);
+        assert!(!null_doc.full_save_required(), "{label}");
+    }
+
+    // ISO 19005-2/-3 6.4.2: `/NeedsRendering true` and non-boolean values are unfixable; only `false` is removed.
+    for (label, value) in [("true", "true"), ("non-bool-int", "1")] {
+        let mut unfixable =
+            build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], value], "/ID [<01> <02>]");
+        for level in [Level::A2b, Level::A3b] {
+            let issues = verify(&unfixable, level);
+            assert!(
+                issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The document catalog has a NeedsRendering entry" && !i.fixable),
+                "{label} {level:?}: {issues:#?}"
+            );
+        }
+        let report = convert(&mut unfixable, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("NeedsRendering")), "{label}: {:?}", report.fixed);
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {:#?}", report.remaining);
+    }
+
+    let mut false_doc = build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering false >>", base_pages[0], base_pages[1]], "/ID [<01> <02>]");
+    let issues = verify(&false_doc, Level::A2b);
+    assert!(issues.iter().any(|i| i.clause == "6.4.2" && i.pattern == "The document catalog has a NeedsRendering entry" && i.fixable), "{issues:#?}");
+    let report = convert(&mut false_doc, Level::A3b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed NeedsRendering from the catalog"), "{:?}", report.fixed);
+    assert!(report.remaining.iter().all(|i| i.clause != "6.4.2"), "{:#?}", report.remaining);
+
+    // ISO 19005-2/-3 6.11: `/Requirements` is reported fixable, removed on convert, and triggers a full save.
+    let mut req_doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Requirements 4 0 R >>",
+            base_pages[0],
+            base_pages[1],
+            "[<< /Type /Requirement /S /EnableJavaScripts /RH [<< /Type /ReqHandler /S /JS /Script (req-secret) >>] >>]",
+        ],
+        "/ID [<01> <02>]",
+    );
+    for level in [Level::A2b, Level::A3b] {
+        let issues = verify(&req_doc, level);
+        assert!(
+            issues.iter().any(|i| i.clause == "6.11" && i.pattern == "The document catalog has a Requirements entry" && i.fixable),
+            "{level:?}: {issues:#?}"
+        );
+    }
+    let report = convert(&mut req_doc, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed document requirements (Requirements)"), "{:?}", report.fixed);
+    assert!(report.remaining.iter().all(|i| i.clause != "6.11"), "{:#?}", report.remaining);
+    assert!(req_doc.full_save_required());
+    let opts = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let saved = pdfcraft_cos::write_incremental(&req_doc, &opts).unwrap();
+    assert!(!saved.windows(b"req-secret".len()).any(|w| w == b"req-secret"));
+}
+
+#[test]
+fn unreadable_xfa_needs_rendering_and_requirements_fail_closed() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", "<< /Type /Page /Parent 2 0 R >>"];
+
+    // Unreadable `/Requirements` (through an alias ref) is still reported, removed and full-saved.
+    let mut bad_req = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Requirements 4 0 R >>",
+            base_pages[0],
+            base_pages[1],
+            "5 0 R",
+            "<< /Script (unreadable-req-secret) /Bad bogus >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    let issues = verify(&bad_req, Level::A2b);
+    assert!(issues.iter().any(|i| i.clause == "6.11" && i.fixable), "{issues:#?}");
+    assert!(issues.iter().any(|i| i.clause == "6.1.9" && i.fixable), "{issues:#?}");
+    let report = convert(&mut bad_req, Level::A2b).unwrap();
+    assert!(report.fixed.iter().any(|f| f == "Removed document requirements (Requirements)"), "{:?}", report.fixed);
+    assert!(bad_req.full_save_required());
+    let opts = pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() };
+    let saved = pdfcraft_cos::write_incremental(&bad_req, &opts).unwrap();
+    assert!(!saved.windows(b"unreadable-req-secret".len()).any(|w| w == b"unreadable-req-secret"));
+
+    // Unreadable `/NeedsRendering`, direct `/XFA` ref and `/XFA` array entry stay unfixable and are not nulled.
+    for (label, objs, bad_num) in [
+        (
+            "needs-rendering-alias",
+            vec!["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "5 0 R", "<< /X bogus >>"],
+            5u32,
+        ),
+        ("xfa-ref", vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 4 0 R >> >>", base_pages[0], base_pages[1], "<< /X bogus >>"], 4u32),
+        (
+            "xfa-array-entry",
+            vec!["<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA [(xdp) 4 0 R] >> >>", base_pages[0], base_pages[1], "<< /X bogus >>"],
+            4u32,
+        ),
+    ] {
+        let mut doc = build(&objs, "/ID [<01> <02>]");
+        let issues = verify(&doc, Level::A2b);
+        assert!(issues.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {issues:#?}");
+        assert!(issues.iter().any(|i| i.clause == "6.1.9" && !i.fixable), "{label}: {issues:#?}");
+        let report = convert(&mut doc, Level::A2b).unwrap();
+        assert!(!report.fixed.iter().any(|f| f.contains("replaced unreadable objects")), "{label}: {:?}", report.fixed);
+        assert!(doc.try_get(bad_num).is_err(), "{label}: protected unreadable object must not be nulled");
+        assert!(report.remaining.iter().any(|i| i.clause == "6.4.2" && !i.fixable), "{label}: {:#?}", report.remaining);
+        assert!(report.remaining.iter().any(|i| i.clause == "6.1.9" && !i.fixable), "{label}: {:#?}", report.remaining);
+    }
+
+    // Chained indirect ref (`4 -> 5`, where 5 is unreadable) protects 5; cyclic ref (`4 -> 4`) terminates.
+    let chained =
+        build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "5 0 R", "<< /Broken"], "/ID [<01> <02>]");
+    assert_eq!(protected_unreadable(&chained, &catalog(&chained)), vec![5]);
+    let cycle = build(&["<< /Type /Catalog /Pages 2 0 R /NeedsRendering 4 0 R >>", base_pages[0], base_pages[1], "4 0 R"], "/ID [<01> <02>]");
+    assert!(protected_unreadable(&cycle, &catalog(&cycle)).is_empty());
+}
+
+#[test]
+fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
+    let base_pages = ["<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>"];
+
+    // 6.1.10: inline image LZW via `/F`, `/Filter`, array forms, and `/F` paired with `/Filter`.
+    for (label, content, expect_lzw) in [
+        ("short-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /F /LZW ID x EI", true),
+        ("long-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /Filter /LZWDecode ID x EI", true),
+        ("short-array-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /F [/LZW] ID x EI", true),
+        ("array-lzw", "BI /W 1 /H 1 /CS /G /BPC 8 /Filter [/FlateDecode /LZWDecode] ID x EI", true),
+        ("both-keys", "BI /W 1 /H 1 /CS /G /BPC 8 /F /FlateDecode /Filter /LZWDecode ID x EI", true),
+        ("flate-ok", "BI /W 1 /H 1 /CS /G /BPC 8 /F /FlateDecode ID x EI", false),
+    ] {
+        let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+        let doc = build(
+            &["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", &stream],
+            "/ID [<01> <02>]",
+        );
+        let has_lzw = verify(&doc, Level::A1b).iter().any(|i| i.clause == "6.1.10" && i.pattern == "A stream uses LZW compression");
+        assert_eq!(has_lzw, expect_lzw, "{label}");
+    }
+
+    // 6.1.12: `q`/`Q` nesting > 28 (PDF/A-1b only); `28 q, 28 Q, 1 q` passes (kills deleting `Q` decrement).
+    for (label, body, expect_over) in [
+        ("at-limit-then-reset", format!("Q {}{} q Q", "q ".repeat(28), "Q ".repeat(28)), false),
+        ("over-limit", format!("{}{}", "q ".repeat(29), "Q ".repeat(29)), true),
+    ] {
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let doc = build(
+            &["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>", &stream],
+            "/ID [<01> <02>]",
+        );
+        let a1 = verify(&doc, Level::A1b);
+        let a2 = verify(&doc, Level::A2b);
+        assert_eq!(
+            a1.iter().any(|i| i.clause == "6.1.12" && i.pattern == "Content nests graphics state (q/Q) deeper than 28 levels"),
+            expect_over,
+            "{label}"
+        );
+        assert!(a2.iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"), "{label}");
+    }
+
+    // 6.1.12: cumulative `q`/`Q` depth across `Do` Form XObjects (memoised + cycle-safe).
+    let form_doc = |page_q: usize, form_q: usize, cyclic: bool| {
+        let page_body = format!("{}/Fm Do /Fm Do {}", "q ".repeat(page_q), "Q ".repeat(page_q));
+        let form_body = if cyclic {
+            format!("{}/Fm Do {}", "q ".repeat(form_q), "Q ".repeat(form_q))
+        } else {
+            format!("{}{}", "q ".repeat(form_q), "Q ".repeat(form_q))
+        };
+        let page_stream = format!("<< /Length {} >>\nstream\n{page_body}\nendstream", page_body.len());
+        let form_stream = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Fm 5 0 R >> >> /Length {} >>\nstream\n{form_body}\nendstream",
+            form_body.len()
+        );
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                base_pages[0],
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>",
+                &page_stream,
+                &form_stream,
+            ],
+            "/ID [<01> <02>]",
+        )
+    };
+    assert!(verify(&form_doc(20, 8, false), Level::A1b).iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"));
+    assert!(
+        verify(&form_doc(20, 9, false), Level::A1b)
+            .iter()
+            .any(|i| i.clause == "6.1.12" && i.pattern == "Content nests graphics state (q/Q) deeper than 28 levels")
+    );
+    assert!(verify(&form_doc(5, 5, true), Level::A1b).iter().all(|i| i.pattern != "Content nests graphics state (q/Q) deeper than 28 levels"));
+
+    // 6.7.5: forbidden `bytes` / `encoding` attributes in opening `<?xpacket ...?>` across metadata streams.
+    let xmp_packet = |header: &str, trailer: &str| {
+        format!(
+            "{header}<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
+             pdfaid:part=\"1\" pdfaid:conformance=\"B\"/></rdf:RDF></x:xmpmeta>{trailer}"
+        )
+    };
+    let xmp_doc = |header: &str, trailer: &str| {
+        let packet = xmp_packet(header, trailer);
+        let meta = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream", packet.len());
+        build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>", base_pages[0], "<< /Type /Page /Parent 2 0 R >>", &meta], "/ID [<01> <02>]")
+    };
+    for (label, header, trailer, expect_bad) in [
+        (
+            "clean-with-xml-encoding",
+            "\u{feff}<!-- c --><?xml version=\"1.0\" encoding=\"UTF-8\"?><?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>",
+            "<?xpacket end=\"w\"?>",
+            false,
+        ),
+        ("quoted-value-ok", "<?xpacket begin=\"bytes\" id='encoding'?>", "<?xpacket end=\"w\"?>", false),
+        ("empty-header-stops", "<?xpacket?>", "<?xpacket bytes=\"10\" end=\"w\"?>", false),
+        ("bytes-attr", "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\" bytes=\"1024\"?>", "<?xpacket end=\"w\"?>", true),
+        ("encoding-attr", "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\" encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
+        ("quoted-pi-end", "<?xpacket begin=\"?>\" bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
+        ("bare-before-bytes", "<?xpacket bare bytes=\"10\"?>", "<?xpacket end=\"w\"?>", true),
+        ("unquoted-before-encoding", "<?xpacket foo=bar encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
+        ("lone-question-and-unquoted-token", "<?other foo?bar?><?xpacket foo=encoding=\"1\"?>", "<?xpacket end=\"w\"?>", false),
+        ("xpacket2-ignored", "<?xpacket2 bytes=\"1\"?><?xpacket begin=\"\"?>", "<?xpacket end=\"w\"?>", false),
+        ("stray-punct-before-bytes", "<?xpacket = bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
+    ] {
+        let doc = xmp_doc(header, trailer);
+        let has = verify(&doc, Level::A1b)
+            .iter()
+            .any(|i| i.clause == "6.7.5" && i.pattern == "The XMP packet header uses a forbidden bytes or encoding attribute");
+        assert_eq!(has, expect_bad, "{label}");
+    }
+    // Embedded object metadata stream with forbidden attribute is checked too.
+    let obj_meta_packet = xmp_packet("<?xpacket begin=\"\" encoding=\"UTF-8\"?>", "<?xpacket end=\"w\"?>");
+    let obj_meta = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{obj_meta_packet}\nendstream", obj_meta_packet.len());
+    let clean_cat_packet = xmp_packet("<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>", "<?xpacket end=\"w\"?>");
+    let clean_cat = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{clean_cat_packet}\nendstream", clean_cat_packet.len());
+    let embedded_meta_doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+            base_pages[0],
+            "<< /Type /Page /Parent 2 0 R /Metadata 5 0 R >>",
+            &clean_cat,
+            &obj_meta,
+        ],
+        "/ID [<01> <02>]",
+    );
+    assert!(verify(&embedded_meta_doc, Level::A1b).iter().any(|i| i.clause == "6.7.5"));
+
+    assert!(!xmp::packet_header_has_forbidden_attr("<x:xmpmeta/>"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<!-- unterminated"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<?xpacket unterminated"));
+    assert!(!xmp::packet_header_has_forbidden_attr("<?xpacket bytes=\"unclosed?>"));
+
+    // 6.3.4: direct fonts in `/Resources /Font` (indirect `/Font` dict, embedded vs unembedded,
+    // unnamed, non-font dict with only `/Subtype`, direct Type 3 font holding a nested direct
+    // unembedded font, shared indirect `/Resources`, and depth cap at 8 nested Type 3 fonts).
+    let direct_fonts = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
+            "<< /Font 5 0 R >>",
+            "<< \
+               /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+               /F2 << /Type /Font /Subtype /Type1 >> \
+               /F3 << /Type /Font /Subtype /Type1 /BaseFont /EmbeddedOk /FontDescriptor << /FontFile 6 0 R >> >> \
+               /F4 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] \
+                      /Resources << /Font << /Nested << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >> \
+               /Skip << /BaseFont /ShouldNotFlag >> \
+             >>",
+            "<< /Length 1 >>\nstream\nx\nendstream",
+            "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
+        ],
+        "/ID [<01> <02>]",
+    );
+    let issues = verify(&direct_fonts, Level::A1b);
+    let font_msgs: Vec<&str> = issues.iter().filter(|i| i.clause == "6.3.4").map(|i| i.message.as_str()).collect();
+    assert!(font_msgs.contains(&"The font Helvetica isn't embedded"), "{font_msgs:#?}");
+    assert!(font_msgs.contains(&"A font isn't embedded"), "{font_msgs:#?}");
+    assert!(font_msgs.contains(&"The font Courier isn't embedded"), "{font_msgs:#?}");
+    assert!(!font_msgs.iter().any(|m| m.contains("EmbeddedOk")), "{font_msgs:#?}");
+    assert_eq!(font_msgs.len(), 3, "{font_msgs:#?}");
+
+    // 6.3.4: direct Type 3 resource recursion stops at depth_left == 0 (8 levels total).
+    let wrap_type3 = |inner: String, depth: usize| -> String {
+        (0..depth).fold(inner, |acc, _| {
+            format!(
+                "<< /Font << /T << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] /Resources {acc} >> >> >>"
+            )
+        })
+    };
+    let leaf = "<< /Font << /Leaf << /Type /Font /Subtype /Type1 /BaseFont /DeepFont >> >> >>".to_string();
+    let at_7 = format!("<< /Type /Page /Parent 2 0 R /Resources {} >>", wrap_type3(leaf.clone(), 7));
+    let at_8 = format!("<< /Type /Page /Parent 2 0 R /Resources {} >>", wrap_type3(leaf, 8));
+    let doc_7 = build(&["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], &at_7], "/ID [<01> <02>]");
+    let doc_8 = build(&["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], &at_8], "/ID [<01> <02>]");
+    assert!(verify(&doc_7, Level::A1b).iter().any(|i| i.message == "The font DeepFont isn't embedded"));
+    assert!(verify(&doc_8, Level::A1b).iter().all(|i| i.message != "The font DeepFont isn't embedded"));
 }

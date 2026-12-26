@@ -275,9 +275,9 @@ checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "as-raw-xcb-connection"
@@ -601,6 +601,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -1315,7 +1316,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890#010702ee9b030844c852939095b1da0d0656a890"
 dependencies = [
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890)",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "log",
  "serde",
 ]
@@ -1326,7 +1327,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3#b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3"
 dependencies = [
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "log",
  "serde",
 ]
@@ -1361,7 +1362,7 @@ name = "craft-html"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0#1546550b0d4b79b8156a1fefaac8b3b317a4aee0"
 dependencies = [
- "craft-mime 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
+ "craft-mime",
 ]
 
 [[package]]
@@ -1521,7 +1522,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf
 dependencies = [
  "encoding_rs",
  "image",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "thiserror 2.0.21",
 ]
 
@@ -1533,16 +1534,6 @@ dependencies = [
  "chardetng",
  "chrono",
  "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
- "encoding_rs",
-]
-
-[[package]]
-name = "craft-mime"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3#b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3"
-dependencies = [
- "chrono",
- "craft-codepage 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
  "encoding_rs",
 ]
 
@@ -1609,7 +1600,7 @@ dependencies = [
 [[package]]
 name = "craft-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=bc4aae37bb219049596327fca971046dab0b78be#bc4aae37bb219049596327fca971046dab0b78be"
+source = "git+https://github.com/storytold/craft-libs?rev=2490dbdafbea442ce0e31def0090ad2327abc2d2#2490dbdafbea442ce0e31def0090ad2327abc2d2"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -1646,7 +1637,7 @@ dependencies = [
  "craft-drawingml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890)",
  "craft-opc 0.1.0 (git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890)",
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=010702ee9b030844c852939095b1da0d0656a890)",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "log",
  "serde",
  "serde_json",
@@ -2163,6 +2154,7 @@ dependencies = [
  "const-oid 0.10.2",
  "crypto-common 0.2.2",
  "ctutils",
+ "zeroize",
 ]
 
 [[package]]
@@ -2270,7 +2262,7 @@ dependencies = [
  "elliptic-curve",
  "rfc6979",
  "signature 3.0.0",
- "spki 0.8.0",
+ "spki 0.8.1",
  "zeroize",
 ]
 
@@ -3343,7 +3335,7 @@ dependencies = [
  "bytemuck",
  "hayro-interpret",
  "image",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "log",
  "pic-scale",
  "vello_cpu 0.0.8",
@@ -3377,7 +3369,7 @@ dependencies = [
  "bitflags 2.13.2",
  "hayro-cmap",
  "hayro-syntax",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "moxcms",
  "phf 0.13.1",
  "rustc-hash 2.1.3",
@@ -4037,9 +4029,9 @@ dependencies = [
 
 [[package]]
 name = "kurbo"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
+checksum = "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed"
 dependencies = [
  "arrayvec",
  "euclid",
@@ -4982,9 +4974,8 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
- "chrono",
  "craft-update",
  "eframe",
  "egui",
@@ -5007,7 +4998,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-a11y"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "icu_properties",
  "pdfcraft-content",
@@ -5019,7 +5010,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-annot"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "hayro-syntax",
  "pdfcraft-cos",
@@ -5032,7 +5023,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-audit"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "pdfcraft-content",
  "pdfcraft-cos",
@@ -5044,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-automation"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "base64 0.23.1",
  "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=e2dc681a3)",
@@ -5077,7 +5068,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-cli"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "base64 0.23.1",
  "craft-image-codecs",
@@ -5097,11 +5088,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-compare"
-version = "0.24.3"
+version = "0.24.4"
 
 [[package]]
 name = "pdfcraft-content"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-pdf",
  "hayro-syntax",
@@ -5109,7 +5100,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-cos"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-pdf",
  "getrandom 0.4.4",
@@ -5124,7 +5115,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-create"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-image-codecs",
  "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=e2dc681a3)",
@@ -5145,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-crypt"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-pdf",
  "proptest",
@@ -5153,11 +5144,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-edit"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "hayro-syntax",
  "icu_segmenter",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
@@ -5172,7 +5163,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-engine"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "chrono",
  "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=e2dc681a3)",
@@ -5219,12 +5210,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-export"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-docx",
  "craft-html 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
  "craft-markdown",
- "craft-mime 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
  "craft-pptx",
  "craft-rtf",
  "craft-wordmodel 0.1.0 (git+https://github.com/storytold/craft-libs?rev=b8eaa8e2f3561f9fa27fcf3b7f67ce915e93caa3)",
@@ -5236,7 +5226,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-external"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "base64 0.23.1",
  "rustix 1.1.6",
@@ -5247,16 +5237,15 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-filters"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-pdf",
  "proptest",
- "weezl 0.2.1",
 ]
 
 [[package]]
 name = "pdfcraft-fonts"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-pdf",
  "harfrust",
@@ -5267,7 +5256,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-forms"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "hayro-syntax",
  "pdfcraft-content",
@@ -5280,11 +5269,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-geom"
-version = "0.24.3"
+version = "0.24.4"
 
 [[package]]
 name = "pdfcraft-js"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "boa_engine",
  "chrono",
@@ -5292,7 +5281,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-measure"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "pdfcraft-annot",
  "pdfcraft-content",
@@ -5305,14 +5294,14 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-model"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "pdfcraft-cos",
 ]
 
 [[package]]
 name = "pdfcraft-ocr"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-image-codecs",
  "ocrs",
@@ -5329,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-ocr-worker"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "js-sys",
  "pdfcraft-ocr",
@@ -5339,7 +5328,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-optimize"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-image-codecs",
  "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=e2dc681a3)",
@@ -5357,11 +5346,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-oracle"
-version = "0.24.3"
+version = "0.24.4"
 
 [[package]]
 name = "pdfcraft-organize"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "hayro-syntax",
  "pdfcraft-content",
@@ -5372,7 +5361,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-platform"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "async-channel",
  "futures-lite",
@@ -5383,7 +5372,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-prc-render"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-prc",
  "flate2",
@@ -5392,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-preflight"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=8503f24cb845268f47f97e829491114fe9ad1bfa)",
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
@@ -5405,7 +5394,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-print"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=e2dc681a3)",
  "craft-print",
@@ -5422,7 +5411,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-redact"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "aho-corasick",
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=1546550b0d4b79b8156a1fefaac8b3b317a4aee0)",
@@ -5446,7 +5435,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-render"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "bytemuck",
  "craft-pdf",
@@ -5454,7 +5443,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hayro",
  "hayro-syntax",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "log",
  "lopdf",
  "pdfcraft-content",
@@ -5472,26 +5461,19 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-sign"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "aes",
  "aws-lc-rs",
  "base64 0.23.1",
- "bp256",
- "bp384",
  "cbc",
- "chrono",
  "craft-pkcs7",
- "crypto-bigint",
  "des",
- "ecdsa",
- "ed25519-dalek",
  "getrandom 0.4.4",
  "hmac",
  "memchr",
  "p256",
  "p384",
- "p521",
  "pbkdf2",
  "pdfcraft-annot",
  "pdfcraft-content",
@@ -5501,7 +5483,6 @@ dependencies = [
  "pdfcraft-testkit",
  "rc2",
  "ripemd",
- "rsa",
  "rustls-cng",
  "security-framework",
  "sha1 0.11.0",
@@ -5513,11 +5494,11 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-testkit"
-version = "0.24.3"
+version = "0.24.4"
 
 [[package]]
 name = "pdfcraft-ui-egui"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -5578,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-web"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "craft-web-api",
  "craft-web-host",
@@ -5593,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-xfa"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "base64 0.23.1",
  "craft-image-codecs",
@@ -5606,7 +5587,7 @@ dependencies = [
 
 [[package]]
 name = "pdfcraft-xfdf"
-version = "0.24.3"
+version = "0.24.4"
 dependencies = [
  "base64 0.23.1",
  "craft-xfdf",
@@ -5655,7 +5636,7 @@ checksum = "839c8299360d2e998bdb106dc0a6cd71dcc5f4df51df1b620361bf50e283cca6"
 dependencies = [
  "bytemuck",
  "color",
- "kurbo 0.13.1",
+ "kurbo 0.13.2",
  "linebender_resource_handle",
  "smallvec",
 ]
@@ -5817,12 +5798,12 @@ dependencies = [
 
 [[package]]
 name = "pkcs1"
-version = "0.8.0-rc.4"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "986d2e952779af96ea048f160fd9194e1751b4faea78bcf3ceb456efe008088e"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
 dependencies = [
  "der 0.8.2",
- "spki 0.8.0",
+ "spki 0.8.1",
 ]
 
 [[package]]
@@ -5832,7 +5813,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
  "der 0.8.2",
- "spki 0.8.0",
+ "spki 0.8.1",
 ]
 
 [[package]]
@@ -6553,17 +6534,20 @@ dependencies = [
 
 [[package]]
 name = "rsa"
-version = "0.10.0-rc.18"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30b2aa4ba0d89f73d1e332df05be0eeab8840351c36ca5654341dfdb57bb3caf"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
 dependencies = [
  "const-oid 0.10.2",
  "crypto-bigint",
+ "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
+ "hmac",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
+ "sha2 0.11.3",
  "signature 3.0.0",
  "zeroize",
 ]
@@ -7388,9 +7372,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.2"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 dependencies = [
  "serde",
 ]
@@ -7498,9 +7482,9 @@ dependencies = [
 
 [[package]]
 name = "spki"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d9efca8738c78ee9484207732f728b1ef517bbb1833d6fc0879ca898a522f6f"
+checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der 0.8.2",
@@ -9470,7 +9454,6 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "craft-image-codecs",
  "lopdf",
  "pdfcraft-cos",

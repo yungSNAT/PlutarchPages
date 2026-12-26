@@ -3,7 +3,7 @@
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
 //! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]).
+//! draws the rest ([`fallback_pieces`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -130,32 +130,6 @@ pub enum Piece {
     /// Shown in the text's own standard font.
     Latin(String),
     Shaped(Vec<ShapedCluster>),
-}
-
-/// `line` split into its Thai runs, shaped with the Thai face, and the text between them, left to
-/// the standard font. Thai runs left to right, so the pieces are in typing order.
-/// [`GlyphError::NoFont`] when there's Thai and this build has no Thai face.
-pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
-    let mut runs: Vec<(bool, String)> = Vec::new();
-    for c in line.chars() {
-        match runs.last_mut() {
-            Some((thai, s)) if *thai == is_thai(c) => s.push(c),
-            _ => runs.push((is_thai(c), c.to_string())),
-        }
-    }
-    runs.into_iter().map(|(thai, s)| if thai { shape_thai(&s).map(Piece::Shaped) } else { Ok(Piece::Latin(s)) }).collect()
-}
-
-/// The width of `text` at `size`: its Thai shaped, the rest measured by `latin`. Text the Thai
-/// face can't shape is measured by `latin` as a whole (drawing then reports why).
-pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f64 {
-    if !text.chars().any(is_thai) {
-        return latin(text, size);
-    }
-    match thai_pieces(text) {
-        Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
-        Err(_) => latin(text, size),
-    }
 }
 
 /// The width of `pieces` at `size`, with `spacing` after each shaped cluster (as `Tc` moves the
@@ -324,20 +298,13 @@ impl ShapedFonts {
     }
 }
 
-/// `lines` as a generated appearance not yet in a document draws them: each line's pieces, its
-/// Thai shaped, and the Type 3 fonts for that Thai built into `fonts` (the form's font resources)
-/// as direct objects, whose streams [`store_streams`] moves into the document with the
-/// appearance. Thai the face can't draw, and every line when a glyph can't be read, is left to the
-/// standard font, whose encoder writes `?` for it; [`first_undrawable`] reports that.
-pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
-    fallback_appearance_lines(lines, true, false, fonts)
-}
-
-/// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
-/// `thai`, and with `latin` the Latin, Greek and Cyrillic characters the standard fonts lack, drawn
-/// from the bundled Inter face. Their Type 3 fonts are named `PCTh…` when Thai is drawn, else
-/// `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is left
-/// to the standard font, which writes `?` for what it lacks; the caller reports that.
+/// `lines` as a generated appearance not yet in a document draws them, with the pieces
+/// [`fallback_pieces`] splits each line into: its Thai with `thai`, and with `latin` the Latin,
+/// Greek and Cyrillic characters the standard fonts lack, drawn from the bundled Inter face. Their
+/// Type 3 fonts are built into `fonts` (the form's font resources) as direct objects, whose streams
+/// [`store_streams`] moves into the document with the appearance, named `PCTh…` when Thai is drawn,
+/// else `PCLa…`. A line whose runs can't be shaped, and every line when a glyph can't be read, is
+/// left to the standard font, which writes `?` for what it lacks; the caller reports that.
 pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
     fallback_appearance_lines_with(lines, thai, latin, fonts, shaped_glyph)
 }
@@ -366,7 +333,7 @@ pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
     if !line.chars().any(is_thai) {
         return None;
     }
-    clusters_reach(&thai_pieces(line).ok()?, shaped_glyph)
+    clusters_reach(&fallback_pieces(line, true, false).ok()?, shaped_glyph)
 }
 
 fn clusters_reach(pieces: &[Piece], outline: impl Fn(ShapedScript, u32) -> Result<GlyphOutline, GlyphError>) -> Option<[f64; 2]> {
@@ -392,7 +359,7 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
-    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+    let thai_fails = line.chars().any(is_thai) && fallback_pieces(line, true, false).is_err();
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
 
@@ -400,7 +367,7 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
 /// face lacks a character. For tools that refuse such text rather than write `?`; `None` when all
 /// of its Thai draws, or it has none.
 pub fn thai_refusal(text: &str) -> Option<String> {
-    text.split(['\n', '\r']).filter(|l| l.chars().any(is_thai)).find_map(|l| thai_pieces(l).err().map(|e| thai_message(e, l)))
+    text.split(['\n', '\r']).filter(|l| l.chars().any(is_thai)).find_map(|l| fallback_pieces(l, true, false).err().map(|e| thai_message(e, l)))
 }
 
 /// [`type3_font`] written into `doc`, with its glyphs, descriptor and ToUnicode as objects of their
@@ -659,22 +626,23 @@ mod tests {
 
     #[test]
     fn thai_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
-        assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
+        assert_eq!(fallback_pieces("Hello", true, false).unwrap(), [Piece::Latin("Hello".into())]);
         assert!(joins_previous('\u{0E49}') && joins_previous('\u{0E33}') && !joins_previous('ก') && !joins_previous('a'));
         assert_eq!((first_undrawable("Café\nпривет"), thai_refusal("Café"), thai_reach("Hg")), (Some('п'), None, None));
         assert!(thai_message(GlyphError::NoFont, "").contains("this build has none"));
         let measure = |s: &str, size: f64| s.chars().count() as f64 * size;
-        assert_eq!(thai_width("\u{0E00}", 10.0, measure), 10.0, "unshapeable Thai measured by standard font");
+        assert_eq!(fallback_width("\u{0E00}", 10.0, true, false, measure), 10.0, "unshapeable Thai measured by standard font");
         let _ = thai_reach("\u{0E00}");
         let empty_piece = [Piece::Shaped(vec![cluster("ก", 1)])];
         assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(GlyphOutline { contours: Vec::new(), width: 0.5, bbox: [0.0; 4] })), None);
         assert_eq!(clusters_reach(&empty_piece, |_, _| Ok(boxed(0.5))), Some([-0.4, 1.1]));
         let has_thai = crate::document_thai_font().is_some();
-        assert_eq!(thai_pieces("น้ำ 1").err(), (!has_thai).then_some(GlyphError::NoFont));
-        let fallback_w = thai_width("น้ำ", 10.0, measure);
-        assert!(if has_thai { fallback_w > 0.0 } else { fallback_w == 30.0 }, "thai_width={fallback_w}");
+        assert_eq!(fallback_pieces("น้ำ 1", true, false).err(), (!has_thai).then_some(GlyphError::NoFont));
+        let fallback_w = fallback_width("น้ำ", 10.0, true, false, measure);
+        assert!(if has_thai { fallback_w > 0.0 } else { fallback_w == 30.0 }, "fallback_width={fallback_w}");
         assert_eq!(first_undrawable("ok\nชื่อ น้ำ"), if has_thai { None } else { Some('ช') });
         assert_eq!(thai_refusal("ok\nน้ำ").map(|m| m.contains("CRAFT_FONTS_DIR")), (!has_thai).then_some(true));
+        assert!(thai_refusal("ok\n\u{0E00}").is_some(), "unshapeable Thai code point is refused");
         let true = has_thai else { return };
         assert_eq!((first_undrawable("ชื่อ: น้ำ\nOK"), thai_refusal("ชื่อ: น้ำ")), (None, None));
         assert_eq!(first_undrawable("น้ำ ☃"), Some('☃'));
@@ -682,10 +650,10 @@ mod tests {
         let [_, top] = thai_reach("น้ำ").unwrap();
         let [bottom, _] = thai_reach("ฎู").unwrap();
         assert!(top > 0.95 && bottom < -0.35, "{top} {bottom}");
-        let pieces = thai_pieces("ชื่อ: บุญฤทธิ์ 12").unwrap();
+        let pieces = fallback_pieces("ชื่อ: บุญฤทธิ์ 12", true, false).unwrap();
         assert!(matches!(&pieces[..], [Piece::Shaped(_), Piece::Latin(a), Piece::Shaped(_), Piece::Latin(b)] if a == ": " && b == " 12"));
         let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
         assert_eq!(text, "ชื่อบุญฤทธิ์");
-        assert!(thai_width("น้ำ", 10.0, |_, _| 0.0) > 0.0);
+        assert!(fallback_width("น้ำ", 10.0, true, false, |_, _| 0.0) > 0.0);
     }
 }

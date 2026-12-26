@@ -181,6 +181,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has no XMP metadata",
     "The metadata doesn't identify the file as {}",
     "The title in the metadata and the document information differ",
+    "The metadata doesn't match the document information entry /{}",
     "The XMP property {property} in metadata stream {object} should have the value type {type}",
     "The XMP property {property} in metadata stream {object}, written {written}, should have the value type {type}",
     "The XMP extension schema {schema} in metadata stream {object} has no {entry} entry",
@@ -228,6 +229,9 @@ pub const WORDINGS: &[&str] = &[
     "Content sets the rendering intent {}, which isn't a standard one",
     "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
+    "The form uses XFA, which isn't allowed",
+    "The document catalog has a NeedsRendering entry",
+    "The document catalog has a Requirements entry",
     "Some content could not be read for device colour",
     "Some objects could not be read",
     // Pages, actions, annotations and fields.
@@ -280,6 +284,8 @@ pub const WORDINGS: &[&str] = &[
     "A form field performs an action (A)",
     "A real number is outside ±32767",
     "A string is longer than 65535 bytes",
+    "Content nests graphics state (q/Q) deeper than 28 levels",
+    "The XMP packet header uses a forbidden bytes or encoding attribute",
 ];
 
 /// What a document declares (the Standards panel).
@@ -736,6 +742,8 @@ fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
 thread_local! {
     /// Page `/Annots` entries read while matching annotations to their pages.
     static ANNOT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Indirect objects popped while walking `/Next` action chains.
+    static ACTION_CHAIN_REFS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Check `doc` against `level`.
@@ -766,14 +774,15 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     check_identification(doc, level, &mut issue);
     let (objs, unreadable) = read_objects(doc).unwrap_or_default();
     if !unreadable.is_empty() {
-        let unfixable_form = catalog(doc).get(b"AcroForm").and_then(Object::as_ref).is_some_and(|r| unreadable.iter().any(|u| u.num == r.num));
-        issue("6.1.9", "Some objects could not be read", None, None, !unfixable_form);
+        let protected = protected_unreadable(doc, &catalog(doc));
+        issue("6.1.9", "Some objects could not be read", None, None, protected.is_empty());
     }
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
     check_output_intent(doc, &objs, &pages, &mut issue);
     check_need_appearances(doc, &mut issue);
+    check_xfa_and_requirements(doc, &mut issue);
     // Each annotation's page: the first page that lists it.
     let mut annot_pages: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
     for (i, p) in pages.iter().enumerate() {
@@ -816,10 +825,12 @@ struct Identification {
     unidentified: bool,
     /// The information dictionary's title differs from `dc:title`.
     title_differs: bool,
+    /// Another text entry in the information dictionary differs from its XMP property (part 1).
+    different_entry: Option<&'static str>,
 }
 
 fn identification(doc: &Document, level: Level) -> Identification {
-    let Some(x) = metadata(doc) else { return Identification { missing: true, unidentified: false, title_differs: false } };
+    let Some(x) = metadata(doc) else { return Identification { missing: true, unidentified: false, title_differs: false, different_entry: None } };
     let part = xmp::identifier(&x, xmp::PDFA_ID, "part");
     let conf = xmp::identifier(&x, xmp::PDFA_ID, "conformance");
     Identification {
@@ -834,6 +845,7 @@ fn identification(doc: &Document, level: Level) -> Identification {
             Level::A1b => xmp::title_x_default(&x).as_deref() != Some(title.as_str()),
             _ => xmp::value(&x, "dc:title").is_some_and(|t| t != title),
         }),
+        different_entry: if level == Level::A1b { xmp_types::different_entry(doc, &x) } else { None },
     }
 }
 
@@ -1037,6 +1049,72 @@ fn check_need_appearances(doc: &Document, issue: &mut impl FnMut(&'static str, &
     }
 }
 
+/// Whether `v` resolves cleanly to `Object::Null` (absent per ISO 32000-1 7.3.7). Unreadable
+/// indirect targets return `false` so compliance checks fail closed.
+fn is_resolved_null(doc: &Document, v: &Object) -> bool {
+    matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Null))
+}
+
+/// If `obj` is an indirect reference chain ending at an unreadable object, return its object
+/// number.
+fn unreadable_ref(doc: &Document, obj: &Object) -> Option<u32> {
+    let mut cur = obj.as_ref()?.num;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(cur) {
+        match doc.try_get(cur) {
+            Ok(o) => match *o {
+                Object::Ref(next) => cur = next.num,
+                _ => return None,
+            },
+            Err(_) => return Some(cur),
+        }
+    }
+    None
+}
+
+/// Unreadable object numbers referenced by `/AcroForm`, `/NeedsRendering` or `/AcroForm /XFA`.
+/// Nulling those during conversion would corrupt a form or disable a dynamic-form flag, so they
+/// remain unfixable.
+fn protected_unreadable(doc: &Document, cat: &Dict) -> Vec<u32> {
+    let mut out = Vec::new();
+    for key in [b"AcroForm".as_slice(), b"NeedsRendering"] {
+        if let Some(num) = cat.get(key).and_then(|v| unreadable_ref(doc, v)) {
+            out.push(num);
+        }
+    }
+    if let Some(Ok(af)) = cat.get(b"AcroForm").map(|a| doc.try_resolve(a))
+        && let Some(xfa) = af.as_dict().and_then(|d| d.get(b"XFA"))
+    {
+        if let Some(num) = unreadable_ref(doc, xfa) {
+            out.push(num);
+        } else if let Ok(o) = doc.try_resolve(xfa)
+            && let Object::Array(items) = &*o
+        {
+            out.extend(items.iter().filter_map(|item| unreadable_ref(doc, item)));
+        }
+    }
+    out
+}
+
+/// ISO 19005-2/-3 6.4.2 (XFA forms and `/NeedsRendering`) and 6.11 (document `/Requirements`).
+/// Flagging `/NeedsRendering false` follows the literal ISO 19005-2 6.4.2 prohibition and is
+/// intentionally stricter than veraPDF's `NeedsRendering == false` check.
+fn check_xfa_and_requirements(doc: &Document, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+    let cat = catalog(doc);
+    if let Some(Ok(af)) = cat.get(b"AcroForm").map(|a| doc.try_resolve(a))
+        && af.as_dict().is_some_and(|a| a.get(b"XFA").is_some_and(|v| !is_resolved_null(doc, v)))
+    {
+        issue("6.4.2", "The form uses XFA, which isn't allowed", None, None, false);
+    }
+    if let Some(v) = cat.get(b"NeedsRendering").filter(|v| !is_resolved_null(doc, v)) {
+        let fixable = matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Bool(false)));
+        issue("6.4.2", "The document catalog has a NeedsRendering entry", None, None, fixable);
+    }
+    if cat.get(b"Requirements").is_some_and(|v| !is_resolved_null(doc, v)) {
+        issue("6.11", "The document catalog has a Requirements entry", None, None, true);
+    }
+}
+
 /// Whether something the page `page` paints with can paint transparently: a graphics state with
 /// a soft mask, a constant alpha (`/CA`, `/ca`) below 1 or a blend mode other than `Normal` or
 /// `Compatible`, or an image with a soft mask. `page` is a page dictionary with its inherited
@@ -1231,8 +1309,18 @@ struct Found {
     page: Option<usize>,
 }
 
-/// The forbidden actions an action entry's value holds, by reference and whether it is an `/AA`.
-type Held = std::collections::HashMap<(ObjRef, bool), Vec<String>>;
+/// Cached action-search state for one pass over a document: indirect action-entry values and
+/// standalone results of indirect `/Next` chains.
+struct ActionCache {
+    held: std::collections::HashMap<(ObjRef, bool), Vec<String>>,
+    chains: ChainCache,
+}
+
+impl ActionCache {
+    fn new(forbidden: fn(&[u8]) -> bool) -> Self {
+        Self { held: std::collections::HashMap::new(), chains: ChainCache::new(forbidden) }
+    }
+}
 
 /// Every action PDF/A forbids in `doc` (6.5.1 and 6.5.2), the one search [`verify`] reports from
 /// and [`convert`] removes by. Each indirect object is read once, with every dictionary written in
@@ -1244,7 +1332,7 @@ type Held = std::collections::HashMap<(ObjRef, bool), Vec<String>>;
 fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -> Vec<Found> {
     let root = doc.root();
     let pages: std::collections::HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).into_iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
-    let mut held = Held::new();
+    let mut cache = ActionCache::new(part2_forbidden);
     let mut found = Vec::new();
     for (r, o) in objects(doc) {
         let page = pages.get(&r).copied();
@@ -1261,7 +1349,7 @@ fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -
                     {
                         issue("6.5.1", "A {} action isn't allowed", Some(s), None, path.clone());
                     }
-                    for (key, s) in forbidden_actions(doc, d, &mut held) {
+                    for (key, s) in forbidden_actions(doc, d, &mut cache) {
                         issue("6.5.1", "A {} action isn't allowed", Some(s), None, at(Step::Key(key.to_vec())));
                     }
                     let top = path.is_empty();
@@ -1312,30 +1400,30 @@ fn additional_actions(
 /// The entries of `dict` that hold a forbidden action, with its kind: `/A` and `/OpenAction`, and
 /// each value of `/AA`, written in or referenced, whatever else the action holds (`/P` and `/K`
 /// included), and the actions its `/Next` entries chain on. The key is `AA` for any of its actions.
-fn forbidden_actions(doc: &Document, dict: &Dict, held: &mut Held) -> Vec<(&'static [u8], String)> {
+fn forbidden_actions(doc: &Document, dict: &Dict, cache: &mut ActionCache) -> Vec<(&'static [u8], String)> {
     [&b"A"[..], b"OpenAction", b"AA"]
         .into_iter()
         .filter_map(|key| Some((key, dict.get(key)?)))
-        .flat_map(|(key, value)| held_forbidden(doc, value, key == b"AA", held).into_iter().map(move |s| (key, s)))
+        .flat_map(|(key, value)| held_forbidden(doc, value, key == b"AA", cache).into_iter().map(move |s| (key, s)))
         .collect()
 }
 
 /// The forbidden actions an action entry's value holds; for an `/AA` (`triggers`), one for each
-/// trigger that holds one. A value given by reference is read once in a search (`held`), however
-/// many dictionaries share it.
-fn held_forbidden(doc: &Document, value: &Object, triggers: bool, held: &mut Held) -> Vec<String> {
+/// trigger that holds one. Both indirect entry values and indirect `/Next` chains are remembered
+/// within one search (`cache`), however many dictionaries share them.
+fn held_forbidden(doc: &Document, value: &Object, triggers: bool, cache: &mut ActionCache) -> Vec<String> {
     let known = value.as_ref().map(|r| (r, triggers));
-    if let Some(names) = known.and_then(|k| held.get(&k)) {
+    if let Some(names) = known.and_then(|k| cache.held.get(&k)) {
         return names.clone();
     }
     let names: Vec<String> = if triggers {
         let aa = named_or(doc, value);
-        aa.as_dict().into_iter().flat_map(Dict::iter).filter_map(|(_, a)| held_forbidden(doc, a, false, held).pop()).collect()
+        aa.as_dict().into_iter().flat_map(Dict::iter).filter_map(|(_, a)| held_forbidden(doc, a, false, cache).pop()).collect()
     } else {
-        value_forbidden(doc, value).into_iter().collect()
+        value_forbidden(doc, value, &mut cache.chains).into_iter().collect()
     };
     if let Some(k) = known {
-        held.insert(k, names.clone());
+        cache.held.insert(k, names.clone());
     }
     names
 }
@@ -1343,10 +1431,10 @@ fn held_forbidden(doc: &Document, value: &Object, triggers: bool, held: &mut Hel
 /// The first forbidden action type in the value of an action entry: an action, an array of them
 /// (not what ISO 32000 asks for, but read as a `/Next` value is), or a reference to either, all
 /// within one [`MAX_ACTION_CHAIN`].
-fn value_forbidden(doc: &Document, value: &Object) -> Option<String> {
+fn value_forbidden(doc: &Document, value: &Object, chains: &mut ChainCache) -> Option<String> {
     let mut start = Dict::new();
     start.set(b"Next".to_vec(), value.clone());
-    chain_forbidden(doc, &start)
+    chain_forbidden_cached(doc, &start, chains)
 }
 
 /// `value`, or what it names when it is a reference, found by object number alone: some readers
@@ -1573,6 +1661,7 @@ const MAX_ACTION_CHAIN: usize = 1024;
 /// written in or referenced (ISO 32000-2 12.6.2: a dictionary or an array of them, which may be an
 /// object of its own). [`convert`] removes the entry that names `a`, and each forbidden action as
 /// [`action_findings`] finds it.
+#[cfg(test)]
 fn chain_forbidden(doc: &Document, a: &Dict) -> Option<String> {
     chain_forbidden_by(doc, a, part2_forbidden)
 }
@@ -1582,60 +1671,132 @@ fn part2_forbidden(s: &[u8]) -> bool {
     FORBIDDEN_ACTIONS.contains(&s)
 }
 
+/// Standalone result of walking an indirect `/Next` target (action, stream or action array).
+#[derive(Clone)]
+enum ChainSummary {
+    /// Clean within `steps` (`<= MAX_ACTION_CHAIN`).
+    Clean(usize),
+    /// Hit forbidden action `name` after `steps` (`<= MAX_ACTION_CHAIN`).
+    Forbidden(String, usize),
+    /// Exceeded [`MAX_ACTION_CHAIN`].
+    TooDeep,
+}
+
+/// Cached [`ChainSummary`] values for indirect `/Next` targets within one search, bound to the
+/// predicate they were computed under.
+struct ChainCache {
+    forbidden: fn(&[u8]) -> bool,
+    entries: std::collections::HashMap<ObjRef, ChainSummary>,
+}
+
+impl ChainCache {
+    fn new(forbidden: fn(&[u8]) -> bool) -> Self {
+        Self { forbidden, entries: std::collections::HashMap::new() }
+    }
+}
+
 /// [`chain_forbidden`] with `forbidden` deciding which action types are not allowed.
 fn chain_forbidden_by(doc: &Document, a: &Dict, forbidden: fn(&[u8]) -> bool) -> Option<String> {
     let mut read = 0;
     let mut seen = std::collections::HashSet::new();
-    // Objects `/Next` refers to (an action, or an array of them), each read once and borrowed:
-    // one array shared by many chains is not copied per chain.
-    let mut held: Vec<std::sync::Arc<Object>> = Vec::new();
-    if let Some(s) = walk_chain(doc, a, forbidden, &mut read, &mut seen, &mut held) {
+    let mut queued = Vec::new();
+    if let Some(s) = walk_chain(doc, a, forbidden, &mut read, &mut seen, &mut queued) {
         return Some(s);
     }
-    while let Some(o) = held.pop() {
-        let dicts: Vec<&Dict> = match &*o {
-            Object::Dict(d) | Object::Stream(Stream { dict: d, .. }) => vec![d],
-            Object::Array(list) => {
-                // An array read is work too, with its entries: a chain of arrays alone must
-                // still reach the limit.
-                read = read.saturating_add(1 + list.len().min(MAX_ACTION_CHAIN));
-                if read > MAX_ACTION_CHAIN {
-                    return Some("too deeply chained".into());
-                }
-                // More than the chain limit can't be read anyway.
-                hold_referenced(doc, list, &mut seen, &mut held);
-                list.iter().filter_map(Object::as_dict).take(MAX_ACTION_CHAIN).collect()
-            }
-            _ => continue,
-        };
-        for d in dicts {
-            if let Some(s) = walk_chain(doc, d, forbidden, &mut read, &mut seen, &mut held) {
-                return Some(s);
-            }
+    match walk_queued(doc, forbidden, &mut read, &mut seen, &mut queued) {
+        ChainSummary::Clean(_) => None,
+        ChainSummary::Forbidden(s, _) => Some(s),
+        ChainSummary::TooDeep => Some("too deeply chained".into()),
+    }
+}
+
+/// [`chain_forbidden_by`], reusing each indirect `/Next` target's standalone result across a
+/// search via `cache`. When only one indirect target was queued (`seen.len() == 1`), its cached
+/// summary is exact; with multiple targets, only clean subgraphs within [`MAX_ACTION_CHAIN`] are
+/// summed directly and anything else falls back to [`chain_forbidden_by`] so shared DAGs and
+/// sibling ordering stay exact.
+fn chain_forbidden_cached(doc: &Document, a: &Dict, cache: &mut ChainCache) -> Option<String> {
+    let forbidden = cache.forbidden;
+    let mut read = 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut queued = Vec::new();
+    if let Some(s) = walk_chain(doc, a, forbidden, &mut read, &mut seen, &mut queued) {
+        return Some(s);
+    }
+    while let Some(r) = queued.pop() {
+        let summary = cache.entries.entry(r).or_insert_with(|| summarize_ref(doc, r, forbidden));
+        match summary {
+            ChainSummary::Clean(steps) if read + *steps <= MAX_ACTION_CHAIN => read += *steps,
+            ChainSummary::Forbidden(name, steps) if seen.len() == 1 && read + *steps <= MAX_ACTION_CHAIN => return Some(name.clone()),
+            _ if seen.len() == 1 => return Some("too deeply chained".into()),
+            _ => return chain_forbidden_by(doc, a, forbidden),
         }
     }
     None
 }
 
-/// Queue the objects the references in a `/Next` array name, each once.
-fn hold_referenced(doc: &Document, list: &[Object], seen: &mut std::collections::HashSet<ObjRef>, held: &mut Vec<std::sync::Arc<Object>>) {
+/// Walk one indirect `/Next` target standalone to populate [`ChainCache`].
+fn summarize_ref(doc: &Document, r: ObjRef, forbidden: fn(&[u8]) -> bool) -> ChainSummary {
+    let mut read = 0;
+    let mut seen = std::collections::HashSet::from([r]);
+    let mut queued = vec![r];
+    walk_queued(doc, forbidden, &mut read, &mut seen, &mut queued)
+}
+
+/// Drain `queued` indirect `/Next` targets under `read` and `seen`.
+fn walk_queued(
+    doc: &Document,
+    forbidden: fn(&[u8]) -> bool,
+    read: &mut usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    queued: &mut Vec<ObjRef>,
+) -> ChainSummary {
+    while let Some(r) = queued.pop() {
+        #[cfg(test)]
+        ACTION_CHAIN_REFS_READ.with(|n| n.set(n.get() + 1));
+        let o = named_or(doc, &Object::Ref(r));
+        let dicts: Vec<&Dict> = match &*o {
+            Object::Dict(d) | Object::Stream(Stream { dict: d, .. }) => vec![d],
+            Object::Array(list) => {
+                // An array read is work too, with its entries: a chain of arrays alone must
+                // still reach the limit.
+                *read = read.saturating_add(1 + list.len().min(MAX_ACTION_CHAIN));
+                if *read > MAX_ACTION_CHAIN {
+                    return ChainSummary::TooDeep;
+                }
+                // More than the chain limit can't be read anyway.
+                hold_referenced(list, seen, queued);
+                list.iter().filter_map(Object::as_dict).take(MAX_ACTION_CHAIN).collect()
+            }
+            _ => continue,
+        };
+        for d in dicts {
+            if let Some(s) = walk_chain(doc, d, forbidden, read, seen, queued) {
+                return if *read > MAX_ACTION_CHAIN { ChainSummary::TooDeep } else { ChainSummary::Forbidden(s, *read) };
+            }
+        }
+    }
+    ChainSummary::Clean(*read)
+}
+
+/// Queue the indirect references in a `/Next` array, each once.
+fn hold_referenced(list: &[Object], seen: &mut std::collections::HashSet<ObjRef>, queued: &mut Vec<ObjRef>) {
     for r in list.iter().filter_map(Object::as_ref).take(MAX_ACTION_CHAIN) {
         if seen.insert(r) {
-            // Resolved through any alias: a reference to a reference names its object's value.
-            held.push(named_or(doc, &Object::Ref(r)));
+            queued.push(r);
         }
     }
 }
 
 /// [`chain_forbidden`] for the actions reachable from `a` through direct `/Next` entries. What
-/// an indirect `/Next`, or a reference inside a `/Next` array, names goes to `held`.
+/// an indirect `/Next`, or a reference inside a `/Next` array, names goes to `queued`.
 fn walk_chain(
     doc: &Document,
     a: &Dict,
     forbidden: fn(&[u8]) -> bool,
     read: &mut usize,
     seen: &mut std::collections::HashSet<ObjRef>,
-    held: &mut Vec<std::sync::Arc<Object>>,
+    queued: &mut Vec<ObjRef>,
 ) -> Option<String> {
     let mut stack = vec![a];
     while let Some(d) = stack.pop() {
@@ -1654,10 +1815,10 @@ fn walk_chain(
                 if *read > MAX_ACTION_CHAIN {
                     return Some("too deeply chained".into());
                 }
-                hold_referenced(doc, list, seen, held);
+                hold_referenced(list, seen, queued);
                 stack.extend(list.iter().filter_map(Object::as_dict));
             }
-            Some(Object::Ref(r)) if seen.insert(*r) => held.push(named_or(doc, &Object::Ref(*r))),
+            Some(Object::Ref(r)) if seen.insert(*r) => queued.push(*r),
             _ => {}
         }
     }
@@ -1797,6 +1958,15 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
         cat.set(b"AcroForm".to_vec(), Object::Dict(af));
         fixed.push("Cleared NeedAppearances".into());
     }
+    if cat.get(b"NeedsRendering").is_some_and(|v| matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Bool(false)))) {
+        cat.remove(b"NeedsRendering");
+        fixed.push("Removed NeedsRendering from the catalog".into());
+    }
+    if cat.get(b"Requirements").is_some_and(|v| !is_resolved_null(doc, v)) {
+        cat.remove(b"Requirements");
+        doc.require_full_save();
+        fixed.push("Removed document requirements (Requirements)".into());
+    }
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
     // needs a CMYK output condition, which only the user can choose (#667). Content that could
     // not all be read may hold CMYK too, so it gets none either.
@@ -1889,9 +2059,18 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for (r, o) in changed {
         doc.set_existing(r, o)?;
     }
-    let nulled = unreadable.len();
+    let protected = protected_unreadable(doc, &catalog(doc));
+    let mut nulled = 0;
     for r in unreadable {
-        doc.set_existing(r, Object::Null)?;
+        if !protected.contains(&r.num) {
+            doc.set_existing(r, Object::Null)?;
+            nulled += 1;
+        }
+    }
+    // Removed actions, multimedia annotations and unreadable objects must not survive in an
+    // earlier incremental revision.
+    if nulled > 0 || actions > 0 || removed > 0 {
+        doc.require_full_save();
     }
     for (n, what) in [
         (nulled, "replaced unreadable objects with null"),

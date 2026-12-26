@@ -770,3 +770,38 @@ fn audit_forbid_extra_surfaces_and_fail_closed_cases() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("could not be searched in full"), "{stderr}");
 }
+
+/// `--forbid` catches text hidden outside `/CropBox` or behind a zero clipping path, even when
+/// visible page text extraction clips it out.
+#[test]
+fn audit_forbid_catches_cropbox_and_clip_hidden_page_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let crop_body = "BT /F1 12 Tf 72 500 Td (Visible cropped body.) Tj 0 250 Td (CROPBOX-CANARY-7319) Tj ET";
+    let clip_body = "0 0 0 0 re W n BT /F1 12 Tf 72 700 Td (CLIP-CANARY-4410) Tj ET";
+    for (name, extra_page, body, secret) in
+        [("crop.pdf", " /CropBox [50 150 560 600]", crop_body, "CROPBOX-CANARY-7319"), ("clip.pdf", "", clip_body, "CLIP-CANARY-4410")]
+    {
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let page =
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]{extra_page} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>");
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            assemble_pdf(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", &page, &stream, font], ""),
+        )
+        .unwrap();
+        let out = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json", "--forbid", secret]).output().unwrap();
+        assert!(!out.status.success(), "{name} must fail --forbid");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains(secret) && !stderr.contains(secret), "{name} leaked secret: {stdout} | {stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(report["clean"], false, "{name}: {report}");
+        assert_eq!(report["forbid_passed"], false, "{name}: {report}");
+        assert!(report["forbidden_hits"].as_array().unwrap().iter().any(|h| h["page"] == 1), "{name}: {report}");
+
+        let clean = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json", "--forbid", "ABSENT"]).output().unwrap();
+        assert!(clean.status.success(), "{name} absent check: {}", String::from_utf8_lossy(&clean.stderr));
+    }
+}

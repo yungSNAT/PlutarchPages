@@ -376,6 +376,107 @@ fn only_grew_compares_huge_arrays_without_quadratic_work() {
     assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
+#[test]
+fn only_grew_non_ref_arrays_canonical_equivalence_and_bounds() {
+    let doc = Document::new_empty();
+    let mut d1 = Dict::new();
+    d1.set(b"A".to_vec(), Object::Int(1));
+    d1.set(b"B".to_vec(), Object::Real(2.0));
+    let mut d2 = Dict::new();
+    d2.set(b"B".to_vec(), Object::Int(2));
+    d2.set(b"A".to_vec(), Object::Real(1.0));
+    let s1 = Stream::flate(d1.clone(), b"raw-bytes");
+    let s2 = Stream::flate(d2.clone(), b"raw-bytes");
+    let before = Object::Array(vec![
+        Object::Null,
+        Object::Bool(true),
+        Object::Int(42),
+        Object::Int(i64::MIN),
+        Object::Real(-0.0),
+        Object::Real(1.5),
+        Object::Real(1.0e20),
+        Object::Real(f64::INFINITY),
+        Object::String(pdfcraft_cos::PdfString::literal(b"abc".to_vec())),
+        Object::name("Tag"),
+        Object::Ref(ObjRef::new(7, 0)),
+        Object::Array(vec![Object::Int(3), Object::Real(4.5)]),
+        Object::Dict(d1.clone()),
+        Object::Stream(s1.clone()),
+    ]);
+    let now = Object::Array(vec![
+        Object::Stream(s2),
+        Object::Dict(d2.clone()),
+        Object::Array(vec![Object::Real(3.0), Object::Real(4.5)]),
+        Object::Ref(ObjRef::new(7, 0)),
+        Object::name("Tag"),
+        Object::String(pdfcraft_cos::PdfString { bytes: b"abc".to_vec(), hex: true }),
+        Object::Real(f64::INFINITY),
+        Object::Real(1.0e20),
+        Object::Real(1.5),
+        Object::Int(0),
+        Object::Real(-2.0_f64.powi(63)),
+        Object::Real(42.0),
+        Object::Bool(true),
+        Object::Null,
+        Object::Int(999),
+    ]);
+    assert!(only_grew(&doc, &doc, &before, &now, 0));
+    assert!(only_grew(&doc, &doc, &Object::Array(vec![]), &Object::Array(vec![Object::Int(1)]), 0));
+    // Negative and boundary cases killing dict, stream, real/int, order and nested-NaN mutants.
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(1.5)]), &Object::Array(vec![Object::Int(1)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(1.5)]), &Object::Array(vec![Object::Real(1.7)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(1.0e20)]), &Object::Array(vec![Object::Real(2.0e20)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(f64::INFINITY)]), &Object::Array(vec![Object::Real(f64::NEG_INFINITY)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(f64::INFINITY)]), &Object::Array(vec![Object::Int(i64::MAX)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(2.0_f64.powi(63))]), &Object::Array(vec![Object::Int(i64::MAX)]), 0));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Real(f64::NAN)]), &Object::Array(vec![Object::Real(f64::NAN)]), 0));
+    assert!(!only_grew(
+        &doc,
+        &doc,
+        &Object::Array(vec![Object::Array(vec![Object::Real(f64::NAN)])]),
+        &Object::Array(vec![Object::Array(vec![Object::Real(f64::NAN)])]),
+        0,
+    ));
+    let mut nan_dict = Dict::new();
+    nan_dict.set(b"X".to_vec(), Object::Real(f64::NAN));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Dict(nan_dict.clone())]), &Object::Array(vec![Object::Dict(nan_dict.clone())]), 0));
+    let nan_stream = Stream::flate(nan_dict, b"x");
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Stream(nan_stream.clone())]), &Object::Array(vec![Object::Stream(nan_stream)]), 0));
+    let mut diff_dict = Dict::new();
+    diff_dict.set(b"A".to_vec(), Object::Int(1));
+    diff_dict.set(b"B".to_vec(), Object::Int(9));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Dict(d1.clone())]), &Object::Array(vec![Object::Dict(diff_dict.clone())]), 0));
+    assert!(!only_grew(
+        &doc,
+        &doc,
+        &Object::Array(vec![Object::Stream(s1.clone())]),
+        &Object::Array(vec![Object::Stream(Stream::flate(diff_dict, b"raw-bytes"))]),
+        0,
+    ));
+    assert!(!only_grew(
+        &doc,
+        &doc,
+        &Object::Array(vec![Object::Stream(s1)]),
+        &Object::Array(vec![Object::Stream(Stream::flate(d2, b"different-bytes"))]),
+        0,
+    ));
+    assert!(!only_grew(
+        &doc,
+        &doc,
+        &Object::Array(vec![Object::Array(vec![Object::Int(1), Object::Int(2)])]),
+        &Object::Array(vec![Object::Array(vec![Object::Int(2), Object::Int(1)])]),
+        0,
+    ));
+    assert!(!only_grew(&doc, &doc, &Object::Array(vec![Object::Int(100)]), &Object::Array(vec![Object::Int(100); 10_001]), 0));
+    let mut big_b: Vec<Object> = (0..10_000).map(Object::Int).collect();
+    let mut big_n: Vec<Object> = (0..10_000).rev().map(Object::Int).collect();
+    assert!(only_grew(&doc, &doc, &Object::Array(big_b.clone()), &Object::Array(big_n.clone()), 0));
+    big_n[0] = Object::Int(-1);
+    assert!(!only_grew(&doc, &doc, &Object::Array(big_b.clone()), &Object::Array(big_n), 0));
+    big_b.push(Object::Int(10_000));
+    assert!(!only_grew(&doc, &doc, &Object::Array(big_b), &Object::Array((0..10_001).map(Object::Int).collect()), 0));
+}
+
 /// A reference to a generation the object doesn't have reads as null: it is no repeat of the valid
 /// reference to the same object number that follows it.
 #[test]
