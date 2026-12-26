@@ -730,14 +730,15 @@ impl<'a> Inspector<'a> {
         let (parent_name, parent_ft, parent_ff) = parent.unwrap_or(("", None, None));
         // A field left unlisted for want of text allowance still has its actions counted, through
         // its whole subtree: an action can sit on a descendant widget, not only on the field.
-        let unlisted = || {
+        let unlisted = |o: &Object| {
+            self.fields_unlisted.set(true);
             if self.has_action(o, 0) {
                 self.field_actions.set(true);
             }
         };
         // A /T that does not fit the allowance lists no field (not one under its parent's name).
         let Ok(partial) = self.field_text_within(d, b"T") else {
-            unlisted();
+            unlisted(o);
             return;
         };
         let full = match (&partial, parent_name.is_empty()) {
@@ -747,7 +748,7 @@ impl<'a> Inspector<'a> {
         };
         // Every field copies its parent's full name: charge it, and list no more once it is spent.
         if !self.field_charge(full.len()) {
-            unlisted();
+            unlisted(o);
             return;
         }
         // Non-terminal: has kids that are fields (they carry /T). Widgets-only kids are terminal.
@@ -788,8 +789,16 @@ impl<'a> Inspector<'a> {
                 let parent_name = if parent == here {
                     full.as_str()
                 } else {
-                    own = parent.map(|p| walk.qualified_names.entry(p).or_insert_with(|| self.qualified_name(p).into()).clone());
-                    own.as_deref().unwrap_or("")
+                    own = match parent {
+                        Some(p) => walk.qualified_names.entry(p).or_insert_with(|| self.qualified_name(p).map(Into::into)).clone(),
+                        None => Some("".into()),
+                    };
+                    // Without the names above it, the kid would be listed under a wrong name.
+                    let Some(name) = own.as_deref() else {
+                        unlisted(k);
+                        continue;
+                    };
+                    name
                 };
                 self.field(k, Some((parent_name, ft.clone(), ff)), out, walk, depth + 1);
             }
@@ -939,8 +948,9 @@ impl<'a> Inspector<'a> {
 
     /// The fully qualified name of the field `id`: the partial names (`/T`) up its `/Parent`
     /// chain, joined with periods; empty when none has one or the chain reaches an object that
-    /// isn't a dictionary, as the form reader has it. A `/Parent` loop ends the walk.
-    fn qualified_name(&self, id: ObjectId) -> String {
+    /// isn't a dictionary, as the form reader has it. A `/Parent` loop ends the walk. `None` when a
+    /// `/T` does not fit the text allowance.
+    fn qualified_name(&self, id: ObjectId) -> Option<String> {
         let mut parts = Vec::new();
         let mut visited = HashSet::new();
         let mut cur = Some(id);
@@ -949,19 +959,15 @@ impl<'a> Inspector<'a> {
                 break;
             }
             let o = Object::Reference(c);
-            let Some(d) = self.dict(&o) else { return String::new() };
-            match self.field_text_within(d, b"T") {
-                Ok(Some(t)) => parts.push(t),
-                Ok(None) => {}
-                Err(()) => return String::new(),
-            }
+            let Some(d) = self.dict(&o) else { return Some(String::new()) };
+            parts.extend(self.field_text_within(d, b"T").ok()?);
             cur = match d.get(b"Parent") {
                 Ok(Object::Reference(p)) => Some(*p),
                 _ => None,
             };
         }
         parts.reverse();
-        parts.join(".")
+        Some(parts.join("."))
     }
 
     /// The topmost field above widget `id` (itself without a `/Parent` that is a field), or `None` when it or an
@@ -999,7 +1005,7 @@ pub(super) struct FieldWalk {
     pub(super) seen: HashSet<ObjectId>,
     pub(super) roots: HashSet<ObjectId>,
     seen_kids: HashSet<ObjectId>,
-    qualified_names: HashMap<ObjectId, std::rc::Rc<str>>,
+    qualified_names: HashMap<ObjectId, Option<std::rc::Rc<str>>>,
     path: Vec<ObjectId>,
 }
 
@@ -1209,8 +1215,8 @@ mod remediation_probes {
         let insp = Inspector::new(&doc);
         assert!(insp.parent_widgets().is_empty());
         assert_eq!(insp.annotation_pages().len(), 1);
-        assert_eq!(insp.qualified_name(cyc), "c");
-        assert_eq!(insp.qualified_name(child_f), "p.k");
+        assert_eq!(insp.qualified_name(cyc).as_deref(), Some("c"));
+        assert_eq!(insp.qualified_name(child_f).as_deref(), Some("p.k"));
         assert_eq!(insp.unlisted_field(cyc, &HashSet::new()), None);
         assert!(!insp.has_action(&Object::Reference(cyc), 0));
         assert!(!insp.has_action(&Object::Dictionary(dictionary! {}), 0));
@@ -1237,6 +1243,45 @@ mod remediation_probes {
         });
         insp.field(&arr_val, None, &mut out, &mut walk, 0);
         assert!(out.last().and_then(|f| f.value.as_deref()).is_some_and(|v| v.contains("Opt1, …")));
+
+        // `/Kids` that is no array is no kids: the field is listed by itself.
+        insp.field_text.set(10);
+        let bad_kids = Object::Dictionary(dictionary! { "T" => Object::string_literal("g"), "FT" => "Tx", "Kids" => 7 });
+        insp.field(&bad_kids, None, &mut out, &mut walk, 0);
+        assert!(out.last().is_some_and(|f| f.name == "g" && f.kind == FieldKind::Text));
+    }
+
+    /// A kid named from its own `/Parent` chain is left out, and said to be, when a name in that
+    /// chain does not fit the text allowance: listed as `k1` it would have a wrong name.
+    #[test]
+    fn a_field_whose_parents_name_does_not_fit_is_left_out_not_misnamed() {
+        use crate::inspect::core::FIELD_TEXT_LIMIT;
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.add_object(dictionary! { "Type" => "Pages", "Kids" => Vec::<Object>::new(), "Count" => 0 });
+        let ext = doc.add_object(dictionary! { "T" => Object::string_literal("a_long_external_name") });
+        let kid = doc.add_object(dictionary! {
+            "T" => Object::string_literal("k1"),
+            "FT" => "Tx",
+            "Parent" => ext,
+            "A" => dictionary! { "S" => "JavaScript" },
+        });
+        let top = doc.add_object(dictionary! { "T" => Object::string_literal("top"), "Kids" => vec![Object::Reference(kid)] });
+        let form = dictionary! { "Fields" => vec![Object::Reference(top)] };
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages, "AcroForm" => form });
+        doc.trailer.set("Root", root);
+
+        let mut info = DocInfo::default();
+        Inspector::new(&doc).fill(&mut info);
+        assert_eq!(info.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a_long_external_name.k1"]);
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+
+        let insp = Inspector::new(&doc);
+        insp.field_text.set(20);
+        let mut info = DocInfo::default();
+        insp.fill(&mut info);
+        assert!(info.fields.is_empty(), "{:?}", info.fields);
+        assert_eq!(info.warnings, [FIELD_TEXT_LIMIT]);
+        assert!(info.has_javascript, "its action still counts");
     }
 }
 

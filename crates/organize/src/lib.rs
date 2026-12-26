@@ -630,24 +630,49 @@ pub const STANDARD_INFO_KEYS: [&str; 9] = ["Title", "Author", "Subject", "Keywor
 /// accept (§7.3.5, Annex C).
 pub const MAX_CUSTOM_KEY_LEN: usize = 127;
 
+/// Most raw key and value bytes [`custom_info`] reads: many entries can share one long string.
+/// Keep in step with the list `pdfcraft_render::inspect` makes when a file opens.
+const MAX_CUSTOM_INFO_BYTES: usize = 1 << 20;
+
 /// The custom document properties: every `/Info` entry whose key the spec does not name and whose
 /// value is text, in the dictionary's order, as (name, text), the text without NUL or whitespace
-/// padding and entries that are only padding left out. At most 256 are listed.
+/// padding and entries that are only padding left out. At most 256 are listed, holding 1 MiB
+/// together ([`custom_info_within_limits`] tells whether any was left out).
 pub fn custom_info(doc: &Document) -> Vec<(String, String)> {
-    let Some(info) = doc.trailer().get(b"Info").map(|o| doc.resolve(o)) else { return Vec::new() };
-    let Some(d) = info.as_dict() else { return Vec::new() };
-    d.iter()
-        .filter(|(k, _)| !STANDARD_INFO_KEYS.iter().any(|s| s.as_bytes() == k.as_slice()))
-        .filter_map(|(k, v)| {
-            // Padding (\0s and whitespace, in any mix) is not part of the value, and a value that
-            // is only padding is no property. Filtered before the cap, so blank entries can't
-            // crowd real ones out.
-            let text = doc.resolve(v).as_string()?.to_text();
-            let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-            (!text.is_empty()).then(|| (String::from_utf8_lossy(k).into_owned(), text.to_owned()))
-        })
-        .take(256)
-        .collect()
+    custom_info_within_limits(doc).0
+}
+
+/// [`custom_info`], and whether the limits left a property out.
+pub fn custom_info_within_limits(doc: &Document) -> (Vec<(String, String)>, bool) {
+    let mut listed = Vec::new();
+    let mut more = false;
+    let Some(info) = doc.trailer().get(b"Info").map(|o| doc.resolve(o)) else { return (listed, more) };
+    let Some(d) = info.as_dict() else { return (listed, more) };
+    let mut budget = MAX_CUSTOM_INFO_BYTES;
+    for (k, v) in d.iter().filter(|(k, _)| !STANDARD_INFO_KEYS.iter().any(|s| s.as_bytes() == k.as_slice())) {
+        let value = doc.resolve(v);
+        let Some(value) = value.as_string() else { continue };
+        // Only a property that doesn't fit is left out, not the ones after it.
+        let Some(left) = budget.checked_sub(k.len().saturating_add(value.bytes.len())) else {
+            more = true;
+            continue;
+        };
+        budget = left;
+        // Padding (\0s and whitespace, in any mix) is not part of the value, and a value that
+        // is only padding is no property. Filtered before the cap, so blank entries can't
+        // crowd real ones out.
+        let text = value.to_text();
+        let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if text.is_empty() {
+            continue;
+        }
+        if listed.len() >= 256 {
+            more = true;
+            break;
+        }
+        listed.push((String::from_utf8_lossy(k).into_owned(), text.to_owned()));
+    }
+    (listed, more)
 }
 
 /// Whether `name` may be a custom property's key: not one the spec names (those are the

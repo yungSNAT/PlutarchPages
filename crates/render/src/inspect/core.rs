@@ -29,8 +29,15 @@ pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize)
     Ok(())
 }
 
-/// Most raw key and value bytes scanned when listing custom `/Info` entries.
+/// Most raw key and value bytes read when listing custom `/Info` entries. Keep in step with
+/// `pdfcraft_organize::custom_info`.
 const MAX_CUSTOM_INFO_BYTES: usize = 1 << 20;
+
+/// The warning that `DocInfo::custom` leaves properties out.
+pub const CUSTOM_INFO_LIMIT: &str = "Some custom document properties are not listed: at most 256, holding 1 MiB together, are read.";
+
+/// The warning that `DocInfo::fields` leaves fields out.
+pub(super) const FIELD_TEXT_LIMIT: &str = "Some form fields are not listed: the text of this document's fields exceeds the 64 MiB inspection limit.";
 
 /// Keep a page's dimensions when both are finite and at least 1 pt, else fall back to Letter.
 pub(super) fn valid_page_dims(w: f32, h: f32) -> (f32, f32) {
@@ -149,6 +156,8 @@ pub(super) struct Inspector<'a> {
     /// Set when a field with an action went unlisted because the text allowance was spent, so the
     /// document still reports JavaScript.
     pub(super) field_actions: std::cell::Cell<bool>,
+    /// Set when any field went unlisted because the text allowance was spent.
+    pub(super) fields_unlisted: std::cell::Cell<bool>,
     /// The first page widget naming each field as its `/Parent`, built when a field has no widget
     /// among its `/Kids`.
     pub(super) parent_widgets: OnceCell<HashMap<ObjectId, ObjectId>>,
@@ -169,6 +178,7 @@ impl<'a> Inspector<'a> {
             annotation_pages: OnceCell::new(),
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
+            fields_unlisted: false.into(),
             parent_widgets: OnceCell::new(),
         };
         let mut named = HashMap::new();
@@ -199,26 +209,36 @@ impl<'a> Inspector<'a> {
                 [b"Title", b"Author", b"Subject", b"Keywords", b"Creator", b"Producer", b"CreationDate", b"ModDate", b"Trapped"];
             // The same rule as the engine's list after an edit (`pdfcraft_organize::custom_info`,
             // trimmed and without empty values): text strings only, so a name value is not a
-            // custom property, and both listed count and scanned raw bytes are capped.
+            // custom property, and both listed count and read raw bytes are capped.
             let mut custom_budget = MAX_CUSTOM_INFO_BYTES;
             let mut custom = Vec::new();
+            let mut more = false;
             for (k, v) in d.iter() {
                 if STANDARD.contains(&k.as_slice()) {
                     continue;
                 }
                 let Object::String(bytes, _) = self.resolve(v) else { continue };
                 let cost = k.len().saturating_add(bytes.len());
-                let Some(left) = custom_budget.checked_sub(cost) else { break };
+                // Only a property that doesn't fit is left out, not the ones after it.
+                let Some(left) = custom_budget.checked_sub(cost) else {
+                    more = true;
+                    continue;
+                };
                 custom_budget = left;
                 let v = text_string(bytes).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
-                if !v.is_empty() {
-                    custom.push((String::from_utf8_lossy(k).into_owned(), v));
-                    if custom.len() >= 256 {
-                        break;
-                    }
+                if v.is_empty() {
+                    continue;
                 }
+                if custom.len() >= 256 {
+                    more = true;
+                    break;
+                }
+                custom.push((String::from_utf8_lossy(k).into_owned(), v));
             }
             info.custom = custom;
+            if more {
+                info.warnings.push(CUSTOM_INFO_LIMIT.into());
+            }
         }
         let Ok(catalog) = self.doc.catalog() else { return };
         info.tagged = catalog
@@ -272,6 +292,9 @@ impl<'a> Inspector<'a> {
                     self.field(&Object::Reference(root), None, &mut info.fields, &mut walk, 0);
                 }
             }
+        }
+        if self.fields_unlisted.get() {
+            info.warnings.push(FIELD_TEXT_LIMIT.into());
         }
         info.has_javascript |= info.fields.iter().any(|f| f.has_actions) || self.field_actions.get();
         let needs_rendering = catalog.get(b"NeedsRendering").ok().and_then(|o| self.resolve(o).as_bool().ok()).unwrap_or(false);
@@ -587,33 +610,56 @@ mod unlinked_update_tests {
     }
 
     #[test]
-    fn finite_crop_falls_back_on_non_finite_edges_and_custom_info_respects_caps() {
+    fn finite_crop_falls_back_on_non_finite_edges() {
         assert_eq!(finite_crop([1.0, 2.0, 3.0, 4.0], 612.0, 792.0), [1.0, 2.0, 3.0, 4.0]);
         assert_eq!(finite_crop([f32::NAN, 0.0, 100.0, 100.0], 612.0, 792.0), [0.0, 0.0, 612.0, 792.0]);
         assert_eq!(finite_crop([0.0, f32::INFINITY, 100.0, 100.0], 612.0, 792.0), [0.0, 0.0, 612.0, 792.0]);
+    }
 
-        // 260 valid custom entries stop at the 256-entry cap.
+    /// What is listed of `entries` as the document information, in order, and the warnings.
+    fn custom(entries: impl IntoIterator<Item = (String, Vec<u8>)>) -> (Vec<(String, String)>, Vec<String>) {
         let mut doc = Document::with_version("1.7");
-        let mut info_dict = Dictionary::new();
-        for i in 0..260 {
-            info_dict.set(format!("K{i:03}"), Object::string_literal("v"));
+        let mut dict = Dictionary::new();
+        for (key, value) in entries {
+            dict.set(key, Object::String(value, lopdf::StringFormat::Literal));
         }
-        let info_id = doc.add_object(info_dict);
-        doc.trailer.set("Info", info_id);
+        let id = doc.add_object(dict);
+        doc.trailer.set("Info", id);
         let mut info = DocInfo::default();
         Inspector::new(&doc).fill(&mut info);
-        assert_eq!(info.custom.len(), 256);
+        (info.custom, info.warnings)
+    }
 
-        // Blank values spend the raw custom-info byte budget and stop scanning past it.
-        let mut doc2 = Document::with_version("1.7");
-        let mut info_dict2 = Dictionary::new();
-        info_dict2.set("A_Keep", Object::string_literal("ok"));
-        info_dict2.set("B_Blank", Object::String(vec![b' '; MAX_CUSTOM_INFO_BYTES - 15], lopdf::StringFormat::Literal));
-        info_dict2.set("C_After", Object::string_literal("dropped"));
-        let info_id2 = doc2.add_object(info_dict2);
-        doc2.trailer.set("Info", info_id2);
-        let mut info2 = DocInfo::default();
-        Inspector::new(&doc2).fill(&mut info2);
-        assert_eq!(info2.custom, vec![("A_Keep".into(), "ok".into())]);
+    #[test]
+    fn custom_properties_past_the_entry_cap_are_reported() {
+        let entries = |n: usize| (0..n).map(|i| (format!("K{i:03}"), b"v".to_vec()));
+        // Blank values are no properties, so they neither count nor are reported.
+        let (listed, warnings) = custom(entries(256).chain([("Z".into(), b" ".to_vec())]));
+        assert_eq!(listed.len(), 256);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (listed, warnings) = custom(entries(257));
+        assert_eq!(listed.len(), 256);
+        assert_eq!(warnings, [CUSTOM_INFO_LIMIT]);
+    }
+
+    #[test]
+    fn a_custom_property_over_the_byte_cap_is_reported_and_hides_no_other() {
+        let entry = |key: &str, value: Vec<u8>| (key.to_string(), value);
+        let after = [entry("Company", b"Acme".to_vec()), entry("Project", b"Apollo".to_vec())];
+        let after_listed = [("Company".to_string(), "Acme".to_string()), ("Project".into(), "Apollo".into())];
+
+        let (listed, warnings) = custom([entry("Big", vec![b'x'; MAX_CUSTOM_INFO_BYTES])].into_iter().chain(after.clone()));
+        assert_eq!(listed, after_listed);
+        assert_eq!(warnings, [CUSTOM_INFO_LIMIT]);
+
+        // Key and value count together, and a value that is only padding counts as read.
+        let used: usize = after.iter().map(|(k, v)| k.len() + v.len()).sum();
+        let blank = MAX_CUSTOM_INFO_BYTES - used - "Pad".len();
+        let (listed, warnings) = custom([entry("Pad", vec![b' '; blank])].into_iter().chain(after.clone()));
+        assert_eq!(listed, after_listed);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (listed, warnings) = custom([entry("Pad", vec![b' '; blank + 1])].into_iter().chain(after));
+        assert_eq!(listed, after_listed[..1]);
+        assert_eq!(warnings, [CUSTOM_INFO_LIMIT]);
     }
 }

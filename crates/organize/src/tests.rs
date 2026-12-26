@@ -574,6 +574,38 @@ fn custom_document_properties_drop_padding_before_the_cap() {
     assert_eq!(custom_info(&doc), [("Mixed".to_string(), "Lab".to_string()), ("Keep".to_string(), "yes".to_string())]);
 }
 
+/// The properties past 256, or past 1 MiB of keys and values, are left out and said to be; one that
+/// is too long hides none of the others.
+#[test]
+fn custom_properties_past_the_limits_are_reported_and_hide_no_others() {
+    let listed = |entries: Vec<(String, Vec<u8>)>| {
+        let mut doc = open(fixture());
+        set_info(&mut doc, "Title", "Report").unwrap();
+        let Some(Object::Ref(info)) = doc.trailer().get(b"Info").cloned() else { panic!("an /Info reference") };
+        doc.update_dict(info, |d| {
+            for (key, value) in entries {
+                d.set(key.into_bytes(), Object::String(pdfcraft_cos::PdfString::literal(value)));
+            }
+        })
+        .unwrap();
+        assert_eq!(custom_info(&doc), custom_info_within_limits(&doc).0);
+        custom_info_within_limits(&doc)
+    };
+    let many = |n: usize| (0..n).map(|i| (format!("K{i:03}"), b"v".to_vec())).chain([("Z".into(), b" ".to_vec())]).collect();
+    let (all, more) = listed(many(256));
+    assert_eq!((all.len(), more), (256, false), "a blank entry is no property");
+    let (all, more) = listed(many(257));
+    assert_eq!((all.len(), more), (256, true));
+
+    let company = [("Company".to_string(), "Acme".to_string())];
+    // The key and the value count, and so does the entry after it.
+    let fits = MAX_CUSTOM_INFO_BYTES - "Pad".len() - "Company".len() - "Acme".len();
+    let padded = |n: usize| vec![("Pad".to_string(), vec![b' '; n]), ("Company".into(), b"Acme".to_vec())];
+    assert_eq!(listed(padded(fits)), (company.to_vec(), false));
+    assert_eq!(listed(padded(fits + 1)), (Vec::new(), true));
+    assert_eq!(listed(padded(MAX_CUSTOM_INFO_BYTES)), (company.to_vec(), true));
+}
+
 /// A one-page document whose catalog has `xmp` as its (Flate-compressed) XMP packet, and the
 /// same title and author in `/Info`, as LibreOffice writes them.
 fn doc_with_xmp(xmp: &[u8]) -> Document {
