@@ -327,7 +327,7 @@ mod cov_tests {
 
     /// Why a save of `doc` is refused.
     fn refusal(doc: &Document) -> String {
-        password_dataset_wants(doc).unwrap_err().to_string()
+        password_dataset_wants(doc).err().unwrap().to_string()
     }
 
     #[test]
