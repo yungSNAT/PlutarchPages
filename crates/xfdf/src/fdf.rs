@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_by_name, place};
+use super::xfdf::{add_popup, apply_values, index_by_name, place};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -390,7 +390,7 @@ fn deep(
     dst: &mut DeepTarget,
     o: &Object,
     depth: usize,
-    path: &mut Vec<ObjRef>,
+    path: &mut HashSet<ObjRef>,
     budget: &mut ImportBudget,
 ) -> Result<Object, DataError> {
     budget.spend(1, 0)?;
@@ -408,18 +408,18 @@ fn deep(
             let target = src.get(*r);
             if let Object::Stream(stream) = target.as_ref() {
                 budget.spend(0, stream.raw.len())?;
-                path.push(*r);
+                path.insert(*r);
                 let dict = deep(src, dst, &Object::Dict(stream.dict.clone()), depth + 1, path, budget);
-                path.pop();
+                path.remove(r);
                 let Object::Dict(mut dict) = dict? else { return Ok(Object::Null) };
                 dict.remove(b"Length");
                 let copied = dst.doc.add(Object::Stream(pdfcraft_cos::Stream { dict, raw: stream.raw.clone() }));
                 dst.streams.insert(*r, copied);
                 return Ok(Object::Ref(copied));
             }
-            path.push(*r);
+            path.insert(*r);
             let copy = deep(src, dst, &target, depth + 1, path, budget);
-            path.pop();
+            path.remove(r);
             copy?
         }
         Object::Array(a) => Object::Array(a.iter().map(|x| deep(src, dst, x, depth + 1, path, budget)).collect::<Result<_, _>>()?),
@@ -452,7 +452,7 @@ pub(crate) fn walk_fdf(
     prefix: &str,
     out: &mut Vec<(String, Vec<String>)>,
     depth: usize,
-    path: &mut Vec<ObjRef>,
+    path: &mut HashSet<ObjRef>,
     budget: &mut ImportBudget,
 ) -> Result<(), DataError> {
     if depth > 32 {
@@ -500,10 +500,13 @@ pub(crate) fn walk_fdf(
         if let Some(kids) = d.get(b"Kids").map(|k| fdf.resolve(k))
             && let Some(kids) = kids.as_array()
         {
-            let entered = f.as_ref().map(|r| path.push(r)).is_some();
+            let entered = f.as_ref();
+            if let Some(r) = entered {
+                path.insert(r);
+            }
             let walked = walk_fdf(fdf, kids, &full, out, depth + 1, path, budget);
-            if entered {
-                path.pop();
+            if let Some(r) = entered {
+                path.remove(&r);
             }
             walked?;
         }
@@ -529,7 +532,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     // Fields (with /Kids for hierarchical names).
     let mut values = Vec::new();
     if let Some(list) = body.get(b"Fields").map(|f| fdf.resolve(f)).and_then(|f| f.as_array().cloned()) {
-        walk_fdf(&fdf, &list, "", &mut values, 0, &mut Vec::new(), &mut budget)?;
+        walk_fdf(&fdf, &list, "", &mut values, 0, &mut HashSet::new(), &mut budget)?;
     }
     // Comments: parents first, then replies (whose /IRT needs the parent's new reference).
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
@@ -566,7 +569,7 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
-        let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
+        let mut path: HashSet<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
         copied_streams = target.streams;
@@ -588,9 +591,12 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         report.comments += 1;
     }
+    let mut existing: Option<HashMap<String, ObjRef>> = None;
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.
-        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(|nm| find_by_name(doc, &nm)));
+        let parent = parent_obj
+            .and_then(|p| placed.get(&p).copied())
+            .or_else(|| parent_name.and_then(|nm| existing.get_or_insert_with(|| index_by_name(doc)).get(&nm).copied()));
         if let Some(parent) = parent.filter(|p| *p != r) {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
@@ -685,17 +691,20 @@ mod cov_tests {
         let _ = copy.copy(&Object::Ref(ObjRef::new(4, 0)), 0).unwrap();
         assert!(copy.finish(&broken).is_err());
 
-        // deep() with shared stream (line 409) and direct stream (line 438)
+        // deep() with shared stream, shared non-cyclic sibling and direct stream
         let mut src = minimal_doc();
         let sref = src.add(Object::Stream(pdfcraft_cos::Stream { dict: Dict::new(), raw: b"hi".to_vec().into() }));
+        let leaf = src.add(Object::Int(7));
         let mut dst = minimal_doc();
         let mut target = DeepTarget { doc: &mut dst, streams: HashMap::new() };
         let mut budget = ImportBudget::new();
-        let arr = Object::Array(vec![Object::Ref(sref), Object::Ref(sref), stream]);
-        let copied = deep(&src, &mut target, &arr, 0, &mut Vec::new(), &mut budget).unwrap();
+        let arr = Object::Array(vec![Object::Ref(sref), Object::Ref(sref), stream, Object::Ref(leaf), Object::Ref(leaf)]);
+        let copied = deep(&src, &mut target, &arr, 0, &mut HashSet::new(), &mut budget).unwrap();
         let items = copied.as_array().unwrap();
         assert_eq!(items[0], items[1]);
         assert_eq!(items[2], Object::Null);
+        assert_eq!(items[3], Object::Int(7));
+        assert_eq!(items[4], Object::Int(7));
     }
 
     #[test]
@@ -745,5 +754,42 @@ mod cov_tests {
         assert!(vals.iter().any(|(k, v)| k == "arr" && v == &vec!["a".to_string()]));
         assert!(vals.iter().any(|(k, v)| k == "num" && v.is_empty()));
         assert!(!vals.iter().any(|(k, _)| k.contains("leaf")));
+    }
+
+    #[test]
+    fn fdf_import_resolves_existing_reply_parent_and_breaks_indirect_cycles() {
+        let mut doc = minimal_doc();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut parent = Dict::new();
+        parent.set(b"Type".to_vec(), Object::name("Annot"));
+        parent.set(b"Subtype".to_vec(), Object::name("Text"));
+        parent.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+        parent.set(b"NM".to_vec(), PdfString::text("existing"));
+        let parent_ref = doc.add(Object::Dict(parent));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(parent_ref)]))).unwrap();
+
+        let fdf_src = concat!(
+            "%FDF-1.2\n",
+            "1 0 obj\n<< /FDF << /Annots [2 0 R 3 0 R] >> >>\nendobj\n",
+            "2 0 obj\n<< /Subtype /Text /Page 0 /Rect [0 0 10 10] /NM (reply1) /IRT 6 0 R /PCStream 4 0 R /PCArray 5 0 R >>\nendobj\n",
+            "3 0 obj\n<< /Subtype /Text /Page 0 /Rect [10 10 20 20] /NM (reply2) /IRT 6 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Self 4 0 R /Length 1 >>\nstream\nx\nendstream\nendobj\n",
+            "5 0 obj\n[5 0 R]\nendobj\n",
+            "6 0 obj\n<< /NM (existing) >>\nendobj\n",
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let report = import_fdf(&mut doc, fdf_src.as_bytes()).unwrap();
+        assert_eq!(report.comments, 2);
+        let r1 = find_by_name(&doc, "reply1").unwrap();
+        let r2 = find_by_name(&doc, "reply2").unwrap();
+        let d1 = doc.get(r1).as_dict().unwrap().clone();
+        let d2 = doc.get(r2).as_dict().unwrap().clone();
+        assert_eq!(d1.reference(b"IRT"), Some(parent_ref));
+        assert_eq!(d2.reference(b"IRT"), Some(parent_ref));
+        let stream_ref = d1.reference(b"PCStream").unwrap();
+        let copied_stream = doc.get(stream_ref);
+        let Object::Stream(s) = &*copied_stream else { panic!("expected stream") };
+        assert_eq!(s.dict.get(b"Self"), Some(&Object::Null));
+        assert_eq!(d1.get(b"PCArray"), Some(&Object::Array(vec![Object::Null])));
     }
 }
