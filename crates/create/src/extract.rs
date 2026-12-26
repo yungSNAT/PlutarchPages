@@ -330,16 +330,20 @@ fn jpeg_size(data: &[u8]) -> Option<(usize, usize)> {
     size
 }
 
-/// JPEG `data`, decoded, if its header says it is `w` × `h`.
-fn jpeg_of_size(data: &[u8], w: usize, h: usize) -> Option<craft_jpeg::Decoded> {
+/// JPEG `data`, decoded, if its header says it is `w` × `h` and within [`MAX_PIXELS`].
+fn jpeg_of_size(data: &[u8], w: usize, h: usize, transform: Option<u8>) -> Option<craft_jpeg::Decoded> {
     if jpeg_size(data)? != (w, h) {
+        return None;
+    }
+    let pixels = (w as u64) * (h as u64);
+    if pixels > MAX_PIXELS {
         return None;
     }
     #[cfg(test)]
     JPEGS_DECODED.with(|n| n.set(n.get() + 1));
     let mut limits = craft_jpeg::Limits::default();
-    limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
-    craft_jpeg::decode(data, &limits, None).ok()
+    limits.max_pixels = pixels;
+    craft_jpeg::decode(data, &limits, transform).ok()
 }
 
 fn convert_jpeg_samples(samples: craft_jpeg::Samples, components: u8, space: &Space) -> Option<(Vec<u8>, Space)> {
@@ -383,7 +387,7 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
         stripped = crate::upright_image::without_extended_xmp(data);
         &stripped[..]
     };
-    let dec = jpeg_of_size(data, w, h)?;
+    let dec = jpeg_of_size(data, w, h, None)?;
     convert_jpeg_samples(dec.samples, dec.components, space)
 }
 
@@ -426,9 +430,7 @@ fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         &stripped[..]
     };
     let transform = adobe_transform(data);
-    let mut limits = craft_jpeg::Limits::default();
-    limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
-    let decoded = craft_jpeg::decode(data, &limits, transform).ok()?;
+    let decoded = jpeg_of_size(data, w, h, transform)?;
     finish_cmyk_samples(decoded, w, h)
 }
 
@@ -643,7 +645,7 @@ fn gray_plane(doc: &Document, m: &Stream, w: usize, h: usize, budget: &mut Image
             if !budget.pay_jpeg((mw as u64).saturating_mul(mh as u64), &m.raw) {
                 return None;
             }
-            let dec = jpeg_of_size(&m.raw, mw, mh)?;
+            let dec = jpeg_of_size(&m.raw, mw, mh, None)?;
             let craft_jpeg::Samples::U8(px) = dec.samples else { return None };
             match dec.components {
                 1 => px,
@@ -916,6 +918,27 @@ mod tests {
         bpc3_mask.set(b"Height".to_vec(), Object::Int(1));
         bpc3_mask.set(b"BitsPerComponent".to_vec(), Object::Int(3));
         assert!(gray_plane(&doc, &Stream::from_raw(bpc3_mask, vec![0]), 1, 1, &mut budget).is_none());
+    }
+
+    #[test]
+    fn cmyk_jpeg_refuses_mismatched_size_and_caps_max_pixels() {
+        // cmyk_jpeg_samples refuses mismatched SOF dimensions without decoding, and jpeg_of_size caps at MAX_PIXELS.
+        let cmyk_8x8 = crate::tests::flat_four_component_jpeg([0, 100, 200, 20], 0);
+        JPEGS_DECODED.with(|n| n.set(0));
+        assert!(cmyk_jpeg_samples(&cmyk_8x8, 1, 1).is_none());
+        assert_eq!(JPEGS_DECODED.with(std::cell::Cell::get), 0);
+
+        let sof_header = |w: u16, h: u16| {
+            let [hb0, hb1] = h.to_be_bytes();
+            let [wb0, wb1] = w.to_be_bytes();
+            // Lossless SOF3 (0xC3): accepted by `jpeg_size` and rejected before buffer allocation by `craft_jpeg::decode`.
+            vec![0xFF, 0xD8, 0xFF, 0xC3, 0x00, 0x0B, 0x08, hb0, hb1, wb0, wb1, 0x01, 0x01, 0x11, 0x00]
+        };
+        JPEGS_DECODED.with(|n| n.set(0));
+        assert!(jpeg_of_size(&sof_header(10_001, 10_000), 10_001, 10_000, None).is_none());
+        assert_eq!(JPEGS_DECODED.with(std::cell::Cell::get), 0);
+        assert!(jpeg_of_size(&sof_header(10_000, 10_000), 10_000, 10_000, None).is_none());
+        assert_eq!(JPEGS_DECODED.with(std::cell::Cell::get), 1);
     }
 
     #[test]
