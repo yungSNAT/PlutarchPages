@@ -65,19 +65,28 @@ fn count_outside_quotes(s: &str, d: char) -> usize {
     n
 }
 
-fn push_char(field: &mut String, n: &mut usize, c: char) {
-    if *n < MAX_CELL {
+fn push_char(field: &mut String, n: &mut usize, c: char, keep: bool) {
+    if keep && *n < MAX_CELL {
         field.push(c);
     }
     *n = n.saturating_add(1);
 }
 
-fn end_row(row: &mut Vec<String>, rows: &mut Vec<Vec<String>>, dropped: &mut usize, max_rows: usize) {
+fn end_row(
+    row: &mut Vec<String>,
+    col_count: &mut usize,
+    rows: &mut Vec<Vec<String>>,
+    dropped: &mut usize,
+    max_seen_cols: &mut usize,
+    max_rows: usize,
+) {
     let r = std::mem::take(row);
-    if r.len() == 1 && r.first().is_some_and(String::is_empty) {
+    let cols = std::mem::take(col_count);
+    if cols == 1 && r.first().is_some_and(String::is_empty) {
         return; // a blank line
     }
     if rows.len() < max_rows {
+        *max_seen_cols = (*max_seen_cols).max(cols);
         rows.push(r);
     } else {
         *dropped = dropped.saturating_add(1);
@@ -85,68 +94,77 @@ fn end_row(row: &mut Vec<String>, rows: &mut Vec<Vec<String>>, dropped: &mut usi
 }
 
 /// Parse delimited text into rows of cells (RFC 4180: quoted fields may hold delimiters, line
-/// breaks and doubled quotes; CRLF, LF and CR all end a record). Returns the rows and how many
-/// were dropped past `max_rows`.
-pub fn parse(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>, usize) {
+/// breaks and doubled quotes; CRLF, LF and CR all end a record). Returns the rows (each capped at
+/// [`MAX_COLUMNS`]), how many rows were dropped past `max_rows`, and the widest column count among
+/// kept rows.
+fn parse(text: &str, delim: char, max_rows: usize) -> (Vec<Vec<String>>, usize, usize) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut dropped = 0usize;
+    let mut max_seen_cols = 0usize;
     let mut row: Vec<String> = Vec::new();
+    let mut col_count = 0usize;
     let mut field = String::new();
     let mut field_chars = 0usize;
     let mut quoted = false;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
+        let keep = col_count < MAX_COLUMNS;
         if quoted {
             if c == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
-                    push_char(&mut field, &mut field_chars, '"');
+                    push_char(&mut field, &mut field_chars, '"', keep);
                 } else {
                     quoted = false;
                 }
             } else {
-                push_char(&mut field, &mut field_chars, c);
+                push_char(&mut field, &mut field_chars, c, keep);
             }
             continue;
         }
         match c {
-            '"' if field.is_empty() => quoted = true,
+            '"' if field_chars == 0 => quoted = true,
             '\r' | '\n' => {
                 if c == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                row.push(std::mem::take(&mut field));
+                if keep {
+                    row.push(std::mem::take(&mut field));
+                }
+                col_count = col_count.saturating_add(1);
                 field_chars = 0;
-                end_row(&mut row, &mut rows, &mut dropped, max_rows);
+                end_row(&mut row, &mut col_count, &mut rows, &mut dropped, &mut max_seen_cols, max_rows);
             }
             _ if c == delim => {
-                row.push(std::mem::take(&mut field));
+                if keep {
+                    row.push(std::mem::take(&mut field));
+                }
+                col_count = col_count.saturating_add(1);
                 field_chars = 0;
             }
-            _ => push_char(&mut field, &mut field_chars, c),
+            _ => push_char(&mut field, &mut field_chars, c, keep),
         }
     }
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        end_row(&mut row, &mut rows, &mut dropped, max_rows);
+    if field_chars > 0 || col_count > 0 {
+        if col_count < MAX_COLUMNS {
+            row.push(field);
+        }
+        col_count = col_count.saturating_add(1);
+        end_row(&mut row, &mut col_count, &mut rows, &mut dropped, &mut max_seen_cols, max_rows);
     }
-    (rows, dropped)
+    (rows, dropped, max_seen_cols)
 }
 
 /// A PDF with the rows of `text` as a table, the first row as a repeated header. Wide tables are
 /// set on landscape pages in a smaller size.
 pub fn from_csv(title: &str, name: &str, text: &str, page: (f64, f64)) -> Result<(Document, CsvReport), CreateError> {
     let delim = delimiter(name, text);
-    let (mut rows, rows_dropped) = parse(text, delim, MAX_ROWS);
+    let (rows, rows_dropped, columns) = parse(text, delim, MAX_ROWS);
     if rows.is_empty() {
         return Err(CreateError::Invalid(format!("{name}: the file has no rows")));
     }
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let columns_dropped = columns.saturating_sub(MAX_COLUMNS);
-    for r in &mut rows {
-        r.truncate(MAX_COLUMNS);
-    }
     let shown = columns.min(MAX_COLUMNS);
     // Up to 6 columns fit portrait at 9 pt; wider tables turn the page and shrink the type.
     let (setup, size) = match shown {
@@ -176,7 +194,7 @@ mod tests {
 
     #[test]
     fn quotes_delimiters_and_line_breaks() {
-        let (rows, dropped) = parse("a,\"b, with comma\",c\r\n1,\"two\nlines\",\"say \"\"hi\"\"\"\n\nlast", ',', 10);
+        let (rows, dropped, _) = parse("a,\"b, with comma\",c\r\n1,\"two\nlines\",\"say \"\"hi\"\"\"\n\nlast", ',', 10);
         assert_eq!(dropped, 0);
         assert_eq!(rows, vec![vec!["a", "b, with comma", "c"], vec!["1", "two\nlines", "say \"hi\""], vec!["last"]]);
     }
@@ -192,9 +210,9 @@ mod tests {
     #[test]
     fn rows_and_cells_are_capped() {
         let text = "a,b\n".repeat(50);
-        let (rows, dropped) = parse(&text, ',', 10);
+        let (rows, dropped, _) = parse(&text, ',', 10);
         assert_eq!((rows.len(), dropped), (10, 40));
-        let (rows, _) = parse(&"x".repeat(MAX_CELL * 2), ',', 10);
+        let (rows, _, _) = parse(&"x".repeat(MAX_CELL * 2), ',', 10);
         assert_eq!(rows.first().and_then(|r| r.first()).map(|c| c.chars().count()), Some(MAX_CELL));
     }
 
@@ -222,5 +240,22 @@ mod tests {
         assert_eq!(r12.columns, 12);
         assert_eq!(delimiter("long.csv", &"a".repeat(70_000)), ',');
         assert!(from_csv("Empty", "e.csv", "\n\n", crate::LETTER).is_err());
+
+        // Columns beyond MAX_COLUMNS are never retained during parsing, while quotes inside
+        // dropped columns still obey RFC 4180 (mid-cell quotes stay literal; EOF without newline
+        // still counts the dropped trailing column).
+        let extra = format!(
+            "{},x\"y,\"q,1\"\n{},tail",
+            (0..MAX_COLUMNS).map(|i| format!("c{i}")).collect::<Vec<_>>().join(","),
+            (0..MAX_COLUMNS).map(|i| format!("r{i}")).collect::<Vec<_>>().join(",")
+        );
+        let (rows, dropped, seen) = parse(&extra, ',', 10);
+        assert_eq!(dropped, 0);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), MAX_COLUMNS);
+        assert_eq!(rows[1].len(), MAX_COLUMNS);
+        assert_eq!(rows[0][MAX_COLUMNS - 1], format!("c{}", MAX_COLUMNS - 1));
+        assert_eq!(rows[1][0], "r0");
+        assert_eq!(seen, MAX_COLUMNS + 2);
     }
 }

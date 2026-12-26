@@ -765,8 +765,17 @@ pub fn from_images(images: &[(String, Vec<u8>)]) -> Result<Document, CreateError
     from_images_with_resolution(images, ImageResolution::Embedded)
 }
 
+/// Maximum pages created by `from_images` (matching `blank` and `from_contents`).
+const MAX_IMAGE_PAGES: usize = 10_000;
+/// Maximum pages created by `from_text` and `from_text_escaped`.
+const MAX_TEXT_PAGES: usize = 100_000;
+
 /// Create image pages with embedded resolution or a fixed dpi (72 gives one point per pixel).
 pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: ImageResolution) -> Result<Document, CreateError> {
+    from_images_within(images, resolution, MAX_IMAGE_PAGES)
+}
+
+fn from_images_within(images: &[(String, Vec<u8>)], resolution: ImageResolution, max_pages: usize) -> Result<Document, CreateError> {
     if let ImageResolution::Dpi(dpi) = resolution
         && (!dpi.is_finite() || !(1.0..=1200.0).contains(&dpi))
     {
@@ -778,23 +787,37 @@ pub fn from_images_with_resolution(images: &[(String, Vec<u8>)], resolution: Ima
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let xr = add_image(&mut doc, img, &mut profiles);
-        let mut xobj = Dict::new();
-        xobj.set(b"Im0".to_vec(), Object::Ref(xr));
-        let mut res = Dict::new();
-        res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, w, h, res, Some(content));
+    let mut pages_added = 0usize;
+    for (name, bytes) in images {
+        let remaining = max_pages.saturating_sub(pages_added);
+        if remaining == 0 {
+            return Err(CreateError::Invalid(format!("too many pages (maximum {max_pages})")));
+        }
+        // Decode one file at a time (at most remaining + 1 TIFF pages) so raw pixel buffers drop
+        // immediately after each image is embedded into the PDF.
+        let batch = embed(name, bytes, remaining.saturating_add(1))?;
+        if pages_added.saturating_add(batch.len()) > max_pages {
+            return Err(CreateError::Invalid(format!("too many pages (maximum {max_pages})")));
+        }
+        for img in batch {
+            let dpi = match resolution {
+                ImageResolution::Embedded => img.dpi,
+                ImageResolution::Dpi(dpi) => (dpi, dpi),
+            };
+            let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+            // Keep huge images within the largest page PDF allows.
+            let k = (MAX_SIDE / w.max(h)).min(1.0);
+            w *= k;
+            h *= k;
+            let xr = add_image(&mut doc, img, &mut profiles);
+            let mut xobj = Dict::new();
+            xobj.set(b"Im0".to_vec(), Object::Ref(xr));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(xobj));
+            let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q\n").into_bytes();
+            tree.add(&mut doc, w, h, res, Some(content));
+            pages_added += 1;
+        }
     }
     tree.finish(&mut doc)?;
     let name = &images[0].0;
@@ -882,6 +905,10 @@ pub fn from_text_escaped(title: &str, text: &str, page: (f64, f64), font_size: f
 
 /// `text` set on pages of `page` size, in Helvetica or, with `inter`, the bundled Inter face.
 fn set_text(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bool) -> Result<Document, CreateError> {
+    set_text_within(title, text, page, font_size, inter, MAX_TEXT_PAGES)
+}
+
+fn set_text_within(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bool, max_pages: usize) -> Result<Document, CreateError> {
     let size = if font_size.is_finite() && font_size > 0.0 { font_size.clamp(4.0, 72.0) } else { 11.0 };
     let (w, h) = page;
     let margin = 72.0;
@@ -889,24 +916,28 @@ fn set_text(title: &str, text: &str, page: (f64, f64), font_size: f64, inter: bo
     let width = (w - 2.0 * margin).max(36.0);
     let mut doc = Document::new_empty();
     let font = if inter { TextFont::inter(&mut doc)? } else { TextFont::helvetica(&mut doc) };
-    let lines: Vec<String> = text
-        .replace("\r\n", "\n")
-        .replace('\t', "    ")
-        .split('\u{c}')
-        .flat_map(|p| wrap_with(p, size, width, |s, size| font.width(s, size)).into_iter().chain(std::iter::once("\u{c}".to_string())))
-        .collect();
     let per_page = (((h - 2.0 * margin) / line_h).floor() as usize).max(1);
     let mut tree = Pages::of(&doc)?;
     let mut page_lines: Vec<Vec<String>> = vec![Vec::new()];
-    for l in lines.iter().take(lines.len().saturating_sub(1)) {
-        if l == "\u{c}" || page_lines.last().is_some_and(|p| p.len() >= per_page) {
+    let normalized = text.replace("\r\n", "\n").replace('\t', "    ");
+    for (si, section) in normalized.split('\u{c}').enumerate() {
+        if si > 0 {
+            if page_lines.len() >= max_pages {
+                return Err(CreateError::Invalid(format!("too many pages (maximum {max_pages})")));
+            }
             page_lines.push(Vec::new());
-            if l == "\u{c}" {
-                continue;
+        }
+        for l in wrap_with(section, size, width, |s, size| font.width(s, size)) {
+            if page_lines.last().is_some_and(|p| p.len() >= per_page) {
+                if page_lines.len() >= max_pages {
+                    return Err(CreateError::Invalid(format!("too many pages (maximum {max_pages})")));
+                }
+                page_lines.push(Vec::new());
+            }
+            if let Some(cur) = page_lines.last_mut() {
+                cur.push(l);
             }
         }
-        let last = page_lines.len() - 1;
-        page_lines[last].push(l.clone());
     }
     for lines in page_lines {
         let mut c = format!("BT /F1 {size} Tf {line_h:.3} TL {margin} {:.3} Td\n", h - margin - size).into_bytes();

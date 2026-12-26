@@ -370,6 +370,15 @@ fn convert_jpeg_samples(samples: craft_jpeg::Samples, components: u8, space: &Sp
     })
 }
 
+/// Strip excess Extended XMP chunks when `data` exceeds the JPEG decoder's metadata bound.
+fn jpeg_without_excess_xmp(data: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if crate::upright_image::decodable_metadata(data) {
+        std::borrow::Cow::Borrowed(data)
+    } else {
+        std::borrow::Cow::Owned(crate::upright_image::without_extended_xmp(data))
+    }
+}
+
 /// A JPEG's samples (8 bits): grey for a grey image, CMYK as stored for a CMYK one, else RGB,
 /// with the space they are in.
 fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u8>, Space)> {
@@ -380,14 +389,8 @@ fn jpeg_samples(data: &[u8], space: &Space, w: usize, h: usize) -> Option<(Vec<u
     }
     // Past the decoder's metadata bound, drop the Extended XMP chunks rather than the mask:
     // decoded as it stands, an over-chunked JPEG is written as is, without its /SMask.
-    let stripped;
-    let data = if crate::upright_image::decodable_metadata(data) {
-        data
-    } else {
-        stripped = crate::upright_image::without_extended_xmp(data);
-        &stripped[..]
-    };
-    let dec = jpeg_of_size(data, w, h, None)?;
+    let data = jpeg_without_excess_xmp(data);
+    let dec = jpeg_of_size(&data, w, h, None)?;
     convert_jpeg_samples(dec.samples, dec.components, space)
 }
 
@@ -422,15 +425,9 @@ fn finish_cmyk_samples(decoded: craft_jpeg::Decoded, w: usize, h: usize) -> Opti
 fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
     // Past the decoder's metadata bound, decode the image without its Extended XMP chunks
     // rather than not at all: written out as stored, a CMYK JPEG shows inverted colours.
-    let stripped;
-    let data = if crate::upright_image::decodable_metadata(data) {
-        data
-    } else {
-        stripped = crate::upright_image::without_extended_xmp(data);
-        &stripped[..]
-    };
-    let transform = adobe_transform(data);
-    let decoded = jpeg_of_size(data, w, h, transform)?;
+    let data = jpeg_without_excess_xmp(data);
+    let transform = adobe_transform(&data);
+    let decoded = jpeg_of_size(&data, w, h, transform)?;
     finish_cmyk_samples(decoded, w, h)
 }
 
@@ -577,12 +574,13 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
 
 /// Samples as one byte each (16-bit samples keep their high byte).
 fn unpack(data: &[u8], w: usize, h: usize, n: usize, bpc: usize) -> Option<Vec<u8>> {
-    let row_bits = w * n * bpc;
+    let row_bits = w.checked_mul(n)?.checked_mul(bpc)?;
     let row = row_bits.div_ceil(8);
-    if data.len() < row * h {
+    if data.len() < row.checked_mul(h)? {
         return None;
     }
-    let mut out = Vec::with_capacity(w * h * n);
+    let out_len = w.checked_mul(h)?.checked_mul(n)?;
+    let mut out = Vec::with_capacity(out_len);
     for y in 0..h {
         let r = &data[y * row..(y + 1) * row];
         match bpc {
@@ -966,5 +964,10 @@ mod tests {
         mask.set(b"Filter".to_vec(), Object::name("DCT"));
         let mut budget = ImageBudget::new(&doc);
         assert_eq!(gray_plane(&doc, &Stream::from_raw(mask, gray_jpeg), 8, 8, &mut budget).map(|p| p.len()), Some(64));
+
+        // unpack refuses overflowing dimensions before allocating.
+        assert!(unpack(&[], usize::MAX, 1, 2, 1).is_none());
+        assert!(unpack(&[], usize::MAX, 2, 1, 8).is_none());
+        assert!(unpack(&[], 1, usize::MAX, 2, 8).is_none());
     }
 }
