@@ -364,7 +364,7 @@ impl<'a> Inspector<'a> {
                         .and_then(|p| self.dict(p))
                         .and_then(|p| p.get(b"Size").ok())
                         .and_then(|s| s.as_i64().ok())
-                        .map(|s| s as usize)
+                        .and_then(|s| usize::try_from(s).ok())
                         .or(Some(s.content.len())),
                     _ => None,
                 },
@@ -655,5 +655,16 @@ trailer << /Size 7 /Root 1 0 R >>
         let mut budget = 64;
         let att = insp.attachment(&spec, AttachmentSource::Document { key: "k".into() }, &mut budget, |_| None);
         assert_eq!(att.size, None);
+
+        // Negative /Params /Size falls back to stream content length instead of wrapping to usize::MAX.
+        let neg_stream = lopdf::Stream::new(lopdf::dictionary! { "Params" => lopdf::dictionary! { "Size" => -5 } }, b"test".to_vec());
+        let neg_spec = lopdf::Object::Dictionary(lopdf::dictionary! { "EF" => lopdf::dictionary! { "F" => lopdf::Object::Stream(neg_stream) } });
+        let att_neg = insp.attachment(&neg_spec, AttachmentSource::Document { key: "n".into() }, &mut budget, |_| None);
+        assert_eq!(att_neg.size, Some(4));
+
+        let pos_stream = lopdf::Stream::new(lopdf::dictionary! { "Params" => lopdf::dictionary! { "Size" => 123 } }, b"test".to_vec());
+        let pos_spec = lopdf::Object::Dictionary(lopdf::dictionary! { "EF" => lopdf::dictionary! { "F" => lopdf::Object::Stream(pos_stream) } });
+        let att_pos = insp.attachment(&pos_spec, AttachmentSource::Document { key: "p".into() }, &mut budget, |_| None);
+        assert_eq!(att_pos.size, Some(123));
     }
 }
