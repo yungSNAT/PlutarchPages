@@ -77,13 +77,10 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         return public_v4(v4);
     }
     let [s0, s1, ..] = ip.segments();
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (s0 & 0xfe00) == 0xfc00
-        || (s0 & 0xffc0) == 0xfe80
-        || (s0 == 0x2001 && s1 == 0x0db8)
-        || (s0 == 0x0064 && s1 == 0xff9b))
+    // Only IANA Global Unicast (2000::/3) is routable on the public internet, minus
+    // special-purpose ranges: 6to4 (2002::/16), IETF protocol assignments (2001::/23, including
+    // Teredo, benchmarking and ORCHID) and documentation (2001:db8::/32, 3fff::/20).
+    (s0 & 0xe000) == 0x2000 && s0 != 0x2002 && !(s0 == 0x2001 && (s1 < 0x0200 || s1 == 0x0db8)) && !(s0 == 0x3fff && s1 < 0x1000)
 }
 
 #[cfg(test)]
@@ -97,6 +94,10 @@ mod tests {
             "http://example.org:8080/x",
             "https://93.184.215.14/",
             "https://[2606:2800:21f:cb07:6820:80da:af6b:8b2c]/",
+            "https://[2606::1]/",
+            "https://[2001:200::1]/",
+            "https://[2001:4860:4860::8888]/",
+            "https://[3fff:1000::1]/",
         ] {
             assert!(checked_web_url(ok).is_ok(), "{ok}");
         }
@@ -125,9 +126,22 @@ mod tests {
             "http://100.64.0.1/",
             "http://0.0.0.0/",
             "http://[::1]/",
+            "http://[::127.0.0.1]/",
+            "http://[::93.184.215.14]/",
+            "http://[::ffff:0:127.0.0.1]/",
             "http://[::ffff:10.0.0.1]/",
+            "http://[64:ff9b::1]/",
+            "http://[0100::1]/",
+            "http://[2001::1]/",
+            "http://[2001:2::1]/",
+            "http://[2001:1ff::1]/",
+            "http://[2001:db8::1]/",
+            "http://[2002:7f00:0001::1]/",
+            "http://[3fff:fff::1]/",
             "http://[fd00::1]/",
             "http://[fe80::1]/",
+            "http://[fec0::1]/",
+            "http://[ff02::1]/",
             "https://user:pw@example.org/",
             "https://exa mple.org/",
             "https://example.org/\u{202e}gpj.exe",

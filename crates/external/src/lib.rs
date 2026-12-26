@@ -320,10 +320,15 @@ fn file_url(_path: &Path, _dir: bool) -> Option<url::Url> {
     None
 }
 
-/// The last `n` bytes of `path`, without reading the whole file.
+/// The last `n` bytes of `path`, without reading the whole file or following links or blocking
+/// on a FIFO.
 fn tail(path: &Path, n: u64) -> Option<Vec<u8>> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+    let mut f = open_result(path).ok()?;
+    let meta = f.metadata().ok()?;
+    if !is_regular_file(&meta) {
+        return None;
+    }
+    let len = meta.len();
     f.seek(SeekFrom::Start(len.saturating_sub(n))).ok()?;
     let mut out = Vec::new();
     f.take(n).read_to_end(&mut out).ok()?;
@@ -334,16 +339,45 @@ fn ends_with_eof(path: &Path) -> bool {
     tail(path, 1024).is_some_and(|t| t.windows(5).any(|w| w == b"%%EOF"))
 }
 
-/// Open the result without following a link (Unix), so a link planted at the name can't point
-/// the read elsewhere.
+#[cfg(windows)]
+fn open_result_windows(options: &mut std::fs::OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, so links and junctions are opened as reparse points rather
+    /// than followed to their target.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+}
+
+#[cfg(windows)]
+fn is_regular_file_windows(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+fn is_regular_file(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        is_regular_file_windows(meta)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_file()
+    }
+}
+
+/// Open the result without following a link or blocking on a FIFO, so a link or special file
+/// planted at the name can't redirect or hang the read.
 fn open_result(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.union(rustix::fs::OFlags::NONBLOCK).bits() as i32);
     }
+    #[cfg(windows)]
+    open_result_windows(&mut options);
     options.open(path)
 }
 
@@ -353,7 +387,7 @@ fn open_result(path: &Path) -> std::io::Result<std::fs::File> {
 fn read_output(path: &Path, max: u64) -> Result<Vec<u8>, ExternalError> {
     let file = open_result(path).map_err(|_| ExternalError::InvalidOutput("the program wrote no PDF".into()))?;
     let meta = file.metadata().map_err(io("couldn't read the result"))?;
-    if !meta.file_type().is_file() {
+    if !is_regular_file(&meta) {
         return Err(ExternalError::InvalidOutput("the program's result is not a regular file".into()));
     }
     if meta.len() > max {
@@ -465,6 +499,10 @@ fn browser_args(profile: &Path, out: &Path, target: &str, offline: bool) -> Vec<
     args
 }
 
+fn stage_watch_stopped(cancelled: bool, now: Instant, deadline: Instant) -> bool {
+    cancelled || now >= deadline
+}
+
 fn run_browser(browser: &Path, target: &str, offline: bool, stage: &Stage, limits: &Limits, cancel: &AtomicBool) -> Result<Vec<u8>, ExternalError> {
     let out = stage.path("out").join("out.pdf");
     let mut cmd = Command::new(browser);
@@ -472,18 +510,30 @@ fn run_browser(browser: &Path, target: &str, offline: bool, stage: &Stage, limit
     stage.isolate(&mut cmd);
     let mut child = supervise::spawn(cmd, "the browser")?;
     // Some browsers finish writing the PDF and then linger: done once the file is complete and
-    // has stopped growing, or once it is too large (stopped at once; the read then refuses it).
+    // has stopped growing, or once the stage grows past the output limit.
+    let deadline = Instant::now() + limits.timeout;
+    let watched: Vec<PathBuf> = ["out", "scratch", "profile", "home"].iter().map(|sub| stage.path(sub)).collect();
+    let stop = || stage_watch_stopped(cancel.load(std::sync::atomic::Ordering::Relaxed), Instant::now(), deadline);
     let mut last = None;
+    let mut oversized = false;
     let done = || {
-        let len = std::fs::metadata(&out).map(|m| m.len()).ok();
+        if bytes_under(&watched, &stop) > limits.max_output {
+            oversized = true;
+            return true;
+        }
+        let len = std::fs::symlink_metadata(&out).ok().filter(is_regular_file).map(|m| m.len());
         let stable = len.is_some() && len == last && ends_with_eof(&out);
         last = len;
-        stable || len.is_some_and(|l| l > limits.max_output)
+        stable
     };
-    match supervise::wait(&mut child, Instant::now() + limits.timeout, cancel, done) {
+    match supervise::wait(&mut child, deadline, cancel, done) {
         Ended::Exited(status) if !status.success() => {
             Err(ExternalError::ProcessFailed(format!("the browser stopped ({status}) without finishing the PDF")))
         }
+        Ended::Done if oversized => Err(ExternalError::InvalidOutput(format!(
+            "what the browser wrote is larger than {} MB, or holds more files or folders than allowed",
+            limits.max_output >> 20
+        ))),
         Ended::Exited(_) | Ended::Done => read_output(&out, limits.max_output),
         Ended::TimedOut => Err(ExternalError::TimedOut("the browser".into(), limits.timeout.as_secs())),
         Ended::Cancelled => Err(ExternalError::Cancelled),
@@ -574,8 +624,13 @@ fn office_version_with_timeout(soffice: &Path, timeout: Duration) -> Result<(u32
     cmd.stdout(out);
     let mut child = supervise::spawn_with_stdout(cmd, "LibreOffice").map_err(|e| ExternalError::Unavailable(e.to_string()))?;
     let ended = supervise::wait(&mut child, Instant::now() + timeout, &AtomicBool::new(false), || false);
-    let text =
-        std::fs::read(&out_path).map(|b| String::from_utf8_lossy(b.get(..b.len().min(4096)).unwrap_or_default()).into_owned()).unwrap_or_default();
+    let mut version_bytes = Vec::new();
+    if let Ok(file) = open_result(&out_path)
+        && file.metadata().is_ok_and(|m| is_regular_file(&m))
+    {
+        let _ = file.take(4096).read_to_end(&mut version_bytes);
+    }
+    let text = String::from_utf8_lossy(&version_bytes).into_owned();
     let _ = stage.dir.close();
     match ended {
         Ended::Exited(_) => {
@@ -791,6 +846,38 @@ mod tests {
         assert!(matches!(r, Err(ExternalError::InvalidOutput(_))), "{r:?}");
         let fine = fake("fine", &format!("cat '{}' > \"$out\"; exit 0", pdf.display()));
         assert!(html_to_pdf(&fine, "p.html", b"<p>x</p>", &limits, &cancel).is_ok());
+        // Exact max_output bytes in out.pdf stays allowed while lingering (kills `>` -> `>=`).
+        let exact_pdf = dir.path().join("exact.pdf");
+        let head = b"%PDF-1.7\n1 0 obj<<>>endobj\ntrailer<<>>\n%";
+        let eof = b"\n%%EOF\n";
+        let mut exact_bytes = Vec::with_capacity(limits.max_output as usize);
+        exact_bytes.extend_from_slice(head);
+        exact_bytes.resize(limits.max_output as usize - eof.len(), b'x');
+        exact_bytes.extend_from_slice(eof);
+        std::fs::write(&exact_pdf, &exact_bytes).unwrap();
+        let lingering_exact = fake("exact", &format!("cat '{}' > \"$out\"; sleep 30", exact_pdf.display()));
+        assert_eq!(html_to_pdf(&lingering_exact, "p.html", b"<p>x</p>", &limits, &cancel).unwrap().len(), limits.max_output as usize);
+        // Stage growth outside out.pdf (e.g. profile/home cache) stops the browser too.
+        let bloated = fake("bloated", "head -c 100000 /dev/zero > \"$HOME/cache.bin\"; sleep 30");
+        let started = Instant::now();
+        let r = html_to_pdf(&bloated, "p.html", b"<p>x</p>", &limits, &cancel);
+        assert!(matches!(&r, Err(ExternalError::InvalidOutput(m)) if m.contains("larger")) && started.elapsed() < Duration::from_secs(10), "{r:?}");
+        // A FIFO at out.pdf must not block tail() or read_output().
+        let fifo = dir.path().join("pipe.pdf");
+        if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            assert_eq!(tail(&fifo, 16), None);
+            assert!(matches!(&read_output(&fifo, 1024), Err(ExternalError::InvalidOutput(m)) if m.contains("not a regular file")));
+        }
+    }
+
+    #[test]
+    fn stage_watch_stopped_handles_cancel_and_deadline_boundaries() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(60);
+        assert!(!stage_watch_stopped(false, now, later));
+        assert!(stage_watch_stopped(true, now, later));
+        assert!(stage_watch_stopped(false, now, now));
+        assert!(stage_watch_stopped(false, later, now));
     }
 
     /// Final-review finding F10: a converter sees only the allowlisted variables of our
