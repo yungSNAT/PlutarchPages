@@ -168,7 +168,7 @@ impl Document {
         } else if !ok && !doc.entries.is_empty() {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
-        if !ok {
+        if !ok && doc.reconstruct(&credentials, &mut log)? {
             doc.reconstruct(&credentials, &mut log)?;
         }
         // Header generations are plaintext, including in encrypted files. Inspect only the
@@ -226,6 +226,10 @@ impl Document {
             _ => (None, None),
         };
         let Some(dict) = dict else {
+            // What the key decrypts can't be saved without the dictionary that goes with it.
+            if self.security.is_some() {
+                return Err(CosError::Security(UNREACHED_ENCRYPT.into()));
+            }
             // A dangling /Encrypt: viewers treat the file as unencrypted, and so do we.
             let mut log = self.repair_log.as_ref().clone();
             log.push("the trailer names an /Encrypt dictionary that does not exist; reading the file as unencrypted".into());
@@ -542,6 +546,9 @@ pub(super) const PERMS_MISMATCH: &str =
     "the encryption dictionary's /Perms disagrees with its /EncryptMetadata (Algorithm 13); metadata is read as /EncryptMetadata says";
 
 /// The repair-log line for a file rebuilt because its last update has no `/Prev`.
+/// Why a file doesn't open when its key is known but the rebuilt index can't reach the dictionary
+/// the key came from: another object with its number is in use as well.
+pub(super) const UNREACHED_ENCRYPT: &str = "the /Encrypt dictionary shares its object number with another object";
 const UNLINKED_UPDATE: &str = "the file's last update has no /Prev link to its earlier revisions, so their objects (the page tree among them) are unreachable through the cross-reference chain; rebuilding from object headers";
 
 /// Whether `data` has more than one `startxref`: an update was appended to it, or it is

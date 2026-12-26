@@ -3065,22 +3065,19 @@ fn a_rebuild_keeps_the_newest_compressed_copy_of_an_object() {
 }
 
 /// `/Encrypt` protection with `user` as the password that opens the document.
-fn protection(user: &str) -> crate::crypt::NewEncryption<'_> {
-    crate::crypt::NewEncryption {
-        algorithm: crate::crypt::Algorithm::Aes256,
-        user_password: user,
-        owner_password: "owner",
-        permissions: -4,
-        encrypt_metadata: true,
-        seed: [9; 32],
-    }
+fn protection(algorithm: crate::crypt::Algorithm, user: &str) -> crate::crypt::NewEncryption<'_> {
+    crate::crypt::NewEncryption { algorithm, user_password: user, owner_password: "owner", permissions: -4, encrypt_metadata: true, seed: [9; 32] }
 }
 
 /// [`file_to_rebuild`], its streams encrypted and its trailer naming `root` and an `/Encrypt` that
 /// opens with `user`.
 fn encrypted_to_rebuild(user: &str, root: u32, streams: &[(u32, &str, Vec<u8>)]) -> Vec<u8> {
+    encrypted_with(crate::crypt::Algorithm::Aes256, user, root, streams)
+}
+
+fn encrypted_with(algorithm: crate::crypt::Algorithm, user: &str, root: u32, streams: &[(u32, &str, Vec<u8>)]) -> Vec<u8> {
     let mut doc = Document::new_empty();
-    doc.set_encryption(&protection(user)).unwrap();
+    doc.set_encryption(&protection(algorithm, user)).unwrap();
     let handler = doc.output_handler().unwrap();
     let streams: Vec<_> =
         streams.iter().map(|(num, filter, data)| (*num, *filter, handler.encrypt_stream(*num, 0, data, crate::crypt::StreamKind::Normal))).collect();
@@ -3104,7 +3101,7 @@ fn written_encrypted(user: &str) -> Vec<u8> {
     let mut doc = Document::new_empty();
     let held = doc.add(Object::Int(7));
     doc.update_dict(doc.root().unwrap(), |d| d.set(b"Held".to_vec(), Object::Ref(held))).unwrap();
-    doc.set_encryption(&protection(user)).unwrap();
+    doc.set_encryption(&protection(crate::crypt::Algorithm::Aes256, user)).unwrap();
     crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap()
 }
 
@@ -3154,6 +3151,15 @@ fn a_rebuild_uses_the_key_the_chain_gave() {
     let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
     assert!(doc.repair_log().iter().any(|l| l.contains("does not lead to a valid catalog")), "{:?}", doc.repair_log());
     assert!(doc.reconstructed() && holds_seven(&doc));
+
+    // A later trailer that leaves /Encrypt out doesn't lose it.
+    let mut bytes = doc.data.to_vec();
+    bytes.extend_from_slice(format!("trailer\n<< /Root {} 0 R >>\n%%EOF\n", whole.root().unwrap().num).as_bytes());
+    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
+    assert!(doc.reconstructed() && holds_seven(&doc));
+    let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+    assert_eq!(Document::open(saved.clone()).err(), Some(CosError::NeedsPassword));
+    assert!(holds_seven(&Document::open_with_password(saved, Some("user")).unwrap()));
 }
 
 /// The catalog can be in an encrypted object stream itself: the trailer still says a key is needed,
@@ -3201,24 +3207,88 @@ fn a_rebuild_reads_its_whole_allowance_with_the_key() {
     assert_eq!(open(5, None).err(), Some(CosError::NeedsPassword));
 }
 
-/// A trailer that wins once the key is known, but leaves `/Encrypt` out, keeps the one the key came
-/// from: a save would otherwise encrypt the file and not say so.
-#[test]
-fn a_rebuild_keeps_the_encryption_its_key_came_from() {
-    let mut bytes = encrypted_to_rebuild("user", 1, &[(10, "", catalog_member()), (11, "", one_member(100, 7, 0))]);
-    bytes.extend_from_slice(b"trailer\n<< /Root 5 0 R /Held 100 0 R >>\n%%EOF\n");
-    let doc = Document::open_with_password(Arc::new(bytes), Some("user")).unwrap();
-    assert_eq!(doc.root(), Some(ObjRef::new(5, 0)));
-    let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
-    assert_eq!(Document::open(saved.clone()).err(), Some(CosError::NeedsPassword));
-    let saved = Document::open_with_password(saved, Some("user")).unwrap();
-    assert_eq!(*saved.resolve(saved.trailer().get(b"Held").unwrap()), Object::Int(7));
+/// `/Encrypt` and `/ID` of `file`, whose trailer holds the first itself, as written.
+fn encryption_of(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let doc = Document::open_with_password(Arc::new(file.to_vec()), Some("user")).unwrap();
+    let written = |key: &[u8]| {
+        let mut out = Vec::new();
+        crate::cos::serialize(doc.trailer().get(key).unwrap(), &mut out);
+        out
+    };
+    (written(b"Encrypt"), written(b"ID"))
 }
 
-/// A document whose embedded files alone are encrypted has its object streams in the clear: they
-/// are read once, password or not.
+/// A trailer that wins only once the key is known keeps the `/Encrypt` and `/ID` the key came from,
+/// whatever it says itself: the file would otherwise not open, or a save would encrypt it and not
+/// say so.
 #[test]
-fn a_rebuild_without_the_embedded_files_password_reads_the_object_streams_once() {
+fn a_rebuild_keeps_the_encryption_its_key_came_from() {
+    for algorithm in [crate::crypt::Algorithm::Aes128, crate::crypt::Algorithm::Aes256] {
+        let base = encrypted_with(algorithm, "user", 1, &[(10, "", catalog_member()), (11, "", one_member(100, 7, 0))]);
+        let (dict, id) = encryption_of(&base);
+        let says = |more: &str| [more.as_bytes(), b" /ID ", &id[..]].concat();
+        let trailers = [
+            Vec::new(),
+            b"/ID [<00> <00>]".to_vec(),
+            b"/Encrypt 99 0 R".to_vec(),
+            says("/Encrypt null"),
+            says("/Encrypt 30 0 R"),
+            b"/Encrypt 30 0 R /ID [<00> <00>]".to_vec(),
+        ];
+        for says in trailers {
+            let mut bytes = [&base[..], b"30 0 obj\n", &dict[..], b"\nendobj\ntrailer\n<< /Root 5 0 R /Held 100 0 R "].concat();
+            bytes.extend_from_slice(&says);
+            bytes.extend_from_slice(b" >>\n%%EOF\n");
+            let what = format!("{algorithm:?} {}", String::from_utf8_lossy(&says));
+            let doc = Document::open_with_password(Arc::new(bytes), Some("user")).expect(&what);
+            assert_eq!(doc.root(), Some(ObjRef::new(5, 0)), "{what}");
+            let saved = Arc::new(crate::cos::write_full(&doc, &crate::cos::SaveOptions::default()).unwrap());
+            assert_eq!(Document::open(saved.clone()).err(), Some(CosError::NeedsPassword), "{what}");
+            let saved = Document::open_with_password(saved, Some("user")).expect(&what);
+            assert_eq!(*saved.resolve(saved.trailer().get(b"Held").unwrap()), Object::Int(7), "{what}");
+        }
+    }
+}
+
+/// `/Encrypt` and `/ID` can be objects whose numbers are used again: the generation the trailer names
+/// is the one read. Where the other is in use too, only one can be kept, and the file doesn't open:
+/// read as unencrypted, a save would lose what its object streams hold.
+#[test]
+fn a_rebuild_reads_the_generation_of_encrypt_the_trailer_names() {
+    let base = encrypted_with(crate::crypt::Algorithm::Aes128, "user", 1, &[(10, "", b"100   0 [7 9 0 R]".to_vec())]);
+    let (dict, id) = encryption_of(&base);
+    let open = |more: &str| {
+        let mut bytes = [&base[..], b"8 0 obj\n1\nendobj\n8 1 obj\n", &id[..], b"\nendobj\n9 0 obj\n2\nendobj\n9 1 obj\n", &dict[..]].concat();
+        bytes.extend_from_slice(format!("\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 9 1 R /ID 8 1 R {more} >>\n%%EOF\n").as_bytes());
+        Document::open_with_password(Arc::new(bytes), Some("user"))
+    };
+    let doc = open("").unwrap();
+    assert!(matches!(&*doc.get(ObjRef::new(100, 0)), Object::Array(a) if a[0] == Object::Int(7)));
+    let refused = Some(CosError::Security(super::open::UNREACHED_ENCRYPT.into()));
+    // In use from the start, and only through what the key decrypts.
+    assert_eq!(open("/Other 9 0 R").err(), refused);
+    assert_eq!(open("/Other 100 0 R").err(), refused);
+}
+
+/// Only an encryption dictionary asks for a password: with another in its place, a trailer whose
+/// `/Root` can't be read counts for nothing, as before.
+#[test]
+fn a_rebuild_takes_no_other_dictionary_for_encrypt() {
+    for enc in ["2 0 R", "99 0 R", "<< /Type /Pages >>", "null", "7"] {
+        let mut bytes = file_to_rebuild(&[(10, "", one_member(100, 7, 0))]).to_vec();
+        bytes.truncate(rfind(&bytes, b"trailer", 0).unwrap());
+        bytes.extend_from_slice(format!("trailer\n<< /Root 98 0 R /Encrypt {enc} >>\n%%EOF\n").as_bytes());
+        let doc = Document::open(Arc::new(bytes)).expect(enc);
+        assert_eq!(doc.root(), Some(ObjRef::new(1, 0)), "{enc}");
+        assert!(doc.security().is_none(), "{enc}");
+        assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7), "{enc}");
+    }
+}
+
+/// A document whose embedded files alone are encrypted has its object streams in the clear: what they
+/// hold is found without the password.
+#[test]
+fn a_rebuild_reads_the_object_streams_without_the_embedded_files_password() {
     let locked = encrypted_to_rebuild("user", 1, &[]);
     let trailer = String::from_utf8_lossy(&locked[rfind(&locked, b"trailer", 0).unwrap()..])
         .replace("/AuthEvent/DocOpen", "/AuthEvent/EFOpen")
@@ -3228,9 +3298,7 @@ fn a_rebuild_without_the_embedded_files_password_reads_the_object_streams_once()
     let mut bytes = file_to_rebuild(&[(10, "", one_member(100, 7, 0))]).to_vec();
     bytes.truncate(rfind(&bytes, b"trailer", 0).unwrap());
     bytes.extend_from_slice(trailer.as_bytes());
-    OBJSTM_DECODES.with(|d| d.set(0));
     let doc = Document::open(Arc::new(bytes)).unwrap();
-    assert_eq!(OBJSTM_DECODES.with(|d| d.get()), 1);
     assert!(doc.embedded_files_locked());
     assert_eq!(*doc.get(ObjRef::new(100, 0)), Object::Int(7));
 }

@@ -1,3 +1,4 @@
+use super::open::UNREACHED_ENCRYPT;
 #[cfg(test)]
 use super::state::SECTION_READS;
 use super::state::{Credentials, ObjectNotes};
@@ -679,9 +680,10 @@ impl Document {
         self.located = Arc::new(located);
     }
 
-    /// Rebuild the cross-reference index by scanning for `N G obj` headers (§7.5.4 recovery). A
-    /// file that turns out to be encrypted is opened with `credentials` on the way.
-    pub(super) fn reconstruct(&mut self, credentials: &Credentials<'_>, log: &mut Vec<String>) -> Result<(), CosError> {
+    /// Rebuild the cross-reference index by scanning for `N G obj` headers (§7.5.4 recovery).
+    /// Returns whether to rebuild once more: the file turned out to be encrypted and `credentials`
+    /// opened it, so what its object streams hold can be found only now.
+    pub(super) fn reconstruct(&mut self, credentials: &Credentials<'_>, log: &mut Vec<String>) -> Result<bool, CosError> {
         let data = self.data.clone();
         let mut entries: BTreeMap<u32, XrefEntry> = BTreeMap::new();
         // Offsets of objects that may be cross-reference streams: their dictionaries are the
@@ -737,11 +739,12 @@ impl Document {
         let mut objstm_budget = rebuild_budget(self.stream_limit);
         let mut over_budget = false;
         let mut seen_objstms = HashSet::new();
+        let is_objstm = |o: &Object| matches!(o, Object::Stream(s) if s.dict.name(b"Type") == Some(b"ObjStm"));
         for &(num, ..) in headers.iter().rev() {
             if seen_objstms.insert(num)
+                && !self.refused_before_decryption(num, &is_objstm)
                 && let Ok(o) = self.try_get(num)
-                && let Object::Stream(s) = &*o
-                && s.dict.name(b"Type") == Some(b"ObjStm")
+                && is_objstm(&o)
             {
                 if objstm_budget == 0 {
                     over_budget = true;
@@ -784,14 +787,15 @@ impl Document {
         // renderer's rebuilt table does: a trailer naming `1 1 R` reaches `1 1 obj` where the
         // slot keeps `1 0 obj`, and `keep_the_generation_reached` then gives it the slot.
         // A /Root that can't be read ranks last, only to say whether a key is missing.
+        let read = |r: ObjRef| {
+            if self.reference_matches(r) {
+                return self.try_get_reference(r).ok();
+            }
+            let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
+            Some(Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1))
+        };
         let rank = |at: usize, d: &Dict| {
-            let r = d.reference(b"Root")?;
-            let root = if self.reference_matches(r) {
-                self.try_get_reference(r).ok()
-            } else {
-                let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok());
-                at.and_then(|at| parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()).map(|(_, o)| Arc::new(o))
-            };
+            let root = read(d.reference(b"Root")?);
             let catalog = match root.as_deref() {
                 Some(Object::Dict(c)) => Some(c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages")),
                 _ => None,
@@ -822,25 +826,20 @@ impl Document {
                 trailer = Some((r, s.dict));
             }
         }
-        // The object streams of an encrypted file don't decode without its key, so what they hold is
-        // not in the index yet. With the key, start again: this read took nothing from that one's
-        // allowance, and there is no third.
-        if self.security.is_none()
-            && let Some((_, t)) = &trailer
-            && let Some(enc) = t.get(b"Encrypt").cloned()
-        {
-            self.trailer = t.clone();
-            self.authenticate(&enc, credentials)?;
-            if self.security.as_deref().is_some_and(crate::crypt::SecurityHandler::has_key) {
-                drop(entries);
-                return self.reconstruct(credentials, log);
-            }
-        }
-        if over_budget {
+        // The object streams of an encrypted file don't decode without its key, so until it is known
+        // neither a /Root that can't be read nor the allowance counts. (Every encryption dictionary
+        // has a /Filter, ISO 32000-2 Table 20: another dictionary doesn't ask for a password.)
+        let is_encrypt = |o: &Object| matches!(o, Object::Dict(d) if d.contains(b"Filter"));
+        let needs_key = self.security.is_none()
+            && trailer.as_ref().and_then(|(_, t)| t.get(b"Encrypt")).is_some_and(|enc| match enc {
+                Object::Ref(r) => read(*r).is_some_and(|o| is_encrypt(&o)),
+                enc => is_encrypt(enc),
+            });
+        if over_budget && !needs_key {
             return Err(CosError::RebuildLimit);
         }
         let trailer = match trailer {
-            Some(((Some(_), _), t)) => t,
+            Some(((root, _), t)) if root.is_some() || needs_key => t,
             _ => {
                 let catalog = self
                     .entries
@@ -854,12 +853,13 @@ impl Document {
             }
         };
         let mut trailer = trailer;
-        // The key came from the trailer held until now. A save encrypts with it, so the one written
-        // has to say so.
-        if self.security.is_some() && !trailer.contains(b"Encrypt") {
+        // The key came from the /Encrypt and /ID of the trailer held until now, and a save encrypts
+        // with it: they stay, whatever this trailer says.
+        if self.security.is_some() {
             for k in [&b"Encrypt"[..], b"ID"] {
-                if let Some(v) = self.trailer.get(k) {
-                    trailer.set(k.to_vec(), v.clone());
+                match self.trailer.get(k) {
+                    Some(v) => trailer.set(k.to_vec(), v.clone()),
+                    None => drop(trailer.remove(k)),
                 }
             }
         }
@@ -870,9 +870,17 @@ impl Document {
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
-        log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
         kept.retain(|_, (_, seen)| seen.len() > 1);
         self.unsettled_generations = self.keep_the_generation_reached(&entries, &mut kept)?;
+        // Only now does a reference to /Encrypt or /ID reach the generation it names.
+        if needs_key && let Some(enc) = self.trailer.get(b"Encrypt").cloned() {
+            self.authenticate(&enc, credentials)?;
+            if self.security.is_none() {
+                return Err(CosError::Security(UNREACHED_ENCRYPT.into()));
+            }
+            return Ok(true);
+        }
+        log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
         let left_out: Vec<(u32, i32)> =
             kept.iter().flat_map(|(&num, (held, seen))| seen.keys().filter(move |&&g| g != *held).map(move |&g| (num, g))).collect();
         if !left_out.is_empty() {
@@ -884,7 +892,7 @@ impl Document {
                 named.join(", "),
             ));
         }
-        Ok(())
+        Ok(false)
     }
 
     /// For the numbers whose headers carry more than one generation (`shared`: per number, the
