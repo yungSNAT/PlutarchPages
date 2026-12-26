@@ -168,8 +168,8 @@ impl Document {
         } else if !ok && !doc.entries.is_empty() {
             log.push("cross-reference data does not lead to a valid catalog; rebuilding from object headers".into());
         }
-        if !ok {
-            doc.reconstruct(&mut log)?;
+        if !ok && doc.reconstruct(&credentials, &mut log)? {
+            doc.reconstruct(&credentials, &mut log)?;
         }
         // Header generations are plaintext, including in encrypted files. Inspect only the
         // bounded headers, not object bodies, and retain the compact xref representation.
@@ -217,7 +217,7 @@ impl Document {
         !catalog.get(b"Pages").is_some_and(|pages| matches!(&*self.resolve(pages), Object::Dict(_))) && earlier_sections(&self.data)
     }
 
-    fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
+    pub(super) fn authenticate(&mut self, enc: &Object, credentials: &Credentials<'_>) -> Result<(), CosError> {
         // Authentication can change how the same input is decoded.
         self.source_identity = Arc::new(());
         let (num, dict) = match enc {
@@ -226,6 +226,10 @@ impl Document {
             _ => (None, None),
         };
         let Some(dict) = dict else {
+            // What the key decrypts can't be saved without the dictionary that goes with it.
+            if self.security.is_some() {
+                return Err(CosError::Security(UNREACHED_ENCRYPT.into()));
+            }
             // A dangling /Encrypt: viewers treat the file as unencrypted, and so do we.
             let mut log = self.repair_log.as_ref().clone();
             log.push("the trailer names an /Encrypt dictionary that does not exist; reading the file as unencrypted".into());
@@ -535,6 +539,10 @@ impl Document {
         }
     }
 }
+
+/// Why a file doesn't open when its key is known but the rebuilt index can't reach the dictionary
+/// the key came from, as where another object with its number is in use as well.
+pub(super) const UNREACHED_ENCRYPT: &str = "the /Encrypt dictionary can't be reached once the cross-reference data is rebuilt";
 
 /// The repair-log line for an R5/R6 `/Perms` whose byte 8 isn't the `T` or `F` `/EncryptMetadata`
 /// gives (Algorithm 13, ISO 32000-2 §7.6.4.4.12).

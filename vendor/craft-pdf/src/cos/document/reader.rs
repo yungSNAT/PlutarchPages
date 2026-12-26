@@ -1,6 +1,7 @@
-use super::state::ObjectNotes;
+use super::open::UNREACHED_ENCRYPT;
 #[cfg(test)]
 use super::state::SECTION_READS;
+use super::state::{Credentials, ObjectNotes};
 use super::xref::{
     MAX_COMPACT_XREF_BYTES, MAX_COMPACT_XREF_ROWS, Revision, XrefEntry, XrefIndex, XrefRange, XrefRevisionSection, XrefSection, XrefSectionData,
 };
@@ -680,7 +681,9 @@ impl Document {
     }
 
     /// Rebuild the cross-reference index by scanning for `N G obj` headers (§7.5.4 recovery).
-    pub(super) fn reconstruct(&mut self, log: &mut Vec<String>) -> Result<(), CosError> {
+    /// Returns whether to rebuild once more: the file turned out to be encrypted and `credentials`
+    /// opened it, so what its object streams hold can be found only now.
+    pub(super) fn reconstruct(&mut self, credentials: &Credentials<'_>, log: &mut Vec<String>) -> Result<bool, CosError> {
         let data = self.data.clone();
         let mut entries: BTreeMap<u32, XrefEntry> = BTreeMap::new();
         // Offsets of objects that may be cross-reference streams: their dictionaries are the
@@ -727,21 +730,25 @@ impl Document {
         }
         self.entries = Arc::new(XrefIndex::Materialized(Arc::new(entries.clone()), Arc::default()));
         self.cache.lock().map_err(|_| CosError::Poisoned)?.clear();
+        self.objstms.lock().map_err(|_| CosError::Poisoned)?.clear();
         *self.object_notes.lock().map_err(|_| CosError::Poisoned)? = ObjectNotes::default();
         // Objects inside object streams, each stream read once and the newest first, so the last
         // compressed copy of an object is kept. One the file also holds outside a stream keeps that
         // copy, as in the renderer's rebuilt table. Together they may decode only so much. A
         // file that needs more is refused: with the rest left out, a save would write it without them.
         let mut objstm_budget = rebuild_budget(self.stream_limit);
+        let mut over_budget = false;
         let mut seen_objstms = HashSet::new();
+        let is_objstm = |o: &Object| matches!(o, Object::Stream(s) if s.dict.name(b"Type") == Some(b"ObjStm"));
         for &(num, ..) in headers.iter().rev() {
             if seen_objstms.insert(num)
+                && !self.refused_before_decryption(num, &is_objstm)
                 && let Ok(o) = self.try_get(num)
-                && let Object::Stream(s) = &*o
-                && s.dict.name(b"Type") == Some(b"ObjStm")
+                && is_objstm(&o)
             {
                 if objstm_budget == 0 {
-                    return Err(CosError::RebuildLimit);
+                    over_budget = true;
+                    break;
                 }
                 let mut spent = 0;
                 let read = self.objstm_within(num, objstm_budget.min(self.stream_limit), objstm_budget, &mut spent);
@@ -755,7 +762,10 @@ impl Document {
                         }
                     }
                     // What was left, not the stream's own limit, stopped it.
-                    Err(_) if objstm_budget == 0 => return Err(CosError::RebuildLimit),
+                    Err(_) if objstm_budget == 0 => {
+                        over_budget = true;
+                        break;
+                    }
                     Err(_) => {}
                 }
             }
@@ -776,18 +786,23 @@ impl Document {
         // A /Root the slot does not answer is read by its own generation's header, as the
         // renderer's rebuilt table does: a trailer naming `1 1 R` reaches `1 1 obj` where the
         // slot keeps `1 0 obj`, and `keep_the_generation_reached` then gives it the slot.
-        let rank = |at: usize, d: &Dict| {
-            let r = d.reference(b"Root")?;
-            let root = if self.reference_matches(r) {
-                self.try_get_reference(r).ok()?
-            } else {
-                let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
-                Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1)
-            };
-            let Object::Dict(c) = &*root else { return None };
-            Some((c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages"), at))
+        // A /Root that can't be read ranks last, only to say whether a key is missing.
+        let read = |r: ObjRef| {
+            if self.reference_matches(r) {
+                return self.try_get_reference(r).ok();
+            }
+            let at = kept.get(&r.num).and_then(|(_, seen)| seen.get(&i32::from(r.generation))).and_then(|&o| usize::try_from(o).ok())?;
+            Some(Arc::new(parse_indirect_shared(&data, at, &|_| None, &self.endstreams).ok()?.1))
         };
-        let mut trailer: Option<((bool, usize), Dict)> = None;
+        let rank = |at: usize, d: &Dict| {
+            let root = read(d.reference(b"Root")?);
+            let catalog = match root.as_deref() {
+                Some(Object::Dict(c)) => Some(c.name(b"Type") == Some(b"Catalog") || c.contains(b"Pages")),
+                _ => None,
+            };
+            Some((catalog, at))
+        };
+        let mut trailer: Option<((Option<bool>, usize), Dict)> = None;
         let mut from = 0;
         while let Some(p) = find(&data, b"trailer", from, data.len()) {
             from = p + 7;
@@ -800,7 +815,7 @@ impl Document {
             }
         }
         for at in xref_streams {
-            if trailer.as_ref().is_some_and(|((catalog, p), _)| *catalog && *p > at) {
+            if trailer.as_ref().is_some_and(|((catalog, p), _)| *catalog == Some(true) && *p > at) {
                 continue;
             }
             if let Ok((_, Object::Stream(s))) = parse_indirect_shared(&data, at, &|_| None, &self.endstreams)
@@ -811,9 +826,21 @@ impl Document {
                 trailer = Some((r, s.dict));
             }
         }
+        // The object streams of an encrypted file don't decode without its key, so until it is known
+        // neither a /Root that can't be read nor the allowance counts. (No password opens a file
+        // without the /O and /U of ISO 32000-2 Table 21: another dictionary doesn't ask for one.)
+        let is_encrypt = |o: &Object| matches!(o, Object::Dict(d) if d.contains(b"O") && d.contains(b"U"));
+        let needs_key = self.security.is_none()
+            && trailer.as_ref().and_then(|(_, t)| t.get(b"Encrypt")).is_some_and(|enc| match enc {
+                Object::Ref(r) => read(*r).is_some_and(|o| is_encrypt(&o)),
+                enc => is_encrypt(enc),
+            });
+        if over_budget && !needs_key {
+            return Err(CosError::RebuildLimit);
+        }
         let trailer = match trailer {
-            Some((_, t)) => t,
-            None => {
+            Some(((root, _), t)) if root.is_some() || needs_key => t,
+            _ => {
                 let catalog = self
                     .entries
                     .object_numbers(&self.data)
@@ -826,6 +853,16 @@ impl Document {
             }
         };
         let mut trailer = trailer;
+        // The key came from the /Encrypt and /ID of the trailer held until now, and a save encrypts
+        // with it: they stay, whatever this trailer says.
+        if self.security.is_some() {
+            for k in [&b"Encrypt"[..], b"ID"] {
+                match self.trailer.get(k) {
+                    Some(v) => trailer.set(k.to_vec(), v.clone()),
+                    None => drop(trailer.remove(k)),
+                }
+            }
+        }
         // What a cross-reference stream's dictionary carries for itself goes, as the chain
         // readers drop it: a save writes its own.
         for k in [&b"Prev"[..], b"XRefStm", b"Type", b"W", b"Index", b"Filter", b"DecodeParms", b"Length"] {
@@ -833,9 +870,17 @@ impl Document {
         }
         self.trailer = trailer;
         self.revisions = Arc::new(Vec::new());
-        log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
         kept.retain(|_, (_, seen)| seen.len() > 1);
         self.unsettled_generations = self.keep_the_generation_reached(&entries, &mut kept)?;
+        // Only now does a reference to /Encrypt or /ID reach the generation it names.
+        if needs_key && let Some(enc) = self.trailer.get(b"Encrypt").cloned() {
+            self.authenticate(&enc, credentials)?;
+            if self.security.is_none() {
+                return Err(CosError::Security(UNREACHED_ENCRYPT.into()));
+            }
+            return Ok(true);
+        }
+        log.push(format!("rebuilt cross-reference index from {object_count} object headers"));
         let left_out: Vec<(u32, i32)> =
             kept.iter().flat_map(|(&num, (held, seen))| seen.keys().filter(move |&&g| g != *held).map(move |&g| (num, g))).collect();
         if !left_out.is_empty() {
@@ -847,7 +892,7 @@ impl Document {
                 named.join(", "),
             ));
         }
-        Ok(())
+        Ok(false)
     }
 
     /// For the numbers whose headers carry more than one generation (`shared`: per number, the
