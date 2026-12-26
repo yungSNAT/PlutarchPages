@@ -55,14 +55,20 @@ pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, re
     Ok(())
 }
 
+/// Decode `stream` within `budget`, turning budget refusals into [`RedactError::past_allowance`].
+fn decode_within(doc: &Document, budget: &mut DecodeBudget, stream: &pdfcraft_cos::Stream) -> Result<Vec<u8>, RedactError> {
+    let refused = budget.refused();
+    budget.decode(&doc.with_direct_parms(stream)).map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })
+}
+
 /// The XObject names of the resource dictionary `xo` that `content` draws: directly, or through
 /// a form that has no /Resources of its own (such a form draws through its caller's). Each such
 /// form is read once, however many names are asked about, with its `/DecodeParms` given by
-/// reference. The flag says whether some of what `content` draws could not be read (a form that
-/// will not decode, or nesting past the limit), so a name missing from the set may still be drawn.
-/// Operators are read one at a time, since only the `Do`s matter: no stream's are held whole, and
-/// each form is decoded only in its turn.
-fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashSet<Vec<u8>>, bool) {
+/// reference, charged to `budget`. The flag says whether some of what `content` draws could not
+/// be read (a form that will not decode, runs past `budget`, or nests past the limit), so a name
+/// missing from the set may still be drawn. Operators are read one at a time, since only the
+/// `Do`s matter: no stream's are held whole, and each form is decoded only in its turn.
+fn names_content_draws(doc: &Document, budget: &mut DecodeBudget, content: &[Vec<u8>], xo: &Dict) -> (HashSet<Vec<u8>>, bool) {
     let mut drawn = HashSet::new();
     let mut seen = HashSet::new();
     let joined = Pieces::join(content);
@@ -77,10 +83,18 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashS
             Some(r) => {
                 let obj = doc.get(r);
                 let Object::Stream(s) = &*obj else { continue };
-                match doc.with_direct_parms(s).decoded() {
+                if !budget.enter_form() {
+                    unknown = true;
+                    break;
+                }
+                let refused = budget.refused();
+                match budget.decode(&doc.with_direct_parms(s)) {
                     Ok(data) => std::borrow::Cow::Owned(data),
                     Err(_) => {
                         unknown = true;
+                        if budget.refused() > refused {
+                            break;
+                        }
                         continue;
                     }
                 }
@@ -379,20 +393,20 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         if names.is_empty() && property_names.is_empty() && gs_names.is_empty() {
             continue;
         }
-        let mut contents = Vec::with_capacity(users.len());
-        // Which page each content is, where the page tree lists it.
-        let mut numbers = Vec::with_capacity(users.len());
+        let mut page_scans: Vec<(Vec<Vec<u8>>, DecodeBudget, Option<usize>)> = Vec::with_capacity(users.len());
         for user in &users {
             let page = doc.get(*user).as_dict().cloned().unwrap_or_default();
             let at = index.get(user).copied();
             // A page whose content cannot be read may still draw the name: fail closed.
-            contents.push(page_streams(doc, &page, at.unwrap_or(0))?.1);
-            numbers.push(at.map(|at| at + 1));
+            page_scans.push((page_streams(doc, &page, at.unwrap_or(0))?.1, DecodeBudget::page(), at.map(|at| at + 1)));
         }
         let mut pruned = false;
         // What each page draws through this dictionary, worked out once for all the names.
-        let drawn: Vec<_> =
-            if names.is_empty() { Vec::new() } else { contents.iter().map(|content| names_content_draws(doc, content, &xo)).collect() };
+        let drawn: Vec<_> = if names.is_empty() {
+            Vec::new()
+        } else {
+            page_scans.iter_mut().map(|(content, budget, _)| names_content_draws(doc, budget, content, &xo)).collect()
+        };
         for n in names {
             match any_draws(&drawn, &n) {
                 Some(true) => {}
@@ -403,7 +417,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
                 // A page sharing these resources draws through them forms that can't all be read.
                 None => {
                     let reason = "a form it draws through resources shared with what was removed can't all be read".to_string();
-                    let page = drawn.iter().zip(&numbers).find(|((_, unknown), _)| *unknown).and_then(|(_, page)| *page);
+                    let page = drawn.iter().zip(&page_scans).find(|((_, unknown), _)| *unknown).and_then(|(_, (_, _, page))| *page);
                     return Err(match page {
                         Some(page) => RedactError::PageRefused { page, reason },
                         None => RedactError::Refused(reason),
@@ -414,8 +428,10 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         if pruned {
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
-        pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents, &numbers)?;
-        pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &contents, &numbers)?;
+        let mut scans: Vec<ContentScan<'_>> =
+            page_scans.iter_mut().map(|(content, budget, page)| ContentScan { content, budget, page: *page }).collect();
+        pruned |= prune_retired_properties(doc, &mut res, &property_names, &mut scans)?;
+        pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &mut scans)?;
         if pruned {
             doc.update_dict(node, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         }
@@ -427,16 +443,22 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     Ok(borrowed)
 }
 
+/// One page's or form's content streams, paired with its decoding allowance and 1-based page
+/// number (if any) for error attribution.
+struct ContentScan<'a> {
+    content: &'a [Vec<u8>],
+    budget: &'a mut DecodeBudget,
+    page: Option<usize>,
+}
+
 /// Retire only resource entries under `dict_key` removed from a rewritten scope, preserving names
 /// still used by any content sharing this holder. Different pages' streams must never be
-/// concatenated together. `pages` are the (1-based) pages whose content `contents` are, in order,
-/// named when theirs refuses; a form's content has none, nor a page the page tree doesn't list.
+/// concatenated together.
 fn prune_retired_entries(
     doc: &Document,
     res: &mut Dict,
     names: &[Vec<u8>],
-    contents: &[Vec<Vec<u8>>],
-    pages: &[Option<usize>],
+    scans: &mut [ContentScan<'_>],
     dict_key: &[u8],
     is_use_op: fn(&[u8]) -> bool,
 ) -> Result<bool, RedactError> {
@@ -444,9 +466,9 @@ fn prune_retired_entries(
         return Ok(false);
     }
     let mut used = HashSet::new();
-    for (i, content) in contents.iter().enumerate() {
-        // Each is one page's content or one form's, with the allowance of a page.
-        let ops = resource_ops(doc, &mut DecodeBudget::page(), res, content).map_err(|e| match pages.get(i).copied().flatten() {
+    for scan in scans {
+        // Each is one page's content or one form's, sharing its allowance across cleanups.
+        let ops = resource_ops(doc, scan.budget, res, scan.content).map_err(|e| match scan.page {
             Some(page) => e.on_page(page),
             None => e,
         })?;
@@ -475,14 +497,8 @@ fn prune_retired_entries(
     Ok(pruned)
 }
 
-fn prune_retired_properties(
-    doc: &Document,
-    res: &mut Dict,
-    names: &[Vec<u8>],
-    contents: &[Vec<Vec<u8>>],
-    pages: &[Option<usize>],
-) -> Result<bool, RedactError> {
-    prune_retired_entries(doc, res, names, contents, pages, b"Properties", |op| matches!(op, b"BDC" | b"DP"))
+fn prune_retired_properties(doc: &Document, res: &mut Dict, names: &[Vec<u8>], scans: &mut [ContentScan<'_>]) -> Result<bool, RedactError> {
+    prune_retired_entries(doc, res, names, scans, b"Properties", |op| matches!(op, b"BDC" | b"DP"))
 }
 
 fn extgstate_smask_group(doc: &Document, value: &Object) -> Option<ObjRef> {
@@ -496,28 +512,48 @@ fn extgstate_targets_doomed(doc: &Document, value: &Object, doomed: &HashSet<Obj
     extgstate_smask_group(doc, value).is_some_and(|r| doomed.contains(&r))
 }
 
-fn prune_retired_extgstates(
-    doc: &Document,
-    res: &mut Dict,
-    names: &[Vec<u8>],
-    contents: &[Vec<Vec<u8>>],
-    pages: &[Option<usize>],
-) -> Result<bool, RedactError> {
-    prune_retired_entries(doc, res, names, contents, pages, b"ExtGState", |op| op == b"gs")
+fn prune_retired_extgstates(doc: &Document, res: &mut Dict, names: &[Vec<u8>], scans: &mut [ContentScan<'_>]) -> Result<bool, RedactError> {
+    prune_retired_entries(doc, res, names, scans, b"ExtGState", |op| op == b"gs")
 }
 
 /// Unlink retired properties and `doomed` XObjects from the resources of the forms reachable from
 /// the page-tree `holders`, each unless the form's own content (or a form inheriting its
-/// resources) still uses the name. Fails closed when that cannot be determined.
+/// resources) still uses the name. Fails closed when that cannot be determined or a holder's
+/// decoding allowance is spent.
 fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<ObjRef>, retired: &[Object]) -> Result<(), RedactError> {
+    unlink_from_forms_with(doc, holders, doomed, retired, DecodeBudget::page)
+}
+
+fn unlink_from_forms_with(
+    doc: &mut Document,
+    holders: &[ObjRef],
+    doomed: &HashSet<ObjRef>,
+    retired: &[Object],
+    mut new_budget: impl FnMut() -> DecodeBudget,
+) -> Result<(), RedactError> {
     if retired.is_empty() && doomed.is_empty() {
         return Ok(());
     }
-    let mut pending: Vec<Dict> = holders
-        .iter()
-        .filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()))
-        .collect();
     let mut seen = HashSet::new();
+    for holder in holders {
+        let Some(root_res) = doc.get(*holder).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else {
+            continue;
+        };
+        let mut budget = new_budget();
+        unlink_holder_forms(doc, root_res, doomed, retired, &mut seen, &mut budget)?;
+    }
+    Ok(())
+}
+
+fn unlink_holder_forms(
+    doc: &mut Document,
+    root_res: Dict,
+    doomed: &HashSet<ObjRef>,
+    retired: &[Object],
+    seen: &mut HashSet<ObjRef>,
+    budget: &mut DecodeBudget,
+) -> Result<(), RedactError> {
+    let mut pending = vec![root_res];
     while let Some(resources) = pending.pop() {
         let form_refs: Vec<ObjRef> = res_dict(doc, &resources, b"XObject")
             .iter()
@@ -548,14 +584,17 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
                 pending.push(res);
                 continue;
             }
-            let data = doc.with_direct_parms(form).decoded()?;
-            let mut pruned = prune_doomed_xobjects(doc, std::slice::from_ref(&data), &mut xo, &doomed_names)?;
+            if !budget.enter_form() {
+                return Err(RedactError::Refused("the forms reachable from a page's resources exceed the decoding allowance".into()));
+            }
+            let data = decode_within(doc, budget, form)?;
+            let mut pruned = prune_doomed_xobjects(doc, budget, std::slice::from_ref(&data), &mut xo, &doomed_names)?;
             if pruned {
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
             }
-            let form_content = [vec![data]];
-            pruned |= prune_retired_properties(doc, &mut res, &names, &form_content, &[])?;
-            pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &form_content, &[])?;
+            let form_content = [data];
+            pruned |= prune_retired_properties(doc, &mut res, &names, &mut [ContentScan { content: &form_content, budget, page: None }])?;
+            pruned |= prune_retired_extgstates(doc, &mut res, &gs_names, &mut [ContentScan { content: &form_content, budget, page: None }])?;
             if pruned {
                 doc.update_dict(reference, |d| d.set(b"Resources".to_vec(), Object::Dict(res.clone())))?;
             }
@@ -565,12 +604,18 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
     Ok(())
 }
 
-fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
+fn prune_doomed_xobjects(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    content: &[Vec<u8>],
+    xo: &mut Dict,
+    doomed_names: &[Vec<u8>],
+) -> Result<bool, RedactError> {
     let mut pruned = false;
     if doomed_names.is_empty() {
         return Ok(false);
     }
-    let drawn = [names_content_draws(doc, content, xo)];
+    let drawn = [names_content_draws(doc, budget, content, xo)];
     for name in doomed_names {
         match any_draws(&drawn, name) {
             Some(true) => {}
@@ -628,12 +673,7 @@ pub(crate) fn resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict
             && s.dict.name(b"Subtype") == Some(b"Form")
             && s.dict.get(b"Resources").is_none_or(|r| doc.resolve(r).as_dict().is_none())
         {
-            // Past what the page may read where the budget refused it; a form that doesn't decode
-            // says why.
-            let refused = budget.refused();
-            let data = budget
-                .decode(&doc.with_direct_parms(s))
-                .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
+            let data = decode_within(doc, budget, s)?;
             let mut read = pdfcraft_content::ops(&data);
             ops.extend(read.by_ref().take((MAX_OPS + 1).saturating_sub(ops.len())));
             // `seen` gains at most one form for each `Do` in `ops`, so this bounds it too.
@@ -882,8 +922,137 @@ mod tests {
         bad_form_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
         let bad_form = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(bad_form_dict, b"raw".to_vec())));
         let mut xo = Dict::from_iter([(b"F1".to_vec(), Object::Ref(bad_form))]);
-        let res = prune_doomed_xobjects(&doc, &[b"/F1 Do".to_vec()], &mut xo, &[b"F2".to_vec()]);
+        let res = prune_doomed_xobjects(&doc, &mut DecodeBudget::page(), &[b"/F1 Do".to_vec()], &mut xo, &[b"F2".to_vec()]);
         assert!(matches!(res, Err(RedactError::Refused(_))));
+    }
+
+    fn form_stream(doc: &mut Document, res: Option<Dict>, body: &[u8]) -> ObjRef {
+        let mut dict = Dict::from_iter([(b"Type".to_vec(), Object::name("XObject")), (b"Subtype".to_vec(), Object::name("Form"))]);
+        if let Some(res) = res {
+            dict.set(b"Resources".to_vec(), Object::Dict(res));
+        }
+        doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(dict, body.to_vec())))
+    }
+
+    fn unknown_filter_form(doc: &mut Document, res: Option<Dict>) -> ObjRef {
+        let mut dict = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("XObject")),
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"Filter".to_vec(), Object::name("UnknownFilter")),
+        ]);
+        if let Some(res) = res {
+            dict.set(b"Resources".to_vec(), Object::Dict(res));
+        }
+        doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(dict, b"raw".to_vec())))
+    }
+
+    #[test]
+    fn names_content_draws_respects_form_and_byte_budgets() {
+        let mut doc = Document::new_empty();
+        let good = form_stream(&mut doc, None, b"/Keep Do");
+        let big = form_stream(&mut doc, None, b"0123456789");
+        let bad = unknown_filter_form(&mut doc, None);
+        let mut xo =
+            Dict::from_iter([(b"Good".to_vec(), Object::Ref(good)), (b"Big".to_vec(), Object::Ref(big)), (b"Bad".to_vec(), Object::Ref(bad))]);
+
+        // Non-budget filter error marks unknown but continues reading already-queued forms.
+        let mut budget = DecodeBudget::new(64, 4);
+        let (drawn, unknown) = names_content_draws(&doc, &mut budget, &[b"/Good Do /Bad Do".to_vec()], &xo);
+        assert!(unknown && drawn.contains(b"Keep".as_slice()) && budget.refused() == 0);
+
+        // Byte-budget exhaustion stops immediately without attempting queued forms.
+        let mut tight_bytes = DecodeBudget::new(4, 4);
+        let (drawn, unknown) = names_content_draws(&doc, &mut tight_bytes, &[b"/Good Do /Big Do".to_vec()], &xo);
+        assert!(unknown && !drawn.contains(b"Keep".as_slice()) && tight_bytes.refused() == 1);
+
+        // Form-entry budget exhaustion marks unknown and refuses pruning.
+        let mut zero_forms = DecodeBudget::new(64, 0);
+        let res = prune_doomed_xobjects(&doc, &mut zero_forms, &[b"/Good Do".to_vec()], &mut xo, &[b"Big".to_vec()]);
+        assert!(matches!(res, Err(RedactError::Refused(_))));
+    }
+
+    #[test]
+    fn unlink_from_forms_bounds_bytes_forms_and_isolates_holders() {
+        let mut doc = Document::new_empty();
+        let doomed = doc.add(Object::Dict(Dict::new()));
+        let prop = Object::Dict(Dict::from_iter([(b"K".to_vec(), Object::Int(1))]));
+        let smask_gs =
+            doc.add(Object::Dict(Dict::from_iter([(b"SMask".to_vec(), Object::Dict(Dict::from_iter([(b"G".to_vec(), Object::Ref(doomed))])))])));
+        let child = form_stream(&mut doc, None, b"q Q q Q ");
+        let make_form = |doc: &mut Document, body: &[u8]| {
+            let res = Dict::from_iter([
+                (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"D".to_vec(), Object::Ref(doomed)), (b"Sub".to_vec(), Object::Ref(child))]))),
+                (b"Properties".to_vec(), Object::Dict(Dict::from_iter([(b"P".to_vec(), prop.clone())]))),
+            ]);
+            form_stream(doc, Some(res), body)
+        };
+        let f1 = make_form(&mut doc, b"/Sub Do ");
+        let f2 = make_form(&mut doc, b"q Q q Q ");
+        let f3 = make_form(&mut doc, b"q Q q Q ");
+        let gs_res = Dict::from_iter([
+            (b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Sub".to_vec(), Object::Ref(child))]))),
+            (b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"GS".to_vec(), Object::Ref(smask_gs))]))),
+        ]);
+        let f_gs = form_stream(&mut doc, Some(gs_res), b"/Sub Do ");
+        let holder = |doc: &mut Document, entries: &[(&[u8], ObjRef)]| {
+            let xo = Dict::from_iter(entries.iter().map(|(k, r)| (k.to_vec(), Object::Ref(*r))));
+            doc.add(Object::Dict(Dict::from_iter([(
+                b"Resources".to_vec(),
+                Object::Dict(Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo))])),
+            )])))
+        };
+        let empty_holder = doc.add(Object::Dict(Dict::new()));
+        let combined = holder(&mut doc, &[(b"F1", f1), (b"F2", f2)]);
+        let two_plain = holder(&mut doc, &[(b"F2", f2), (b"F3", f3)]);
+        let h1 = holder(&mut doc, &[(b"F1", f1)]);
+        let h2 = holder(&mut doc, &[(b"F2", f2)]);
+        let h_gs = holder(&mut doc, &[(b"FG", f_gs)]);
+        let bad_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"D".to_vec(), Object::Ref(doomed))])))]);
+        let bad_form = unknown_filter_form(&mut doc, Some(bad_res));
+        let h_bad = holder(&mut doc, &[(b"Bad", bad_form)]);
+        let doomed_set = HashSet::from([doomed]);
+
+        // Non-budget filter failure maps to CosError rather than past_allowance.
+        assert!(matches!(unlink_from_forms_with(&mut doc.clone(), &[h_bad], &doomed_set, &[], DecodeBudget::page), Err(RedactError::Cos(_))));
+
+        // Byte budget smaller than form content returns past_allowance refusal.
+        let err = unlink_from_forms_with(&mut doc.clone(), &[h2], &doomed_set, &[], || DecodeBudget::new(4, 4)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref m) if m.contains("what one page may read")), "{err:?}");
+
+        // Shared holder budget fails in prune_doomed_xobjects at 12 B (8+8 > 12) and in prune_retired_properties at 20 B (8+8+8 > 20).
+        let err = unlink_from_forms_with(&mut doc.clone(), &[h1], &doomed_set, std::slice::from_ref(&prop), || DecodeBudget::new(12, 4)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(_)), "{err:?}");
+        let err = unlink_from_forms_with(&mut doc.clone(), &[h1], &doomed_set, std::slice::from_ref(&prop), || DecodeBudget::new(20, 4)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref m) if m.contains("what one page may read")), "{err:?}");
+
+        // Shared holder budget also governs prune_retired_extgstates (8 + 8 > 12 fails, 16 succeeds and removes ExtGState).
+        let err = unlink_from_forms_with(&mut doc.clone(), &[h_gs], &doomed_set, &[], || DecodeBudget::new(12, 4)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref m) if m.contains("what one page may read")), "{err:?}");
+        let mut gs_doc = doc.clone();
+        unlink_from_forms_with(&mut gs_doc, &[h_gs], &doomed_set, &[], || DecodeBudget::new(16, 4)).unwrap();
+        let Object::Stream(s) = &*gs_doc.get(f_gs) else { panic!("form") };
+        assert!(s.dict.get(b"Resources").unwrap().as_dict().unwrap().get(b"ExtGState").is_none());
+
+        // Combined holder exceeds the per-holder allowance; separate holders (including a resource-less holder) isolate allowances.
+        let err =
+            unlink_from_forms_with(&mut doc.clone(), &[combined], &doomed_set, std::slice::from_ref(&prop), || DecodeBudget::new(24, 2)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(_)), "{err:?}");
+        let err = unlink_from_forms_with(&mut doc.clone(), &[two_plain], &doomed_set, &[], || DecodeBudget::new(64, 1)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref m) if m.contains("allowance")), "{err:?}");
+
+        // Property-only retirement (no doomed XObjects) still marks the form dirty and removes Properties.
+        let mut prop_only = doc.clone();
+        unlink_from_forms_with(&mut prop_only, &[h2], &HashSet::new(), std::slice::from_ref(&prop), DecodeBudget::page).unwrap();
+        let Object::Stream(s) = &*prop_only.get(f2) else { panic!("form") };
+        assert!(s.dict.get(b"Resources").unwrap().as_dict().unwrap().get(b"Properties").is_none());
+
+        unlink_from_forms_with(&mut doc, &[empty_holder, h1, h2], &doomed_set, std::slice::from_ref(&prop), || DecodeBudget::new(24, 2)).unwrap();
+        for f in [f1, f2] {
+            let Object::Stream(s) = &*doc.get(f) else { panic!("form") };
+            let res = s.dict.get(b"Resources").unwrap().as_dict().unwrap();
+            assert!(res.get(b"XObject").unwrap().as_dict().unwrap().get(b"D").is_none());
+            assert!(res.get(b"Properties").is_none());
+        }
     }
 
     #[test]
@@ -956,19 +1125,50 @@ mod tests {
         assert!(res.get(b"ExtGState").unwrap().as_dict().unwrap().get(b"GS1").is_some());
 
         // prune_retired_extgstates: GS1 still used -> returns Ok(false).
-        let pruned = prune_retired_extgstates(&doc, &mut res, &[b"GS1".to_vec()], &[vec![b"/GS1 gs".to_vec()]], &[Some(0)]).unwrap();
+        let gs1_ops = [b"/GS1 gs".to_vec()];
+        let gs2_ops = [b"/GS2 gs".to_vec()];
+        let bad_ops = [b"/Bad Do".to_vec()];
+        let pruned = prune_retired_extgstates(
+            &doc,
+            &mut res,
+            &[b"GS1".to_vec()],
+            &mut [ContentScan { content: &gs1_ops, budget: &mut DecodeBudget::page(), page: Some(0) }],
+        )
+        .unwrap();
         assert!(!pruned);
 
         // prune_retired_extgstates: GS1 pruned while GS2 remains -> updates ExtGState dict.
-        let pruned = prune_retired_extgstates(&doc, &mut res, &[b"GS1".to_vec()], &[vec![b"/GS2 gs".to_vec()]], &[Some(0)]).unwrap();
+        let pruned = prune_retired_extgstates(
+            &doc,
+            &mut res,
+            &[b"GS1".to_vec()],
+            &mut [ContentScan { content: &gs2_ops, budget: &mut DecodeBudget::page(), page: Some(0) }],
+        )
+        .unwrap();
         assert!(pruned);
         let remaining = res.get(b"ExtGState").unwrap().as_dict().unwrap();
         assert!(remaining.get(b"GS1").is_none() && remaining.get(b"GS2").is_some());
 
         // prune_retired_extgstates: resource_ops error maps both Some(page) and None.
         res.set(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Bad".to_vec(), Object::Ref(bad_form))])));
-        assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[Some(0)]).is_err());
-        assert!(prune_retired_extgstates(&doc, &mut res, &[b"GS2".to_vec()], &[vec![b"/Bad Do".to_vec()]], &[None]).is_err());
+        assert!(
+            prune_retired_extgstates(
+                &doc,
+                &mut res,
+                &[b"GS2".to_vec()],
+                &mut [ContentScan { content: &bad_ops, budget: &mut DecodeBudget::page(), page: Some(0) }],
+            )
+            .is_err()
+        );
+        assert!(
+            prune_retired_extgstates(
+                &doc,
+                &mut res,
+                &[b"GS2".to_vec()],
+                &mut [ContentScan { content: &bad_ops, budget: &mut DecodeBudget::page(), page: None }],
+            )
+            .is_err()
+        );
     }
 }
 
@@ -998,6 +1198,7 @@ mod unlink_forms_cov_tests {
             holders.push(doc.add(Object::Dict(Dict::from_iter([(b"Resources".to_vec(), Object::Dict(res))]))));
         }
         let doomed = HashSet::from([ObjRef::new(1, 0)]);
+        unlink_from_forms(&mut doc, &holders[..20_000], &doomed, &[]).unwrap();
         let err = unlink_from_forms(&mut doc, &holders, &doomed, &[]).unwrap_err();
         assert_eq!(err, RedactError::Refused("the forms the document's resources draw are more than can be followed".into()));
     }
