@@ -104,8 +104,10 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if (font.glyf().is_err() && font.cff().is_err()) || font.head().is_err() || font.hhea().is_err() || font.hmtx().is_err() {
         return Err("the selected font has no usable TrueType/CFF outlines and metrics".into());
     }
+    // Restricted (0x0002) | preview/print-only (0x0004) | bitmap-only (0x0200).
+    const DISALLOWED_FS_TYPE: u16 = 0x0206;
     match font.os2() {
-        Ok(t) if t.fs_type() & (0x0002 | 0x0004 | 0x0200) != 0 => {
+        Ok(t) if t.fs_type() & DISALLOWED_FS_TYPE != 0 => {
             return Err("this font's embedding permissions prohibit editable outline embedding".into());
         }
         Err(err) if !matches!(err, skrifa::raw::ReadError::TableIsMissing(_)) => {

@@ -168,8 +168,8 @@ pub fn field_actions(doc: &Document, name: &str) -> Result<Vec<(Trigger, FieldAc
 
 /// Most chained actions [`field_action_chains`] walks per trigger.
 const MAX_CHAIN: usize = 1000;
-/// Most `/Next` nodes popped per trigger, bounding nested or non-action array bombs.
-const MAX_CHAIN_STEPS: usize = MAX_CHAIN * 4;
+/// Most `/Next` nodes popped per trigger (4x `MAX_CHAIN`), bounding nested or non-action array bombs.
+const MAX_CHAIN_STEPS: usize = 4_000;
 
 /// How many actions follow `action` through `/Next` (a dictionary or an array of them, each with
 /// its own `/Next`), counting each object once.

@@ -274,5 +274,46 @@ mod tests {
         move_in_tab_order(&mut doc, "note", false).unwrap();
         let updated = doc.get(annots_ref).as_array().cloned().unwrap();
         assert_eq!(updated, vec![Object::Ref(w2_ref), Object::Ref(w1_ref), Object::Ref(text_ref)]);
+
+        // Row and Column half-extent grouping boundaries (kills `<`/`<=`, `-`/`/`/`+`, `/`/`%`/`*`).
+        let mk_widget = |doc: &mut Document, name: &str, r: [i64; 4]| {
+            let mut d = Dict::new();
+            d.set(b"FT".to_vec(), Object::name("Tx"));
+            d.set(b"Subtype".to_vec(), Object::name("Widget"));
+            d.set(b"T".to_vec(), PdfString::text(name));
+            d.set(b"Rect".to_vec(), Object::Array(r.into_iter().map(Object::Int).collect()));
+            doc.add(Object::Dict(d))
+        };
+        // Row: r0 top=120 h=20 (half=10); r1 top=111 (diff=9 < 10, x=50 < 200 -> groups with r0 and sorts first);
+        // r2 top=110 (diff=10 == half, x=10 -> separate row, stays last).
+        let r0 = mk_widget(&mut doc, "r0", [200, 100, 220, 120]);
+        let r1 = mk_widget(&mut doc, "r1", [50, 91, 70, 111]);
+        let r2 = mk_widget(&mut doc, "r2", [10, 90, 30, 110]);
+        doc.update_dict(page_ref, |d| {
+            d.set(b"Tabs".to_vec(), Object::name("R"));
+            d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(r0), Object::Ref(r1), Object::Ref(r2)]));
+        })
+        .unwrap();
+        doc.update_dict(af_ref, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(r0), Object::Ref(r1), Object::Ref(r2)]))).unwrap();
+        let mut row_fields = crate::fields(&doc);
+        row_fields.sort_by_key(|f| f.widgets[0].tab);
+        let row_names: Vec<&str> = row_fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(row_names, vec!["r1", "r0", "r2"]);
+
+        // Column: c0 left=100 w=20 (half=10); c1 left=109 (diff=9 < 10, top=220 > 70 -> groups with c0 and sorts first);
+        // c2 left=110 (diff=10 == half, top=320 -> separate column, stays last).
+        let c0 = mk_widget(&mut doc, "c0", [100, 50, 120, 70]);
+        let c1 = mk_widget(&mut doc, "c1", [109, 200, 129, 220]);
+        let c2 = mk_widget(&mut doc, "c2", [110, 300, 130, 320]);
+        doc.update_dict(page_ref, |d| {
+            d.set(b"Tabs".to_vec(), Object::name("C"));
+            d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(c0), Object::Ref(c1), Object::Ref(c2)]));
+        })
+        .unwrap();
+        doc.update_dict(af_ref, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(c0), Object::Ref(c1), Object::Ref(c2)]))).unwrap();
+        let mut col_fields = crate::fields(&doc);
+        col_fields.sort_by_key(|f| f.widgets[0].tab);
+        let col_names: Vec<&str> = col_fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(col_names, vec!["c1", "c0", "c2"]);
     }
 }

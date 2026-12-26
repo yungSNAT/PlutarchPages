@@ -213,7 +213,7 @@ fn wraps_into(prev: &[Run], next: &[Run], [left, right]: [f64; 2]) -> bool {
     let (Some(last), Some(first)) = (prev.last(), next.first()) else { return false };
     let (a, b) = (last.block, first.block);
     let size = a.size;
-    let alike = size.is_finite() && size > 0.0 && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
+    let alike = size.is_finite() && (a.size - b.size).abs() <= 0.5 && a.rotation.abs() <= 0.1 && b.rotation.abs() <= 0.1;
     if !alike || a.rect[3] - a.rect[1] > ONE_LINE * size || on_one_line(a.rect, b.rect) || list_item(&first.text) || ends_sentence(&last.text) {
         return false;
     }
@@ -254,6 +254,30 @@ mod tests {
         let same_line = [Run { text: b_same.text.clone(), block: &b_same }];
         assert!(wraps_into(&prev, &below, [72.0, 540.0]));
         assert!(!wraps_into(&prev, &same_line, [72.0, 540.0]));
+
+        // Zero font size rejected (`size > 0.0` vs `>=`); exact `ONE_LINE * size` height wraps while
+        // `+ 0.1` over does not (`>` vs `>=`/`==` and `-` vs `/`).
+        let mut zero_prev = mk_block("zero size", [72.0, 700.0, 540.0, 700.0]);
+        zero_prev.size = 0.0;
+        let mut zero_next = mk_block("next zero", [72.0, 700.0, 220.0, 700.0]);
+        zero_next.size = 0.0;
+        assert!(!wraps_into(
+            &[Run { text: zero_prev.text.clone(), block: &zero_prev }],
+            &[Run { text: zero_next.text.clone(), block: &zero_next }],
+            [72.0, 540.0]
+        ));
+
+        // Exact `ONE_LINE * size` height (`16.0` at size `10.0`, exact in f64) wraps while `+ 0.1`
+        // over does not (`>` vs `>=`/`==` and `-` vs `/`).
+        let mut b_exact = mk_block("exact one-line height", [72.0, 700.0, 540.0, 716.0]);
+        b_exact.size = 10.0;
+        let mut b_over = mk_block("over one-line height", [72.0, 700.0, 540.0, 716.1]);
+        b_over.size = 10.0;
+        let mut b_next10 = mk_block("next line below", [72.0, 688.0, 220.0, 698.0]);
+        b_next10.size = 10.0;
+        let next10 = [Run { text: b_next10.text.clone(), block: &b_next10 }];
+        assert!(wraps_into(&[Run { text: b_exact.text.clone(), block: &b_exact }], &next10, [72.0, 540.0]));
+        assert!(!wraps_into(&[Run { text: b_over.text.clone(), block: &b_over }], &next10, [72.0, 540.0]));
     }
 
     #[test]

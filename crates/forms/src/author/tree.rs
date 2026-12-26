@@ -410,7 +410,8 @@ pub(super) fn free_name(existing: &[Field], held: &[String], base: &str) -> Stri
             }
         }
     }
-    let n = (1..=u64::MAX).find(|n| !taken.contains(n)).unwrap_or(1);
+    let limit = (taken.len() as u64).saturating_add(1);
+    let n = (1..=limit).find(|n| !taken.contains(n)).unwrap_or(1);
     format!("{base}{n}")
 }
 
