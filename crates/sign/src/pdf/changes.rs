@@ -1498,7 +1498,7 @@ mod tests {
             &doc,
             &old,
             &Object::Array(vec![Object::Int(1), Object::Int(2)]),
-            &Object::Array(vec![Object::Array(vec![]), Object::Int(1), Object::Int(3), Object::Int(2)]),
+            &Object::Array(vec![Object::Real(f64::NAN), Object::Int(1), Object::Int(3), Object::Int(2)]),
             0
         ));
         assert!(!only_grew(
