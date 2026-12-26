@@ -783,12 +783,12 @@ mod tests {
         for _ in 0..256 {
             ops.push_str("Q ");
         }
-        // 2. 255 BMC + 1 outer BDC fills marks to MAX_SAVED (256), so an extra BMC and a nested
-        //    BDC (MCID 1) are untracked and do not collect a separate bbox for Figure 2.
+        // 2. 255 BMC + 1 outer BDC fills marks to MAX_SAVED (256), so the 257th mark (MCID 1)
+        //    is untracked and does not collect a separate bbox for Figure 2.
         for _ in 0..255 {
             ops.push_str("/Span BMC ");
         }
-        ops.push_str("/Extra BMC /Figure << /MCID 1 >> BDC 0 0 5 5 re f EMC EMC ");
+        ops.push_str("/Figure << /MCID 1 >> BDC 0 0 5 5 re f EMC ");
         for _ in 0..255 {
             ops.push_str("EMC ");
         }
