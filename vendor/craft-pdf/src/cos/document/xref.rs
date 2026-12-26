@@ -90,15 +90,7 @@ impl XrefSection {
         }
     }
 
-    pub(super) fn lookup(&self, num: u32, file: &[u8]) -> Option<XrefEntry> {
-        let after = self.ranges.partition_point(|range| range.start <= num);
-        let range = self.ranges.get(after.checked_sub(1)?)?;
-        let end = u64::from(range.start).checked_add(u64::from(range.count))?;
-        if u64::from(num) >= end {
-            return None;
-        }
-        let row = usize::try_from(num.checked_sub(range.start)?).ok()?;
-        let offset = range.offset.checked_add(row.checked_mul(range.stride)?)?;
+    fn parse_row(&self, file: &[u8], offset: usize) -> Option<XrefEntry> {
         match &self.data {
             XrefSectionData::Table => {
                 let mut lexer = Lexer::new(file, offset);
@@ -149,6 +141,37 @@ impl XrefSection {
         }
     }
 
+    pub(super) fn lookup(&self, num: u32, file: &[u8]) -> Option<XrefEntry> {
+        let after = self.ranges.partition_point(|range| range.start <= num);
+        let range = self.ranges.get(after.checked_sub(1)?)?;
+        let end = u64::from(range.start).checked_add(u64::from(range.count))?;
+        if u64::from(num) >= end {
+            return None;
+        }
+        let row = usize::try_from(num.checked_sub(range.start)?).ok()?;
+        let offset = range.offset.checked_add(row.checked_mul(range.stride)?)?;
+        self.parse_row(file, offset)
+    }
+
+    pub(super) fn for_each_entry(&self, file: &[u8], mut f: impl FnMut(u32, XrefEntry)) {
+        for range in &self.ranges {
+            let available = match &self.data {
+                XrefSectionData::Table => range.count as usize,
+                XrefSectionData::Stream { bytes, widths } => {
+                    let row_width = widths.iter().sum::<usize>();
+                    bytes.len().saturating_sub(range.offset).checked_div(row_width).unwrap_or(0)
+                }
+            };
+            for i in 0..available.min(range.count as usize) {
+                let Some(num) = u32::try_from(i).ok().and_then(|i| range.start.checked_add(i)) else { continue };
+                let Some(offset) = i.checked_mul(range.stride).and_then(|delta| range.offset.checked_add(delta)) else { continue };
+                if let Some(entry) = self.parse_row(file, offset) {
+                    f(num, entry);
+                }
+            }
+        }
+    }
+
     pub(super) fn numbers(&self) -> impl Iterator<Item = u32> + '_ {
         self.ranges.iter().flat_map(|range| {
             let available = match &self.data {
@@ -174,13 +197,6 @@ impl XrefRevisionSection {
         match primary {
             None | Some(XrefEntry::Free { .. }) => hybrid.or(primary),
             entry => entry,
-        }
-    }
-
-    fn extend_numbers(&self, numbers: &mut Vec<u32>) {
-        self.primary.extend_numbers(numbers);
-        if let Some(hybrid) = &self.hybrid {
-            hybrid.extend_numbers(numbers);
         }
     }
 }
@@ -218,11 +234,20 @@ impl XrefIndex {
         match self {
             Self::Materialized(entries, _) => entries.as_ref().clone(),
             Self::Compact { revisions, .. } => {
-                let mut numbers = Vec::new();
-                for revision in revisions {
-                    revision.extend_numbers(&mut numbers);
+                let mut map = BTreeMap::new();
+                for revision in revisions.iter().rev() {
+                    revision.primary.for_each_entry(file, |num, entry| {
+                        map.insert(num, entry);
+                    });
+                    if let Some(hybrid) = &revision.hybrid {
+                        hybrid.for_each_entry(file, |num, entry| {
+                            if !matches!(revision.primary.lookup(num, file), Some(XrefEntry::InFile { .. } | XrefEntry::InStream { .. })) {
+                                map.insert(num, entry);
+                            }
+                        });
+                    }
                 }
-                numbers.into_iter().filter_map(|num| self.lookup(num, file).map(|entry| (num, entry))).collect()
+                map
             }
         }
     }
@@ -244,18 +269,14 @@ impl XrefIndex {
                     && revision.hybrid.is_none()
                 {
                     let mut numbers = Vec::with_capacity(revision.primary.row_count);
-                    revision.primary.extend_numbers(&mut numbers);
-                    numbers.retain(|num| self.lookup(*num, file).is_some_and(|entry| !matches!(entry, XrefEntry::Free { .. })));
+                    revision.primary.for_each_entry(file, |num, entry| {
+                        if !matches!(entry, XrefEntry::Free { .. }) {
+                            numbers.push(num);
+                        }
+                    });
                     return numbers;
                 }
-                let mut numbers = Vec::new();
-                for revision in revisions {
-                    revision.extend_numbers(&mut numbers);
-                }
-                numbers.sort_unstable();
-                numbers.dedup();
-                numbers.retain(|num| self.lookup(*num, file).is_some_and(|entry| !matches!(entry, XrefEntry::Free { .. })));
-                numbers
+                self.to_map(file).into_iter().filter_map(|(num, entry)| (!matches!(entry, XrefEntry::Free { .. })).then_some(num)).collect()
             }
         }
     }
