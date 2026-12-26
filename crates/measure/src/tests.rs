@@ -882,3 +882,10 @@ fn do_skips_images_and_walks_a_direct_form() {
     assert!(!g.truncated);
     assert_eq!(g.segment_count(), 1);
 }
+
+#[test]
+fn missing_page_returns_error() {
+    let doc = fixture("", "", &[]);
+    let err = scale_at(&doc, 5, [0.0, 0.0]).unwrap_err();
+    assert!(err.to_string().contains("measurement page does not exist"), "{err}");
+}

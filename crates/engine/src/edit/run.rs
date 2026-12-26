@@ -1000,7 +1000,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let rect = match rect {
                 Some(r) => *r,
                 None => {
-                    let p = pdfcraft_model::pages(doc).swap_remove(*page);
+                    let p = pdfcraft_model::page_at(doc, *page).ok_or(EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(*page)))?;
                     let (pw, ph) = p.display_size(doc);
                     let k = ((pw * 0.8) / natural.0).min((ph * 0.8) / natural.1).min(1.0);
                     let (w, h) = (natural.0 * k, natural.1 * k);
@@ -1319,6 +1319,12 @@ mod recolour_tests {
                 .obj("<< /Type /Page /Parent 2 0 R >>")
                 .build(),
         );
+        let mut cos_auto = pdfcraft_cos::Document::open(Arc::clone(&blank_pdf)).unwrap();
+        assert!(matches!(
+            run_edit(&mut cos_auto, &Edit::AddImage { page: 9, name: "a.png".into(), bytes: png.clone(), rect: None }, &mut cx),
+            Err(crate::EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(9)))
+        ));
+        run_edit(&mut cos_auto, &Edit::AddImage { page: 0, name: "a.png".into(), bytes: png.clone(), rect: None }, &mut cx).unwrap();
         let mut cos = pdfcraft_cos::Document::open(blank_pdf).unwrap();
         run_edit(&mut cos, &Edit::AddImage { page: 0, name: "a.png".into(), bytes: png.clone(), rect: Some([20.0, 20.0, 80.0, 60.0]) }, &mut cx)
             .unwrap();

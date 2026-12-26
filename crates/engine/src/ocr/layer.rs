@@ -41,7 +41,7 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
         pdfcraft_edit::stamp(doc, page, "OCR", pdfcraft_ocr::text_layer(words, &pdfcraft_fonts::TextPlan::default()))?;
         return Ok(());
     }
-    let p = pdfcraft_model::pages(doc).get(page).cloned().ok_or_else(|| EditError::Invalid("OCR page does not exist".into()))?;
+    let p = pdfcraft_model::page_at(doc, page).ok_or_else(|| EditError::Invalid("OCR page does not exist".into()))?;
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let chars: Vec<char> = words.iter().flat_map(|w| w.text.chars()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -142,4 +142,20 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
     content.push_str("ET\nQ\nEMC\n");
     pdfcraft_edit::stamp(doc, page, "OCR", content.into_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_latin_ocr_on_missing_page_returns_error() {
+        let mut doc = Document::new_empty();
+        let word =
+            PlacedWord {
+                text: "日本語".into(), origin: [10.0, 10.0], across: [20.0, 0.0], up: [0.0, 12.0], confidence: None, source: "ocrs".into()
+            };
+        let err = add_text(&mut doc, 5, &[word]).unwrap_err();
+        assert!(err.to_string().contains("OCR page does not exist"), "{err}");
+    }
 }
