@@ -14,9 +14,21 @@ param(
   [Parameter(Mandatory)] [string] $Path,
   [Parameter(Mandatory)] [string] $ExpectedVersion,
   [string] $PreviousPath,
-  [string] $PreviousVersion
+  [string] $PreviousVersion,
+  [string] $StageLog
 )
 $ErrorActionPreference = 'Stop'
+$stageLogPath = if ($StageLog) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StageLog) } else { '' }
+function Write-Stage([string] $Message) {
+  $line = "[$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))] $Message"
+  Write-Output $line
+  if ($stageLogPath) {
+    $dir = Split-Path -Parent $stageLogPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void] (New-Item -ItemType Directory -Path $dir -Force) }
+    [System.IO.File]::AppendAllText($stageLogPath, "$line`n", [System.Text.UTF8Encoding]::new($false))
+  }
+}
+try {
 if ([bool] $PreviousPath -ne [bool] $PreviousVersion) { throw '-PreviousPath and -PreviousVersion go together' }
 # MajorUpgrade allows same-version upgrades, so this would pass without showing a version change.
 if ($PreviousVersion -eq $ExpectedVersion) { throw "Upgrading from $PreviousVersion to itself tests nothing" }
@@ -130,34 +142,34 @@ function Uninstall-AndCheck {
   if ($products.Count -ne 0) { throw "The uninstall left products: $($products -join ', ')" }
 }
 
-Write-Output 'Installing'
+Write-Stage 'Installing'
 Invoke-Msi @('/i', "`"$msi`"", '/qn', '/norestart')
 Assert-Installed
 $freshProduct = Get-OnlyProduct
 $fresh = @(Get-InstallState)
 
-Write-Output 'Checking the CLI version'
+Write-Stage 'Checking the CLI version'
 Assert-CliVersion $ExpectedVersion
 
-Write-Output 'Starting and stopping the app'
+Write-Stage 'Starting and stopping the app'
 $title = Test-App
 
-Write-Output 'Uninstalling'
+Write-Stage 'Uninstalling'
 Uninstall-AndCheck
-Write-Output "PASS installed, ran $ExpectedVersion, showed the window '$title' and uninstalled."
+Write-Stage "PASS installed, ran $ExpectedVersion, showed the window '$title' and uninstalled."
 
 if (-not $PreviousPath) { return }
 
 # You only install twice: this second pass is the one a user who already has the app gets.
 $previous = (Resolve-Path -LiteralPath $PreviousPath).Path
-Write-Output "Installing $PreviousVersion"
+Write-Stage "Installing $PreviousVersion"
 Invoke-Msi @('/i', "`"$previous`"", '/qn', '/norestart')
 Assert-Installed
 Assert-CliVersion $PreviousVersion
 $oldProduct = Get-OnlyProduct
 $oldVersion = $installer.ProductInfo($oldProduct, 'VersionString')
 
-Write-Output "Upgrading to $ExpectedVersion"
+Write-Stage "Upgrading to $ExpectedVersion"
 Invoke-Msi @('/i', "`"$msi`"", '/qn', '/norestart')
 Assert-Installed
 Assert-CliVersion $ExpectedVersion
@@ -166,16 +178,21 @@ $newVersion = $installer.ProductInfo($newProduct, 'VersionString')
 if ($newProduct -ne $freshProduct) { throw "Installed product is $newProduct, expected $freshProduct" }
 if ($newVersion -eq $oldVersion) { throw "The installed version is still $oldVersion" }
 
-Write-Output 'Comparing with the fresh install'
+Write-Stage 'Comparing with the fresh install'
 $difference = @(Compare-Object $fresh @(Get-InstallState))
 if ($difference.Count -ne 0) {
   $lines = $difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }
   throw "The upgrade differs from a fresh install (=> only after the upgrade):`n$($lines -join "`n")"
 }
 
-Write-Output 'Starting and stopping the upgraded app'
+Write-Stage 'Starting and stopping the upgraded app'
 $title = Test-App
 
-Write-Output 'Uninstalling the upgrade'
+Write-Stage 'Uninstalling the upgrade'
 Uninstall-AndCheck
-Write-Output "PASS upgraded $oldVersion to $newVersion, ran it, showed the window '$title' and uninstalled."
+Write-Stage "PASS upgraded $oldVersion to $newVersion, ran it, showed the window '$title' and uninstalled."
+} catch {
+  $msg = $_.Exception.Message
+  try { Write-Stage "FAIL: $msg" } catch {}
+  throw
+}

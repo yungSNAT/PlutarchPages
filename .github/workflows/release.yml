@@ -1,18 +1,21 @@
 name: Release
 
-# Builds unsigned Windows, Linux, macOS, FreeBSD and web packages. A push to `release` also drafts
-# the GitHub release; publishing the draft is a person's decision. A push to `ryan/release-*` is a
-# dry run: it builds and tests the same packages and drafts nothing. A manual run is a dry run too,
-# and `targets` limits it to the packages being worked on, as each full run takes 300 to 700
-# runner-minutes (macOS counted at 10). Before pushing to `release`, make one full dry run of the
-# commit: a push to `ryan/release-*`, or a manual run with `targets` empty.
+# Builds unsigned Windows, Linux, macOS, FreeBSD and web packages plus a validated SPDX-2.3 SBOM.
+# Pushing a signed `v*` tag builds and tests every target, signs all assets with Sigstore, attests
+# build provenance and the SBOM against `refs/tags/v*`, and drafts the GitHub release; publishing
+# the draft is a maintainer decision. A push to `ryan/release-*` is a dry run: it builds and tests
+# the same packages and SBOM and drafts nothing. A manual run is a dry run too, and `targets` limits
+# it to the packages being worked on, as each full run takes 300 to 700 runner-minutes (macOS
+# counted at 10). Before tagging a release, make one full dry run of the commit: a push to
+# `ryan/release-*`, or a manual run with `targets` empty.
 on:
-  # A nightly dry run on main: every release build except macOS, nothing signed or released
+  # A nightly dry run on main: every release build, nothing signed or released
   # (craft-common-actions release.yml `dry-run`). Finds release-only breakage before release day.
   schedule:
     - cron: "20 2 * * *"
   push:
-    branches: [release, "ryan/release-*"]
+    branches: ["ryan/release-*"]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -53,16 +56,17 @@ jobs:
       # The selected targets, separated by spaces.
       targets: ${{ steps.resolve.outputs.targets }}
     steps:
-      # A push to release builds and drafts only a commit whose ci.yml run on a push to main passed,
-      # so an untested commit can't reach a release. Every build job needs this one. Dry runs skip it.
+      # A push to a v* tag builds and drafts only a commit whose ci.yml run on a push to main
+      # passed, so an untested commit can't reach a release. Every build job needs this one. Dry
+      # runs skip it.
       - name: Require a passing ci.yml run on main for this commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$GITHUB_SHA" --jq .total_count)
           if [ "$passed" -lt 1 ]; then
-            echo "::error::$GITHUB_SHA has no passing ci.yml run on main. Push a commit from main once its CI passes, or rerun this workflow after it does."
+            echo "::error::$GITHUB_SHA has no passing ci.yml run on main. Tag a commit from main once its CI passes, or rerun this workflow after it does."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,6 +77,9 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_TARGETS: ${{ inputs.targets }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           all="windows linux macos riscv64 freebsd web"
           read -ra targets <<<"${INPUT_TARGETS//,/ }"
@@ -89,6 +96,10 @@ jobs:
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           if [[ ! "$v" =~ $semver ]]; then
             echo "::error::'$v' is not a version like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF" == refs/tags/v* ]] && [ "$REF_NAME" != "v$v" ]; then
+            echo "::error::Tag $REF_NAME does not match Cargo.toml version v$v."
             exit 1
           fi
           case "$v" in *-*) pre=true ;; *) pre=false ;; esac
@@ -224,7 +235,16 @@ jobs:
               PreviousVersion = $env:UPGRADE_FROM
             }
           }
-          ./packaging/windows/test-install.ps1 -Path "dist/release/pdfcraft-$env:VERSION-windows-x64.msi" -ExpectedVersion $env:VERSION @upgrade
+          $stageLog = Join-Path $env:RUNNER_TEMP 'windows-install-stage.log'
+          ./packaging/windows/test-install.ps1 -Path "dist/release/pdfcraft-$env:VERSION-windows-x64.msi" -ExpectedVersion $env:VERSION -StageLog $stageLog @upgrade
+      - name: Upload install-test stage log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-install-stage-log
+          path: ${{ runner.temp }}/windows-install-stage.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   linux:
     name: Linux ${{ matrix.arch }}
@@ -775,11 +795,48 @@ jobs:
           path: dist/release/*
           if-no-files-found: error
 
+  # Generates a repository source-tree SPDX-2.3 SBOM on dry runs and releases alike.
+  sbom:
+    name: Generate SPDX SBOM
+    needs: [version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          syft-version: v1.51.0
+          output-file: pdfcraft-v${{ needs.version.outputs.version }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Verify SPDX SBOM structure
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sbom="pdfcraft-v${VERSION}.spdx.json"
+          jq -e '(.spdxVersion == "SPDX-2.3") and (.SPDXID | type == "string" and length > 0) and (.packages | type == "array" and length > 0)' "$sbom" > /dev/null
+          size=$(wc -c < "$sbom")
+          if [ "$size" -gt 16777216 ]; then
+            echo "::error::SBOM $sbom is $size bytes, exceeding the 16 MiB attestation limit"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: pdfcraft-v${{ needs.version.outputs.version }}.spdx.json
+          if-no-files-found: error
+          retention-days: 7
+
   # Runs on dry runs too, which never reach the draft job: a missing or stray file fails here first.
   # A run limited by `targets` skips it, as its build jobs are skipped.
   assets:
     name: Check the package list
-    needs: [version, windows, windows-install, linux, macos, flatpak, arch, linux-riscv64, freebsd, web]
+    needs: [version, windows, windows-install, linux, macos, flatpak, arch, linux-riscv64, freebsd, web, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -788,7 +845,11 @@ jobs:
           pattern: release-*
           path: artifacts
           merge-multiple: true
-      - name: Compare with the 30 expected packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom
+      - name: Compare with the 30 expected packages and verify SBOM
         working-directory: artifacts
         shell: bash
         env:
@@ -814,15 +875,16 @@ jobs:
           find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort >"$RUNNER_TEMP/built"
           diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/built"
           wc -l <"$RUNNER_TEMP/built"
+          test -s "../sbom/pdfcraft-v${VERSION}.spdx.json"
 
   draft:
     name: Draft GitHub release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/release'
-    needs: [version, assets]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, assets, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      attestations: write # Record a provenance attestation for each release file.
+      attestations: write # Record provenance and SBOM attestations for each release file.
       contents: write
       id-token: write # Obtain the OIDC identity that signs the release assets and attestations.
     steps:
@@ -831,6 +893,10 @@ jobs:
           pattern: release-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: sbom
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign assets and create or replace the draft
@@ -849,20 +915,25 @@ jobs:
           if [ "$found" != 0 ]; then
             tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha)"
             if [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "::error::Tag $tag is at $tagged, not this commit. Bump the version before pushing to release."
+              echo "::error::Tag $tag is at $tagged, not this commit. Bump the version before tagging."
               exit 1
             fi
           fi
           if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "$draft" != "true" ]; then
-              echo "::error::$tag is already published. Bump the version before pushing to release."
+              echo "::error::$tag is already published. Bump the version before tagging."
               exit 1
             fi
             gh release delete "$tag" --yes
           fi
-          sha256sum -- * | tee SHA256SUMS.txt
-          # Keyless Sigstore bundles cover SHA256SUMS.txt and every release package; they do not
-          # replace native Windows Authenticode or macOS Developer ID signing/notarisation.
+          mkdir -p ../packages
+          ln -f -- pdfcraft-* ../packages/
+          cp "../sbom/pdfcraft-v${VERSION}.spdx.json" "pdfcraft-v${VERSION}.spdx.json"
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS.txt"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          # Keyless Sigstore bundles cover SHA256SUMS.txt, the SPDX SBOM and every release package;
+          # they do not replace native Windows Authenticode or macOS Developer ID signing/notarisation.
           # Bounded per-blob retries absorb transient Rekor HTTP 5xx errors without ever skipping signing.
           sign_blob_retry() {
             local target="$1"
@@ -890,9 +961,14 @@ jobs:
           gh release create "$tag" --draft "${pre[@]}" --target "$GITHUB_SHA" \
             --title "PlutarchPages v$VERSION" --generate-notes -- *
       # Runs after the draft exists, so a run stopped by the tag checks attests nothing. The files
-      # are the draft's assets, SHA256SUMS.txt and .sigstore.json bundles included. If this step
-      # fails, re-run the job before publishing: the draft already exists without attestations.
+      # are the draft's assets, SBOM, SHA256SUMS.txt and .sigstore.json bundles included. If this
+      # step fails, re-run the job before publishing: the draft already exists without attestations.
       - name: Attest release file provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: artifacts/*
+      - name: Attest the repository source-tree SPDX SBOM for release packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: packages/*
+          sbom-path: sbom/pdfcraft-v${{ needs.version.outputs.version }}.spdx.json
