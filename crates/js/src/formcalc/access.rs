@@ -34,15 +34,20 @@ impl Interp<'_> {
     }
 
     /// Descend from every base node under a shared visit budget, charging every inspected node to
-    /// the interpreter's step budget.
+    /// the interpreter's step budget. A search that needs more visits than [`MAX_SOM_VISITS`] is an
+    /// error: what it had found by then would give `Sum` or `Count` a wrong total.
     pub(super) fn descend(&mut self, bases: Vec<usize>, name: &str) -> R<Vec<usize>> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let mut remaining = MAX_SOM_VISITS;
+        // One more than the budget, so that spending it all means a visit too many.
+        let mut remaining = MAX_SOM_VISITS + 1;
         for i in bases {
             let before = remaining;
             let found = descendant_instances_within(self.h, i, name, 0, &mut remaining);
             self.charge((before - remaining) as u64)?;
+            if remaining == 0 {
+                return Err(RAN_TOO_LONG.into());
+            }
             self.gather(&mut out, &mut seen, found)?;
         }
         Ok(out)
@@ -501,7 +506,7 @@ mod tail_cov_tests {
 
     #[test]
     fn descend_shares_visit_budget_and_charges_step_limit() {
-        use crate::formcalc::{RAN_TOO_LONG, parse};
+        use crate::formcalc::{MAX_SOM_VISITS, RAN_TOO_LONG, parse};
         use crate::xfa::{HNode, XfaKind, XfaNode};
 
         let build = |pad_rows: usize, pad_count: usize| {
@@ -532,12 +537,12 @@ mod tail_cov_tests {
             h
         };
 
-        // 19 pad rows (190,000 visits) still find `keep` in both `eval.rs` (`..keep`) and
-        // `access.rs` (`..keep[*]`); 20 pad rows (200,000 visits) exhaust `MAX_SOM_VISITS`.
+        // The rows share one budget. With `keep` as the last visit it allows, `eval.rs` (`..keep`)
+        // and `access.rs` (`..keep[*]`) both find it; one visit more is an error, not a short list.
         let eval_body = parse("row[*]..keep").unwrap();
         let list_body = parse("Count(row[*]..keep[*])").unwrap();
 
-        let mut h_ok = build(19, 10_000);
+        let mut h_ok = build(1, MAX_SOM_VISITS - 1);
         let mut ip = interp(&mut h_ok);
         let (_, v) = ip.block(&eval_body).unwrap();
         let v = ip.deref(v);
@@ -545,12 +550,21 @@ mod tail_cov_tests {
         let (_, c) = ip.block(&list_body).unwrap();
         assert_eq!(ip.to_num(&c), 1.0);
 
-        let mut h_over = build(20, 10_000);
+        let mut h_over = build(1, MAX_SOM_VISITS);
         let mut ip = interp(&mut h_over);
-        let (_, v) = ip.block(&eval_body).unwrap();
-        assert!(matches!(v, Val::Null), "{v:?}");
-        let (_, c) = ip.block(&list_body).unwrap();
-        assert_eq!(ip.to_num(&c), 0.0);
+        assert_eq!(ip.block(&eval_body).err().as_deref(), Some(RAN_TOO_LONG));
+        assert_eq!(ip.block(&list_body).err().as_deref(), Some(RAN_TOO_LONG));
+
+        // `resolveNodes` and `resolveNode` search under the same budget and give the same error.
+        // The first always gives a list, the second the one node it finds.
+        let mut enough = interp(&mut h_ok);
+        for (call, list) in [("xfa.resolveNodes", true), ("$form.resolveNodes", true), ("xfa.resolveNode", false), ("$form.resolveNode", false)] {
+            let body = parse(&format!(r#"{call}("row[*]..keep")"#)).unwrap();
+            assert_eq!(ip.block(&body).err().as_deref(), Some(RAN_TOO_LONG), "{call}");
+            let (_, found) = enough.block(&body).unwrap();
+            assert_eq!(matches!(found, Val::List(_)), list, "{call}");
+            assert_eq!(enough.to_str(&found), "found", "{call}");
+        }
 
         // Descendant visits charge the interpreter's step budget: 30 misses over 1,000 nodes
         // stay well below MAX_STEPS (killing `-` -> `+`), while 6,000 misses exceed it.

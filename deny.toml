@@ -46,9 +46,6 @@ allow-git = [
 [advisories]
 yanked = "warn"
 ignore = [
-    # pdfcraft-sign depends on `rsa` through craft-pkcs7. See ADR-0009 for the
-    # verification path. Recheck the exception when the locked version changes.
-    { id = "RUSTSEC-2023-0071", reason = "rsa is used for verification only (ADR-0009)" },
     # proc-macro-error is unmaintained (no vulnerability). It reaches the tree as a proc macro of
     # winprint's fmt-derive (craft-print's Windows spooler), so it runs at compile time on Windows
     # and is not in the binary.

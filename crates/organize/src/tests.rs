@@ -2844,6 +2844,49 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
 }
 
 #[test]
+fn first_page_dicts_keeps_first_occurrence() {
+    let r1 = ObjRef::new(1, 0);
+    let r2 = ObjRef::new(2, 0);
+    let mut d1 = Dict::new();
+    d1.set(b"Rotate".to_vec(), Object::Int(90));
+    let mut d1_dup = Dict::new();
+    d1_dup.set(b"Rotate".to_vec(), Object::Int(270));
+    let d2 = Dict::new();
+    let all = vec![(r1, d1), (r2, d2), (r1, d1_dup)];
+    let indexed = first_page_dicts(&all);
+    assert_eq!(indexed.len(), 2);
+    assert_eq!(indexed.get(&r1).and_then(|d| d.get(b"Rotate")), Some(&Object::Int(90)));
+    assert_eq!(indexed.get(&r2).and_then(|d| d.get(b"Rotate")), None);
+}
+
+#[test]
+fn replace_pages_handles_multiple_targets_and_inherited_attributes() {
+    let mut doc = open(fixture());
+    for i in 0..3 {
+        let p = pages(&doc).unwrap()[i].obj;
+        doc.update_dict(p, |d| d.set(b"Rotate".to_vec(), Object::Int(270))).unwrap();
+    }
+    let mut src = open(fixture());
+    let src_root = pages_root(&src).unwrap();
+    src.update_dict(src_root, |d| {
+        d.remove(b"Rotate");
+    })
+    .unwrap();
+    let src_p0 = pages(&src).unwrap()[0].obj;
+    src.update_dict(src_p0, |d| d.set(b"Rotate".to_vec(), Object::Int(180))).unwrap();
+    replace_pages(&mut doc, &[2, 0], &src, &[0, 2]).unwrap();
+    let doc = open(write_full(&doc, &SaveOptions::default()).unwrap());
+    assert_eq!(labels(&doc), ["Page 3", "Page 2", "Page 1"]);
+    let p0 = doc.get(pages(&doc).unwrap()[0].obj);
+    let p1 = doc.get(pages(&doc).unwrap()[1].obj);
+    let p2 = doc.get(pages(&doc).unwrap()[2].obj);
+    assert_eq!(p0.as_dict().unwrap().get(b"Rotate"), None);
+    assert_eq!(p1.as_dict().unwrap().get(b"Rotate"), Some(&Object::Int(270)));
+    assert_eq!(p2.as_dict().unwrap().get(b"Rotate"), Some(&Object::Int(180)));
+    assert_eq!(p2.as_dict().unwrap().get(b"MediaBox"), Some(&Object::Array(vec![0.into(), 0.into(), 300.into(), 400.into()])));
+}
+
+#[test]
 fn a_page_becomes_a_form_xobject_upright() {
     let src = open(fixture());
     let mut dst = Document::new_empty();

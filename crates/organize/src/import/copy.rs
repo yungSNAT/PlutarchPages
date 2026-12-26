@@ -45,6 +45,12 @@ pub(super) const WIDGET_KEYS: &[&[u8]] = &[
     b"AF",
 ];
 
+#[cfg(test)]
+thread_local! {
+    /// Full `field_pos` rebuilds performed by [`Copier::rebuild_field_pos`], for O(1) tail-pop tests.
+    static FIELD_REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct Copier<'a> {
     pub(super) src: &'a Document,
     /// Current recursion depth, bounded by [`MAX_COPY_DEPTH`].
@@ -56,6 +62,8 @@ pub(crate) struct Copier<'a> {
     pub(super) annots: Vec<ObjRef>,
     /// Top-level form fields reached through widgets.
     pub(super) fields: Vec<ObjRef>,
+    /// First index of each reference in `fields`, kept in sync across pushes, removals and splits.
+    field_pos: HashMap<ObjRef, usize>,
     /// Optional content groups copied: (source, destination).
     pub(crate) ocgs: Vec<(ObjRef, ObjRef)>,
     /// When only some pages are copied: the annotations on them and the fields above each, the
@@ -66,7 +74,55 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None }
+        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), field_pos: HashMap::new(), ocgs: Vec::new(), kept: None }
+    }
+
+    pub(super) fn push_field(&mut self, field: ObjRef) {
+        let idx = self.fields.len();
+        self.fields.push(field);
+        self.field_pos.entry(field).or_insert(idx);
+    }
+
+    pub(super) fn field_index(&self, field: ObjRef) -> Option<usize> {
+        self.field_pos.get(&field).copied()
+    }
+
+    pub(super) fn remove_field(&mut self, field: ObjRef) {
+        let Some(idx) = self.field_pos.remove(&field) else { return };
+        if idx + 1 == self.fields.len() {
+            self.fields.pop();
+        } else {
+            self.fields.retain(|f| *f != field);
+            self.rebuild_field_pos();
+        }
+    }
+
+    /// Keep `field_pos` in sync after `self.fields[idx]` (formerly `old`'s first entry) may have changed.
+    pub(super) fn update_field_index(&mut self, old: ObjRef, idx: usize) {
+        let new = self.fields[idx];
+        if new == old {
+            return;
+        }
+        self.field_pos.remove(&old);
+        if let Some(next) = self.fields.iter().skip(idx + 1).position(|f| *f == old) {
+            self.field_pos.insert(old, idx + 1 + next);
+        }
+        self.field_pos.entry(new).and_modify(|pos| *pos = (*pos).min(idx)).or_insert(idx);
+    }
+
+    pub(super) fn extend_fields(&mut self, fields: Vec<ObjRef>) {
+        for field in fields {
+            self.push_field(field);
+        }
+    }
+
+    fn rebuild_field_pos(&mut self) {
+        #[cfg(test)]
+        FIELD_REBUILDS.with(|c| c.set(c.get() + 1));
+        self.field_pos.clear();
+        for (idx, &field) in self.fields.iter().enumerate() {
+            self.field_pos.entry(field).or_insert(idx);
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -185,7 +241,7 @@ impl<'a> Copier<'a> {
             }
             // A field (or widget) without a parent is a top-level field.
             if is_field && !d.contains(b"Parent") {
-                self.fields.push(this);
+                self.push_field(this);
             }
         }
         Ok(out)
@@ -356,5 +412,88 @@ mod copy_cov_tests {
 
         let copier = Copier::new(&src, HashMap::new(), HashMap::from([(src_page, dst_page)]));
         assert_eq!(copier.map_dest(&Object::Ref(dest_ref)), Some(Object::Array(vec![Object::Ref(dst_page), Object::name("Fit")])));
+    }
+
+    #[test]
+    fn field_index_matches_linear_scan_across_mutations() {
+        let src = Document::new_empty();
+        let mut copier = Copier::new(&src, HashMap::new(), HashMap::new());
+        let assert_sync = |c: &Copier<'_>| {
+            for id in 0..12u32 {
+                let r = ObjRef::new(id, 0);
+                assert_eq!(c.field_index(r), c.fields.iter().position(|f| *f == r), "drift for {r:?}: {:?} vs {:?}", c.fields, c.field_pos);
+            }
+            let distinct: std::collections::HashSet<ObjRef> = c.fields.iter().copied().collect();
+            assert_eq!(c.field_pos.len(), distinct.len());
+        };
+
+        let r = |n: u32| ObjRef::new(n, 0);
+        // Push unique and duplicate refs.
+        copier.push_field(r(1));
+        copier.push_field(r(2));
+        copier.push_field(r(1));
+        copier.extend_fields(vec![r(3), r(4), r(2)]);
+        assert_sync(&copier);
+
+        // Remove missing ref, tail ref (O(1) pop, no rebuild), and middle duplicate ref (rebuild).
+        super::FIELD_REBUILDS.set(0);
+        copier.remove_field(r(9));
+        assert_sync(&copier);
+        assert_eq!(super::FIELD_REBUILDS.get(), 0);
+        copier.push_field(r(5));
+        copier.remove_field(r(5));
+        assert_sync(&copier);
+        assert_eq!(super::FIELD_REBUILDS.get(), 0, "tail removal must pop in O(1) without rebuilding");
+        copier.remove_field(r(1));
+        assert_sync(&copier);
+        assert_eq!(super::FIELD_REBUILDS.get(), 1);
+
+        // update_field_index: unchanged, unique->fresh, dup->fresh (next at idx + 2),
+        // target at lower index, and target at higher index.
+        copier.update_field_index(r(2), 0);
+        assert_sync(&copier);
+        copier.fields[0] = r(6);
+        copier.update_field_index(r(2), 0); // r(2) still appears later at index 3 (idx + 3)
+        assert_sync(&copier);
+        copier.push_field(r(7));
+        let idx6 = copier.field_index(r(6)).unwrap();
+        copier.fields[idx6] = r(7); // r(7) already at higher index
+        copier.update_field_index(r(6), idx6);
+        assert_sync(&copier);
+        let idx4 = copier.field_index(r(4)).unwrap();
+        copier.fields[idx4] = r(3); // r(3) already at lower index
+        copier.update_field_index(r(4), idx4);
+        assert_sync(&copier);
+        let idx3 = copier.field_index(r(3)).unwrap();
+        copier.fields[idx3] = r(8); // duplicated old -> fresh new
+        copier.update_field_index(r(3), idx3);
+        assert_sync(&copier);
+        let idx2 = copier.field_index(r(2)).unwrap();
+        copier.fields[idx2] = r(9); // unique old -> fresh new
+        copier.update_field_index(r(2), idx2);
+        assert_sync(&copier);
+
+        // Deterministic randomized sequence of pushes, removals, extends and replacements.
+        let mut seed = 0xCAFE_BABE_1234_5678u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % 10) as u32
+        };
+        for _ in 0..200 {
+            let a = r(next());
+            let b = r(next());
+            match next() % 4 {
+                0 => copier.push_field(a),
+                1 => copier.extend_fields(vec![a, b]),
+                2 => copier.remove_field(a),
+                _ => {
+                    if let Some(idx) = copier.field_index(a) {
+                        copier.fields[idx] = b;
+                        copier.update_field_index(a, idx);
+                    }
+                }
+            }
+            assert_sync(&copier);
+        }
     }
 }
