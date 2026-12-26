@@ -956,7 +956,7 @@ fn covered_text_across_findings_is_bounded() {
 
 /// Covers compared against lines are bounded per page, so content that is quadratic in its
 /// covers and lines fails the audit instead of running for hours. A line costs one comparison per
-/// word: 20 covers against 20 two-word lines are 800.
+/// word: 20 covers overlapping all 20 two-word lines are 800.
 #[test]
 fn cover_and_line_comparisons_are_bounded() {
     let mut content = Vec::new();
@@ -964,7 +964,7 @@ fn cover_and_line_comparisons_are_bounded() {
         content.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
     }
     for _ in 0..20 {
-        content.extend_from_slice(b"1 g 73 700 1 1 re f\n");
+        content.extend_from_slice(b"1 g 73 430 1 285 re f\n");
     }
     let doc = open(one_page(&content, ""));
     let limits = crate::Limits { comparisons: 799, covered_text: usize::MAX };
@@ -975,7 +975,7 @@ fn cover_and_line_comparisons_are_bounded() {
 
 /// A highlight is compared with the page once per quad, so it is charged once per quad: one
 /// annotation with a few hundred thousand `/QuadPoints` must not be checked for the price of one
-/// cover (review on #2408). 20 quads against 20 two-word lines are 800; the `/Rect` alone is 40.
+/// cover (review on #2408). 20 quads overlapping all 20 two-word lines are 800; the `/Rect` alone is 40.
 #[test]
 fn a_highlights_quads_count_against_the_comparison_bound() {
     let mut content = Vec::new();
@@ -989,8 +989,8 @@ fn a_highlights_quads_count_against_the_comparison_bound() {
         b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
         b.add_stream(&content);
         b.add(FONT);
-        let quads = "73 701 74 701 73 700 74 700 ".repeat(quads);
-        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 700 74 701] /C [0 0 0] /QuadPoints [{quads}] >>"));
+        let quads = "73 715 74 715 73 430 74 430 ".repeat(quads);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 430 74 715] /C [0 0 0] /QuadPoints [{quads}] >>"));
         crate::audit(&open(b.build()), crate::Limits { comparisons, covered_text: usize::MAX })
     };
     assert!(matches!(audit(20, 799), Err(crate::AuditError::TooManyComparisons)));
@@ -1067,7 +1067,7 @@ fn withheld_covered_text_is_not_assembled() {
     const PAGE: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n", ""));
     let lines: Vec<_> = pdfcraft_edit::text_lines(&doc, 0).expect("text").into_iter().map(|line| crate::Painted::new(0, line)).collect();
-    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, text_bounds: None, covered_text: 0 };
+    let mut budget = crate::Budget::new(crate::Limits::DEFAULT);
     budget.start_page(&lines);
     let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
