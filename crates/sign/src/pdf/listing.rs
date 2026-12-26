@@ -424,17 +424,19 @@ fn take(left: &mut usize) -> bool {
     some
 }
 
-/// Which page holds each annotation.
-fn annot_pages(doc: &Document) -> HashMap<ObjRef, usize> {
-    let mut map = HashMap::new();
+/// Which page holds each annotation, plus each page reference's zero-based index.
+fn annot_pages(doc: &Document) -> (HashMap<ObjRef, usize>, HashMap<ObjRef, usize>) {
+    let mut annots = HashMap::new();
+    let mut page_indices = HashMap::new();
     for (i, p) in pdfcraft_annot::page_refs(doc).unwrap_or_default().into_iter().enumerate() {
+        page_indices.entry(p).or_insert(i);
         if let Some(a) = doc.get(p).as_dict().and_then(|d| d.get(b"Annots").map(|a| doc.resolve(a))).and_then(|a| a.as_array().cloned()) {
             for r in a.iter().filter_map(Object::as_ref) {
-                map.insert(r, i);
+                annots.insert(r, i);
             }
         }
     }
-    map
+    (annots, page_indices)
 }
 
 /// Whether a signature widget is shown on its page: it isn't Hidden (`/F` bit 2) or NoView (bit 6),
@@ -463,7 +465,7 @@ pub fn list(doc: &Document, bytes: &[u8], trust: &TrustStore) -> Vec<SignatureIn
 /// [`list`], reusing digests and standalone-timestamp discovery from `cache`. Field/widget
 /// structure and validation against `bytes` and `trust` are read again on every call.
 pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &DigestCache) -> Vec<SignatureInfo> {
-    let pages = annot_pages(doc);
+    let (pages, page_indices) = annot_pages(doc);
     let mut out: Vec<SignatureInfo> = Vec::new();
     let mut field_values: HashSet<ObjRef> = HashSet::new();
     // Fields that name one signature value are judged once: validation does not depend on the
@@ -476,7 +478,8 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
             field_values.insert(v_ref);
         }
         let widget = f.widgets.first();
-        let page = widget.and_then(|(r, w)| r.and_then(|r| pages.get(&r).copied()).or_else(|| w.reference(b"P").and_then(|p| page_index(doc, p))));
+        let page = widget
+            .and_then(|(r, w)| r.and_then(|r| pages.get(&r).copied()).or_else(|| w.reference(b"P").and_then(|p| page_indices.get(&p).copied())));
         let rect = widget
             .and_then(|(_, w)| nums(doc, w, b"Rect"))
             .filter(|r| r.len() == 4)
@@ -535,10 +538,6 @@ fn unread_fields() -> SignatureInfo {
         )],
         ..SignatureInfo::blank("UnreadFields".to_string(), true)
     }
-}
-
-fn page_index(doc: &Document, p: ObjRef) -> Option<usize> {
-    pdfcraft_annot::page_refs(doc).ok()?.iter().position(|r| *r == p)
 }
 
 /// A widget's `/MK /R` as a quarter turn (0, 90, 180 or 270); missing, malformed or not a
@@ -712,5 +711,44 @@ mod cov_gap_tests {
         assert!(cache.revision(&opened, &bytes, bytes.len()).is_some());
         let d = cache.digest(DigestAlg::Sha256, &bytes, 0, 1, bytes.len());
         assert_eq!(d.len(), 32);
+    }
+
+    #[test]
+    fn widget_without_page_annots_entry_resolves_page_from_p_ref() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.get(doc.root().expect("root")).as_dict().and_then(|c| c.reference(b"Pages")).expect("pages");
+        let make_page = || {
+            let mut p = Dict::new();
+            p.set(b"Type".to_vec(), Object::name("Page"));
+            p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+            p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+            p
+        };
+        let p1_ref = doc.add(Object::Dict(make_page()));
+        let p2_ref = doc.add(Object::Dict(make_page()));
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1_ref), Object::Ref(p2_ref)]));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .expect("add pages");
+        let mut widget = Dict::new();
+        widget.set(b"Type".to_vec(), Object::name("Annot"));
+        widget.set(b"Subtype".to_vec(), Object::name("Widget"));
+        widget.set(b"FT".to_vec(), Object::name("Sig"));
+        widget.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("SigOnPage2"));
+        widget.set(b"P".to_vec(), Object::Ref(p2_ref));
+        let w_ref = doc.add(Object::Dict(widget));
+        let mut acro = Dict::new();
+        acro.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(w_ref)]));
+        let acro_ref = doc.add(Object::Dict(acro));
+        let root = doc.root().expect("root");
+        doc.update_dict(root, |d| d.set(b"AcroForm".to_vec(), Object::Ref(acro_ref))).expect("set acroform");
+
+        let bytes = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).expect("write");
+        let opened = Document::open(Arc::new(bytes.clone())).expect("open");
+        let listed = super::list_cached(&opened, &bytes, &crate::TrustStore::default(), &DigestCache::default());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].field, "SigOnPage2");
+        assert_eq!(listed[0].page, Some(1));
     }
 }
