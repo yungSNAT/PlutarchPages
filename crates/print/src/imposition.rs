@@ -148,7 +148,7 @@ pub(crate) fn appearance_matrix(doc: &Document, form: &Dict, rect: [f64; 4]) -> 
     let m = nums(b"Matrix").filter(|m| m.len() == 6).map(|m| Matrix([m[0], m[1], m[2], m[3], m[4], m[5]])).unwrap_or_default();
     let b = m.bbox([bbox[0], bbox[1], bbox[2], bbox[3]]);
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-    if !(bw.is_finite() && bh.is_finite() && bw > 0.0 && bh > 0.0) {
+    if !(bw.is_finite() && bh.is_finite()) {
         return None;
     }
     let a = Matrix([
@@ -570,6 +570,8 @@ mod tests {
         let doc = Document::new_empty();
         let rect = [0.0, 0.0, 100.0, 100.0];
         assert!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 50.0, 50.0], None), rect).is_some());
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 0.0, 50.0], None), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 50.0, 0.0], None), rect), None);
         assert_eq!(appearance_matrix(&doc, &form_with_bbox([f64::NAN, 0.0, 50.0, 50.0], None), rect), None);
         assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 1e308, 10.0], Some([10.0, 0.0, 0.0, 1.0, 0.0, 0.0])), rect), None);
         assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 10.0, 1e308], Some([1.0, 0.0, 0.0, 10.0, 0.0, 0.0])), rect), None);

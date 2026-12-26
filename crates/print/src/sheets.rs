@@ -519,5 +519,13 @@ mod tests {
         s.crops = vec![Some(super::super::settings::Crop { rect: [f64::NAN, 0.0, 100.0, 100.0], text_up: false })];
         let sheets = layout(&[(200.0, 300.0)], &s).unwrap();
         assert_eq!(sheets[0].placed[0].clip, [0.0, 0.0, 200.0, 300.0]);
+        // Multiple layout places cell (0, 0) in the top-left quadrant of the sheet.
+        let mut grid =
+            base(Layout::Multiple { cols: 2, rows: 2, per_sheet: 4, order: PageOrder::Horizontal, border: false, auto_rotate: false, custom: false });
+        grid.orientation = Orientation::Portrait;
+        let placed = &layout(&[(200.0, 300.0)], &grid).unwrap()[0].placed[0];
+        let b = placed.matrix.bbox(placed.clip);
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        assert!(cx > 18.0 && cx < 306.0 && cy > 450.0 && cy < 774.0, "bbox={b:?}");
     }
 }

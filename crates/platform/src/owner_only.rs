@@ -289,12 +289,11 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
     validate_sid(me)?;
     std::fs::create_dir(dir)?;
-    fn restrict(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
+    let restricted = (|| {
         set_access_list(dir, me, Kind::Folder)?;
         icacls(dir, &["/setowner".into(), format!("*{me}")])?;
         still_foreign_dir(&sddl_of(dir)?, me)
-    }
-    let restricted = restrict(dir, me);
+    })();
     if restricted.is_err() {
         let _ = std::fs::remove_dir(dir);
     }
@@ -868,6 +867,12 @@ $n = [PdfCraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(section("O:S-1-5-18G:S-1-5-32-544D:(A;;FA;;;SY)", "O:"), Some("S-1-5-18"));
         assert_eq!(section("O:BAG:SYD:P(A;;FA;;;SY)S:(AU;SA;FA;;;WD)", "D:"), Some("P(A;;FA;;;SY)"));
         assert_eq!(section("O:BA", "D:"), None);
+        // Quotes only toggle inside parentheses, and quoted '(' does not open a nested level.
+        assert_eq!(section(r#"O:S-1-5-18D:"(XA;;FA;;;SY;(@User.dept == "a:b"))"#, "D:"), Some(r#""(XA;;FA;;;SY;(@User.dept == "a:b"))"#));
+        assert_eq!(
+            section(r#"O:S-1-5-18D:(XA;;FA;;;SY;(@User.dept == "a(b"))S:(AU;SA;FA;;;WD)"#, "D:"),
+            Some(r#"(XA;;FA;;;SY;(@User.dept == "a(b"))"#)
+        );
     }
 
     #[test]
@@ -885,13 +890,14 @@ $n = [PdfCraftProbe.Console]::GetConsoleProcessList($ids, 256)
         // Quoted parentheses inside a conditional ACE must not swallow a following foreign ACE
         // or prematurely terminate the DACL section on a quoted colon.
         let spoofed = format!(r#"O:{ME}D:(XD;;FA;;;{ME};(@User.dept == "a("))(A;;FR;;;BU)(XA;;FA;;;{ME};(@User.dept == "b)"))"#);
-        assert!(foreign_access(&spoofed, ME).is_some_and(|p| p.contains("BU")), "{spoofed}");
+        assert_eq!(foreign_access(&spoofed, ME).as_deref(), Some("another account (BU) has access to it"), "{spoofed}");
         let quoted_section = format!(r#"O:{ME}D:(XA;;FA;;;{ME};(@User.dept == "a))S:x"))(A;;FR;;;BU)"#);
-        assert!(foreign_access(&quoted_section, ME).is_some_and(|p| p.contains("BU")), "{quoted_section}");
+        assert_eq!(foreign_access(&quoted_section, ME).as_deref(), Some("another account (BU) has access to it"), "{quoted_section}");
         // Non-ASCII garbage outside parens must not panic when slicing the error excerpt.
         assert!(foreign_access(&format!("O:{ME}D:é"), ME).is_some_and(|p| p.contains("can't be read")));
         // Valid conditional ACEs with unbalanced quoted parens and valid AR/P flags remain accepted.
         assert_eq!(foreign_access(&format!(r#"O:{ME}D:PAR(XA;;FA;;;{ME};(@User.dept == "a)b")) (A;;FA;;;SY)"#), ME), None);
+        assert_eq!(foreign_access(&format!(r#"O:{ME}D:PAR(XA;;FA;;;{ME};(@User.dept == "a(b")) (A;;FA;;;SY)"#), ME), None);
         let io_users = format!("O:{ME}D:P(A;OICI;FA;;;{ME})(A;OICIIO;FR;;;S-1-5-32-545)");
         // Files ignore inherit-only ACEs; private directories refuse foreign inherit-only ACEs.
         assert!(still_foreign(&io_users, ME).is_ok());
