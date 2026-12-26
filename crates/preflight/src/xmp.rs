@@ -41,18 +41,6 @@ struct NsFrame<'a> {
     decls: Vec<(&'a str, &'a str)>,
 }
 
-impl Drop for NsFrame<'_> {
-    fn drop(&mut self) {
-        let mut cur = self.parent.take();
-        while let Some(rc) = cur {
-            let Ok(mut frame) = std::rc::Rc::try_unwrap(rc) else {
-                break;
-            };
-            cur = frame.parent.take();
-        }
-    }
-}
-
 impl<'a> NsScope<'a> {
     pub(crate) fn root() -> Self {
         Self(None)
