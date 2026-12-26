@@ -149,7 +149,7 @@ pub fn data_values(bytes: &[u8]) -> Result<Vec<(String, Vec<String>)>, DataError
         let mut values = Vec::new();
         let mut budget = ImportBudget::new();
         if let Some(list) = body.get(b"Fields").map(|f| fdf.resolve(f)).and_then(|f| f.as_array().cloned()) {
-            walk_fdf(&fdf, &list, "", &mut values, 0, &mut Vec::new(), &mut budget)?;
+            walk_fdf(&fdf, &list, "", &mut values, 0, &mut HashSet::new(), &mut budget)?;
         }
         return Ok(values);
     }
