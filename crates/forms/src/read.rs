@@ -850,13 +850,15 @@ mod tests {
         })
         .unwrap();
         let mut buttons = Vec::new();
-        for target in [last, first, last, pages] {
+        // A checkbox can carry a valid action dictionary without being a push button.
+        let push = flags::PUSH_BUTTON;
+        for (target, flags) in [(last, push), (first, push), (last, push), (pages, push), (first, 0)] {
             let mut action = Dict::new();
             action.set(b"S".to_vec(), Object::name("GoTo"));
             action.set(b"D".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
             let mut button = Dict::new();
             button.set(b"FT".to_vec(), Object::name("Btn"));
-            button.set(b"Ff".to_vec(), Object::Int(i64::from(flags::PUSH_BUTTON)));
+            button.set(b"Ff".to_vec(), Object::Int(i64::from(flags)));
             button.set(b"T".to_vec(), PdfString::text(&format!("button{}", buttons.len())));
             button.set(b"A".to_vec(), Object::Dict(action));
             buttons.push(Object::Ref(doc.add(Object::Dict(button))));
@@ -870,7 +872,7 @@ mod tests {
         let before = PAGE_WALKS.with(std::cell::Cell::get);
         let actions: Vec<_> = fields(&doc).into_iter().map(|field| field.button).collect();
         let goto = |page| Some(af::ButtonAction::GoTo(page));
-        assert_eq!(actions, [goto(1), goto(0), goto(1), None]);
+        assert_eq!(actions, [goto(1), goto(0), goto(1), None, None]);
         assert_eq!(PAGE_WALKS.with(std::cell::Cell::get) - before, 1);
     }
 
