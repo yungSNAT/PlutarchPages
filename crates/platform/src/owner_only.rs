@@ -22,6 +22,54 @@
 /// file over. [`restrict_to_owner`] never grants it, so the app's own file always passes; a file
 /// that inherited it from a user's folder is refused.
 pub fn foreign_access(sddl: &str, me: &str) -> Option<String> {
+    foreign_access_with_inherit(sddl, me, false)
+}
+
+/// Split top-level `(...)` ACE entries from a DACL string, preserving nested parentheses and
+/// quoted literals inside conditional ACEs, and refusing malformed syntax or unexpected text.
+fn ace_entries(dacl: &str) -> Result<Vec<&str>, String> {
+    let mut rest = dacl.trim();
+    // Strip valid SDDL DACL control flags before the first ACE (`P`, `AR`, `AI`).
+    while let Some(next) = rest.strip_prefix("AR").or_else(|| rest.strip_prefix("AI")).or_else(|| rest.strip_prefix('P')) {
+        rest = next;
+    }
+    let mut entries = Vec::new();
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    let mut start = None;
+    for (i, c) in rest.char_indices() {
+        if depth == 0 {
+            match c {
+                '(' => {
+                    start = Some(i + 1);
+                    depth = 1;
+                }
+                c if c.is_ascii_whitespace() => {}
+                _ => return Err(format!("its access list has an entry that can't be read ({})", &rest[i..])),
+            }
+            continue;
+        }
+        match c {
+            '"' => in_quote = !in_quote,
+            '(' if !in_quote => depth = depth.saturating_add(1),
+            ')' if !in_quote => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(s) = start.take()
+                {
+                    entries.push(&rest[s..i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        return Err(format!("its access list has an entry that can't be read ({})", &rest[s..]));
+    }
+    Ok(entries)
+}
+
+fn foreign_access_with_inherit(sddl: &str, me: &str, check_inherit_only: bool) -> Option<String> {
     let me = me.trim();
     let owner = section(sddl, "O:");
     match owner {
@@ -35,14 +83,20 @@ pub fn foreign_access(sddl: &str, me: &str) -> Option<String> {
     if dacl.starts_with("NO_ACCESS_CONTROL") {
         return Some("it has no access control, so every user may read it".into());
     }
-    for ace in dacl.split('(').skip(1) {
-        let ace = ace.split(')').next().unwrap_or_default();
+    let entries = match ace_entries(dacl) {
+        Ok(entries) => entries,
+        Err(problem) => return Some(problem),
+    };
+    for ace in entries {
         let parts: Vec<&str> = ace.split(';').collect();
         // `type;flags;rights;object guid;inherited object guid;account SID[;(condition)]`.
-        let (Some(kind), Some(flags)) = (parts.first(), parts.get(1)) else { continue };
-        // Deny entries take access away, and inherit-only entries apply to children, not the file.
+        let (Some(kind), Some(flags)) = (parts.first(), parts.get(1)) else {
+            return Some(format!("its access list has an entry that can't be read ({ace})"));
+        };
+        // Deny entries take access away. Inherit-only entries apply to children, not a file,
+        // so they matter when verifying a private directory whose children inherit its list.
         let allows = matches!(*kind, "A" | "OA" | "XA" | "ZA");
-        if !allows || flags.contains("IO") {
+        if !allows || (!check_inherit_only && flags.contains("IO")) {
             continue;
         }
         // An entry that grants access but names no account can't be shown to be the user's.
@@ -97,11 +151,13 @@ fn section<'a>(sddl: &'a str, tag: &str) -> Option<&'a str> {
     // The owner and group are bare SIDs; the access lists run until the next `X:` tag outside
     // parentheses.
     let mut depth = 0usize;
+    let mut in_quote = false;
     let mut end = rest.len();
     for (i, c) in rest.char_indices() {
         match c {
-            '(' => depth = depth.saturating_add(1),
-            ')' => depth = depth.saturating_sub(1),
+            '"' if depth > 0 => in_quote = !in_quote,
+            '(' if !in_quote => depth = depth.saturating_add(1),
+            ')' if !in_quote => depth = depth.saturating_sub(1),
             ':' if depth == 0 && i > 0 => {
                 // The tag is the one letter before this colon.
                 end = rest.get(..i).and_then(|s| s.char_indices().last()).map_or(i, |(j, _)| j);
@@ -175,13 +231,34 @@ pub fn current_user_sid() -> std::io::Result<String> {
 }
 
 #[cfg(any(test, windows))]
+fn is_valid_sid(sid: &str) -> bool {
+    let Some((auth, subs)) = sid.strip_prefix("S-1-").and_then(|rest| rest.split_once('-')) else {
+        return false;
+    };
+    if !auth.bytes().all(|b| b.is_ascii_digit()) || auth.parse::<u64>().is_err() {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in subs.split('-') {
+        if !part.bytes().all(|b| b.is_ascii_digit()) || part.parse::<u32>().is_err() {
+            return false;
+        }
+        count += 1;
+    }
+    count <= 15
+}
+
+#[cfg(any(test, windows))]
+fn validate_sid(me: &str) -> std::io::Result<()> {
+    if is_valid_sid(me) { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid Windows user SID")) }
+}
+
+#[cfg(any(test, windows))]
 /// The SID in `whoami /user /fo csv /nh` output, `"DOMAIN\user","S-1-5-21-…"`: the last quoted
 /// field, when it is one. Anything else (an error message, nothing) gives `None`.
 fn sid_from_whoami(text: &str) -> Option<String> {
     let last = text.trim().rsplit(',').next()?.trim().trim_matches('"');
-    let digits = last.strip_prefix("S-1-")?;
-    // Every part after `S-1-` is a number; an empty remainder is one empty part, so it fails too.
-    digits.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| last.to_string())
+    is_valid_sid(last).then(|| last.to_string())
 }
 
 /// Replace `path`'s access list with one that only user `me` (the current user's SID, from
@@ -194,6 +271,7 @@ fn sid_from_whoami(text: &str) -> Option<String> {
 /// replace it, while setting the owner needs the Full control it grants (a folder may give Modify).
 #[cfg(windows)]
 pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()> {
+    validate_sid(me)?;
     set_access_list(path, me, Kind::File)?;
     icacls(path, &["/setowner".into(), format!("*{me}")])?;
     still_foreign(&sddl_of(path)?, me)
@@ -209,11 +287,12 @@ pub fn restrict_to_owner(path: &std::path::Path, me: &str) -> std::io::Result<()
 /// created in it later. The folder is removed again when it can't be restricted.
 #[cfg(windows)]
 pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
+    validate_sid(me)?;
     std::fs::create_dir(dir)?;
     fn restrict(dir: &std::path::Path, me: &str) -> std::io::Result<()> {
         set_access_list(dir, me, Kind::Folder)?;
         icacls(dir, &["/setowner".into(), format!("*{me}")])?;
-        still_foreign(&sddl_of(dir)?, me)
+        still_foreign_dir(&sddl_of(dir)?, me)
     }
     let restricted = restrict(dir, me);
     if restricted.is_err() {
@@ -226,7 +305,19 @@ pub fn create_private_dir(dir: &std::path::Path, me: &str) -> std::io::Result<()
 /// alone, so a file that only looks restricted is never used as one.
 #[cfg(any(test, windows))]
 fn still_foreign(sddl: &str, me: &str) -> std::io::Result<()> {
-    match foreign_access(sddl, me) {
+    still_foreign_with_inherit(sddl, me, false)
+}
+
+/// Like [`still_foreign`], but also refuses inherit-only allow entries for other accounts on a
+/// private folder so files created in it cannot inherit foreign access.
+#[cfg(any(test, windows))]
+fn still_foreign_dir(sddl: &str, me: &str) -> std::io::Result<()> {
+    still_foreign_with_inherit(sddl, me, true)
+}
+
+#[cfg(any(test, windows))]
+fn still_foreign_with_inherit(sddl: &str, me: &str, check_inherit_only: bool) -> std::io::Result<()> {
+    match foreign_access_with_inherit(sddl, me, check_inherit_only) {
         None => Ok(()),
         Some(problem) => Err(std::io::Error::other(format!("the file could not be restricted to its owner: {problem}"))),
     }
@@ -777,5 +868,66 @@ $n = [PdfCraftProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(section("O:S-1-5-18G:S-1-5-32-544D:(A;;FA;;;SY)", "O:"), Some("S-1-5-18"));
         assert_eq!(section("O:BAG:SYD:P(A;;FA;;;SY)S:(AU;SA;FA;;;WD)", "D:"), Some("P(A;;FA;;;SY)"));
         assert_eq!(section("O:BA", "D:"), None);
+    }
+
+    #[test]
+    fn malformed_aces_and_directory_inherit_only_entries_fail_closed() {
+        for bad in [
+            format!("O:{ME}D:(A;;FA;;;{ME})(bogus)"),
+            format!("O:{ME}D:(A;;FA;;;{ME})(A;;FR;;;BU"),
+            format!("O:{ME}D:(A;;FA;;;{ME}))"),
+            format!("O:{ME}D:CORRUPT"),
+            format!("O:{ME}D:(A;;FA;;;{ME})garbage"),
+            format!(r#"O:{ME}D:(XA;;FA;;;{ME};(@User.dept == "unclosed))"#),
+        ] {
+            assert!(foreign_access(&bad, ME).is_some_and(|p| p.contains("can't be read")), "{bad}");
+        }
+        // Quoted parentheses inside a conditional ACE must not swallow a following foreign ACE
+        // or prematurely terminate the DACL section on a quoted colon.
+        let spoofed = format!(r#"O:{ME}D:(XD;;FA;;;{ME};(@User.dept == "a("))(A;;FR;;;BU)(XA;;FA;;;{ME};(@User.dept == "b)"))"#);
+        assert!(foreign_access(&spoofed, ME).is_some_and(|p| p.contains("BU")), "{spoofed}");
+        let quoted_section = format!(r#"O:{ME}D:(XA;;FA;;;{ME};(@User.dept == "a))S:x"))(A;;FR;;;BU)"#);
+        assert!(foreign_access(&quoted_section, ME).is_some_and(|p| p.contains("BU")), "{quoted_section}");
+        // Non-ASCII garbage outside parens must not panic when slicing the error excerpt.
+        assert!(foreign_access(&format!("O:{ME}D:é"), ME).is_some_and(|p| p.contains("can't be read")));
+        // Valid conditional ACEs with unbalanced quoted parens and valid AR/P flags remain accepted.
+        assert_eq!(foreign_access(&format!(r#"O:{ME}D:PAR(XA;;FA;;;{ME};(@User.dept == "a)b")) (A;;FA;;;SY)"#), ME), None);
+        let io_users = format!("O:{ME}D:P(A;OICI;FA;;;{ME})(A;OICIIO;FR;;;S-1-5-32-545)");
+        // Files ignore inherit-only ACEs; private directories refuse foreign inherit-only ACEs.
+        assert!(still_foreign(&io_users, ME).is_ok());
+        assert!(still_foreign_dir(&io_users, ME).is_err_and(|e| e.to_string().contains("S-1-5-32-545")));
+        assert!(still_foreign_dir(&format!("O:{ME}D:P(A;OICI;FA;;;{ME})(A;OICI;FA;;;SY)"), ME).is_ok());
+    }
+
+    #[test]
+    fn invalid_sids_are_rejected_before_shell_formatting() {
+        assert!(validate_sid(ME).is_ok());
+        let max_subs = format!("S-1-5{}", "-1".repeat(15));
+        assert!(validate_sid(&max_subs).is_ok());
+        let too_many_subs = format!("S-1-5{}", "-1".repeat(16));
+        for bad in [
+            "",
+            "S-1-",
+            "S-1-0",
+            "S-1-5-",
+            "S-1-+5-21",
+            "S-1-99999999999999999999-1",
+            "S-1-5-4294967296",
+            "S-1-5-+1",
+            "S-1-5-x",
+            "S-1-5-21-1)(A;;FA;;;WD",
+            "LA",
+            &too_many_subs,
+        ] {
+            assert_eq!(validate_sid(bad).unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        #[cfg(windows)]
+        {
+            let dir = std::env::temp_dir().join(format!("pdfcraft-bad-sid-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(create_private_dir(&dir, "S-1-5-21-1)(A;;FA;;;WD").unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!dir.exists());
+            assert_eq!(restrict_to_owner(&dir, "S-1-5-21-1)(A;;FA;;;WD").unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        }
     }
 }
