@@ -653,8 +653,7 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
     by_top.sort_by(|&a, &b| parts[b].0[3].total_cmp(&parts[a].0[3]).then(parts[a].0[0].total_cmp(&parts[b].0[0])).then(b.cmp(&a)));
     let rects: Vec<[f64; 4]> = by_top.iter().map(|&i| parts[i].0).collect();
     let heights: Vec<f64> = by_top.iter().map(|&i| parts[i].1).collect();
-    let finite_ordered =
-        rects.iter().all(|r| r.iter().all(|v| v.is_finite()) && r[0] <= r[2] && r[1] <= r[3]) && heights.iter().all(|h| h.is_finite());
+    let finite_ordered = rects.iter().all(|r| r.iter().all(|v| v.is_finite()) && r[1] <= r[3]);
     // Secondary index sorted by x0 for `inline_after` range lookups (typically 0-3 probes).
     let by_x0: Vec<(f64, usize)> = if finite_ordered {
         let mut v: Vec<(f64, usize)> = rects.iter().enumerate().map(|(pos, r)| (r[0], pos)).collect();
@@ -747,7 +746,8 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
                 let rb = rects[r];
                 if beside_left(&tb, &rb) {
                     let x_cmp = rb[0].total_cmp(&rects[best][0]);
-                    let tie_win = x_cmp.is_eq() && rb[3].total_cmp(&rects[best][3]).is_eq() && by_top[r] < by_top[best];
+                    // `by_top` holds equal items last first, so a later tie is earlier in the input.
+                    let tie_win = x_cmp.is_eq() && rb[3].total_cmp(&rects[best][3]).is_eq();
                     if !has_left || x_cmp.is_lt() || tie_win {
                         best = r;
                         has_left = true;
@@ -968,6 +968,14 @@ mod tests {
                 ([200.0, 680.0, 300.0, 692.0], 12.0, 4),
                 ([200.0, 680.0, 300.0, 692.0], 12.0, 5),
             ],
+            // 2 identical items to the left of the top one: the first in input order is read first.
+            vec![([200.0, 700.0, 300.0, 713.0], 12.0, 0), ([50.0, 700.0, 100.0, 712.0], 12.0, 1), ([50.0, 700.0, 100.0, 712.0], 12.0, 2)],
+            // Items 0 and 1 overlap by exactly 0.3 of the narrower one, which is not enough to continue.
+            vec![([7.0, 700.0, 30.0, 712.0], 12.0, 0), ([0.0, 680.0, 10.0, 692.0], 12.0, 1), ([100.0, 700.0, 130.0, 711.0], 12.0, 2)],
+            // Item 2 is above the continuation but only touches its right edge, so 0 continues to 1.
+            vec![([10.0, 700.0, 100.0, 712.0], 12.0, 0), ([10.0, 680.0, 100.0, 692.0], 12.0, 1), ([100.0, 690.0, 150.0, 702.0], 12.0, 2)],
+            // Item 1 is upside down (y0 above y1). Item 2 is above its top edge, so 0 doesn't continue to it.
+            vec![([10.0, 700.0, 100.0, 712.0], 12.0, 0), ([60.0, 720.0, 200.0, 692.0], 12.0, 1), ([150.0, 700.0, 250.0, 711.0], 12.0, 2)],
             // Non-finite and inverted rects exercise the fallback (no early break) paths.
             vec![
                 ([10.0, 712.0, 100.0, 700.0], 12.0, 0), // inverted y
@@ -997,6 +1005,14 @@ mod tests {
                 let y0 = (next(40) as f64) * 14.0;
                 items.push(([x0, y0, x0 + w, y0 + h], h, i));
             }
+            assert_eq!(super::reading_order(&page, items.clone()), naive_reading_order(&items));
+            // The same page with 1 item upside down, and with 1 coordinate that is not a number.
+            let odd = next(count as u64) as usize;
+            let upright = items[odd].0;
+            items[odd].0 = [upright[0], upright[3], upright[2], upright[1]];
+            assert_eq!(super::reading_order(&page, items.clone()), naive_reading_order(&items));
+            items[odd].0 = upright;
+            items[odd].0[next(4) as usize] = f64::NAN;
             assert_eq!(super::reading_order(&page, items.clone()), naive_reading_order(&items));
         }
     }
