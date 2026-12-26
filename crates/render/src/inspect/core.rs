@@ -32,6 +32,11 @@ pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize)
 /// Most raw key and value bytes scanned when listing custom `/Info` entries.
 const MAX_CUSTOM_INFO_BYTES: usize = 1 << 20;
 
+/// Keep a page's dimensions when both are finite and at least 1 pt, else fall back to Letter.
+pub(super) fn valid_page_dims(w: f32, h: f32) -> (f32, f32) {
+    if w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 { (w, h) } else { (612.0, 792.0) }
+}
+
 /// Keep a page's crop box when every edge is finite, else fall back to `[0, 0, w, h]`.
 fn finite_crop(crop: [f32; 4], w: f32, h: f32) -> [f32; 4] {
     if crop.iter().all(|v| v.is_finite()) { crop } else { [0.0, 0.0, w, h] }
@@ -53,7 +58,7 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
                 craft_pdf::syntax::page::Rotation::Flipped => 180,
                 craft_pdf::syntax::page::Rotation::FlippedHorizontal => 270,
             };
-            let (w, h) = if w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 { (w, h) } else { (612.0, 792.0) };
+            let (w, h) = valid_page_dims(w, h);
             let crop = finite_crop([c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32], w, h);
             out.push(PageInfo { width: w, height: h, label: (i + 1).to_string(), crop, rotation });
         }

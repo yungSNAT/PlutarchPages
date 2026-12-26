@@ -367,7 +367,7 @@ impl<'a> Inspector<'a> {
     /// A callout's arrow point and knee (`/CL`, four or six numbers, without the end that meets
     /// the text box) and its text box (`/Rect`, here `rect`, inset by `/RD`); ISO 32000-2
     /// Table 177. `None` when either is missing or unusable.
-    fn callout(&self, d: &Dictionary, rect: [f32; 4]) -> Option<(Vec<[f32; 2]>, [f32; 4])> {
+    pub(super) fn callout(&self, d: &Dictionary, rect: [f32; 4]) -> Option<(Vec<[f32; 2]>, [f32; 4])> {
         let nums = |key: &[u8], ok_len: fn(usize) -> bool| -> Option<Vec<f32>> {
             match self.resolve(d.get(key).ok()?) {
                 Object::Array(v) if ok_len(v.len()) => v.iter().map(|o| self.resolve(o).as_float().ok()).collect(),
@@ -784,13 +784,14 @@ impl<'a> Inspector<'a> {
                     Some(Ok(Object::Reference(p))) => Some(*p),
                     _ => None,
                 };
-                if parent == here {
-                    self.field(k, Some((&full, ft.clone(), ff)), out, walk, depth + 1);
+                let own;
+                let parent_name = if parent == here {
+                    full.as_str()
                 } else {
-                    let own = parent.map(|p| walk.qualified_names.entry(p).or_insert_with(|| self.qualified_name(p).into()).clone());
-                    let own = own.as_deref().unwrap_or("");
-                    self.field(k, Some((own, ft.clone(), ff)), out, walk, depth + 1);
-                }
+                    own = parent.map(|p| walk.qualified_names.entry(p).or_insert_with(|| self.qualified_name(p).into()).clone());
+                    own.as_deref().unwrap_or("")
+                };
+                self.field(k, Some((parent_name, ft.clone(), ff)), out, walk, depth + 1);
             }
             if here.is_some() {
                 walk.path.pop();
