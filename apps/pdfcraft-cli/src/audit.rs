@@ -123,8 +123,9 @@ fn append_survivor_hits(hits: &mut Vec<serde_json::Value>, idx: usize, survivors
     }
 }
 
-/// Checks each forbidden substring against extracted page text, covered-text findings and
-/// non-page document objects without ever echoing the substring itself in the returned JSON values.
+/// Checks each forbidden substring against extracted page text, covered-text findings, unclipped
+/// page content streams and non-page document objects without ever echoing the substring itself
+/// in the returned JSON values.
 fn check_forbidden(
     doc: &pdfcraft_cos::Document,
     bytes: Arc<Vec<u8>>,

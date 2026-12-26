@@ -286,17 +286,29 @@ pub fn survivors(doc: &Document, removed: &Removed) -> Survivors {
     walk(doc, &search, WalkMode::Save).survivors
 }
 
-/// The places in `doc` that hold the exact literal substring `pattern` across current-revision
-/// reachable and detached document objects (including catalog/page/object XMP, `/Info`, bookmarks,
+/// The places in `doc` that hold `pattern` across current-revision reachable and detached document
+/// objects (exact literal substring match across catalog/page/object XMP, `/Info`, bookmarks,
 /// attachments, comments, links, scripts, form fields, private data, structure/label strings and
-/// decoded attachment bytes for UTF-8 and BOM-less UTF-16 literal matches). Fails closed
-/// (`unsearched = true` with `Place::Unread`) on undecodable, multi-filter or oversize streams.
-/// Compressed container attachments (such as ZIP, DOCX or nested PDFs) and earlier incremental
-/// revisions are not unpacked.
+/// decoded attachment bytes for UTF-8 and BOM-less UTF-16 literal matches) plus unclipped page
+/// content streams (case-sensitive, whitespace-blind match across decoded text and raw character
+/// codes for off-`/CropBox` margins, clipped runs, invoked Form XObjects, tiling patterns, soft
+/// masks and annotation appearances). Fails closed (`unsearched = true` with `Place::Unread`) on
+/// undecodable, multi-filter or oversize streams and opaque composite fonts without a usable
+/// `/ToUnicode` map. Compressed container attachments (such as ZIP, DOCX or nested PDFs) and
+/// earlier incremental revisions are not unpacked.
 #[must_use]
 pub fn forbid_survivors(doc: &Document, pattern: &str) -> Survivors {
     let search = Search::substring(pattern);
-    walk(doc, &search, WalkMode::Forbid).survivors
+    let mut found = walk(doc, &search, WalkMode::Forbid);
+    let page_hits = crate::verify::page_contents_hold(doc, pattern);
+    for (obj, page) in page_hits.unread {
+        found.add(Place::Unread, Some(obj), Some(page), None);
+        found.survivors.unsearched = true;
+    }
+    for (obj, page) in page_hits.hits {
+        found.add(Place::Other, Some(obj), Some(page), None);
+    }
+    found.survivors
 }
 
 /// `/Info` entries holding it, strings in arrays and dictionaries included.
@@ -1336,6 +1348,92 @@ mod tests {
         assert!(hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(ObjRef::new(3, 0))), "{hits:?}");
         let counts = find(&doc, &["TOP SECRET".into()], true);
         assert_eq!(counts.other, 0, "{counts:?}");
+    }
+
+    struct ContentPage<'a> {
+        stream: Stream,
+        crop: Option<[i64; 4]>,
+        subtype: &'a [u8],
+        cmap: Option<&'a [u8]>,
+    }
+
+    fn page_content_doc(pages_spec: &[ContentPage<'_>]) -> (Document, Vec<ObjRef>) {
+        let mut doc = Document::new_empty();
+        let mut kids = Vec::with_capacity(pages_spec.len());
+        for spec in pages_spec {
+            let mut font_dict =
+                Dict::from_iter([(b"Type".to_vec(), Object::name("Font")), (b"Subtype".to_vec(), Object::Name(spec.subtype.to_vec()))]);
+            if let Some(bytes) = spec.cmap {
+                let tu = doc.add(Object::Stream(Stream::from_raw(Dict::new(), bytes.to_vec())));
+                font_dict.set(b"ToUnicode".to_vec(), Object::Ref(tu));
+            }
+            let font = doc.add(Object::Dict(font_dict));
+            let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font))])))]);
+            let contents = doc.add(Object::Stream(spec.stream.clone()));
+            let mut page_dict = Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Page")),
+                (b"MediaBox".to_vec(), Object::Array([0, 0, 612, 792].into_iter().map(Object::Int).collect())),
+                (b"Resources".to_vec(), Object::Dict(res)),
+                (b"Contents".to_vec(), Object::Ref(contents)),
+            ]);
+            if let Some(box_rect) = spec.crop {
+                page_dict.set(b"CropBox".to_vec(), Object::Array(box_rect.into_iter().map(Object::Int).collect()));
+            }
+            kids.push(doc.add(Object::Dict(page_dict)));
+        }
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(kids.iter().copied().map(Object::Ref).collect())),
+            (b"Count".to_vec(), Object::Int(kids.len() as i64)),
+        ])));
+        for &p in &kids {
+            doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        }
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        (doc, kids)
+    }
+
+    #[test]
+    fn forbid_survivors_catches_unclipped_cropbox_clipped_raw_and_unread_page_content() {
+        let cmap = b"begincmap 1 begincodespacerange <00> <ff> endcodespacerange 3 beginbfchar <41> <0058> <42> <0059> <43> <005a> endbfchar endcmap";
+        let page = |s: &[u8], crop, subtype, cmap| ContentPage { stream: Stream::from_raw(Dict::new(), s.to_vec()), crop, subtype, cmap };
+
+        // Multi-page doc: page 0 is clean; page 1 hides canary outside `/CropBox`.
+        let (crop_doc, crop_pages) = page_content_doc(&[
+            page(b"BT /F1 12 Tf 72 500 Td (Clean page) Tj ET", None, b"Type1", None),
+            page(b"BT /F1 12 Tf 72 500 Td (Visible) Tj 0 250 Td (CROPBOX-CANARY) Tj ET", Some([50, 150, 560, 600]), b"Type1", None),
+        ]);
+        let crop_hits = forbid_survivors(&crop_doc, "CROPBOX-CANARY");
+        assert!(!crop_hits.unsearched, "{crop_hits:?}");
+        assert!(crop_hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(crop_pages[1]) && s.page == Some(1)), "{crop_hits:?}");
+        assert!(forbid_survivors(&crop_doc, "   ").is_empty());
+        let absent = forbid_survivors(&crop_doc, "ABSENT");
+        assert!(absent.is_empty() && !absent.unsearched, "{absent:?}");
+
+        // Text hidden behind a zero clip rect is caught.
+        let (clip_doc, clip_pages) = page_content_doc(&[page(b"0 0 0 0 re W n BT /F1 12 Tf 72 700 Td (CLIPPED SECRET) Tj ET", None, b"Type1", None)]);
+        let clip_hits = forbid_survivors(&clip_doc, "CLIPPED SECRET");
+        assert!(!clip_hits.unsearched, "{clip_hits:?}");
+        assert!(clip_hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(clip_pages[0]) && s.page == Some(0)), "{clip_hits:?}");
+
+        // `/ToUnicode` maps `<41 42 43>` -> `"XYZ"`: both decoded (`XYZ`) and raw (`ABC`) match independently.
+        let (cmap_doc, cmap_pages) = page_content_doc(&[page(b"BT /F1 12 Tf 72 700 Td (ABC) Tj ET", None, b"Type1", Some(cmap))]);
+        for needle in ["XYZ", "ABC"] {
+            let hits = forbid_survivors(&cmap_doc, needle);
+            assert!(hits.items.iter().any(|s| s.place == Place::Other && s.object == Some(cmap_pages[0]) && s.page == Some(0)), "{needle}: {hits:?}");
+        }
+
+        // Undecodable page stream and opaque `/Type0` font without `/ToUnicode` both fail closed.
+        let bad_stream = Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("UnknownFilter"))]), b"raw".to_vec());
+        let (bad_doc, bad_pages) = page_content_doc(&[
+            ContentPage { stream: bad_stream, crop: None, subtype: b"Type1", cmap: None },
+            page(b"BT /F1 12 Tf 72 700 Td <00410042> Tj ET", None, b"Type0", None),
+        ]);
+        let bad_hits = forbid_survivors(&bad_doc, "ABSENT");
+        assert!(bad_hits.unsearched, "{bad_hits:?}");
+        assert!(bad_hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(bad_pages[0]) && s.page == Some(0)), "{bad_hits:?}");
+        assert!(bad_hits.items.iter().any(|s| s.place == Place::Unread && s.object == Some(bad_pages[1]) && s.page == Some(1)), "{bad_hits:?}");
     }
 }
 
