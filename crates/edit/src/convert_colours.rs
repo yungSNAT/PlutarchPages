@@ -663,5 +663,9 @@ mod tests {
         let bad_xo = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"B".to_vec(), Object::Ref(bad_form))])))]);
         assert!(convert_xobjects(&mut doc, Some(&bad_xo), &settings, &mut |_, _, _| None, &mut tight_run, &mut tight_res, true).is_none());
         assert!(tight_run.done.contains_key(&bad_form));
+
+        // Stencil masks (`/ImageMask true`) have no colours of their own and never need converting.
+        let stencil = Stream::from_raw(Dict::from_iter([(b"ImageMask".to_vec(), Object::Bool(true))]), Vec::new());
+        assert!(!needs_converting(&doc, &stencil, ColourTarget::Gray, &mut DecodeBudget::page()));
     }
 }
