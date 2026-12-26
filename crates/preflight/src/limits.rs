@@ -35,6 +35,10 @@ const MAX_STRING: usize = 32767;
 const MAX_NAME: usize = 127;
 /// PDF Reference 1.4 Table C.1: the deepest `q`/`Q` graphics state nesting (ISO 19005-1 6.1.12).
 const MAX_Q_DEPTH: usize = 28;
+/// Deepest Form XObject `/Do` chain followed when measuring cumulative `q`/`Q` depth.
+const MAX_FORM_DEPTH: usize = 64;
+/// Most uncached Form XObject invocations inspected across one document scan.
+const MAX_FORM_VISITS: usize = 4_096;
 /// The smallest and largest page boundary, in default user space units.
 const MIN_PAGE: f64 = 3.0;
 const MAX_PAGE: f64 = 14400.0;
@@ -123,23 +127,32 @@ impl Exceeded {
     }
 }
 
+/// Effective `/Resources` scope governing a Form XObject that inherits its caller's resources.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ResourceScope {
+    Page(usize),
+    Form(ObjRef),
+}
+
 /// Scans content streams for limits, rendering intents and cumulative `q`/`Q` depth across
-/// referenced Form XObjects (each Form XObject is decoded and measured at most once).
+/// referenced Form XObjects, memoising un-truncated results per `(form, effective resource scope)`.
 struct ContentScanner<'a> {
     doc: &'a Document,
     found: &'a mut Exceeded,
     budget: &'a mut DecodeBudget,
     read: HashSet<ObjRef>,
-    form_peak: HashMap<ObjRef, usize>,
+    form_peak: HashMap<(ObjRef, ResourceScope), usize>,
     visiting: HashSet<ObjRef>,
+    form_visits: usize,
 }
 
 impl ContentScanner<'_> {
-    fn scan(&mut self, data: &[u8], resources: Option<&Object>) -> usize {
+    fn scan(&mut self, data: &[u8], resources: Option<&Object>, scope: ResourceScope, form_depth: usize) -> (usize, bool) {
         let xobjects =
             resources.map(|r| self.doc.resolve(r)).and_then(|r| r.as_dict().and_then(|d| d.get(b"XObject")).cloned()).map(|x| self.doc.resolve(&x));
         let mut depth = 0usize;
         let mut peak = 0usize;
+        let mut cut = false;
         for op in pdfcraft_content::ops(data) {
             if op.is("q") {
                 depth = depth.saturating_add(1);
@@ -153,7 +166,8 @@ impl ContentScanner<'_> {
                 && let Some(name) = op.operands.first().and_then(Object::as_name)
                 && let Some(r) = xobjects.as_deref().and_then(Object::as_dict).and_then(|x| x.get(name)).and_then(Object::as_ref)
             {
-                let nested = self.form_depth(crate::font_object(self.doc, r), resources);
+                let (nested, nested_cut) = self.form_depth(crate::font_object(self.doc, r), resources, scope, form_depth + 1);
+                cut |= nested_cut;
                 let combined = depth.saturating_add(nested);
                 peak = peak.max(combined);
                 self.found.q_depth |= combined > MAX_Q_DEPTH;
@@ -166,27 +180,39 @@ impl ContentScanner<'_> {
                 self.found.dict(image, 0);
             }
         }
-        peak
+        (peak, cut)
     }
 
-    fn form_depth(&mut self, form: ObjRef, fallback_resources: Option<&Object>) -> usize {
-        if let Some(&peak) = self.form_peak.get(&form) {
-            return peak;
+    fn form_depth(&mut self, form: ObjRef, fallback_resources: Option<&Object>, scope: ResourceScope, form_depth: usize) -> (usize, bool) {
+        if form_depth > MAX_FORM_DEPTH {
+            return (0, true);
         }
-        if !self.visiting.insert(form) {
-            return 0;
+        let obj = self.doc.get(form);
+        let Object::Stream(s) = &*obj else { return (0, false) };
+        if s.dict.name(b"Subtype") != Some(b"Form") {
+            return (0, false);
         }
-        let mut peak = 0;
-        if let Object::Stream(s) = &*self.doc.get(form)
-            && s.dict.name(b"Subtype") == Some(b"Form")
-            && let Ok((data, _)) = self.budget.decode_with_damage(self.doc, s, usize::MAX)
-        {
-            self.read.insert(form);
-            peak = self.scan(&data, s.dict.get(b"Resources").or(fallback_resources));
+        let own = s.dict.get(b"Resources");
+        let effective_scope = if own.is_some() { ResourceScope::Form(form) } else { scope };
+        if let Some(&peak) = self.form_peak.get(&(form, effective_scope)) {
+            return (peak, false);
         }
+        if self.form_visits >= MAX_FORM_VISITS || !self.visiting.insert(form) {
+            return (0, true);
+        }
+        self.form_visits += 1;
+        let (peak, cut) = match self.budget.decode_with_damage(self.doc, s, usize::MAX) {
+            Ok((data, _)) => {
+                self.read.insert(form);
+                self.scan(&data, own.or(fallback_resources), effective_scope, form_depth)
+            }
+            Err(_) => (0, true),
+        };
         self.visiting.remove(&form);
-        self.form_peak.insert(form, peak);
-        peak
+        if !cut {
+            self.form_peak.insert((form, effective_scope), peak);
+        }
+        (peak, cut)
     }
 }
 
@@ -207,9 +233,16 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         found.value(o, 0);
     }
     let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
-    let mut scanner =
-        ContentScanner { doc, found: &mut found, budget: &mut budget, read: HashSet::new(), form_peak: HashMap::new(), visiting: HashSet::new() };
-    for page in pdfcraft_model::pages(doc) {
+    let mut scanner = ContentScanner {
+        doc,
+        found: &mut found,
+        budget: &mut budget,
+        read: HashSet::new(),
+        form_peak: HashMap::new(),
+        visiting: HashSet::new(),
+        form_visits: 0,
+    };
+    for (page_idx, page) in pdfcraft_model::pages(doc).into_iter().enumerate() {
         if scanner.budget.remaining() == 0 {
             return found;
         }
@@ -224,7 +257,7 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
             }
         }
         scanner.read.extend(refs);
-        scanner.scan(&joined, page.dict.get(b"Resources"));
+        scanner.scan(&joined, page.dict.get(b"Resources"), ResourceScope::Page(page_idx), 0);
     }
     for (r, o) in objs {
         if scanner.budget.remaining() == 0 {
@@ -236,7 +269,7 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
             && let Ok((data, _)) = scanner.budget.decode_with_damage(doc, s, usize::MAX)
         {
             scanner.read.insert(*r);
-            scanner.scan(&data, s.dict.get(b"Resources"));
+            scanner.scan(&data, s.dict.get(b"Resources"), ResourceScope::Form(*r), 0);
         }
     }
     found
@@ -348,8 +381,9 @@ mod tests {
             read: HashSet::new(),
             form_peak: HashMap::new(),
             visiting: HashSet::new(),
+            form_visits: 0,
         };
-        scanner.scan(&[all_four_ops(), b" /Later ri".to_vec()].concat(), None);
+        scanner.scan(&[all_four_ops(), b" /Later ri".to_vec()].concat(), None, ResourceScope::Page(0), 0);
         assert!(ex.intents.content.contains("Later"));
         assert!(ex.all());
 
@@ -433,5 +467,257 @@ mod tests {
         form.set(b"Subtype".to_vec(), Object::name("Form"));
         doc.add(Object::Stream(Stream::flate(form, &all_four_ops())));
         assert!(!exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
+    }
+
+    #[test]
+    fn form_depth_bounds_recursion_visits_and_keys_cache_by_resources_and_cuts() {
+        let make_form = |xobjs: Option<Dict>, body: &[u8]| {
+            let mut d = Dict::new();
+            d.set(b"Subtype".to_vec(), Object::name("Form"));
+            if let Some(x) = xobjs {
+                let mut res = Dict::new();
+                res.set(b"XObject".to_vec(), Object::Dict(x));
+                d.set(b"Resources".to_vec(), Object::Dict(res));
+            }
+            Object::Stream(Stream::flate(d, body))
+        };
+
+        // 1. Exact MAX_FORM_DEPTH boundary: 15 q on page + 14 q on leaf form == 29 (> 28).
+        for (chain_len, expect_over) in [(MAX_FORM_DEPTH, true), (MAX_FORM_DEPTH + 1, false)] {
+            let mut doc = build(
+                &[
+                    "<< /Type /Catalog /Pages 2 0 R >>",
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                    "<< /Type /Page /Parent 2 0 R >>",
+                ],
+                "",
+            );
+            let leaf_body = format!("{}{}", "q ".repeat(14), "Q ".repeat(14));
+            let mut next = doc.add(make_form(Some(Dict::new()), leaf_body.as_bytes()));
+            for _ in 1..chain_len {
+                let mut x = Dict::new();
+                x.set(b"N".to_vec(), Object::Ref(next));
+                next = doc.add(make_form(Some(x), b"/N Do"));
+            }
+            let page_body = format!("{}/N Do {}", "q ".repeat(15), "Q ".repeat(15));
+            let content = doc.add(Object::Stream(Stream::flate(Dict::new(), page_body.as_bytes())));
+            let mut px = Dict::new();
+            px.set(b"N".to_vec(), Object::Ref(next));
+            let mut pres = Dict::new();
+            pres.set(b"XObject".to_vec(), Object::Dict(px));
+            doc.update_dict(ObjRef::new(3, 0), |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(pres));
+            })
+            .unwrap();
+            let ex = exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_4);
+            assert_eq!(ex.q_depth, expect_over, "chain_len={chain_len}");
+        }
+
+        // 2. Shared form without own `/Resources` must not reuse page 1's cached peak on page 2.
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        let shared = doc.add(make_form(None, b"/Inner Do"));
+        let shallow = doc.add(make_form(Some(Dict::new()), b""));
+        let deep_body = format!("{}{}", "q ".repeat(14), "Q ".repeat(14));
+        let deep = doc.add(make_form(Some(Dict::new()), deep_body.as_bytes()));
+        let c1 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/Shared Do")));
+        let p2_body = format!("{}/Shared Do {}", "q ".repeat(15), "Q ".repeat(15));
+        let c2 = doc.add(Object::Stream(Stream::flate(Dict::new(), p2_body.as_bytes())));
+        for (page, content, inner) in [(3, c1, shallow), (4, c2, deep)] {
+            let mut x = Dict::new();
+            x.set(b"Shared".to_vec(), Object::Ref(shared));
+            x.set(b"Inner".to_vec(), Object::Ref(inner));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(x));
+            doc.update_dict(ObjRef::new(page, 0), |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .unwrap();
+        }
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_4).q_depth);
+
+        // 3. Cycle-truncated form must not poison cache for a later entry from another page:
+        // page 1 enters A -> B -> A (cycle cut sees B peak 0); page 2 enters B -> A (15 + 15 = 30).
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        let form_a = doc.add(make_form(Some(Dict::new()), b""));
+        let mut bx = Dict::new();
+        bx.set(b"A".to_vec(), Object::Ref(form_a));
+        let form_b = doc.add(make_form(Some(bx), b"/A Do"));
+        let mut ax = Dict::new();
+        ax.set(b"B".to_vec(), Object::Ref(form_b));
+        let a_body = format!("{}/B Do {}", "q ".repeat(15), "Q ".repeat(15));
+        doc.set(form_a, make_form(Some(ax), a_body.as_bytes()));
+        let c1 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/A Do")));
+        let p2_body = format!("{}/B Do {}", "q ".repeat(15), "Q ".repeat(15));
+        let c2 = doc.add(Object::Stream(Stream::flate(Dict::new(), p2_body.as_bytes())));
+        for (page, content, key, target) in [(3, c1, b"A".as_slice(), form_a), (4, c2, b"B".as_slice(), form_b)] {
+            let mut x = Dict::new();
+            x.set(key.to_vec(), Object::Ref(target));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(x));
+            doc.update_dict(ObjRef::new(page, 0), |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .unwrap();
+        }
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_4).q_depth);
+
+        // 4. Uncached DAG stops at MAX_FORM_VISITS, non-Form / non-Stream objects return (0, false),
+        // and an exhausted decode budget returns (0, true) without caching.
+        let mut dag = Document::new_empty();
+        let leaf = dag.add(make_form(Some(Dict::new()), b""));
+        let mut lx = Dict::new();
+        lx.set(b"L".to_vec(), Object::Ref(leaf));
+        dag.set(leaf, make_form(Some(lx), b"/L Do"));
+        let mut cur = leaf;
+        for _ in 0..13 {
+            let mut x = Dict::new();
+            x.set(b"C".to_vec(), Object::Ref(cur));
+            cur = dag.add(make_form(Some(x), b"/C Do /C Do"));
+        }
+        let non_stream = dag.add(Object::Null);
+        let mut img_d = Dict::new();
+        img_d.set(b"Subtype".to_vec(), Object::name("Image"));
+        let img = dag.add(Object::Stream(Stream::flate(img_d, b"x")));
+        let mut ex = Exceeded { table: PDF_1_4, ..Exceeded::default() };
+        let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
+        let mut scanner = ContentScanner {
+            doc: &dag,
+            found: &mut ex,
+            budget: &mut budget,
+            read: HashSet::new(),
+            form_peak: HashMap::new(),
+            visiting: HashSet::new(),
+            form_visits: 0,
+        };
+        assert_eq!(scanner.form_depth(non_stream, None, ResourceScope::Page(0), 1), (0, false));
+        assert_eq!(scanner.form_depth(img, None, ResourceScope::Page(0), 1), (0, false));
+        let (_, cut) = scanner.form_depth(cur, None, ResourceScope::Page(0), 1);
+        assert!(cut);
+        assert_eq!(scanner.form_visits, MAX_FORM_VISITS);
+
+        let mut zero_budget = DecodeBudget::new(0, 0);
+        let mut zero_scanner = ContentScanner {
+            doc: &dag,
+            found: &mut ex,
+            budget: &mut zero_budget,
+            read: HashSet::new(),
+            form_peak: HashMap::new(),
+            visiting: HashSet::new(),
+            form_visits: 0,
+        };
+        assert_eq!(zero_scanner.form_depth(cur, None, ResourceScope::Page(0), 1), (0, true));
+        assert!(zero_scanner.form_peak.is_empty());
+
+        // 5. Cut followed by an uncut child (`/Cut Do /Clean Do`) must keep `cut = true` so the
+        // parent isn't cached (kills `cut |= nested_cut` -> `cut = nested_cut`).
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        let clean = doc.add(make_form(Some(Dict::new()), b""));
+        let form_a = doc.add(make_form(Some(Dict::new()), b""));
+        let mut bx = Dict::new();
+        bx.set(b"A".to_vec(), Object::Ref(form_a));
+        bx.set(b"Clean".to_vec(), Object::Ref(clean));
+        let form_b = doc.add(make_form(Some(bx), b"/A Do /Clean Do"));
+        let mut ax = Dict::new();
+        ax.set(b"B".to_vec(), Object::Ref(form_b));
+        let a_body = format!("{}/B Do {}", "q ".repeat(15), "Q ".repeat(15));
+        doc.set(form_a, make_form(Some(ax), a_body.as_bytes()));
+        let c1 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/A Do")));
+        let p2_body = format!("{}/B Do {}", "q ".repeat(15), "Q ".repeat(15));
+        let c2 = doc.add(Object::Stream(Stream::flate(Dict::new(), p2_body.as_bytes())));
+        for (page, content, key, target) in [(3, c1, b"A".as_slice(), form_a), (4, c2, b"B".as_slice(), form_b)] {
+            let mut x = Dict::new();
+            x.set(key.to_vec(), Object::Ref(target));
+            let mut res = Dict::new();
+            res.set(b"XObject".to_vec(), Object::Dict(x));
+            doc.update_dict(ObjRef::new(page, 0), |p| {
+                p.set(b"Contents".to_vec(), Object::Ref(content));
+                p.set(b"Resources".to_vec(), Object::Dict(res));
+            })
+            .unwrap();
+        }
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_4).q_depth);
+
+        // 6. Non-cyclic depth-13 diamond DAG relies on `form_peak` memoisation (2^13 > MAX_FORM_VISITS).
+        let mut diamond = Document::new_empty();
+        let deep_leaf_body = format!("{}{}", "q ".repeat(29), "Q ".repeat(29));
+        let mut cur = diamond.add(make_form(Some(Dict::new()), deep_leaf_body.as_bytes()));
+        for _ in 0..13 {
+            let mut x = Dict::new();
+            x.set(b"C".to_vec(), Object::Ref(cur));
+            cur = diamond.add(make_form(Some(x), b"/C Do /C Do"));
+        }
+        let mut ex = Exceeded { table: PDF_1_4, ..Exceeded::default() };
+        let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
+        let mut scanner = ContentScanner {
+            doc: &diamond,
+            found: &mut ex,
+            budget: &mut budget,
+            read: HashSet::new(),
+            form_peak: HashMap::new(),
+            visiting: HashSet::new(),
+            form_visits: 0,
+        };
+        let (peak, cut) = scanner.form_depth(cur, None, ResourceScope::Page(0), 1);
+        assert!(scanner.form_visits < MAX_FORM_VISITS, "expected memoisation: {}", scanner.form_visits);
+        assert_eq!((peak, cut, ex.q_depth), (29, false, true));
+
+        // 7. Pass 2 unreferenced form with own `/Resources` must not reuse Page 0's cached peak
+        // for a shared no-`/Resources` subform (kills `ResourceScope::Form(*r)` -> `Page(0)`).
+        let mut doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            "",
+        );
+        let shared = doc.add(make_form(None, b"/Inner Do"));
+        let shallow = doc.add(make_form(Some(Dict::new()), b""));
+        let deep_body = format!("{}{}", "q ".repeat(14), "Q ".repeat(14));
+        let deep = doc.add(make_form(Some(Dict::new()), deep_body.as_bytes()));
+        let p_content = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/Shared Do")));
+        let mut px = Dict::new();
+        px.set(b"Shared".to_vec(), Object::Ref(shared));
+        px.set(b"Inner".to_vec(), Object::Ref(shallow));
+        let mut pres = Dict::new();
+        pres.set(b"XObject".to_vec(), Object::Dict(px));
+        doc.update_dict(ObjRef::new(3, 0), |p| {
+            p.set(b"Contents".to_vec(), Object::Ref(p_content));
+            p.set(b"Resources".to_vec(), Object::Dict(pres));
+        })
+        .unwrap();
+        let mut ox = Dict::new();
+        ox.set(b"Shared".to_vec(), Object::Ref(shared));
+        ox.set(b"Inner".to_vec(), Object::Ref(deep));
+        let orphan_body = format!("{}/Shared Do {}", "q ".repeat(15), "Q ".repeat(15));
+        doc.add(make_form(Some(ox), orphan_body.as_bytes()));
+        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_4).q_depth);
     }
 }

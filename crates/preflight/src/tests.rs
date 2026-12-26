@@ -2941,6 +2941,21 @@ fn push_object_read_propagates_poisoned_lock() {
     assert!(matches!(err, Err(pdfcraft_cos::CosError::Poisoned)));
     assert!(objs.is_empty());
     assert!(unreadable.is_empty());
+
+    let doc = Document::new_empty();
+    let mut reported = Vec::new();
+    let out = report_read_objects(&doc, Err(pdfcraft_cos::CosError::Poisoned), "6.1.9", true, &mut |clause, pattern, _, _, fixable| {
+        reported.push((clause, pattern, fixable));
+    });
+    assert!(out.is_empty());
+    assert_eq!(reported, vec![("6.1.9", "Some objects could not be read", false)]);
+
+    let mut reported_unreadable = Vec::new();
+    let out = report_read_objects(&doc, Ok((Vec::new(), vec![ObjRef::new(1, 0)])), "6.1.8", false, &mut |clause, pattern, _, _, fixable| {
+        reported_unreadable.push((clause, pattern, fixable));
+    });
+    assert!(out.is_empty());
+    assert_eq!(reported_unreadable, vec![("6.1.8", "Some objects could not be read", false)]);
 }
 
 fn add_action_chain(doc: &mut Document, len: usize, tail_forbidden: bool) -> ObjRef {

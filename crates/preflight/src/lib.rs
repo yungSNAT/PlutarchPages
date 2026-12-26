@@ -376,7 +376,7 @@ const MAX_IDENTIFIER_BYTES: usize = 1024;
 
 /// Decoded bytes one verification reads looking for device colour, all content streams
 /// together. Past it, content is not inspected, and the report says so.
-const MAX_COLOUR_DECODED: usize = 1 << 30;
+const MAX_COLOUR_DECODED: usize = 256 << 20;
 
 type ReadObjects = (Vec<(ObjRef, std::sync::Arc<Object>)>, Vec<ObjRef>);
 
@@ -406,6 +406,30 @@ fn read_objects(doc: &Document) -> Result<ReadObjects, pdfcraft_cos::CosError> {
         push_object_read(r, doc.try_get(n), &mut objs, &mut unreadable)?;
     }
     Ok((objs, unreadable))
+}
+
+/// Unpacks [`read_objects`], reporting unreadable objects or a poisoned cache lock (never fixable)
+/// instead of silently treating a poisoned lock as an empty document.
+pub(crate) fn report_read_objects(
+    doc: &Document,
+    read: Result<ReadObjects, pdfcraft_cos::CosError>,
+    clause: &'static str,
+    allow_fix: bool,
+    issue: &mut (impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool) + ?Sized),
+) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
+    match read {
+        Ok((objs, unreadable)) => {
+            if !unreadable.is_empty() {
+                let fixable = allow_fix && protected_unreadable(doc, &catalog(doc)).is_empty();
+                issue(clause, "Some objects could not be read", None, None, fixable);
+            }
+            objs
+        }
+        Err(_) => {
+            issue(clause, "Some objects could not be read", None, None, false);
+            Vec::new()
+        }
+    }
 }
 
 /// Every readable indirect object, with its reference.
@@ -772,11 +796,7 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
         return deduplicated(out.into_inner());
     }
     check_identification(doc, level, &mut issue);
-    let (objs, unreadable) = read_objects(doc).unwrap_or_default();
-    if !unreadable.is_empty() {
-        let protected = protected_unreadable(doc, &catalog(doc));
-        issue("6.1.9", "Some objects could not be read", None, None, protected.is_empty());
-    }
+    let objs = report_read_objects(doc, read_objects(doc), "6.1.9", true, &mut issue);
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
@@ -1334,13 +1354,42 @@ fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -
     let pages: std::collections::HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).into_iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut cache = ActionCache::new(part2_forbidden);
     let mut found = Vec::new();
+    enum ActionFrame<'a> {
+        Enter(Option<Step>, &'a Object),
+        Exit,
+    }
+    let at = |path: &[Step], step: Step| {
+        let mut p = path.to_vec();
+        p.push(step);
+        p
+    };
+    let mut path = Vec::new();
     for (r, o) in objects(doc) {
         let page = pages.get(&r).copied();
-        let mut stack = vec![(&*o, Vec::new())];
-        while let Some((v, path)) = stack.pop() {
-            let at = |step: Step| [path.clone(), vec![step]].concat();
-            let children: Vec<(Step, &Object)> = match v {
-                Object::Array(a) => a.iter().enumerate().map(|(i, v)| (Step::Index(i), v)).collect(),
+        path.clear();
+        let mut stack = vec![ActionFrame::Enter(None, &o)];
+        while let Some(frame) = stack.pop() {
+            let v = match frame {
+                ActionFrame::Exit => {
+                    path.pop();
+                    continue;
+                }
+                ActionFrame::Enter(step, v) => {
+                    if let Some(step) = step {
+                        path.push(step);
+                        stack.push(ActionFrame::Exit);
+                    }
+                    v
+                }
+            };
+            match v {
+                Object::Array(a) => {
+                    for (i, item) in a.iter().enumerate() {
+                        if matches!(item, Object::Dict(_) | Object::Array(_)) {
+                            stack.push(ActionFrame::Enter(Some(Step::Index(i)), item));
+                        }
+                    }
+                }
                 _ => {
                     let Some(d) = dict_of(v) else { continue };
                     let mut issue = |clause, pattern, value, page, path| found.push(Found { object: r, path, clause, pattern, value, page });
@@ -1350,22 +1399,25 @@ fn action_findings(doc: &Document, page_of: &impl Fn(ObjRef) -> Option<usize>) -
                         issue("6.5.1", "A {} action isn't allowed", Some(s), None, path.clone());
                     }
                     for (key, s) in forbidden_actions(doc, d, &mut cache) {
-                        issue("6.5.1", "A {} action isn't allowed", Some(s), None, at(Step::Key(key.to_vec())));
+                        issue("6.5.1", "A {} action isn't allowed", Some(s), None, at(&path, Step::Key(key.to_vec())));
                     }
                     let top = path.is_empty();
                     let (catalog, page, annot_page) = (top && root == Some(r), page.filter(|_| top), page.or_else(|| page_of(r)));
                     additional_actions(doc, d, catalog, page, annot_page, &mut |clause, pattern, value, page| {
-                        issue(clause, pattern, value, page, at(Step::Key(b"AA".to_vec())))
+                        issue(clause, pattern, value, page, at(&path, Step::Key(b"AA".to_vec())))
                     });
                     if d.get(b"JavaScript")
                         .is_some_and(|v| named_or(doc, v).as_dict().is_some_and(|t| t.get(b"Names").is_some() || t.get(b"Kids").is_some()))
                     {
-                        issue("6.5.1", "The document has document-level JavaScript", None, None, at(Step::Key(b"JavaScript".to_vec())));
+                        issue("6.5.1", "The document has document-level JavaScript", None, None, at(&path, Step::Key(b"JavaScript".to_vec())));
                     }
-                    d.iter().map(|(k, v)| (Step::Key(k.clone()), v)).collect()
+                    for (k, item) in d.iter() {
+                        if matches!(item, Object::Dict(_) | Object::Array(_)) {
+                            stack.push(ActionFrame::Enter(Some(Step::Key(k.clone())), item));
+                        }
+                    }
                 }
-            };
-            stack.extend(children.into_iter().filter(|(_, v)| matches!(v, Object::Dict(_) | Object::Array(_))).map(|(step, v)| (v, at(step))));
+            }
         }
     }
     found

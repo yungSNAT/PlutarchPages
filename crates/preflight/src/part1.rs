@@ -80,15 +80,12 @@ fn forbidden_action(s: &[u8]) -> bool {
 /// Checks `doc` against the ISO 19005-1 level B clauses listed above. Nothing is fixable:
 /// [`crate::convert`] doesn't convert to PDF/A-1b.
 pub(super) fn check(doc: &Document, issue: &mut IssueSink<'_>, located_issue: &LocatedSink<'_>) {
+    let objs = super::report_read_objects(doc, super::read_objects(doc), "6.1.8", false, issue);
     let mut part1_issue =
         |clause: &'static str, pattern: &'static str, value: Option<String>, page: Option<usize>| issue(clause, pattern, value, page, false);
     check_metadata(doc, &mut part1_issue);
     check_structure(doc, &mut part1_issue);
     check_catalog(doc, &mut part1_issue);
-    let (objs, unreadable) = super::read_objects(doc).unwrap_or_default();
-    if !unreadable.is_empty() {
-        part1_issue("6.1.8", "Some objects could not be read", None, None);
-    }
     let pages = pdfcraft_model::pages(doc);
     check_colour(doc, &objs, &pages, &mut part1_issue);
     check_limits(doc, &objs, &mut part1_issue);
