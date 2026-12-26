@@ -2901,3 +2901,107 @@ fn a_spaced_key_read_from_a_clone_edit_is_not_listed_for_the_source() {
     assert!(doc.repaired_objects().is_empty(), "{:?}", doc.repaired_objects());
     assert!(doc.get(ObjRef::new(3, 0)).as_dict().is_some_and(|d| d.get(b"Universal PDF").is_none()));
 }
+
+#[test]
+fn direct_parms_ignores_overlong_crypt_filter_arrays() {
+    let mut doc = Document::new_empty();
+    let r = doc.add(Object::Dict(Dict::new()));
+    let mut d = Dict::new();
+    d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("Crypt"); crate::filters::MAX_CHAIN + 2]));
+    d.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Ref(r); crate::filters::MAX_CHAIN + 2]));
+    let s = Stream::from_raw(d, Vec::new());
+    assert!(matches!(doc.with_direct_parms(&s), Cow::Borrowed(_)));
+}
+
+#[test]
+fn objstm_large_n_does_not_preallocate_past_stream_bytes() {
+    let mut out = b"%PDF-1.5\n".to_vec();
+    let mut offs = [0usize; 6];
+    let mut obj = |out: &mut Vec<u8>, n: usize, body: &[u8]| {
+        offs[n] = out.len();
+        out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+    obj(&mut out, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    obj(&mut out, 2, b"<< /Type /Pages /Kids [] /Count 0 >>");
+    let members = b"3 0 << /Title (Tiny) >>";
+    let mut stm = format!("<< /Type /ObjStm /N 1000000 /First 4 /Length {} >>\nstream\n", members.len()).into_bytes();
+    stm.extend_from_slice(members);
+    stm.extend_from_slice(b"\nendstream");
+    obj(&mut out, 4, &stm);
+    let xref_at = out.len();
+    let mut rows = vec![0u8, 0, 0, 0, 0, 255];
+    for (n, off) in offs.iter().enumerate().take(6).skip(1) {
+        let row = match n {
+            3 => [2, 0, 0, 0, 4, 0],
+            5 => [1, (xref_at >> 24) as u8, (xref_at >> 16) as u8, (xref_at >> 8) as u8, xref_at as u8, 0],
+            _ => [1, (off >> 24) as u8, (off >> 16) as u8, (off >> 8) as u8, *off as u8, 0],
+        };
+        rows.extend_from_slice(&row);
+    }
+    let mut xs = format!("<< /Type /XRef /Size 6 /W [1 4 1] /Root 1 0 R /Length {} >>\nstream\n", rows.len()).into_bytes();
+    xs.extend_from_slice(&rows);
+    xs.extend_from_slice(b"\nendstream");
+    let at = out.len();
+    out.extend_from_slice(b"5 0 obj\n");
+    out.extend_from_slice(&xs);
+    out.extend_from_slice(b"\nendobj\n");
+    out.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+    let doc = Document::open(Arc::new(out)).unwrap();
+    let stm = doc.objstm(4).unwrap();
+    assert!(stm.index.capacity() < 1000, "unexpectedly preallocated capacity {}", stm.index.capacity());
+    let obj3 = doc.get(ObjRef::new(3, 0));
+    assert!(obj3.as_dict().is_some_and(|d| d.get(b"Title").is_some()), "{obj3:?}");
+}
+
+#[test]
+fn reconstruct_deduplicates_headers_and_bounds_total_objstm_bytes() {
+    let mut out = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n".to_vec();
+    let pad = "x".repeat(900);
+    // Repeat object 10 header to verify deduplication, then emit 6 object streams of ~920 bytes each.
+    for (idx, num) in [10u32, 10, 11, 12, 13, 14, 15].into_iter().enumerate() {
+        let inner = 100 + idx as u32;
+        let payload = format!("{inner} 0 << /V ({pad}) >>");
+        let first = format!("{inner} 0 ").len();
+        out.extend_from_slice(
+            format!("{num} 0 obj\n<< /Type /ObjStm /N 1 /First {first} /Length {} >>\nstream\n{payload}\nendstream\nendobj\n", payload.len())
+                .as_bytes(),
+        );
+    }
+    out.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    // Stream limit 1024 -> reconstruction total objstm budget 4096 (at most 4 streams of ~920 bytes).
+    OBJSTM_DECODES.with(|d| d.set(0));
+    let doc = Document::open_with_stream_limit(Arc::new(out), None, 1024).unwrap();
+    let decodes = OBJSTM_DECODES.with(|d| d.get());
+    assert!(doc.reconstructed());
+    assert!(decodes <= 5, "decoded {decodes} object streams past shared budget");
+    assert!(
+        doc.repair_log().iter().any(|line| line.contains("reconstruction object-stream decode budget exhausted")),
+        "missing budget log: {:?}",
+        doc.repair_log()
+    );
+}
+
+#[test]
+fn compact_xref_multi_revision_and_revision_ends_stay_linear() {
+    let mut bytes = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "/Root 1 0 R");
+    for rev in 0..40usize {
+        let mut doc = Document::open(Arc::new(bytes)).unwrap();
+        doc.update_dict(ObjRef::new(1, 0), |d| d.set(b"Rev".to_vec(), Object::Int(rev as i64))).unwrap();
+        bytes = crate::cos::write_incremental(&doc, &crate::cos::SaveOptions::default()).unwrap();
+    }
+    let doc = Document::open(Arc::new(bytes.clone())).unwrap();
+    assert!(matches!(*doc.entries, super::xref::XrefIndex::Compact { .. }));
+    let ends = doc.revision_ends();
+    assert_eq!(ends.len(), 41);
+    assert!(ends.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(ends.last().copied(), Some(bytes.len()));
+    let nums = doc.object_numbers();
+    assert_eq!(nums, vec![1, 2]);
+    let map = doc.entries.to_map(&bytes);
+    for num in &nums {
+        assert_eq!(map.get(num).copied(), doc.entries.lookup(*num, &bytes));
+    }
+    assert_eq!(doc.get(ObjRef::new(1, 0)).as_dict().and_then(|d| d.int(b"Rev")), Some(39));
+}

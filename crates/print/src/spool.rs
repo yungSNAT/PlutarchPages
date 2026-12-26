@@ -377,6 +377,7 @@ fn parse_lpoptions_list(out: &str) -> Vec<PrinterOption> {
             continue;
         }
         let mut choice_list = Vec::new();
+        let mut seen_choices = std::collections::HashSet::new();
         let mut default = String::new();
         // Set when the choice CUPS marks is a template the dialog cannot collect. The printer keeps
         // that value, so standing in the first retained choice would show a default the job does not
@@ -392,7 +393,7 @@ fn parse_lpoptions_list(out: &str) -> Vec<PrinterOption> {
             if starred {
                 default = choice_key.to_string();
             }
-            if choice_list.len() < MAX_LPOPTIONS_CHOICES && choice_list.iter().all(|(c, _)| c != choice_key) {
+            if choice_list.len() < MAX_LPOPTIONS_CHOICES && seen_choices.insert(choice_key) {
                 choice_list.push((choice_key.to_string(), lpoptions_label(choice_label)));
             }
         }
@@ -966,6 +967,9 @@ mod tests {
             assert_eq!(opts.len(), 1);
             assert_eq!(opts[0].default, "Auto");
             assert_eq!(opts[0].choices.len(), 2);
+            let many = (0..MAX_LPOPTIONS_CHOICES + 10).map(|i| format!("C{i}")).collect::<Vec<_>>().join(" ");
+            let capped = parse_lpoptions_list(&format!("Tray/Tray: {many} C0\n"));
+            assert_eq!(capped[0].choices.len(), MAX_LPOPTIONS_CHOICES);
         }
 
         let ppd = "*PaperDimension LetterA/   : \"200 300\"\n";

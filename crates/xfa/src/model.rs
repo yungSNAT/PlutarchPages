@@ -677,28 +677,34 @@ impl Field {
         // The data holds saved values: one of those is itself, even when another item shows
         // the same text (Designer's "specify item values" lists often show 0, 1, 2 and save
         // 1, 2, 3).
-        let saved = |one: &str| {
-            if self.item_values.is_empty() || self.item_values.iter().any(|s| s == one) {
-                return one.to_string();
-            }
-            self.items.iter().position(|shown| shown == one).and_then(|i| self.item_values.get(i)).cloned().unwrap_or_else(|| one.to_string())
-        };
         if self.choice.multi {
             // Each value once, and never more than there are items.
-            let mut out: Vec<String> = Vec::new();
+            let value_set: std::collections::HashSet<&str> = self.item_values.iter().map(String::as_str).collect();
+            let mut by_shown: std::collections::HashMap<&str, &str> =
+                std::collections::HashMap::with_capacity(self.item_values.len().min(self.items.len()));
+            for (shown, val) in self.items.iter().zip(&self.item_values) {
+                by_shown.entry(shown.as_str()).or_insert(val.as_str());
+            }
+            let limit = self.items.len().max(1);
+            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut out: Vec<&str> = Vec::new();
             for l in v.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let s = saved(l);
-                if !out.contains(&s) {
+                let s = if value_set.contains(l) { l } else { by_shown.get(l).copied().unwrap_or(l) };
+                if seen.insert(s) {
                     out.push(s);
-                }
-                if out.len() >= self.items.len().max(1) {
-                    break;
+                    if out.len() >= limit {
+                        break;
+                    }
                 }
             }
             out.join("\n")
         } else {
             // One value: the first line, should the data hold several.
-            saved(v.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or(""))
+            let one = v.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+            if self.item_values.is_empty() || self.item_values.iter().any(|s| s == one) {
+                return one.to_string();
+            }
+            self.items.iter().position(|shown| shown == one).and_then(|i| self.item_values.get(i)).cloned().unwrap_or_else(|| one.to_string())
         }
     }
 }
@@ -923,5 +929,32 @@ mod cov_tests {
         let c = TemplateCache::default();
         assert_eq!(c, TemplateCache::default());
         assert_eq!(format!("{c:?}"), "TemplateCache");
+    }
+
+    #[test]
+    fn multi_select_saved_value_indexes_items_preserves_first_match_and_caps_count() {
+        let mut field = super::Field {
+            ui: super::Ui::ChoiceList,
+            choice: super::ChoiceList { multi: true, ..Default::default() },
+            items: vec!["0".into(), "1".into(), "Dup".into(), "Dup".into()],
+            item_values: vec!["1".into(), "2".into(), "first".into(), "second".into()],
+            ..Default::default()
+        };
+        // Saved value '1' stays '1' (not mapped via shown '1' -> '2'), 'Dup' takes first match
+        // 'first', duplicate lines collapse and unknown text passes through up to items.len().
+        assert_eq!(field.saved_value("1\nDup\nDup\ncustom\nextra\noverflow"), "1\nfirst\ncustom\nextra");
+        assert_eq!(field.saved_value(" \n\t "), "");
+        // Shorter item_values: items past item_values.len() fall back to their shown text.
+        field.items = vec!["Alpha".into(), "Beta".into()];
+        field.item_values = vec!["A".into()];
+        assert_eq!(field.saved_value("Alpha\nBeta"), "A\nBeta");
+        // Longer item_values: extra saved values still pass through as themselves.
+        field.items = vec!["Alpha".into(), "Beta".into()];
+        field.item_values = vec!["A".into(), "B".into(), "ExtraSaved".into()];
+        assert_eq!(field.saved_value("ExtraSaved\nAlpha"), "ExtraSaved\nA");
+        // Empty item_values keeps trimmed lines as given and caps at items.len().max(1).
+        field.items.clear();
+        field.item_values.clear();
+        assert_eq!(field.saved_value("  a \n b "), "a");
     }
 }
