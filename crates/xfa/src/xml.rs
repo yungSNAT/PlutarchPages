@@ -1,6 +1,6 @@
 //! Lightweight namespace-aware XML DOM with source byte ranges, backed by `craft_xml`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -24,9 +24,22 @@ impl Default for ParsingOptions {
 
 #[derive(Clone, Debug)]
 struct AttrData {
-    ns: Option<String>,
+    ns: Option<Arc<str>>,
     name: String,
     value: String,
+}
+
+/// One element's directly declared `(prefix, uri)` bindings linked to the nearest ancestor frame.
+#[derive(Clone, Debug)]
+struct NsFrame {
+    parent: Option<usize>,
+    declared: Vec<(Arc<str>, Arc<str>)>,
+}
+
+struct OpenElement {
+    id: usize,
+    scope_mark: usize,
+    ns_frame: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,8 +50,8 @@ enum NodeKind {
         ns: Option<Arc<str>>,
         name: Arc<str>,
         attrs: Vec<AttrData>,
-        /// In-scope `(prefix, uri)` bindings at this element (`""` for default namespace).
-        namespaces: Vec<(String, String)>,
+        /// Nearest `Document::ns_frames` entry holding in-scope `xmlns` declarations.
+        ns_frame: Option<usize>,
         range: Range<usize>,
     },
     Text(String),
@@ -52,6 +65,7 @@ struct NodeData {
 
 pub(crate) struct Document {
     nodes: Vec<NodeData>,
+    ns_frames: Vec<NsFrame>,
     root: usize,
 }
 
@@ -153,21 +167,21 @@ fn intern(names: &mut HashSet<Arc<str>>, s: &str) -> Arc<str> {
     shared
 }
 
-fn resolve_ns(scope: &[(String, String)], prefix: &str, is_attr: bool) -> Result<Option<String>, String> {
+fn resolve_ns(active: &HashMap<Arc<str>, Vec<Arc<str>>>, prefix: &str, is_attr: bool) -> Result<Option<Arc<str>>, String> {
     if prefix == "xml" {
-        return Ok(Some(XML_NS.to_string()));
+        return Ok(Some(Arc::from(XML_NS)));
     }
     if prefix == "xmlns" {
-        return Ok(Some(XMLNS_NS.to_string()));
+        return Ok(Some(Arc::from(XMLNS_NS)));
     }
     if prefix.is_empty() {
         if is_attr {
             return Ok(None);
         }
-        return Ok(scope.iter().rev().find(|(p, _)| p.is_empty()).and_then(|(_, u)| (!u.is_empty()).then(|| u.clone())));
+        return Ok(active.get("").and_then(|s| s.last()).filter(|u| !u.is_empty()).cloned());
     }
-    match scope.iter().rev().find(|(p, _)| p == prefix) {
-        Some((_, u)) if !u.is_empty() => Ok(Some(u.clone())),
+    match active.get(prefix).and_then(|s| s.last()) {
+        Some(u) if !u.is_empty() => Ok(Some(Arc::clone(u))),
         _ => Err(format!("undeclared namespace prefix: {prefix}")),
     }
 }
@@ -189,8 +203,10 @@ impl Document {
 
         let mut events = opts.events(text.as_bytes());
         let mut nodes: Vec<NodeData> = Vec::new();
-        let mut open: Vec<(usize, usize)> = Vec::new(); // (node_id, scope_len_before)
-        let mut scope: Vec<(String, String)> = Vec::new();
+        let mut ns_frames: Vec<NsFrame> = Vec::new();
+        let mut open: Vec<OpenElement> = Vec::new();
+        let mut active_ns: HashMap<Arc<str>, Vec<Arc<str>>> = HashMap::new();
+        let mut scope_keys: Vec<Arc<str>> = Vec::new();
         let mut root: Option<usize> = None;
         let mut names: HashSet<Arc<str>> = HashSet::new();
 
@@ -201,62 +217,72 @@ impl Document {
                     if nodes.len() >= options.nodes_limit as usize {
                         return Err("nodes limit reached".to_string());
                     }
-                    let scope_mark = scope.len();
+                    let scope_mark = scope_keys.len();
+                    let mut declared: Vec<(Arc<str>, Arc<str>)> = Vec::new();
                     for (k, v) in &attrs {
-                        if k == "xmlns" {
-                            scope.push((String::new(), v.clone()));
-                        } else if let Some(prefix) = k.strip_prefix("xmlns:") {
-                            scope.push((prefix.to_string(), v.clone()));
+                        let prefix = if k == "xmlns" { Some("") } else { k.strip_prefix("xmlns:") };
+                        if let Some(p) = prefix {
+                            let p_arc = intern(&mut names, p);
+                            let u_arc = intern(&mut names, v);
+                            active_ns.entry(Arc::clone(&p_arc)).or_default().push(Arc::clone(&u_arc));
+                            scope_keys.push(Arc::clone(&p_arc));
+                            declared.push((p_arc, u_arc));
                         }
                     }
                     let (el_prefix, el_local) = split_qname(&name);
-                    let el_ns = resolve_ns(&scope, el_prefix, false)?;
+                    let el_ns = resolve_ns(&active_ns, el_prefix, false)?;
                     let mut el_attrs = Vec::new();
                     for (k, v) in attrs {
                         if k == "xmlns" || k.starts_with("xmlns:") {
                             continue;
                         }
                         let (ap, al) = split_qname(&k);
-                        let ans = resolve_ns(&scope, ap, true)?;
+                        let ans = resolve_ns(&active_ns, ap, true)?;
                         el_attrs.push(AttrData { ns: ans, name: al.to_string(), value: v });
                     }
-                    // Deduplicate in-scope namespace bindings, keeping the innermost binding per prefix.
-                    let mut namespaces: Vec<(String, String)> = Vec::new();
-                    for (p, u) in scope.iter().rev() {
-                        if !namespaces.iter().any(|(ep, _)| ep == p) {
-                            namespaces.push((p.clone(), u.clone()));
-                        }
-                    }
-                    namespaces.retain(|(_, u)| !u.is_empty());
+                    let parent_frame = open.last().and_then(|e| e.ns_frame);
+                    let ns_frame = if declared.is_empty() {
+                        parent_frame
+                    } else {
+                        let idx = ns_frames.len();
+                        ns_frames.push(NsFrame { parent: parent_frame, declared });
+                        Some(idx)
+                    };
                     let id = nodes.len();
                     nodes.push(NodeData {
                         kind: NodeKind::Element {
-                            ns: el_ns.map(|u| intern(&mut names, &u)),
+                            ns: el_ns,
                             name: intern(&mut names, el_local),
                             attrs: el_attrs,
-                            namespaces,
+                            ns_frame,
                             range: span.start..span.end,
                         },
                         children: Vec::new(),
                     });
-                    if let Some(&(parent, _)) = open.last() {
-                        nodes[parent].children.push(id);
+                    if let Some(parent) = open.last() {
+                        nodes[parent.id].children.push(id);
                     } else if root.is_none() {
                         root = Some(id);
                     }
-                    open.push((id, scope_mark));
+                    open.push(OpenElement { id, scope_mark, ns_frame });
                 }
                 craft_xml::Event::End { .. } => {
-                    if let Some((id, scope_mark)) = open.pop() {
-                        if let NodeKind::Element { range, .. } = &mut nodes[id].kind {
+                    if let Some(closed) = open.pop() {
+                        if let NodeKind::Element { range, .. } = &mut nodes[closed.id].kind {
                             range.end = span.end;
                         }
-                        scope.truncate(scope_mark);
+                        while scope_keys.len() > closed.scope_mark {
+                            if let Some(key) = scope_keys.pop()
+                                && let Some(stack) = active_ns.get_mut(&key)
+                            {
+                                stack.pop();
+                            }
+                        }
                     }
                 }
                 craft_xml::Event::Text(t) | craft_xml::Event::CData(t) => {
-                    if let Some(&(parent, _)) = open.last() {
-                        if let Some(&last_child) = nodes[parent].children.last()
+                    if let Some(parent) = open.last() {
+                        if let Some(&last_child) = nodes[parent.id].children.last()
                             && let NodeKind::Text(existing) = &mut nodes[last_child].kind
                         {
                             existing.push_str(&t);
@@ -267,7 +293,7 @@ impl Document {
                         }
                         let id = nodes.len();
                         nodes.push(NodeData { kind: NodeKind::Text(t), children: Vec::new() });
-                        nodes[parent].children.push(id);
+                        nodes[parent.id].children.push(id);
                     }
                 }
                 craft_xml::Event::Pi { .. } | craft_xml::Event::Comment(_) => {}
@@ -277,7 +303,7 @@ impl Document {
         let Some(root) = root else {
             return Err("empty XML document".to_string());
         };
-        Ok(Self { nodes, root })
+        Ok(Self { nodes, ns_frames, root })
     }
 
     pub(crate) fn root_element(&self) -> Node<'_> {
@@ -351,21 +377,43 @@ impl<'a> Node<'a> {
     }
 
     pub(crate) fn namespaces(&self) -> impl ExactSizeIterator<Item = Namespace<'a>> + use<'a> {
-        let ns = match &self.doc.nodes[self.id].kind {
-            NodeKind::Element { namespaces, .. } => namespaces.as_slice(),
-            NodeKind::Text(_) => &[],
+        let mut frame_idx = match &self.doc.nodes[self.id].kind {
+            NodeKind::Element { ns_frame, .. } => *ns_frame,
+            NodeKind::Text(_) => None,
         };
-        ns.iter().map(|(p, u)| Namespace { prefix: p, uri: u })
+        let mut out: Vec<Namespace<'a>> = Vec::new();
+        let mut seen: HashSet<&'a str> = HashSet::new();
+        while let Some(idx) = frame_idx {
+            let frame = &self.doc.ns_frames[idx];
+            for (p, u) in frame.declared.iter().rev() {
+                if seen.insert(p.as_ref()) && !u.is_empty() {
+                    out.push(Namespace { prefix: p, uri: u });
+                }
+            }
+            frame_idx = frame.parent;
+        }
+        out.into_iter()
     }
 
     pub(crate) fn lookup_prefix(&self, uri: &str) -> Option<&'a str> {
         if uri == XML_NS {
             return Some("xml");
         }
-        match &self.doc.nodes[self.id].kind {
-            NodeKind::Element { namespaces, .. } => namespaces.iter().find(|(_, u)| u == uri).map(|(p, _)| p.as_str()),
+        let mut frame_idx = match &self.doc.nodes[self.id].kind {
+            NodeKind::Element { ns_frame, .. } => *ns_frame,
             NodeKind::Text(_) => None,
+        };
+        let mut seen: HashSet<&'a str> = HashSet::new();
+        while let Some(idx) = frame_idx {
+            let frame = &self.doc.ns_frames[idx];
+            for (p, u) in frame.declared.iter().rev() {
+                if seen.insert(p.as_ref()) && !u.is_empty() && u.as_ref() == uri {
+                    return Some(p.as_ref());
+                }
+            }
+            frame_idx = frame.parent;
         }
+        None
     }
 
     pub(crate) fn lookup_namespace_uri(&self, prefix: Option<&str>) -> Option<&'a str> {
@@ -376,10 +424,20 @@ impl<'a> Node<'a> {
             return Some(XMLNS_NS);
         }
         let target = prefix.unwrap_or("");
-        match &self.doc.nodes[self.id].kind {
-            NodeKind::Element { namespaces, .. } => namespaces.iter().find(|(p, _)| p == target).map(|(_, u)| u.as_str()),
+        let mut frame_idx = match &self.doc.nodes[self.id].kind {
+            NodeKind::Element { ns_frame, .. } => *ns_frame,
             NodeKind::Text(_) => None,
+        };
+        while let Some(idx) = frame_idx {
+            let frame = &self.doc.ns_frames[idx];
+            for (p, u) in frame.declared.iter().rev() {
+                if p.as_ref() == target {
+                    return (!u.is_empty()).then_some(u.as_ref());
+                }
+            }
+            frame_idx = frame.parent;
         }
+        None
     }
 
     pub(crate) fn children(&self) -> impl Iterator<Item = Node<'a>> + use<'a> {
@@ -438,6 +496,55 @@ mod cov_tests {
         assert!(Document::parse_with_options("<a>hi</a>", opts).is_err());
 
         // resolve_ns handles the reserved xmlns prefix.
-        assert_eq!(super::resolve_ns(&[], "xmlns", true).unwrap().as_deref(), Some(XMLNS_NS));
+        assert_eq!(super::resolve_ns(&std::collections::HashMap::new(), "xmlns", true).unwrap().as_deref(), Some(XMLNS_NS));
+    }
+
+    #[test]
+    fn namespace_inheritance_shadowing_unbinding_and_large_fanout() {
+        use std::fmt::Write;
+        let xml = r#"<root xmlns="urn:default" xmlns:a="urn:a1"><plain/><inner xmlns="" xmlns:a="urn:a2"><leaf/><unbind xmlns:a=""/></inner><after/></root>"#;
+        let doc = Document::parse(xml).unwrap();
+        let root = doc.root_element();
+        assert_eq!(root.lookup_prefix("urn:a1"), Some("a"));
+        let children: Vec<_> = root.children().collect();
+        assert_eq!(children[0].lookup_namespace_uri(None), Some("urn:default"));
+        assert_eq!(children[0].lookup_namespace_uri(Some("a")), Some("urn:a1"));
+        assert_eq!(children[1].namespaces().len(), 1);
+        assert_eq!(children[1].lookup_namespace_uri(None), None);
+        assert_eq!(children[1].lookup_namespace_uri(Some("a")), Some("urn:a2"));
+        assert_eq!(children[1].lookup_prefix("urn:a1"), None);
+        assert_eq!(children[1].lookup_prefix("urn:a2"), Some("a"));
+        assert_eq!(children[1].lookup_prefix(""), None);
+        let inner_kids: Vec<_> = children[1].children().collect();
+        assert_eq!(inner_kids[0].lookup_namespace_uri(None), None);
+        assert_eq!(inner_kids[0].lookup_namespace_uri(Some("a")), Some("urn:a2"));
+        assert_eq!(inner_kids[1].lookup_namespace_uri(Some("a")), None);
+        assert_eq!(inner_kids[1].lookup_prefix("urn:a2"), None);
+        assert_eq!(inner_kids[1].namespaces().len(), 0);
+        assert_eq!(children[2].lookup_namespace_uri(None), Some("urn:default"));
+        assert_eq!(children[2].lookup_namespace_uri(Some("a")), Some("urn:a1"));
+
+        // Many namespaces inherited across many child elements, including 1-xmlns-per-child fanout.
+        let mut big = String::from("<root");
+        for i in 0..200 {
+            let _ = write!(big, " xmlns:n{i}=\"urn:{i}\"");
+        }
+        big.push('>');
+        for _ in 0..1_000 {
+            big.push_str("<c/>");
+        }
+        for i in 0..1_000 {
+            let _ = write!(big, "<d xmlns:x=\"urn:x{i}\"/>");
+        }
+        big.push_str("</root>");
+        let big_doc = Document::parse(&big).unwrap();
+        let mut kids = big_doc.root_element().children();
+        let first_plain = kids.next().unwrap();
+        assert_eq!(first_plain.namespaces().len(), 200);
+        assert_eq!(first_plain.lookup_namespace_uri(Some("n199")), Some("urn:199"));
+        let first_delta = kids.nth(999).unwrap();
+        assert_eq!(first_delta.namespaces().len(), 201);
+        assert_eq!(first_delta.lookup_namespace_uri(Some("x")), Some("urn:x0"));
+        assert_eq!(first_delta.lookup_namespace_uri(Some("n199")), Some("urn:199"));
     }
 }
