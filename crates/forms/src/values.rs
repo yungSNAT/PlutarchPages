@@ -206,6 +206,54 @@ pub fn recalculate_with(doc: &mut Document, scripts: &mut dyn Scripts) -> Result
     recalculate_values(doc, scripts, None)
 }
 
+/// Index of form fields for O(1) object lookup and O(log N) exact/dot-prefix name lookup in field order.
+struct CalcIndex {
+    by_obj: std::collections::HashMap<ObjRef, usize>,
+    name_order: Vec<usize>,
+}
+
+impl CalcIndex {
+    fn new(all: &[Field]) -> Self {
+        let mut by_obj = std::collections::HashMap::with_capacity(all.len());
+        let mut name_order = Vec::with_capacity(all.len());
+        for (i, f) in all.iter().enumerate() {
+            by_obj.entry(f.obj).or_insert(i);
+            name_order.push(i);
+        }
+        name_order.sort_unstable_by(|&a, &b| {
+            let na = all.get(a).map_or("", |f| f.name.as_str());
+            let nb = all.get(b).map_or("", |f| f.name.as_str());
+            na.cmp(nb).then(a.cmp(&b))
+        });
+        Self { by_obj, name_order }
+    }
+
+    fn lookup(&self, all: &[Field], name: &str) -> Vec<String> {
+        let name_of = |i: usize| all.get(i).map_or("", |f| f.name.as_str());
+        let e_start = self.name_order.partition_point(|&i| name_of(i) < name);
+        let e_end = e_start + self.name_order[e_start..].partition_point(|&i| name_of(i) == name);
+        let p_start = e_end + self.name_order[e_end..].partition_point(|&i| cmp_dot_prefix(name_of(i), name).is_lt());
+        let p_end = p_start + self.name_order[p_start..].partition_point(|&i| cmp_dot_prefix(name_of(i), name).is_eq());
+        let exact = &self.name_order[e_start..e_end];
+        let children = &self.name_order[p_start..p_end];
+        if children.is_empty() {
+            return exact.iter().filter_map(|&i| all.get(i)?.value.first().cloned()).collect();
+        }
+        let mut hits = Vec::with_capacity(exact.len() + children.len());
+        hits.extend_from_slice(exact);
+        hits.extend_from_slice(children);
+        hits.sort_unstable();
+        hits.into_iter().filter_map(|i| all.get(i)?.value.first().cloned()).collect()
+    }
+}
+
+/// Compare `s` against `"{prefix}."` without allocating.
+fn cmp_dot_prefix(s: &str, prefix: &str) -> std::cmp::Ordering {
+    let (sb, pb) = (s.as_bytes(), prefix.as_bytes());
+    let common = sb.len().min(pb.len());
+    sb[..common].cmp(&pb[..common]).then_with(|| sb.get(pb.len()).copied().cmp(&Some(b'.')))
+}
+
 /// Evaluate fields in calculation order. When a redraw set is supplied, record changed fields for formatting after the pass.
 fn recalculate_values(
     doc: &mut Document,
@@ -218,16 +266,14 @@ fn recalculate_values(
     }
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
+    let mut index = CalcIndex::new(&all);
     let mut changed = 0;
     for obj in order {
         if scripts.stopped() {
             break;
         }
-        let Some(f) = all.iter().find(|f| f.obj == obj).cloned() else { continue };
-        let lookup = |n: &str| -> Vec<String> {
-            let prefix = format!("{n}.");
-            all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
-        };
+        let Some(&idx) = index.by_obj.get(&obj) else { continue };
+        let Some(f) = all.get(idx).cloned() else { continue };
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
             let r = scripts.run(FieldEvent::Calculate, js, &f, &current, &all, doc);
@@ -241,9 +287,9 @@ fn recalculate_values(
                 .find(|c| c.name == f.name && c.object.is_none_or(|obj| obj == f.obj))
                 .and_then(|c| c.value.as_ref())
                 .map(|v| v.first().cloned().unwrap_or_default());
-            scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
-            if !r.changes.is_empty() {
+            if scripting::apply_changes_with_fields(doc, &r.changes, &f.name, Some(f.obj), scripts, &mut all)? {
                 all = fields(doc);
+                index = CalcIndex::new(&all);
             }
             if !r.rc {
                 continue;
@@ -253,6 +299,7 @@ fn recalculate_values(
                 _ => r.value,
             }
         } else {
+            let lookup = |n: &str| index.lookup(&all, n);
             let Some(v) = af::calculate(&f.actions.calculate, &lookup) else { continue };
             v
         };
@@ -279,13 +326,14 @@ fn recalculate_values(
                     _ => {}
                 }
             })?;
+            let target_idx = index.by_obj.get(&obj).copied();
             if let Some(pending) = deferred.as_deref_mut() {
                 pending.insert(obj);
             } else {
-                let current = all.iter().find(|field| field.obj == obj).unwrap_or(&f);
+                let current = target_idx.and_then(|i| all.get(i)).unwrap_or(&f);
                 redraw(doc, current, std::slice::from_ref(&v), scripts)?;
             }
-            if let Some(target) = all.iter_mut().find(|x| x.obj == obj) {
+            if let Some(target) = target_idx.and_then(|i| all.get_mut(i)) {
                 target.value = vec![v];
             }
             changed += 1;
@@ -1307,5 +1355,69 @@ mod cov_gap_tests {
         af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(listed_child_ref)]));
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
         assert!(has_password_flag(&doc));
+    }
+
+    #[test]
+    fn calc_index_prefix_lookup_and_in_place_script_updates_preserve_parity() {
+        use super::{CalcIndex, recalculate_values};
+        use crate::{Field, FieldChange, FieldEvent, ScriptResult, Scripts};
+
+        let mut doc = one_page_doc();
+        for (y, name) in [(10.0, "grp-other"), (35.0, "grp.a"), (60.0, "grp.b"), (85.0, "grp/other"), (135.0, "out")] {
+            add_field(&mut doc, 0, [10.0, y, 80.0, y + 18.0], &NewField::Text { multiline: false }, Some(name)).unwrap();
+        }
+        // Raw exact "grp" field alongside dotted children "grp.a" and "grp.b" (malformed PDF case).
+        let mut raw_grp = Dict::new();
+        raw_grp.set(b"FT".to_vec(), Object::name("Tx"));
+        raw_grp.set(b"T".to_vec(), PdfString::text("grp"));
+        raw_grp.set(b"V".to_vec(), PdfString::text("5"));
+        let raw_grp_ref = doc.add(Object::Dict(raw_grp));
+        let root = doc.root().unwrap();
+        let af_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"AcroForm")).unwrap();
+        doc.update_dict(af_ref, |d| {
+            let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.push(Object::Ref(raw_grp_ref));
+            d.set(b"Fields".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+        add_field(&mut doc, 0, [95.0, 10.0, 180.0, 28.0], &NewField::Text { multiline: false }, Some("target")).unwrap();
+        add_field(&mut doc, 0, [95.0, 40.0, 180.0, 58.0], &NewField::Combo { options: vec!["x".into(), "y".into()], editable: false }, Some("combo"))
+            .unwrap();
+        set_value(&mut doc, "grp-other", &FieldValue::Text("100".into())).unwrap();
+        set_value(&mut doc, "grp.a", &FieldValue::Text("2".into())).unwrap();
+        set_value(&mut doc, "grp.b", &FieldValue::Text("3".into())).unwrap();
+        set_value(&mut doc, "grp/other", &FieldValue::Text("200".into())).unwrap();
+
+        let all = fields(&doc);
+        let idx = CalcIndex::new(&all);
+        // Exact + dotted children in original field order; hyphen/slash neighbours excluded.
+        assert_eq!(idx.lookup(&all, "grp"), vec!["2", "3", "5"]);
+        assert_eq!(idx.lookup(&all, "grp.a"), vec!["2"]);
+        assert_eq!(idx.lookup(&all, "missing"), Vec::<String>::new());
+
+        // Fast-path JS calculate emitting a Text value update and read_only flag change, plus clearing to "".
+        struct FastCalc(Vec<Vec<String>>);
+        impl Scripts for FastCalc {
+            fn run(&mut self, _e: FieldEvent, js: &str, _f: &Field, _v: &str, all: &[Field], _doc: &Document) -> ScriptResult {
+                self.0.push(all.iter().find(|f| f.name == "target").map(|f| f.value.clone()).unwrap_or_default());
+                let changes = match js {
+                    "set" => vec![FieldChange { name: "target".into(), value: Some(vec!["42".into()]), read_only: Some(true), ..Default::default() }],
+                    "clear" => vec![FieldChange { name: "target".into(), value: Some(vec![String::new()]), ..Default::default() }],
+                    _ => vec![FieldChange { name: "combo".into(), value: Some(vec!["y".into()]), ..Default::default() }],
+                };
+                ScriptResult { rc: true, value: js.into(), value_set: true, changes, message: None }
+            }
+        }
+        crate::set_field_script(&mut doc, "grp.a", "calculate", Some("set")).unwrap();
+        crate::set_field_script(&mut doc, "grp.b", "calculate", Some("clear")).unwrap();
+        crate::set_field_script(&mut doc, "out", "calculate", Some("combo")).unwrap();
+        let mut runner = FastCalc(Vec::new());
+        let changed = recalculate_values(&mut doc, &mut runner, None).unwrap();
+        assert_eq!(changed, 3);
+        // Field 2 sees "42" in-place without re-walking; field 3 sees cleared [] after empty write.
+        assert_eq!(runner.0, vec![Vec::<String>::new(), vec!["42".to_string()], Vec::<String>::new()]);
+        let after = fields(&doc);
+        assert!(after.iter().find(|f| f.name == "target").unwrap().read_only());
+        assert_eq!(after.iter().find(|f| f.name == "combo").unwrap().value, vec!["y"]);
     }
 }
