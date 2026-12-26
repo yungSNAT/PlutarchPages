@@ -193,6 +193,6 @@ Uninstall-AndCheck
 Write-Stage "PASS upgraded $oldVersion to $newVersion, ran it, showed the window '$title' and uninstalled."
 } catch {
   $msg = $_.Exception.Message
-  try { Write-Stage "FAIL: $msg" } catch {}
+  try { Write-Stage "FAIL: $msg" } catch { Write-Warning "Could not write stage log: $($_.Exception.Message)" }
   throw
 }
