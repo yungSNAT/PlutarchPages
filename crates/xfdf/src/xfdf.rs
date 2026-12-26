@@ -1227,8 +1227,10 @@ pub(crate) fn import_xfdf_with(
             report.comments += 1;
         }
     }
+    let mut existing: Option<HashMap<String, ObjRef>> = None;
     for (r, irt) in later {
-        if let Some(parent) = by_name.get(&irt).copied().or_else(|| find_by_name(doc, &irt)) {
+        let parent = by_name.get(&irt).copied().or_else(|| existing.get_or_insert_with(|| index_by_name(doc)).get(&irt).copied());
+        if let Some(parent) = parent {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
@@ -1245,17 +1247,24 @@ pub(crate) fn import_xfdf_with(
     Ok(report)
 }
 
-pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
+/// First annotation on any page holding each `/NM` value (preserving page and array order).
+pub(crate) fn index_by_name(doc: &Document) -> HashMap<String, ObjRef> {
+    let mut by_name = HashMap::new();
     for p in pdfcraft_model::pages(doc) {
-        for a in p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
-            if let Some(r) = a.as_ref()
-                && doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm)
-            {
-                return Some(r);
+        let Some(annots) = p.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+        let Some(list) = annots.as_array() else { continue };
+        for r in list.iter().filter_map(Object::as_ref) {
+            if let Some(nm) = doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")) {
+                by_name.entry(nm).or_insert(r);
             }
         }
     }
-    None
+    by_name
+}
+
+#[cfg(test)]
+pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
+    index_by_name(doc).remove(nm)
 }
 
 #[cfg(test)]
@@ -1279,5 +1288,39 @@ mod cov_tests {
         let mut d = Dict::new();
         read_own_keys(&el, &[], &mut d);
         assert!(d.is_empty());
+    }
+
+    #[test]
+    fn index_by_name_keeps_first_annotation_across_pages() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let make_page = || {
+            let mut p = Dict::new();
+            p.set(b"Type".to_vec(), Object::name("Page"));
+            p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+            p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+            p
+        };
+        let p1 = doc.add(make_page());
+        let p2 = doc.add(make_page());
+        let p3 = doc.add(make_page());
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(p1), Object::Ref(p2), Object::Ref(p3)]));
+            d.set(b"Count".to_vec(), Object::Int(3));
+        })
+        .unwrap();
+        // Page 1 has non-array /Annots (skipped cleanly); pages 2 and 3 both hold /NM (dup).
+        doc.update_dict(p1, |d| d.set(b"Annots".to_vec(), Object::Int(0))).unwrap();
+        let mut a1 = Dict::new();
+        a1.set(b"NM".to_vec(), PdfString::text("dup"));
+        let r1 = doc.add(a1);
+        let mut a2 = Dict::new();
+        a2.set(b"NM".to_vec(), PdfString::text("dup"));
+        let r2 = doc.add(a2);
+        doc.update_dict(p2, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(r1)]))).unwrap();
+        doc.update_dict(p3, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(r2)]))).unwrap();
+        let idx = index_by_name(&doc);
+        assert_eq!(idx.get("dup"), Some(&r1));
+        assert_eq!(find_by_name(&doc, "dup"), Some(r1));
     }
 }
