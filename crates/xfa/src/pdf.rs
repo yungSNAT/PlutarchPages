@@ -424,11 +424,12 @@ impl Emitter<'_> {
             }
             WidgetKind::CheckBox { on, .. } => {
                 d.set(b"FT".to_vec(), Object::name("Btn"));
+                let dv_on = w.default.as_deref().is_some_and(|dv| crate::data::is_on(dv, on));
                 let on = state_name(on);
                 let checked = w.value.is_some();
                 d.set(b"V".to_vec(), Object::name(if checked { &on } else { "Off" }));
                 d.set(b"AS".to_vec(), Object::name(if checked { &on } else { "Off" }));
-                if w.default.as_deref().is_some_and(|dv| crate::data::is_on(dv, &on)) {
+                if dv_on {
                     d.set(b"DV".to_vec(), Object::name(&on));
                 }
                 let mut nd = Dict::new();
@@ -981,8 +982,9 @@ fn write_button_action(action: Option<&Action>, d: &mut Dict) {
                     ad.set(b"N".to_vec(), Object::name("SaveAs"));
                 }
                 Action::Url(url) => {
+                    let Some(target) = link_target(url) else { return };
                     ad.set(b"S".to_vec(), Object::name("URI"));
-                    ad.set(b"URI".to_vec(), Object::String(PdfString::literal(url.as_bytes().to_vec())));
+                    ad.set(b"URI".to_vec(), Object::String(PdfString::literal(target.as_bytes().to_vec())));
                 }
                 Action::Script(_) => {}
             }
@@ -1851,5 +1853,35 @@ mod tests {
         let changed = register_groups(&mut doc, &mut catalog, &[Some(ocg), None], [true, false]).unwrap();
         assert!(changed);
         assert!(!doc.get(app_ref).as_dict().unwrap().get(b"OCGs").unwrap().as_array().unwrap().is_empty());
+
+        // write_button_action validates and trims launchURL targets through link_target.
+        let mut ok_btn = Dict::new();
+        super::write_button_action(Some(&crate::layout::Action::Url(" https://example.com/form ".into())), &mut ok_btn);
+        let uri = ok_btn.get(b"A").and_then(Object::as_dict).and_then(|a| a.get(b"URI")).and_then(Object::as_string).map(|s| s.to_text());
+        assert_eq!(uri.as_deref(), Some("https://example.com/form"));
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi"] {
+            let mut bad_btn = Dict::new();
+            super::write_button_action(Some(&crate::layout::Action::Url(bad.into())), &mut bad_btn);
+            assert!(bad_btn.get(b"A").is_none(), "{bad}");
+        }
+
+        // CheckBox /DV compares raw default against raw `on` before state_name escapes spaces.
+        let cb_tpl = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="form"><pageSet><pageArea width="8.5in" height="11in"><contentArea w="7.5in" h="10in"/></pageArea></pageSet>
+                <field name="agree" w="1in" h="0.3in">
+                    <ui><checkButton/></ui>
+                    <items><text>Yes Please</text><text>No</text></items>
+                    <value><text>Yes Please</text></value>
+                </field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(cb_tpl).unwrap();
+        let form = crate::layout::layout(&tpl, None).unwrap();
+        let mut cb_doc = Document::new_empty();
+        crate::pdf::write_form(&mut cb_doc, &form).unwrap();
+        let acro = cb_doc.get(cb_doc.root().unwrap()).as_dict().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap().clone();
+        let field_ref = acro.get(b"Fields").unwrap().as_array().unwrap()[0].as_ref().unwrap();
+        let dv = cb_doc.get(field_ref).as_dict().unwrap().name(b"DV").map(|n| n.to_vec());
+        assert_eq!(dv.as_deref(), Some(b"Yes_Please".as_slice()));
     }
 }

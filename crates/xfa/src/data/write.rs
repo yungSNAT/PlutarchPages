@@ -218,9 +218,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
             let mut items = items.clone();
-            let at = (0..items.len())
-                .step_by(2)
-                .find(|&i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "datasets") && i + 1 < items.len());
+            let at = datasets_array_index(&items);
             match at {
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
@@ -274,6 +272,20 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     Ok(report)
 }
 
+/// Index of the `"datasets"` name entry in an `/XFA` array (matching `packets::read_packets`,
+/// which steps by 1 over bare unnamed streams and by 2 over `(name, stream)` pairs).
+pub(super) fn datasets_array_index(items: &[Object]) -> Option<usize> {
+    let mut i = 0;
+    while i < items.len() {
+        let name = items.get(i).and_then(|n| n.as_string()).map(PdfString::to_text);
+        if name.as_deref() == Some("datasets") && i + 1 < items.len() {
+            return Some(i);
+        }
+        i += if name.is_some() { 2 } else { 1 };
+    }
+    None
+}
+
 /// The datasets stream's object reference in `doc` (the `datasets` item in the `/XFA` array, or
 /// the single `/XFA` stream), when `doc` has one.
 pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
@@ -282,12 +294,7 @@ pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
     let acro = catalog.as_dict()?.get(b"AcroForm").map(|a| doc.resolve(a))?;
     let xfa = acro.as_dict()?.get(b"XFA")?;
     match &*doc.resolve(xfa) {
-        Object::Array(items) => {
-            let at = (0..items.len())
-                .step_by(2)
-                .find(|&i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "datasets") && i + 1 < items.len())?;
-            items.get(at + 1)?.as_ref()
-        }
+        Object::Array(items) => items.get(datasets_array_index(items)? + 1)?.as_ref(),
         Object::Stream(_) => xfa.as_ref(),
         _ => None,
     }
@@ -380,5 +387,26 @@ mod cov_tests {
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af3))).unwrap();
         let r3 = rewrite(&mut doc, &ops, None).unwrap();
         assert!(!r3.written && !r3.warnings.is_empty());
+
+        // 4. datasets_array_index rejects an odd trailing "datasets" and skips "datasets" in a stream slot.
+        let dummy = doc.add(Object::Dict(Dict::new()));
+        assert_eq!(super::datasets_array_index(&[Object::String(PdfString::text("datasets"))]), None);
+        assert_eq!(
+            super::datasets_array_index(&[
+                Object::String(PdfString::text("preamble")),
+                Object::String(PdfString::text("datasets")),
+                Object::Ref(dummy)
+            ]),
+            None
+        );
+        assert_eq!(
+            super::datasets_array_index(&[
+                Object::String(PdfString::text("preamble")),
+                Object::Ref(dummy),
+                Object::String(PdfString::text("datasets")),
+                Object::Ref(ds),
+            ]),
+            Some(2)
+        );
     }
 }

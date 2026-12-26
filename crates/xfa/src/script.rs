@@ -446,9 +446,15 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
     // in XFA; they hang off the root here, under their page area's name, one node per page made
     // from it, as the layouter names them, so their click scripts can run.
     if let Some(ps) = &tpl.root.page_set {
+        let mut area_counts: HashMap<&str, usize> = HashMap::new();
+        for a in &ps.areas {
+            if let Some(n) = a.name.as_deref() {
+                *area_counts.entry(n).or_insert(0) += 1;
+            }
+        }
         for (i, area) in ps.areas.iter().enumerate() {
             // A name two areas share stays one node: its pages can't be told apart by it.
-            let unique = area.name.as_ref().is_some_and(|n| ps.areas.iter().filter(|a| a.name.as_ref() == Some(n)).count() == 1);
+            let unique = area.name.as_deref().is_some_and(|n| area_counts.get(n) == Some(&1));
             let pages = match &area.name {
                 Some(n) if unique => uses.get(n).copied().unwrap_or(1).clamp(1, crate::layout::MAX_PAGES),
                 _ => 1,
@@ -700,7 +706,8 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
 pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> {
     let mut out: HashMap<String, usize> = HashMap::new();
     let Some(ps) = &tpl.root.page_set else { return out };
-    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
+    let area_names: std::collections::HashSet<&str> = ps.areas.iter().filter_map(|a| a.name.as_deref()).collect();
+    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && area_names.contains(name);
     // The flat page list laying the form out writes.
     let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"Pages")).map(|p| doc.resolve(p)));
     let kids =
@@ -1190,5 +1197,29 @@ mod cov_tests {
         for kept in ["keep_active_unnamed_sub", "keep_named_inactive_sub", "keep_active_unnamed_area", "keep_named_inactive_area", "keep_after_all"] {
             assert!(scripts.contains(&kept), "missing expected script {kept}: {scripts:?}");
         }
+
+        // form_tree_paged expands uniquely named page areas to their page count while duplicate names stay at 1 node each.
+        let pa_xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet>
+                    <pageArea name="uniq"><contentArea w="200pt" h="200pt"/>
+                        <field name="u" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                    <pageArea name="dup"><contentArea w="200pt" h="200pt"/>
+                        <field name="d1" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                    <pageArea name="dup"><contentArea w="200pt" h="200pt"/>
+                        <field name="d2" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                </pageSet>
+            </subform>
+        </template>"#;
+        let (pa_tpl, _) = crate::parse::parse(pa_xml).unwrap();
+        let mut uses = std::collections::HashMap::new();
+        uses.insert("uniq".to_string(), 2);
+        uses.insert("dup".to_string(), 2);
+        let paged = super::form_tree_paged(&pa_tpl, None, &Overrides::default(), &uses);
+        let area_soms: Vec<&str> = paged.root.children.iter().filter(|c| c.kind == Some(super::NodeKind::Area)).map(|c| c.som.as_str()).collect();
+        assert_eq!(area_soms, vec!["uniq[0]", "uniq[1]", "dup[0]", "dup[0]"]);
     }
 }

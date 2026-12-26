@@ -191,10 +191,23 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
         return None;
     }
     let (y, m, d) = (y?, m?, d?);
+    if d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
     if day_name.is_some_and(|w| w != weekday(y, m, d)) {
         return None;
     }
-    (1..=12).contains(&m).then(|| format!("{y:04}-{m:02}-{d:02}")).filter(|_| (1..=31).contains(&d))
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +225,15 @@ mod cov_tests {
         // 1 January 2026 is a Thursday.
         assert_eq!(pattern_to_iso("Monday 2026-01-01", "dddd yyyy-mm-dd"), None);
         assert_eq!(pattern_to_iso("Thursday 2026-01-01", "dddd yyyy-mm-dd").as_deref(), Some("2026-01-01"));
+    }
+
+    #[test]
+    fn impossible_calendar_dates_are_rejected_and_leap_years_respected() {
+        for bad in ["2026-00-10", "2026-13-10", "2026-01-00", "2026-04-31", "2026-02-29", "1900-02-29"] {
+            assert_eq!(pattern_to_iso(bad, "yyyy-mm-dd"), None, "{bad}");
+        }
+        for ok in ["2024-02-29", "2000-02-29", "2026-02-28", "2026-04-30", "2026-01-31"] {
+            assert_eq!(pattern_to_iso(ok, "yyyy-mm-dd").as_deref(), Some(ok), "{ok}");
+        }
     }
 }
