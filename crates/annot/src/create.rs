@@ -366,7 +366,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"Name".to_vec(), Object::name(mark.name()));
             border(&mut d);
             // Drawn upright for the page as displayed, as a stamp is (#2392).
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+            let turn = pdfcraft_model::page_at(doc, new.page).map_or(0, |p| p.rotation(doc));
             if matches!(turn, 90 | 180 | 270) {
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
@@ -381,7 +381,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 d.set(b"PCByLine".to_vec(), PdfString::text(b));
             }
             // The label is drawn for the page as displayed. A later page rotation is a new edit.
-            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+            let turn = pdfcraft_model::page_at(doc, new.page).map_or(0, |p| p.rotation(doc));
             if matches!(turn, 90 | 180 | 270) {
                 d.set(b"PCStampRotate".to_vec(), Object::Int(turn));
             }
@@ -406,7 +406,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             // turned back (see `appearance::build`), so it reads upright as displayed. A stamp
             // with a line is laid out in the displayed box, so it needs the turn too.
             if lined.is_some() || (*image && matches!(clean.as_str(), "Signature" | "Initials")) {
-                let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+                let turn = pdfcraft_model::page_at(doc, new.page).map_or(0, |p| p.rotation(doc));
                 if turn != 0 {
                     d.set(b"PCPictureRotate".to_vec(), Object::Int(turn));
                 }
@@ -504,7 +504,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             rich_text(&mut d);
             if !matches!(new.shape, Shape::Callout { .. }) {
                 // The text is laid out for the page as displayed, like a stamp's label.
-                let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+                let turn = pdfcraft_model::page_at(doc, new.page).map_or(0, |p| p.rotation(doc));
                 if matches!(turn, 90 | 180 | 270) {
                     d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
                 }
@@ -760,5 +760,42 @@ mod tests {
         set_annots(&mut doc, page, list).unwrap();
         assert!(orient_image_stamp(&mut doc, 0, idx_no_ap, 90).is_err());
         assert!(orient_image_stamp(&mut doc, 0, idx_bad_ap, 90).is_err());
+    }
+
+    #[test]
+    fn rotated_page_records_rotation_for_mark_stamp_custom_stamp_and_textbox() {
+        let mut doc = one_page_doc();
+        let page = page_ref(&doc, 0).unwrap();
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+
+        let mut img_dict = Dict::new();
+        img_dict.set(b"Type".to_vec(), Object::name("XObject"));
+        img_dict.set(b"Subtype".to_vec(), Object::name("Image"));
+        img_dict.set(b"Width".to_vec(), Object::Int(1));
+        img_dict.set(b"Height".to_vec(), Object::Int(1));
+        img_dict.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        img_dict.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let picture = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(img_dict, vec![255, 0, 0])));
+
+        let cases: &[(Shape, &[u8])] = &[
+            (Shape::Mark { rect: [10.0, 10.0, 30.0, 30.0], mark: crate::FillMark::Check }, b"PCStampRotate"),
+            (Shape::Stamp { rect: [10.0, 10.0, 80.0, 30.0], stamp: crate::StampKind::Approved, by: None }, b"PCStampRotate"),
+            (
+                Shape::CustomStamp { rect: [10.0, 10.0, 80.0, 30.0], name: "Signature".into(), picture, image: true, size: (10.0, 10.0), line: None },
+                b"PCPictureRotate",
+            ),
+            (Shape::TextBox { rect: [10.0, 10.0, 80.0, 30.0], font_size: 12.0 }, b"PCTextRotate"),
+        ];
+        for (shape, key) in cases {
+            let idx = add_annotation(
+                &mut doc,
+                &NewAnnotation { page: 0, shape: shape.clone(), contents: "hi".into(), author: String::new(), style: Style::default() },
+                &Meta::default(),
+            )
+            .unwrap();
+            let list = annots(&doc, page);
+            let r = list[idx].as_ref().unwrap();
+            assert_eq!(doc.get(r).as_dict().unwrap().int(key), Some(90));
+        }
     }
 }

@@ -4,11 +4,15 @@ use super::{AnnotError, Dict, Document, ObjRef, Object, appearance};
 
 // ── pages and /Annots ───────────────────────────────────────────────────────────────────────
 
-/// The page object of each leaf page, in order.
-pub fn page_refs(doc: &Document) -> Result<Vec<ObjRef>, AnnotError> {
+fn page_walk(doc: &Document) -> Result<PageWalk<'_>, AnnotError> {
     let root = doc.root().ok_or(AnnotError::NoPageTree)?;
     let pages = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).ok_or(AnnotError::NoPageTree)?;
-    Ok(PageWalk::new(doc, pages).collect())
+    Ok(PageWalk::new(doc, pages))
+}
+
+/// The page object of each leaf page, in order.
+pub fn page_refs(doc: &Document) -> Result<Vec<ObjRef>, AnnotError> {
+    Ok(page_walk(doc)?.collect())
 }
 
 /// Depth-first walk over the leaf pages under `top`. It keeps one cursor per open `/Kids` array,
@@ -70,7 +74,7 @@ impl Iterator for PageWalk<'_> {
 }
 
 pub(crate) fn page_ref(doc: &Document, page: usize) -> Result<ObjRef, AnnotError> {
-    page_refs(doc)?.get(page).copied().ok_or(AnnotError::NoSuchPage(page))
+    page_walk(doc)?.nth(page).ok_or(AnnotError::NoSuchPage(page))
 }
 
 /// The entries of a page's `/Annots` (references or inline dictionaries).

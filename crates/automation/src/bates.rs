@@ -156,33 +156,36 @@ impl Automation {
 
     fn execute_bates_plans(&mut self, plans: &[FilePlan], digits: u8, prefix: &str, suffix: &str, max_bytes: u64) -> Value {
         let mut staged = Vec::with_capacity(plans.len());
-        let mut results = Vec::with_capacity(plans.len());
+        let mut results: Vec<(usize, Value)> = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
         let error_row = |plan: &FilePlan, error: &str| json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error});
-        for plan in plans {
+        for (index, plan) in plans.iter().enumerate() {
             match self.stage_bates_plan(plan, digits, prefix, suffix) {
                 Ok(bytes) => {
                     let candidate = output_bytes.checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX)).filter(|total| *total <= max_bytes);
                     if let Some(total) = candidate {
                         output_bytes = total;
-                        staged.push((plan, bytes));
+                        staged.push((index, plan, bytes));
                     } else {
-                        results.push(error_row(plan, "combined Bates output exceeds the 512 MiB safety limit"));
+                        results.push((index, error_row(plan, "combined Bates output exceeds the 512 MiB safety limit")));
                     }
                 }
-                Err(error) => results.push(error_row(plan, &error)),
+                Err(error) => results.push((index, error_row(plan, &error))),
             }
         }
-        for (plan, bytes) in staged {
+        for (index, plan, bytes) in staged {
             match publish_new(&plan.output, &bytes) {
                 Ok(()) => {
-                    results
-                        .push(json!({"input":plan.input,"output":plan.output,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}));
+                    results.push((
+                        index,
+                        json!({"input":plan.input,"output":plan.output,"status":"ok","first":plan.first,"last":plan.last,"pages":plan.pages}),
+                    ));
                 }
-                Err(error) => results.push(error_row(plan, &error.to_string())),
+                Err(error) => results.push((index, error_row(plan, &error.to_string()))),
             }
         }
-        results.sort_by_key(|result| plans.iter().position(|plan| result["output"] == json!(plan.output)).unwrap_or(usize::MAX));
+        results.sort_by_key(|(index, _)| *index);
+        let results: Vec<Value> = results.into_iter().map(|(_, result)| result).collect();
         let completed = results.iter().filter(|r| r["status"] == "ok").count();
         let failed_count = results.len().saturating_sub(completed);
         json!({"dry_run":false,"completed":completed,"failed":failed_count,"files":results})
@@ -207,8 +210,9 @@ fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<
         // Dry runs cannot probe the volume: Windows uses a conservative case-insensitive comparison,
         // while Unix preserves case, so unusual case-sensitive Windows or case-insensitive Unix volumes can differ.
         for (_, (_, names)) in groups {
-            for (index, (name, candidate)) in names.iter().enumerate() {
-                if names.iter().take(index).any(|(_, prior)| same_output_name(prior, candidate)) {
+            let mut seen = std::collections::HashSet::with_capacity(names.len());
+            for (name, candidate) in names {
+                if !seen.insert(output_name_key(candidate)) {
                     return Err(failed(format!("two files use the same output path: {name}")));
                 }
             }
@@ -260,30 +264,26 @@ fn probe_files_for_resolved_outputs(parent: &Path, names: Vec<(String, std::ffi:
     Ok(())
 }
 
-fn same_output_name(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        fn key(name: &std::ffi::OsStr) -> Vec<u32> {
-            std::char::decode_utf16(name.encode_wide())
-                .map(|decoded| match decoded {
-                    Ok(character) => {
-                        let mut uppercase = character.to_uppercase();
-                        match (uppercase.next(), uppercase.next()) {
-                            (Some(single), None) => single as u32,
-                            _ => character as u32,
-                        }
-                    }
-                    Err(error) => 0x11_0000 + u32::from(error.unpaired_surrogate()),
-                })
-                .collect()
-        }
-        key(left) == key(right)
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
+#[cfg(windows)]
+fn output_name_key(name: std::ffi::OsString) -> Vec<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    std::char::decode_utf16(name.encode_wide())
+        .map(|decoded| match decoded {
+            Ok(character) => {
+                let mut uppercase = character.to_uppercase();
+                match (uppercase.next(), uppercase.next()) {
+                    (Some(single), None) => single as u32,
+                    _ => character as u32,
+                }
+            }
+            Err(error) => 0x11_0000 + u32::from(error.unpaired_surrogate()),
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn output_name_key(name: std::ffi::OsString) -> std::ffi::OsString {
+    name
 }
 
 fn output_probe_name(path: &Path) -> std::io::Result<std::ffi::OsString> {
@@ -328,6 +328,8 @@ mod tests {
     #[test]
     fn dry_run_path_check_creates_no_probe_files() {
         let dir = tempfile::tempdir().unwrap();
+        let distinct = vec![("first.pdf".into(), dir.path().join("a.pdf")), ("second.pdf".into(), dir.path().join("b.pdf"))];
+        assert!(check_unique_outputs(&distinct, true).is_ok());
         let path = dir.path().join("same.pdf");
         let targets = vec![("first.pdf".into(), path.clone()), ("second.pdf".into(), path)];
         assert!(check_unique_outputs(&targets, true).is_err());
@@ -393,6 +395,22 @@ mod tests {
         let targets = vec![("first.pdf".into(), first), ("second.pdf".into(), second)];
         assert!(check_unique_outputs(&targets, true).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_output_name_key_preserves_distinct_unpaired_surrogates() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let s1 = super::output_name_key(OsString::from_wide(&[0xD800]));
+        let s2 = super::output_name_key(OsString::from_wide(&[0xD801]));
+        let astral = super::output_name_key(OsString::from("\u{10_0000}"));
+        let eszett = super::output_name_key(OsString::from("ß"));
+        assert_ne!(s1, s2);
+        assert_ne!(s1, astral);
+        assert!(s1[0] > 0x10_FFFF);
+        assert_eq!(eszett, vec!['ß' as u32]);
     }
 
     #[cfg(windows)]
@@ -476,10 +494,22 @@ mod tests {
         assert!(rows[2]["error"].as_str().unwrap().contains("page count differs"));
         assert_eq!(std::fs::read(&existing_out).unwrap(), b"taken");
 
-        let over = vec![plan("over.pdf", good, dir.path().join("o5.pdf"), 1)];
+        let over = vec![plan("over.pdf", good.clone(), dir.path().join("o5.pdf"), 1)];
         let res = auto.execute_bates_plans(&over, 4, "", "", 1);
         assert_eq!(res["failed"], 1);
         assert!(res["files"][0]["error"].as_str().unwrap().contains("512 MiB safety limit"));
+
+        let ordered = vec![
+            plan("first.pdf", good, dir.path().join("o6.pdf"), 1),
+            plan("second.pdf", dir.path().join("missing2.pdf"), dir.path().join("o7.pdf"), 1),
+        ];
+        let res = auto.execute_bates_plans(&ordered, 4, "", "", MAX_BATES_BYTES);
+        assert_eq!(res["completed"], 1);
+        assert_eq!(res["failed"], 1);
+        assert_eq!(res["files"][0]["input"], "first.pdf");
+        assert_eq!(res["files"][0]["status"], "ok");
+        assert_eq!(res["files"][1]["input"], "second.pdf");
+        assert_eq!(res["files"][1]["status"], "error");
     }
 
     #[test]
