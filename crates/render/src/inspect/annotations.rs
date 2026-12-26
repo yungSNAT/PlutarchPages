@@ -216,14 +216,10 @@ impl<'a> Inspector<'a> {
                 continue;
             }
             // Text that trims to nothing is not kept, so `retained` never sees it: charge what is
-            // read, so many comments sharing one huge blank string stop being decoded over and over.
-            let raw: usize = [&b"T"[..], b"Contents", b"M", b"NM", b"State", b"DA"]
-                .iter()
-                .filter_map(|k| match d.get(k).map(|o| self.resolve(o)) {
-                    Ok(Object::String(b, _) | Object::Name(b)) => Some(b.len()),
-                    _ => None,
-                })
-                .fold(0, usize::saturating_add);
+            // read, including reply parent names and large point arrays before decoding them.
+            let irt_obj = d.get(b"IRT").ok();
+            let irt = irt_obj.and_then(|o| self.dict(o));
+            let raw = self.comment_raw_bytes(d, &subtype, irt);
             // (charged once: below, by the larger of these raw bytes and what the annotation keeps)
             if kept.saturating_add(raw) > MAX_ANNOTATION_BYTES {
                 comments_full = true;
@@ -263,16 +259,18 @@ impl<'a> Inspector<'a> {
                 }
                 _ => Vec::new(),
             };
-            let in_reply_to = d.get(b"IRT").ok().and_then(|o| self.dict(o)).and_then(|p| self.text(p, b"NM"));
-            let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
+            let in_reply_to = irt.and_then(|p| self.text(p, b"NM"));
+            let parent = irt_obj.and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
             let fill_sign = self.is_fill_sign(d, &subtype);
             // Keep in step with `pdfcraft_annot::summaries`.
             let key: &[u8] = if subtype == "Line" { b"L" } else { b"Vertices" };
             let points = match d.get(key).map(|o| self.resolve(o)) {
-                Ok(Object::Array(v)) if matches!(subtype.as_str(), "Line" | "PolyLine" | "Polygon") => {
-                    let v: Vec<f32> = v.iter().map(|o| o.as_float().unwrap_or(0.0)).collect();
-                    let pts: Vec<[f32; 2]> = v.as_chunks::<2>().0.to_vec();
-                    if subtype == "Line" && pts.len() != 2 { Vec::new() } else { pts }
+                Ok(Object::Array(v)) if subtype == "Line" && v.len() == 4 => {
+                    let f = |i: usize| v[i].as_float().unwrap_or(0.0);
+                    vec![[f(0), f(1)], [f(2), f(3)]]
+                }
+                Ok(Object::Array(v)) if matches!(subtype.as_str(), "PolyLine" | "Polygon") => {
+                    v.as_chunks::<2>().0.iter().map(|[x, y]| [x.as_float().unwrap_or(0.0), y.as_float().unwrap_or(0.0)]).collect()
                 }
                 _ => Vec::new(),
             };
@@ -294,7 +292,7 @@ impl<'a> Inspector<'a> {
             // `pdfcraft_annot::summaries` reads it: both lists of the comments agree. Its corners
             // may come in any order.
             let popup = d.get(b"Popup").ok().and_then(|o| self.dict(o)).filter(is_own).and_then(|p| {
-                let rect = self.resolve(p.get(b"Rect").ok()?).as_array().ok()?;
+                let rect = self.resolve(p.get(b"Rect").ok()?).as_array().ok().filter(|a| a.len() == 4)?;
                 let nums: Vec<f32> = rect.iter().filter_map(|v| self.resolve(v).as_float().ok()).collect();
                 let [x0, y0, x1, y1] = nums[..] else { return None };
                 if !nums.iter().all(|v| v.is_finite()) {
@@ -342,18 +340,42 @@ impl<'a> Inspector<'a> {
         fill_group_text(&mut info.annotations);
     }
 
+    /// Raw text and geometry bytes a comment annotation would inspect, charged before decoding.
+    fn comment_raw_bytes(&self, d: &Dictionary, subtype: &str, irt: Option<&Dictionary>) -> usize {
+        let text_raw = |dict: &Dictionary, key: &[u8]| match dict.get(key).map(|o| self.resolve(o)) {
+            Ok(Object::String(b, _) | Object::Name(b)) => b.len(),
+            _ => 0,
+        };
+        let mut raw: usize = [&b"T"[..], b"Contents", b"M", b"NM", b"State", b"StateModel", b"Subj", b"DA", b"Name"]
+            .iter()
+            .map(|k| text_raw(d, k))
+            .fold(0, usize::saturating_add);
+        if let Some(p) = irt {
+            raw = raw.saturating_add(text_raw(p, b"NM"));
+        }
+        if let Ok(Object::Array(q)) = d.get(b"QuadPoints").map(|o| self.resolve(o)) {
+            raw = raw.saturating_add(q.len().saturating_mul(std::mem::size_of::<f32>()));
+        }
+        if matches!(subtype, "PolyLine" | "Polygon")
+            && let Ok(Object::Array(v)) = d.get(b"Vertices").map(|o| self.resolve(o))
+        {
+            raw = raw.saturating_add(v.len().saturating_mul(std::mem::size_of::<f32>()));
+        }
+        raw
+    }
+
     /// A callout's arrow point and knee (`/CL`, four or six numbers, without the end that meets
     /// the text box) and its text box (`/Rect`, here `rect`, inset by `/RD`); ISO 32000-2
     /// Table 177. `None` when either is missing or unusable.
     fn callout(&self, d: &Dictionary, rect: [f32; 4]) -> Option<(Vec<[f32; 2]>, [f32; 4])> {
-        let nums = |key: &[u8]| -> Option<Vec<f32>> {
+        let nums = |key: &[u8], ok_len: fn(usize) -> bool| -> Option<Vec<f32>> {
             match self.resolve(d.get(key).ok()?) {
-                Object::Array(v) => v.iter().map(|o| self.resolve(o).as_float().ok()).collect(),
+                Object::Array(v) if ok_len(v.len()) => v.iter().map(|o| self.resolve(o).as_float().ok()).collect(),
                 _ => None,
             }
         };
-        let cl = nums(b"CL").filter(|l| matches!(l.len(), 4 | 6) && l.iter().all(|x| x.is_finite()))?;
-        let rd = nums(b"RD").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite() && *x >= 0.0))?;
+        let cl = nums(b"CL", |n| matches!(n, 4 | 6)).filter(|l| l.iter().all(|x| x.is_finite()))?;
+        let rd = nums(b"RD", |n| n == 4).filter(|v| v.iter().all(|x| x.is_finite() && *x >= 0.0))?;
         let tb = [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]];
         if tb[2] - tb[0] < 1.0 || tb[3] - tb[1] < 1.0 {
             return None;
@@ -706,11 +728,6 @@ impl<'a> Inspector<'a> {
         }
         let Some(d) = self.dict(o) else { return };
         let (parent_name, parent_ft, parent_ff) = parent.unwrap_or(("", None, None));
-        // Non-terminal: has kids that are fields (they carry /T). Widgets-only kids are terminal.
-        let mut kids: Vec<Object> = match d.get(b"Kids").map(|k| self.resolve(k)) {
-            Ok(Object::Array(k)) => k.clone(),
-            _ => Vec::new(),
-        };
         // A field left unlisted for want of text allowance still has its actions counted, through
         // its whole subtree: an action can sit on a descendant widget, not only on the field.
         let unlisted = || {
@@ -733,6 +750,16 @@ impl<'a> Inspector<'a> {
             unlisted();
             return;
         }
+        // Non-terminal: has kids that are fields (they carry /T). Widgets-only kids are terminal.
+        // An indirect `/Kids` array shared across fields is read once so it is not cloned repeatedly,
+        // and recorded only after the field fits the text budget so rejected fields cannot poison it.
+        let mut kids: Vec<Object> = match d.get(b"Kids") {
+            Ok(kids_obj) if self.resolved_id(kids_obj).is_none_or(|id| walk.seen_kids.insert(id)) => match self.resolve(kids_obj) {
+                Object::Array(k) => k.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
         let ft = self.name(d, b"FT").or(parent_ft);
         let ff = d.get(b"Ff").ok().and_then(|x| x.as_i64().ok()).or(parent_ff);
         let (field_kids, widget_kids): (Vec<Object>, Vec<Object>) =
@@ -745,6 +772,11 @@ impl<'a> Inspector<'a> {
             };
             walk.path.extend(here);
             for k in field_kids {
+                if let Object::Reference(id) = k
+                    && walk.seen.contains(id)
+                {
+                    continue;
+                }
                 // A fully qualified name is built up the field's own `/Parent` chain (ISO 32000-2
                 // §12.7.4.2): a kid that doesn't name this field as its `/Parent` is named from its
                 // own chain, as the form reader names it.
@@ -755,8 +787,9 @@ impl<'a> Inspector<'a> {
                 if parent == here {
                     self.field(k, Some((&full, ft.clone(), ff)), out, walk, depth + 1);
                 } else {
-                    let own = parent.map(|p| self.qualified_name(p)).unwrap_or_default();
-                    self.field(k, Some((&own, ft.clone(), ff)), out, walk, depth + 1);
+                    let own = parent.map(|p| walk.qualified_names.entry(p).or_insert_with(|| self.qualified_name(p).into()).clone());
+                    let own = own.as_deref().unwrap_or("");
+                    self.field(k, Some((own, ft.clone(), ff)), out, walk, depth + 1);
                 }
             }
             if here.is_some() {
@@ -916,7 +949,11 @@ impl<'a> Inspector<'a> {
             }
             let o = Object::Reference(c);
             let Some(d) = self.dict(&o) else { return String::new() };
-            parts.extend(self.text(d, b"T"));
+            match self.field_text_within(d, b"T") {
+                Ok(Some(t)) => parts.push(t),
+                Ok(None) => {}
+                Err(()) => return String::new(),
+            }
             cur = match d.get(b"Parent") {
                 Ok(Object::Reference(p)) => Some(*p),
                 _ => None,
@@ -960,6 +997,8 @@ impl<'a> Inspector<'a> {
 pub(super) struct FieldWalk {
     pub(super) seen: HashSet<ObjectId>,
     pub(super) roots: HashSet<ObjectId>,
+    seen_kids: HashSet<ObjectId>,
+    qualified_names: HashMap<ObjectId, std::rc::Rc<str>>,
     path: Vec<ObjectId>,
 }
 
@@ -1253,5 +1292,134 @@ mod tail_cov_tests {
         });
         insp.field(&field, None, &mut out, &mut walk, 0);
         assert_eq!(out.last().and_then(|f| f.value.as_deref()), Some("…"));
+    }
+
+    #[test]
+    fn comment_points_raw_budgets_and_field_kids_cache_stay_bounded() {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let line_ok = Object::Dictionary(dictionary! {
+            "Subtype" => "Line",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "L" => vec![1.into(), 2.into(), 3.into(), 4.into()],
+        });
+        let line_short = Object::Dictionary(dictionary! {
+            "Subtype" => "Line",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "L" => vec![1.into(), 2.into(), 3.into()],
+        });
+        let line_long = Object::Dictionary(dictionary! {
+            "Subtype" => "Line",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "L" => vec![1.into(), 2.into(), 3.into(), 4.into(), 5.into()],
+        });
+        let poly = Object::Dictionary(dictionary! {
+            "Subtype" => "PolyLine",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "Vertices" => vec![1.into(), 2.into(), 3.into(), 4.into(), 5.into(), 6.into()],
+        });
+        let polygon = Object::Dictionary(dictionary! {
+            "Subtype" => "Polygon",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            "Vertices" => vec![0.into(), 0.into(), 10.into(), 0.into(), 10.into(), 10.into()],
+        });
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Annots" => vec![line_ok, line_short, line_long, poly, polygon],
+        });
+        doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }.into());
+        let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", root);
+
+        let mut info = DocInfo::default();
+        let mut text_budget = super::MAX_LINK_ATTACHMENT_TEXT_BYTES;
+        Inspector::new(&doc).annotations(&mut info, &mut text_budget);
+        assert_eq!(info.annotations.len(), 5);
+        assert_eq!(info.annotations[0].points, vec![[1.0, 2.0], [3.0, 4.0]]);
+        assert!(info.annotations[1].points.is_empty());
+        assert!(info.annotations[2].points.is_empty());
+        assert_eq!(info.annotations[3].points, vec![[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]);
+        assert_eq!(info.annotations[4].points, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]);
+
+        // Huge blank Subj, StateModel (as Name), Name, IRT/NM, unusable QuadPoints and PolyLine/Polygon Vertices count against MAX_ANNOTATION_BYTES.
+        for kind in ["subj", "state_model_name", "stamp_name", "irt_nm", "quad_points", "polyline", "polygon"] {
+            let mut d = Document::with_version("1.7");
+            let ps = d.new_object_id();
+            let big_str = d.add_object(Object::String(vec![b' '; 1 << 20], lopdf::StringFormat::Literal));
+            let big_name = d.add_object(Object::Name(vec![b' '; 1 << 20]));
+            let irt_parent = d.add_object(dictionary! { "NM" => big_str });
+            let big_nums = d.add_object(Object::Array(vec![Object::Integer(0); 262_144]));
+            let annots: Vec<Object> = (0..70)
+                .map(|_| match kind {
+                    "subj" => Object::Dictionary(dictionary! { "Subtype" => "Text", "Rect" => vec![0.into(); 4], "Subj" => big_str }),
+                    "state_model_name" => {
+                        Object::Dictionary(dictionary! { "Subtype" => "Text", "Rect" => vec![0.into(); 4], "StateModel" => big_name })
+                    }
+                    "stamp_name" => Object::Dictionary(dictionary! { "Subtype" => "Stamp", "Rect" => vec![0.into(); 4], "Name" => big_name }),
+                    "irt_nm" => Object::Dictionary(dictionary! { "Subtype" => "Text", "Rect" => vec![0.into(); 4], "IRT" => irt_parent }),
+                    "quad_points" => {
+                        Object::Dictionary(dictionary! { "Subtype" => "Highlight", "Rect" => vec![0.into(); 4], "QuadPoints" => big_nums })
+                    }
+                    "polyline" => Object::Dictionary(dictionary! { "Subtype" => "PolyLine", "Rect" => vec![0.into(); 4], "Vertices" => big_nums }),
+                    _ => Object::Dictionary(dictionary! { "Subtype" => "Polygon", "Rect" => vec![0.into(); 4], "Vertices" => big_nums }),
+                })
+                .collect();
+            let p = d.add_object(
+                dictionary! { "Type" => "Page", "Parent" => ps, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()], "Annots" => annots },
+            );
+            d.objects.insert(ps, dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(p)], "Count" => 1 }.into());
+            let r = d.add_object(dictionary! { "Type" => "Catalog", "Pages" => ps });
+            d.trailer.set("Root", r);
+            let mut inf = DocInfo::default();
+            let mut tb = super::MAX_LINK_ATTACHMENT_TEXT_BYTES;
+            Inspector::new(&d).annotations(&mut inf, &mut tb);
+            assert!(inf.annotations.len() < 70, "{kind}: {}", inf.annotations.len());
+        }
+
+        // Three fields sharing one indirect /Kids array only walk it on the first budgeted field;
+        // an earlier field rejected for an oversized /T does not poison shared /Kids.
+        let mut fdoc = Document::with_version("1.7");
+        let shared_kids = fdoc.add_object(Object::Array(vec![Object::Dictionary(dictionary! { "T" => Object::string_literal("x"), "FT" => "Tx" })]));
+        let rejected = fdoc.add_object(dictionary! { "T" => Object::string_literal("oversized_rejected_name"), "Kids" => shared_kids });
+        let f1 = fdoc.add_object(dictionary! { "T" => Object::string_literal("A"), "Kids" => shared_kids });
+        let f2 = fdoc.add_object(dictionary! { "T" => Object::string_literal("B"), "Kids" => shared_kids });
+        let f3 = fdoc.add_object(dictionary! { "T" => Object::string_literal("C"), "Kids" => shared_kids });
+        let unnamed_ancestor = fdoc.add_object(dictionary! {});
+        let ext_parent = fdoc.add_object(dictionary! { "T" => Object::string_literal("ext"), "Parent" => unnamed_ancestor });
+        let k1 = fdoc.add_object(dictionary! { "T" => Object::string_literal("k1"), "FT" => "Tx", "Parent" => ext_parent });
+        let k2 = fdoc.add_object(dictionary! { "T" => Object::string_literal("k2"), "FT" => "Tx", "Parent" => ext_parent });
+        let unseen_parent = fdoc.add_object(dictionary! { "T" => Object::string_literal("never_billed") });
+        let seen_kid = fdoc.add_object(dictionary! { "T" => Object::string_literal("dup"), "FT" => "Tx", "Parent" => unseen_parent });
+        let holder = fdoc.add_object(dictionary! {
+            "T" => Object::string_literal("H"),
+            "Kids" => vec![Object::Reference(k1), Object::Reference(k2), Object::Reference(seen_kid)],
+        });
+        let insp = Inspector::new(&fdoc);
+        let mut out = Vec::new();
+        let mut walk = FieldWalk::default();
+        insp.field_text.set(15);
+        insp.field(&Object::Reference(rejected), None, &mut out, &mut walk, 0);
+        insp.field_text.set(100);
+        for id in [f1, f2, f3] {
+            insp.field(&Object::Reference(id), None, &mut out, &mut walk, 0);
+        }
+        let names: Vec<&str> = out.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["x", "B", "C"]);
+
+        // External /Parent qualified_name omits unnamed ancestors, is cached across siblings and skipped for already-seen kids.
+        walk.seen.insert(seen_kid);
+        insp.field_text.set(100);
+        let mut out2 = Vec::new();
+        insp.field(&Object::Reference(holder), None, &mut out2, &mut walk, 0);
+        let names2: Vec<&str> = out2.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names2, ["ext.k1", "ext.k2"]);
+        // H(1+1) + ext(3, once!) + k1(2 + 6) + k2(2 + 6) = 21 bytes; never_billed(12) was not charged.
+        assert_eq!(insp.field_text.get(), 100 - 21);
+
+        // qualified_name returns empty when /T exceeds the field text budget.
+        insp.field_text.set(1);
+        assert_eq!(insp.qualified_name(ext_parent), "");
     }
 }

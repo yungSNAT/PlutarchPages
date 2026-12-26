@@ -2,8 +2,8 @@ use super::annotations::{FieldWalk, MAX_LINK_ATTACHMENT_TEXT_BYTES};
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
-    Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
-    Structure, catch_unwind,
+    Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError, Structure,
+    catch_unwind,
 };
 
 /// lopdf decodes object and cross-reference streams while it loads, with no limit unless one is
@@ -29,6 +29,14 @@ pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize)
     Ok(())
 }
 
+/// Most raw key and value bytes scanned when listing custom `/Info` entries.
+const MAX_CUSTOM_INFO_BYTES: usize = 1 << 20;
+
+/// Keep a page's crop box when every edge is finite, else fall back to `[0, 0, w, h]`.
+fn finite_crop(crop: [f32; 4], w: f32, h: f32) -> [f32; 4] {
+    if crop.iter().all(|v| v.is_finite()) { crop } else { [0.0, 0.0, w, h] }
+}
+
 /// Inspect a document. Fails only if the renderer itself cannot open the file (or needs a
 /// password). Never panics: parser crashes are caught and reported.
 pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, OpenError> {
@@ -45,9 +53,8 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
                 craft_pdf::syntax::page::Rotation::Flipped => 180,
                 craft_pdf::syntax::page::Rotation::FlippedHorizontal => 270,
             };
-            let crop = [c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32];
-            // Degenerate boxes still get a usable placeholder size so layout never divides by zero.
             let (w, h) = if w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 { (w, h) } else { (612.0, 792.0) };
+            let crop = finite_crop([c.x0 as f32, c.y0 as f32, c.x1 as f32, c.y1 as f32], w, h);
             out.push(PageInfo { width: w, height: h, label: (i + 1).to_string(), crop, rotation });
         }
         out
@@ -164,7 +171,7 @@ impl<'a> Inspector<'a> {
             doc.catalog().ok().and_then(|c| c.get(b"Names").ok()).and_then(|o| me.dict(o)).and_then(|n| n.get(b"Dests").ok()).and_then(|o| me.dict(o))
         {
             let mut key_budget = MAX_LINK_ATTACHMENT_TEXT_BYTES;
-            me.name_tree_raw(tree, &mut HashSet::new(), 0, &mut named, &mut key_budget);
+            me.name_tree_raw(tree, &mut super::navigation::NameTreeSeen::default(), 0, &mut named, &mut key_budget);
         }
         me.named = named;
         me
@@ -187,19 +194,26 @@ impl<'a> Inspector<'a> {
                 [b"Title", b"Author", b"Subject", b"Keywords", b"Creator", b"Producer", b"CreationDate", b"ModDate", b"Trapped"];
             // The same rule as the engine's list after an edit (`pdfcraft_organize::custom_info`,
             // trimmed and without empty values): text strings only, so a name value is not a
-            // custom property, and the cap counts listed entries.
-            info.custom = d
-                .iter()
-                .filter(|(k, _)| !STANDARD.contains(&k.as_slice()))
-                .filter_map(|(k, v)| match self.resolve(v) {
-                    Object::String(bytes, _) => {
-                        let v = text_string(bytes).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
-                        (!v.is_empty()).then(|| (String::from_utf8_lossy(k).into_owned(), v))
+            // custom property, and both listed count and scanned raw bytes are capped.
+            let mut custom_budget = MAX_CUSTOM_INFO_BYTES;
+            let mut custom = Vec::new();
+            for (k, v) in d.iter() {
+                if STANDARD.contains(&k.as_slice()) {
+                    continue;
+                }
+                let Object::String(bytes, _) = self.resolve(v) else { continue };
+                let cost = k.len().saturating_add(bytes.len());
+                let Some(left) = custom_budget.checked_sub(cost) else { break };
+                custom_budget = left;
+                let v = text_string(bytes).trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+                if !v.is_empty() {
+                    custom.push((String::from_utf8_lossy(k).into_owned(), v));
+                    if custom.len() >= 256 {
+                        break;
                     }
-                    _ => None,
-                })
-                .take(256)
-                .collect();
+                }
+            }
+            info.custom = custom;
         }
         let Ok(catalog) = self.doc.catalog() else { return };
         info.tagged = catalog
@@ -269,7 +283,7 @@ impl<'a> Inspector<'a> {
         self.fonts(&mut info.fonts);
         if let Some(names) = catalog.get(b"Names").ok().and_then(|o| self.dict(o)) {
             if let Some(ef) = names.get(b"EmbeddedFiles").ok().and_then(|o| self.dict(o)) {
-                let mut seen = HashSet::new();
+                let mut seen = super::navigation::NameTreeSeen::default();
                 for (name, spec) in self.name_tree(ef, &mut seen, 0, &mut text_budget) {
                     // The key is kept a second time when it is also the name.
                     let fallback = |budget: &mut usize| spend(name.as_bytes(), budget, |_| name.clone());
@@ -565,5 +579,36 @@ mod unlinked_update_tests {
         assert_eq!(linked.pages.len(), 3);
         assert!(linked.warnings.is_empty(), "{:?}", linked.warnings);
         assert!(!pdfcraft_cos::Document::open(bytes).expect("cos opens it").rebuilt_unlinked_update());
+    }
+
+    #[test]
+    fn finite_crop_falls_back_on_non_finite_edges_and_custom_info_respects_caps() {
+        assert_eq!(finite_crop([1.0, 2.0, 3.0, 4.0], 612.0, 792.0), [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(finite_crop([f32::NAN, 0.0, 100.0, 100.0], 612.0, 792.0), [0.0, 0.0, 612.0, 792.0]);
+        assert_eq!(finite_crop([0.0, f32::INFINITY, 100.0, 100.0], 612.0, 792.0), [0.0, 0.0, 612.0, 792.0]);
+
+        // 260 valid custom entries stop at the 256-entry cap.
+        let mut doc = Document::with_version("1.7");
+        let mut info_dict = Dictionary::new();
+        for i in 0..260 {
+            info_dict.set(format!("K{i:03}"), Object::string_literal("v"));
+        }
+        let info_id = doc.add_object(info_dict);
+        doc.trailer.set("Info", info_id);
+        let mut info = DocInfo::default();
+        Inspector::new(&doc).fill(&mut info);
+        assert_eq!(info.custom.len(), 256);
+
+        // Blank values spend the raw custom-info byte budget and stop scanning past it.
+        let mut doc2 = Document::with_version("1.7");
+        let mut info_dict2 = Dictionary::new();
+        info_dict2.set("A_Keep", Object::string_literal("ok"));
+        info_dict2.set("B_Blank", Object::String(vec![b' '; MAX_CUSTOM_INFO_BYTES - 15], lopdf::StringFormat::Literal));
+        info_dict2.set("C_After", Object::string_literal("dropped"));
+        let info_id2 = doc2.add_object(info_dict2);
+        doc2.trailer.set("Info", info_id2);
+        let mut info2 = DocInfo::default();
+        Inspector::new(&doc2).fill(&mut info2);
+        assert_eq!(info2.custom, vec![("A_Keep".into(), "ok".into())]);
     }
 }
