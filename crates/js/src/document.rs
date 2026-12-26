@@ -16,14 +16,24 @@ macro_rules! getter {
 
 /// Resolve public name lookups to their first matching object, preserving ordinary getField behavior.
 pub(crate) fn field_object(ctx: &mut Context, name: &str) -> JsObject {
-    let id = host(ctx).ok().and_then(|h| h.borrow().fields.iter().find(|f| f.name == name).and_then(|f| f.object_id));
+    let id = host(ctx).ok().and_then(|h| {
+        let h = h.borrow();
+        h.field_index.by_name.get(name).and_then(|&i| h.fields.get(i)).and_then(|f| f.object_id)
+    });
     field_object_by_id(ctx, name, id)
 }
 /// Cache by object identity as well as name so duplicate-named targets remain distinct.
 pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>) -> JsObject {
     let token = host(ctx)
         .ok()
-        .and_then(|h| h.borrow().fields.iter().find(|f| f.object_id == id && (id.is_some() || f.name == name)).map(|f| f.instance_id))
+        .and_then(|h| {
+            let h = h.borrow();
+            let idx = match id {
+                Some(oid) => h.field_index.by_object_id.get(&oid).copied(),
+                None => h.field_index.idless_by_name.get(name).copied(),
+            }?;
+            h.fields.get(idx).map(|f| f.instance_id)
+        })
         .unwrap_or(0);
     let key = crate::host::field_cache_key(name, id, token);
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
@@ -404,7 +414,7 @@ const MAX_ITEM_BYTES: usize = 1 << 20;
 
 pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = text(&arg(args, 0), ctx)?;
-    let exists = host(ctx)?.borrow().fields.iter().any(|f| f.name == name);
+    let exists = host(ctx)?.borrow().field_index.by_name.contains_key(&name);
     if exists {
         return Ok(field_object(ctx, &name).into());
     }
