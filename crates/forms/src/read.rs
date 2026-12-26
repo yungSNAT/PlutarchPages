@@ -28,15 +28,19 @@ impl ButtonPages {
                     }
                 }
             }
-            // Try once. If reservation fails, keep scanning the original page list.
-            self.tried_index = true;
-            if self.numbers.try_reserve(self.refs.len()).is_ok() {
-                for (i, &page) in self.refs.iter().enumerate() {
-                    self.numbers.entry(page).or_insert(i);
-                }
-            }
+            self.try_index(self.refs.len());
         }
         if self.numbers.is_empty() { self.refs.iter().position(|p| *p == target) } else { self.numbers.get(&target).copied() }
+    }
+
+    // Try once. If reservation fails, keep scanning the original page list.
+    fn try_index(&mut self, capacity: usize) {
+        self.tried_index = true;
+        if self.numbers.try_reserve(capacity).is_ok() {
+            for (i, &page) in self.refs.iter().enumerate() {
+                self.numbers.entry(page).or_insert(i);
+            }
+        }
     }
 }
 
@@ -878,10 +882,21 @@ mod tests {
         assert_eq!(pages.number(missing), None);
         assert_eq!(pages.number(first), Some(0));
         assert_eq!(pages.number(last), Some(1));
+    }
 
-        // The state after a failed reservation must still resolve pages without retrying.
-        pages.numbers = Default::default();
-        assert_eq!(pages.number(last), Some(1));
+    #[test]
+    fn failed_index_reservation_keeps_scanning_without_retrying() {
+        let first = ObjRef::new(3, 0);
+        let mut pages = ButtonPages { refs: vec![first], ..Default::default() };
+        for id in 4..12 {
+            assert_eq!(pages.number(ObjRef::new(id, 0)), None);
+        }
+        assert!(!pages.tried_index);
+        // Capacity overflow exercises the allocation error without exhausting memory.
+        pages.try_index(usize::MAX);
+        assert!(pages.tried_index);
+        assert_eq!(pages.number(first), Some(0));
+        assert_eq!(pages.number(ObjRef::new(12, 0)), None);
         assert_eq!(pages.numbers.capacity(), 0);
     }
 
