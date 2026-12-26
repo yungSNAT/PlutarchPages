@@ -141,6 +141,24 @@ fn unclosed_dictionaries_and_arrays_are_read_a_bounded_number_of_times() {
 }
 
 #[test]
+fn an_over_budget_operand_is_skipped_once() {
+    // A flat array past MAX_NODES (4,194,304) fails on the node budget without hitting depth
+    // limits; skipping it whole avoids re-scanning millions of elements from every byte.
+    let count = (1 << 22) + 8;
+    let mut src = Vec::with_capacity(count + 24);
+    src.push(b'[');
+    src.resize(1 + count, b'/');
+    src.extend_from_slice(b" ] 1 0 0 1 0 0 cm");
+    RESCANNED.with(|c| c.set(0));
+    let p = parse(&src);
+    let rescanned = RESCANNED.with(|c| c.get());
+    assert!(rescanned > 0, "expected over-budget operand to fail and be skipped");
+    assert!(rescanned <= 2 * src.len(), "{rescanned} bytes rescanned for {}-byte stream", src.len());
+    assert!(p.skipped > 0);
+    assert_eq!(p.ops.last().map(|o| o.op.as_slice()), Some(&b"cm"[..]));
+}
+
+#[test]
 fn operators_keep_operands_and_spans() {
     let src = b"q 1 0 0 1 72 720 cm BT /F1 12 Tf (Hello \\(world\\)) Tj [(A) -120 (B)] TJ ET Q";
     let p = parse(src);

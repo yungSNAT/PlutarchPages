@@ -1,7 +1,7 @@
 //! Pages to Print: all, a range ("1-3, 6, 9-", page labels allowed, "(n)" for the page at
 //! position n), odd or even pages, reverse.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::PrintError;
 
@@ -13,27 +13,39 @@ pub const MAX_SELECTED: usize = 100_000;
 /// The first page with each label, looked up once per token instead of scanning every label.
 struct Labels<'a> {
     pages: HashMap<&'a str, usize>,
-    /// The longest label, in bytes: a token longer than that is no label, and is not hashed (a
-    /// dash-heavy token would otherwise hash every split of itself).
-    longest: usize,
+    /// Byte lengths of all labels: a token whose length matches no label is never hashed.
+    lengths: HashSet<usize>,
+    /// Byte lengths of labels containing a hyphen, so hyphenated-range splitting only checks
+    /// slices whose length matches an actual hyphenated label.
+    hyphenated_lengths: HashSet<usize>,
 }
 
 impl<'a> Labels<'a> {
     fn new(labels: &'a [String]) -> Self {
         let mut pages = HashMap::with_capacity(labels.len());
+        let mut lengths = HashSet::new();
+        let mut hyphenated_lengths = HashSet::new();
         for (i, l) in labels.iter().enumerate() {
-            pages.entry(l.as_str()).or_insert(i);
+            let s = l.as_str();
+            pages.entry(s).or_insert(i);
+            lengths.insert(s.len());
+            if s.contains('-') {
+                hyphenated_lengths.insert(s.len());
+            }
         }
-        let longest = pages.keys().map(|l| l.len()).max().unwrap_or(0);
-        Labels { pages, longest }
+        Labels { pages, lengths, hyphenated_lengths }
     }
 
     fn get(&self, token: &str) -> Option<usize> {
-        if token.len() > self.longest { None } else { self.pages.get(token).copied() }
+        if !self.lengths.contains(&token.len()) { None } else { self.pages.get(token).copied() }
     }
 
     fn contains_key(&self, token: &str) -> bool {
         self.get(token).is_some()
+    }
+
+    fn contains_hyphenated(&self, token: &str) -> bool {
+        self.hyphenated_lengths.contains(&token.len()) && token.contains('-') && self.pages.contains_key(token)
     }
 }
 
@@ -86,7 +98,7 @@ fn hyphenated_label_range(part: &str, count: usize, labels: &Labels) -> Option<(
         let (Some(first), Some(last)) = (part.get(..split), part.get(split + 1..)) else { continue };
         let (first, last) = (first.trim(), last.trim());
         // Avoid changing the meaning of ordinary numeric and open-ended ranges.
-        if ![first, last].iter().any(|l| labels.contains_key(l) && l.contains('-')) {
+        if ![first, last].iter().any(|l| labels.contains_hyphenated(l)) {
             continue;
         }
         let from = if first.is_empty() { Some(0) } else { page_of(first, count, labels).ok() };
@@ -233,5 +245,24 @@ mod tests {
         assert!(select_pages(labels.len(), Some(&long_token), &labels, Subset::All, false).is_err());
         let twice = vec!["x".to_string(), "x".to_string()];
         assert_eq!(select_pages(2, Some("x"), &twice, Subset::All, false).unwrap(), vec![0]);
+    }
+
+    #[test]
+    fn hyphenated_labels_skip_non_matching_split_lengths() {
+        let long_hyphenated = format!("A-{}", "x".repeat(50_000));
+        let long_plain = "y".repeat(50_000);
+        let labels = vec!["A-1".to_string(), "100".to_string(), long_plain, long_hyphenated.clone()];
+        let index = Labels::new(&labels);
+        assert!(index.hyphenated_lengths.contains(&3));
+        assert!(index.hyphenated_lengths.contains(&long_hyphenated.len()));
+        assert!(!index.hyphenated_lengths.contains(&50_000));
+        assert!(index.contains_hyphenated("A-1"));
+        assert!(!index.contains_hyphenated("A-2"));
+        assert!(!index.contains_hyphenated("XXX"));
+        assert!(!index.contains_hyphenated("100"));
+        let dashes = "-".repeat(50_000);
+        assert!(select_pages(labels.len(), Some(&dashes), &labels, Subset::All, false).is_err());
+        let range = format!("A-1-{long_hyphenated}");
+        assert_eq!(select_pages(labels.len(), Some(&range), &labels, Subset::All, false).unwrap(), vec![0, 1, 2, 3]);
     }
 }

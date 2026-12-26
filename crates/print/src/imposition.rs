@@ -148,7 +148,7 @@ pub(crate) fn appearance_matrix(doc: &Document, form: &Dict, rect: [f64; 4]) -> 
     let m = nums(b"Matrix").filter(|m| m.len() == 6).map(|m| Matrix([m[0], m[1], m[2], m[3], m[4], m[5]])).unwrap_or_default();
     let b = m.bbox([bbox[0], bbox[1], bbox[2], bbox[3]]);
     let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-    if bw <= 0.0 || bh <= 0.0 {
+    if !(bw.is_finite() && bh.is_finite()) {
         return None;
     }
     let a = Matrix([
@@ -160,7 +160,7 @@ pub(crate) fn appearance_matrix(doc: &Document, form: &Dict, rect: [f64; 4]) -> 
         rect[1] - b[1] * (rect[3] - rect[1]) / bh,
     ]);
     // The Do that draws the form applies its /Matrix itself, so only the placement goes here.
-    Some(a)
+    a.0.iter().all(|v| v.is_finite()).then_some(a)
 }
 
 /// Resolve optional-content resources without turning a loading failure or reference cycle
@@ -550,4 +550,31 @@ pub fn impose_counted(
 /// Which source pages land on each sheet (for previews and the sheet count).
 pub fn sheet_pages(sheets: &[Sheet]) -> Vec<Vec<usize>> {
     sheets.iter().map(|s| s.placed.iter().map(|p| p.page).collect()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form_with_bbox(bbox: [f64; 4], matrix: Option<[f64; 6]>) -> Dict {
+        let mut d = Dict::new();
+        d.set(b"BBox".to_vec(), Object::Array(bbox.into_iter().map(Object::Real).collect()));
+        if let Some(m) = matrix {
+            d.set(b"Matrix".to_vec(), Object::Array(m.into_iter().map(Object::Real).collect()));
+        }
+        d
+    }
+
+    #[test]
+    fn appearance_matrix_rejects_non_finite_and_overflowing_bboxes() {
+        let doc = Document::new_empty();
+        let rect = [0.0, 0.0, 100.0, 100.0];
+        assert!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 50.0, 50.0], None), rect).is_some());
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 0.0, 50.0], None), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 50.0, 0.0], None), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([f64::NAN, 0.0, 50.0, 50.0], None), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 1e308, 10.0], Some([10.0, 0.0, 0.0, 1.0, 0.0, 0.0])), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, 10.0, 1e308], Some([1.0, 0.0, 0.0, 10.0, 0.0, 0.0])), rect), None);
+        assert_eq!(appearance_matrix(&doc, &form_with_bbox([0.0, 0.0, f64::from_bits(1), 10.0], None), rect), None);
+    }
 }

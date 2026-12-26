@@ -6,7 +6,7 @@ Report a potential security vulnerability privately, as [SECURITY.md](SECURITY.m
 ## Pull requests
 
 Open pull requests against `main`. [AGENTS.md](AGENTS.md) holds the rules every contributor
-follows, and the [pull request template](.github/pull_request_template.md) lists what to check.
+follows.
 
 ## Checks
 
