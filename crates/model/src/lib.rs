@@ -568,5 +568,13 @@ mod tests {
         tighter.remaining_edges = 15;
         assert_eq!(tighter.next(), None);
         assert!(tighter.pending.is_empty());
+
+        // A leaf /Page carrying a stray /Kids entry is still a leaf page, not an intermediate node.
+        let leaf_with_kids = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Kids [] /MediaBox [0 0 100 100] >>".to_string(),
+        ]);
+        assert_eq!(pages(&leaf_with_kids).len(), 1);
     }
 }
