@@ -519,10 +519,10 @@ mod cov_tests {
         assert_eq!(inner_kids[1].namespaces().len(), 0);
         assert_eq!(children[2].lookup_namespace_uri(None), Some("urn:default"));
         assert_eq!(children[2].lookup_namespace_uri(Some("a")), Some("urn:a1"));
-        let Err(unbound_err) = Document::parse(r#"<root xmlns:a="urn:a1"><unbind xmlns:a=""><a:x/></unbind></root>"#) else {
-            panic!("expected undeclared prefix error");
-        };
-        assert!(unbound_err.contains("undeclared namespace prefix: a"), "{unbound_err}");
+        assert!(matches!(
+            Document::parse(r#"<root xmlns:a="urn:a1"><unbind xmlns:a=""><a:x/></unbind></root>"#),
+            Err(ref e) if e.contains("undeclared namespace prefix: a")
+        ));
 
         // Many namespaces inherited across many child elements, including 1-xmlns-per-child fanout.
         let mut big = String::from("<root");
