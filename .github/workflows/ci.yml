@@ -112,7 +112,7 @@ jobs:
       !cancelled()
       && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
     with:
       # Windows on main (unless the push is docs-only), manual runs and pull requests labelled
       # `full-ci`. No macOS on PRs or main: the org's 5 macOS slots are kept for release builds,
@@ -127,6 +127,11 @@ jobs:
       # cargo-deny for the deny step of `cargo xtask ci`, which requires it under CI.
       # Latest releases in gate-setup's install-action v2.90.11 manifest for Windows.
       tools: cargo-nextest@0.9.152,cargo-deny@0.22.1
+      # Disable dev debuginfo and strip test binaries (matching Test coverage's debug=0):
+      # cuts on-disk PDB/DWARF size and workspace link/compile time on Linux and Windows
+      # (triggers a one-time cold dependency cache rebuild on both OSes).
+      dev-debug: "0"
+      dev-strip: true
       # A missing oracle fails the job instead of printing a skip notice that reads as a pass.
       linux-env: PDFCRAFT_ORACLES_REQUIRED=1
       windows-env: PDFCRAFT_REQUIRE_WINRES=1
@@ -135,9 +140,11 @@ jobs:
       # This changes no test watchdog or selection; craft-common-actions#60.
       timeout-minutes: 90
       # Windows checks what differs by platform: the build (with resources) and the tests.
+      # Use the cargo-nextest already installed by `tools` above instead of serial cargo test.
       windows-command: |
         cargo clippy --workspace --all-targets --locked -- -D warnings
-        cargo test --workspace --locked
+        cargo nextest run --workspace --lib --bins --tests --locked --no-fail-fast
+        cargo test --workspace --doc --locked
 
   # The gate's tests run inside the pinned shared workflow, which keeps no report, so the Linux
   # tests run once more here under instrumentation for Codecov and SonarCloud.
@@ -173,14 +180,14 @@ jobs:
       # The gate builds with the translations at craft-i18n.rev (and requires them); without them
       # the tests that read a translated label have only English.
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
       # The instrumented workspace build overflows the free space on a stock runner.
       - name: Free disk space
         run: |
           nohup sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
             /opt/hostedtoolcache/CodeQL </dev/null >/dev/null 2>&1 &
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
         with:
           packages: *linux-packages
       # The gate's toolchain: stable, as no rust-toolchain.toml names a channel.

@@ -1,4 +1,4 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, fallback_pieces, first_undrawable_in_line, is_thai, thai_message};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
@@ -22,7 +22,7 @@ impl MarkText {
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
     ) -> Result<Self, EditError> {
-        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
+        let thai = |line: &str| fallback_pieces(line, true, false).map_err(|e| EditError::Invalid(thai_message(e, line)));
         let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
         if pieces.is_empty() {
             return Ok(Self::default());
@@ -58,7 +58,11 @@ impl MarkText {
     ) {
         let plain = || vec![Piece::Latin(line.into())];
         // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) {
+            plain()
+        } else {
+            fallback_pieces(line, true, false).unwrap_or_else(|_| plain())
+        };
         self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
     }
 
@@ -402,5 +406,13 @@ mod expand_tests {
         assert_eq!(expand("<<d/m/yy>> <<d/m/yyyy>> <<dd/mm/yyyy>>", 1, 1, 1, &cx), "9/4/26 9/4/2026 09/04/2026");
         let hf = HeaderFooter { text: ["H".into(), String::new(), String::new(), String::new(), String::new(), String::new()], ..Default::default() };
         assert!(shrink_matrix(&hf, (612.0, 792.0), [0.0; 6]).is_err());
+    }
+
+    #[test]
+    fn empty_mark_text_draws_thai_via_plain_latin_fallback() {
+        let mut out = Vec::new();
+        let mut current = None;
+        MarkText::default().show(&mut out, "ก", 10.0, 20.0, 12.0, "F1", |_| 0.0, &mut current);
+        assert!(std::str::from_utf8(&out).expect("utf8").contains("(?) Tj"), "expected plain Latin fallback");
     }
 }

@@ -2589,7 +2589,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Master artwork for the Windows PDF file type icon; rendered by cargo xtask icons, without fonts or external images"
-sha256 = "1374008f32e3ab4d797780c75cbd49aa73d53e57ed1757bb43ab56826c2f14d0"
+sha256 = "6a680d66947779120995ff8f8678680b85f12313b08c18574a2769efbfe5fda2"
 
 [[asset]]
 path = "assets/app-icon/pdfcraft-document.ico"
@@ -2600,7 +2600,7 @@ licence = "ISC AND (MIT OR Apache-2.0)"
 licence_file = "assets/app-icon/LICENSE-document.txt"
 kind = "icon"
 usage = "Embedded in pdfcraft.exe as resource 2; the Windows installer uses it for PlutarchPages.Document and Applications/pdfcraft.exe PDF file associations"
-sha256 = "7330cfae85e957d46a4306ba3780210e54b66617ea2e9c95800033b0c17bc903"
+sha256 = "02a02b152ce1d440ed1fb5308a56b8ef2adee750a133933ea923f97ea1681533"
 
 [[asset]]
 path = "assets/app-icon/hicolor/16x16/apps/ai.storyteller.pdfcraft.png"
@@ -3062,7 +3062,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "Finder window of the macOS DMG; rendered to background.tiff by packaging/macos/dmg/generate.py"
-sha256 = "7d7c023cfd15141a05de7b3bf664b96289dfc9b4f3eb486bba7f96eb48eb1df6"
+sha256 = "db6ac4e391019fc1afe529273f03490216ed8ce7003754df81506109aa880536"
 
 
 [[asset]]
@@ -3073,8 +3073,8 @@ source = "Rendered from packaging/macos/dmg/background.svg by packaging/macos/dm
 licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
-usage = "1x + 2x HiDPI 16-colour palette TIFF copied into the macOS DMG by packaging/macos/package.sh; includes the app icon and the free LittleCMS built-in sRGB profile"
-sha256 = "85e773ee3843c70e1ceb9ad44543ae21fa99c91f10ec949539fb094092514ddd"
+usage = "1x + 2x HiDPI TIFF of 8 exact palette colours copied into the macOS DMG by packaging/macos/package.sh; includes the app icon and the free LittleCMS built-in sRGB profile"
+sha256 = "bbebadada5b822acc082922d704722621f73d04f32f4a6b341f36d1fbcf5ade8"
 
 [[fetched]]
 file = "text-detection.onnx"

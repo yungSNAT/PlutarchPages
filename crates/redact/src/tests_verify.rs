@@ -327,12 +327,12 @@ fn a_survivor_in_a_compressed_object_stream_is_found() {
 }
 
 #[test]
-fn a_survivor_in_a_page_thumbnail_is_found() {
-    // The page's /Thumb holds a picture of the page as it was, secret included (uncompressed
-    // pixels, so the stored bytes are the pixels). A thumbnail is not page content, so only
+fn a_survivor_in_a_picture_the_page_does_not_draw_is_found() {
+    // The data an application keeps with the page holds a picture of it as it was, secret included
+    // (uncompressed pixels, so the stored bytes are the pixels). That is not page content, so only
     // the object sweep can find it.
-    let thumb = stream("/Type /XObject /Subtype /Image /Width 7 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", b"junk SECRETVALUE junk");
-    let mut doc = marked(Spec { page: "/Thumb 7 0 R", extra: vec![thumb], ..Spec::default() });
+    let picture = stream("/Type /XObject /Subtype /Image /Width 7 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", b"junk SECRETVALUE junk");
+    let mut doc = marked(Spec { page: "/PieceInfo << /App << /Private 7 0 R >> >>", extra: vec![picture], ..Spec::default() });
     let (_, proof) = run(&mut doc);
     let s = surface(&proof, Surface::DecodedStreams);
     assert_eq!(s.verdict, Verdict::Survivor, "{}", proof.to_text());

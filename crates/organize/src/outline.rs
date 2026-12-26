@@ -754,7 +754,7 @@ mod coverage_tests {
     #[test]
     fn outline_helpers_cover_cycles_name_tree_dests_titles_errors_and_open() {
         let mut doc = Document::new_empty();
-        // children_of cycle (line 102).
+        // children_of cycle.
         let cyc = doc.add(Object::Dict(Dict::new()));
         doc.update_dict(cyc, |d| {
             d.set(b"First".to_vec(), Object::Ref(cyc));
@@ -763,7 +763,7 @@ mod coverage_tests {
         .unwrap();
         assert_eq!(children_of(&doc, cyc, &mut HashSet::new()), vec![cyc]);
 
-        // name_tree: Kids, duplicate ref (line 213), depth > NAME_TREE_DEPTH (line 208), Name key (line 241), non-key (line 242).
+        // name_tree: Kids, duplicate ref, depth > NAME_TREE_DEPTH, Name key, non-key.
         let mut leaf = Dict::new();
         leaf.set(b"Names".to_vec(), Object::Array(vec![Object::name("k1"), Object::Int(1), Object::Int(9), Object::Int(2)]));
         let leaf_ref = doc.add(Object::Dict(leaf));
@@ -783,13 +783,13 @@ mod coverage_tests {
         assert_eq!(nt.get(&b"k1"[..]), Some(&Object::Int(1)));
         assert_eq!(name_key(&doc, &Object::Int(5)), None);
 
-        // explicit_dest depth limit (line 258) and non-dest (line 272); page_of_explicit non-ref/non-int (line 291).
+        // explicit_dest depth limit and non-dest; page_of_explicit non-ref/non-int.
         let mut targets = Targets::new(&doc);
         assert_eq!(explicit_dest(&doc, &mut targets, &Object::Null, DEST_DEPTH + 1), None);
         assert_eq!(explicit_dest(&doc, &mut targets, &Object::Int(1), 0), None);
         assert_eq!(page_of_explicit(&targets, &[Object::Null]), None);
 
-        // title_of Name (line 323) and missing (line 324); describe non-dict (line 333).
+        // title_of Name and missing; describe non-dict.
         let mut d_name = Dict::new();
         d_name.set(b"Title".to_vec(), Object::name("Sec1"));
         assert_eq!(title_of(&doc, &d_name), "Sec1");
@@ -797,7 +797,7 @@ mod coverage_tests {
         let null_ref = doc.add(Object::Null);
         assert_eq!(describe(&doc, &mut targets, null_ref, vec![0]).title, "");
 
-        // bookmark_page offset past end (line 358), resolve_path empty path (line 392), set_bookmark_open no-op (line 746).
+        // bookmark_page offset past end, resolve_path empty path, set_bookmark_open no-op.
         let mut item = Dict::new();
         item.set(b"Title".to_vec(), Object::name("Only"));
         let item_ref = doc.add(Object::Dict(item));
@@ -810,7 +810,7 @@ mod coverage_tests {
         assert!(matches!(resolve_path(&doc, &[]), Err(OutlineError::NoSuchBookmark(p)) if p.is_empty()));
         set_bookmark_open(&mut doc, &[0], true).unwrap();
 
-        // From<OutlineError> for OrganizeError (lines 451-457).
+        // From<OutlineError> for OrganizeError.
         assert!(matches!(OrganizeError::from(OutlineError::Organize(OrganizeError::NoPageTree)), OrganizeError::NoPageTree));
         assert!(matches!(OrganizeError::from(OutlineError::Cos(CosError::NotPdf)), OrganizeError::Cos(_)));
         assert!(matches!(OrganizeError::from(OutlineError::EmptyTitle), OrganizeError::Invalid(_)));

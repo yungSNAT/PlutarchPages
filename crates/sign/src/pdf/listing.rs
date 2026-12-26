@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use super::types::{Detail, Modification, Status, TrustStore};
+use super::types::{Detail, TrustStore};
 use super::validate::{is_doc_timestamp, validate_doc_timestamp, validate_into};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
 
@@ -490,34 +490,7 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
             continue;
         }
         let v = f.signature(doc);
-        let mut info = SignatureInfo {
-            field: f.name.clone(),
-            signed: v.is_some(),
-            page,
-            rect,
-            visible,
-            signer: None,
-            certificate: None,
-            chain: Vec::new(),
-            date: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact: None,
-            sub_filter: None,
-            doc_timestamp: false,
-            certify: None,
-            revision: 0,
-            signed_len: 0,
-            digest: None,
-            algorithm: None,
-            timestamp: false,
-            timestamp_time: None,
-            status: Status::Unknown,
-            modification: Modification::None,
-            verdict_shown: false,
-            details: Vec::new(),
-        };
+        let mut info = SignatureInfo { page, rect, visible, ..SignatureInfo::blank(f.name.clone(), v.is_some()) };
         if let Some(v) = v {
             validate_into(doc, bytes, trust, &v, &mut info, cache);
         }
@@ -538,32 +511,10 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
             continue;
         }
         let mut info = SignatureInfo {
-            field: "DocumentTimestamp".to_string(),
-            signed: true,
-            page: None,
-            rect: None,
-            visible: false,
-            signer: None,
-            certificate: None,
-            chain: Vec::new(),
-            date: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact: None,
             sub_filter: Some("ETSI.RFC3161".to_string()),
             doc_timestamp: true,
-            certify: None,
-            revision: 0,
-            signed_len: 0,
-            digest: None,
-            algorithm: None,
             timestamp: true,
-            timestamp_time: None,
-            status: Status::Unknown,
-            modification: Modification::None,
-            verdict_shown: false,
-            details: Vec::new(),
+            ..SignatureInfo::blank("DocumentTimestamp".to_string(), true)
         };
         validate_doc_timestamp(doc, bytes, d, &mut info, cache, trust);
         out.push(info);
@@ -579,34 +530,10 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
 /// as signed, and nothing rewrites it in full.
 fn unread_fields() -> SignatureInfo {
     SignatureInfo {
-        field: "UnreadFields".to_string(),
-        signed: true,
-        page: None,
-        rect: None,
-        visible: false,
-        signer: None,
-        certificate: None,
-        chain: Vec::new(),
-        date: None,
-        signing_time: None,
-        reason: None,
-        location: None,
-        contact: None,
-        sub_filter: None,
-        doc_timestamp: false,
-        certify: None,
-        revision: 0,
-        signed_len: 0,
-        digest: None,
-        algorithm: None,
-        timestamp: false,
-        timestamp_time: None,
-        status: Status::Unknown,
-        modification: Modification::None,
-        verdict_shown: false,
         details: vec![Detail::plain(
             "This form has too many fields, or a field name too long, for PdfCraft to read them all. Any signature among the rest is not listed, so the document is treated as signed.",
         )],
+        ..SignatureInfo::blank("UnreadFields".to_string(), true)
     }
 }
 

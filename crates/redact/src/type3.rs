@@ -5,13 +5,19 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_content::Pieces;
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
-use crate::{RedactError, page_streams};
+use crate::{RedactError, page_streams_within};
 
 const MAX_DEPTH: usize = 64;
 const MAX_HOLDERS: usize = 1_000_000;
 
 fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default()
+}
+
+/// Decode `s` against `budget`, turning a budget refusal into [`RedactError::past_allowance`].
+fn decode_within(doc: &Document, budget: &mut DecodeBudget, s: &pdfcraft_cos::Stream) -> Result<Vec<u8>, RedactError> {
+    let refused = budget.refused();
+    budget.decode(&doc.with_direct_parms(s)).map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })
 }
 
 /// Identifies a Type 3 font in the document: either an indirect font object (`Ref`) or a direct
@@ -210,7 +216,7 @@ fn record_used(op: &pdfcraft_content::Op, used: &mut UsedInGlyphs) {
 /// surviving glyph draws may name, unused, an image only a removed glyph drew; that entry would
 /// keep the image in the file. Pruning only unused entries is safe for a shared Form: no drawer
 /// of it can use a name its content doesn't. Fails closed when a Form can't be read.
-fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), RedactError> {
+fn prune_font_forms(doc: &mut Document, font_res: &Dict, budget: &mut DecodeBudget) -> Result<(), RedactError> {
     let mut pending: Vec<(ObjRef, usize)> = res_dict(doc, font_res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()).map(|r| (r, 0)).collect();
     let mut seen = HashSet::new();
     while let Some((form_ref, depth)) = pending.pop() {
@@ -237,13 +243,10 @@ fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), RedactErr
                 }
             },
         };
-        let data = doc.with_direct_parms(form).decoded()?;
+        let data = decode_within(doc, budget, form)?;
         let mut used = UsedInGlyphs::default();
-        // Each Form's walk has the allowance of a page, as `prune_retired_properties` gives each
-        // content it reads.
-        crate::interp::resource_ops(doc, &mut pdfcraft_cos::DecodeBudget::page(), &res, std::slice::from_ref(&data))?
-            .iter()
-            .for_each(|op| record_used(op, &mut used));
+        // The walk shares `budget`, the allowance of a page for this font's forms.
+        crate::interp::resource_ops(doc, budget, &res, std::slice::from_ref(&data))?.iter().for_each(|op| record_used(op, &mut used));
         // `rg`, `g` and `k` draw through these entries when the Form keeps them as its defaults,
         // and nothing cites them with `cs`/`CS`: pruning them would change the Form's colours.
         used.colorspaces.extend([b"DefaultRGB".to_vec(), b"DefaultGray".to_vec(), b"DefaultCMYK".to_vec()]);
@@ -296,6 +299,8 @@ struct ScanContext<'a> {
     /// A form scanned with its inherited font and the resources it draws through: the same form
     /// drawn in another context is scanned again.
     seen_forms: &'a mut HashSet<(ObjRef, Option<FontKey>, ObjRef)>,
+    visited_forms: HashSet<ObjRef>,
+    budget: &'a mut DecodeBudget,
 }
 
 fn scan_content_stream(
@@ -488,7 +493,13 @@ fn resourceless_appearances(doc: &Document, page: &Dict) -> Vec<ObjRef> {
 /// already. Tiling patterns are not read here: a tiling pattern must have resources of its own,
 /// so its cell draws through them, and Apply Redactions refuses one without them
 /// (`pattern_guard`).
-fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content::Op>, known: usize) -> Result<(), RedactError> {
+fn add_soft_mask_ops(
+    doc: &Document,
+    budget: &mut DecodeBudget,
+    res: &Dict,
+    ops: &mut Vec<pdfcraft_content::Op>,
+    known: usize,
+) -> Result<(), RedactError> {
     let xobjects = res_dict(doc, res, b"XObject");
     let states = res_dict(doc, res, b"ExtGState");
     let mut seen = HashSet::new();
@@ -517,7 +528,7 @@ fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content:
         if s.dict.get(b"Resources").is_some_and(|ro| doc.resolve(ro).as_dict().is_some()) {
             continue;
         }
-        let parsed = pdfcraft_content::parse(&doc.with_direct_parms(s).decoded()?);
+        let parsed = pdfcraft_content::parse(&decode_within(doc, budget, s)?);
         if parsed.skipped > 0 || ops.len().saturating_add(parsed.ops.len()) > 2_000_000 {
             return Err(RedactError::Refused(
                 "a soft mask or form without resources of its own has bytes that can't be read, or takes what draws with those resources past 2,000,000 operators".into(),
@@ -546,7 +557,8 @@ fn scan_stream_object(
     if !ctx.seen_forms.insert((r, current_font.clone(), through)) {
         return Ok(());
     }
-    let data = ctx.doc.with_direct_parms(s).decoded()?;
+    ctx.visited_forms.insert(r);
+    let data = decode_within(ctx.doc, ctx.budget, s)?;
     match own_res {
         Some(own) => scan_content_stream(ctx, std::slice::from_ref(&data), r, &own, current_font, depth + 1),
         None => scan_content_stream(ctx, std::slice::from_ref(&data), holder_ref, res, current_font, depth + 1),
@@ -607,11 +619,7 @@ pub(crate) fn prune_type3_from_resources(
             // only in its turn, so they are never all held at once.
             for r in resourceless_appearances(doc, page) {
                 let Object::Stream(s) = &*doc.get(r) else { continue };
-                // Past what the page may read where the budget refused it, as in `resource_ops`.
-                let refused = budget.refused();
-                let data = budget
-                    .decode(&doc.with_direct_parms(s))
-                    .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
+                let data = decode_within(doc, budget, s)?;
                 let more = crate::interp::resource_ops(doc, budget, res, std::slice::from_ref(&data))?;
                 if ops.len().saturating_add(more.len()) > 2_000_000 {
                     return Err(RedactError::Refused(
@@ -622,7 +630,7 @@ pub(crate) fn prune_type3_from_resources(
             }
         }
         let known = ops.len();
-        add_soft_mask_ops(doc, res, &mut ops, known)?;
+        add_soft_mask_ops(doc, budget, res, &mut ops, known)?;
     }
 
     let mut drawn_font_names = HashSet::new();
@@ -647,11 +655,15 @@ pub(crate) fn prune_type3_from_resources(
     }
 
     let mut changed = false;
+    let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
     let font_names: Vec<Vec<u8>> = fonts.iter().map(|(n, _)| n.to_vec()).collect();
     for name in font_names {
         if let Some(font_obj) = fonts.get(&name)
             && is_type3(doc, font_obj)
             && !drawn_font_names.contains(&name)
+            // One that draws with these resources is dropped by `unlink_type3`, once that has looked
+            // up what its glyphs drew.
+            && doc.resolve(font_obj).as_dict().is_some_and(|font| borrowed_names(doc, font, |_| true, &mut reads).is_ok_and(|names| names.is_empty()))
         {
             fonts.remove(&name);
             changed = true;
@@ -671,10 +683,11 @@ pub(crate) fn prune_type3_from_resources(
 
 /// Unlink unused Type 3 glyph programs from `CharProcs`, prune their exclusive resources from the
 /// font's `/Resources`, and remove completely unused Type 3 fonts across all reachable resource
-/// holders in the document. Fails closed if safe cleanup cannot be established.
-pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
+/// holders in the document. Fails closed if safe cleanup cannot be established. Returns what the
+/// glyphs that went drew by names of the resources around them, which still list it.
+pub(crate) fn unlink_type3(doc: &mut Document) -> Result<Vec<ObjRef>, RedactError> {
     let Some(top) = doc.root().and_then(|root| doc.get(root).as_dict().and_then(|d| d.reference(b"Pages"))) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
 
     // Find all page-tree nodes with /Resources of their own, and the pages that draw through them.
@@ -714,7 +727,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     }
 
     if type3_fonts.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     // Build code-to-glyph mappings for each Type 3 font. Fails closed on error.
@@ -728,34 +741,65 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let page_list = pdfcraft_model::pages(doc);
     let mut used_glyphs: HashMap<FontKey, HashSet<Vec<u8>>> = HashMap::new();
     let mut seen_drawn_forms = HashSet::new();
+    let mut scan_budget = DecodeBudget::page();
 
-    let mut ctx = ScanContext { doc, font_maps: &font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_drawn_forms };
+    let mut ctx = ScanContext {
+        doc,
+        font_maps: &font_maps,
+        used_glyphs: &mut used_glyphs,
+        seen_forms: &mut seen_drawn_forms,
+        visited_forms: HashSet::new(),
+        budget: &mut scan_budget,
+    };
 
-    for (pi, p) in page_list.iter().enumerate() {
-        let (_, content) = page_streams(ctx.doc, &p.dict, pi)?;
-        let (res_holder, page_res) = page_resource_holder(ctx.doc, p, &holders);
-
-        scan_content_stream(&mut ctx, &content, res_holder, &page_res, None, 0)
-            .and_then(|()| scan_appearances(&mut ctx, &p.dict, res_holder, &page_res))
-            .map_err(|e| e.on_page(pi + 1))?;
-    }
-
-    // Also scan any surviving form that wasn't reached by page streams directly.
-    for (form_ref, form_res) in &form_holders {
-        if !ctx.seen_forms.iter().any(|(form, _, _)| form == form_ref) {
-            let Object::Stream(s) = &*ctx.doc.get(*form_ref) else { continue };
-            let data = ctx.doc.with_direct_parms(s).decoded()?;
-            scan_content_stream(&mut ctx, std::slice::from_ref(&data), *form_ref, form_res, None, 0)?;
-        }
-    }
+    scan_pages(&mut ctx, &page_list, &holders, DecodeBudget::page)?;
+    scan_unreached_forms(&mut ctx, &form_holders, DecodeBudget::page)?;
 
     // For each Type 3 font: unlink unused glyphs from CharProcs and prune exclusive resources.
     let mut reads = GlyphReads { used: HashMap::new(), budget: DecodeBudget::page() };
+    let mut borrowed = Vec::new();
     for (font_key, font_dict) in &type3_fonts {
         let surviving = used_glyphs.get(font_key).cloned().unwrap_or_default();
+        borrowed.extend(borrowed_by_removed(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?);
         clean_type3_font(doc, &holders, &form_holders, font_key, font_dict, &surviving, &mut reads)?;
     }
 
+    Ok(borrowed)
+}
+
+/// Page content, drawn forms and annotation appearances share one allowance per page.
+/// The final reset leaves a separate allowance for the walk of unreached forms.
+fn scan_pages(
+    ctx: &mut ScanContext<'_>,
+    page_list: &[pdfcraft_model::Page],
+    holders: &[(ObjRef, Vec<ObjRef>)],
+    fresh: fn() -> DecodeBudget,
+) -> Result<(), RedactError> {
+    for (pi, p) in page_list.iter().enumerate() {
+        let (_, content) = page_streams_within(ctx.doc, &p.dict, pi, ctx.budget)?;
+        let (res_holder, page_res) = page_resource_holder(ctx.doc, p, holders);
+
+        scan_content_stream(ctx, &content, res_holder, &page_res, None, 0)
+            .and_then(|()| scan_appearances(ctx, &p.dict, res_holder, &page_res))
+            .map_err(|e| e.on_page(pi + 1))?;
+        *ctx.budget = fresh();
+    }
+    Ok(())
+}
+
+/// Scan any surviving form holder that page content streams did not reach directly.
+fn scan_unreached_forms(ctx: &mut ScanContext<'_>, form_holders: &[(ObjRef, Dict)], fresh: fn() -> DecodeBudget) -> Result<(), RedactError> {
+    for (form_ref, form_res) in form_holders {
+        if !ctx.visited_forms.contains(form_ref) {
+            let Object::Stream(s) = &*ctx.doc.get(*form_ref) else { continue };
+            ctx.visited_forms.insert(*form_ref);
+            ctx.seen_forms.insert((*form_ref, None, *form_ref));
+            let data = decode_within(ctx.doc, ctx.budget, s)?;
+            scan_content_stream(ctx, std::slice::from_ref(&data), *form_ref, form_res, None, 0)?;
+            // All descendants share this holder's allowance. The next independent root gets its own.
+            *ctx.budget = fresh();
+        }
+    }
     Ok(())
 }
 
@@ -890,6 +934,167 @@ fn clear_empty_type3_font(
     }
 }
 
+type BorrowedNames = Vec<(&'static [u8], Vec<u8>)>;
+
+/// What the glyphs of `font` that `went` draw by a name its own resources don't hold, each with its
+/// category: some viewers look for it in the resources of the content that shows the font.
+fn borrowed_names(doc: &Document, font: &Dict, went: impl Fn(&[u8]) -> bool, reads: &mut GlyphReads) -> Result<BorrowedNames, RedactError> {
+    let mut used = UsedInGlyphs::default();
+    for (_, glyph) in res_dict(doc, font, b"CharProcs").iter().filter(|(name, _)| went(name.as_slice())) {
+        read_glyph(doc, glyph, reads, &mut used)?;
+    }
+    let own = res_dict(doc, font, b"Resources");
+    let named: [(&[u8], _); 6] = [
+        (b"XObject", used.xobjects),
+        (b"Pattern", used.patterns),
+        (b"Shading", used.shadings),
+        (b"ExtGState", used.extgstates),
+        (b"Font", used.fonts),
+        (b"Properties", used.properties),
+    ];
+    let mut borrowed = Vec::new();
+    for (category, names) in named {
+        let held = res_dict(doc, &own, category);
+        borrowed.extend(names.into_iter().filter(|name| !held.contains(name)).map(|name| (category, name)));
+    }
+    Ok(borrowed)
+}
+
+/// Resource dictionaries of every descendant node under `root` in the page tree, bounded by
+/// `MAX_HOLDERS`.
+fn descendant_resources(doc: &Document, root: ObjRef) -> Vec<Dict> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::from([root]);
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let obj = doc.get(node);
+        let Some(d) = obj.as_dict() else { continue };
+        if node != root
+            && let Some(res) = d.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())
+        {
+            found.push(res);
+        }
+        let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
+        if is_pages {
+            let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+            for kid in kids.iter().filter_map(Object::as_ref) {
+                if seen.len() <= MAX_HOLDERS && seen.insert(kid) {
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Resource dictionaries of Form XObjects reachable from `roots`, bounded by `MAX_HOLDERS`.
+fn form_resources_from(doc: &Document, roots: &[Dict]) -> Vec<Dict> {
+    let mut found = Vec::new();
+    let mut pending = roots.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(res) = pending.pop() {
+        for (_, value) in res_dict(doc, &res, b"XObject").iter() {
+            let Some(reference) = value.as_ref() else { continue };
+            if seen.len() > MAX_HOLDERS || !seen.insert(reference) {
+                continue;
+            }
+            let object = doc.get(reference);
+            let Object::Stream(form) = &*object else { continue };
+            if form.dict.name(b"Subtype") != Some(b"Form") {
+                continue;
+            }
+            if let Some(r) = form.dict.get(b"Resources").and_then(|ro| doc.resolve(ro).as_dict().cloned()) {
+                found.push(r.clone());
+                pending.push(r);
+            }
+        }
+    }
+    found
+}
+
+/// What the glyphs of a font that are not `surviving` drew by names of the resources that list the
+/// font.
+fn borrowed_by_removed(
+    doc: &Document,
+    holders: &[(ObjRef, Vec<ObjRef>)],
+    form_holders: &[(ObjRef, Dict)],
+    font_key: &FontKey,
+    font_dict: &Dict,
+    surviving: &HashSet<Vec<u8>>,
+    reads: &mut GlyphReads,
+) -> Result<Vec<ObjRef>, RedactError> {
+    let borrowed = borrowed_names(doc, font_dict, |name| !surviving.contains(name), reads)?;
+    if borrowed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let dict_of = |node: ObjRef| doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned());
+    let mut found = Vec::new();
+    for (holder, _) in holders {
+        let Some(res) = dict_of(*holder) else { continue };
+        let mut listed = HashMap::new();
+        collect_type3_fonts(doc, *holder, &res, &mut listed)?;
+        if !listed.contains_key(font_key) {
+            continue;
+        }
+        let mut dicts = vec![res];
+        dicts.extend(descendant_resources(doc, *holder));
+        let forms = form_resources_from(doc, &dicts);
+        dicts.extend(forms);
+        for scope_res in dicts {
+            for (category, name) in &borrowed {
+                if let Some(value) = res_dict(doc, &scope_res, category).get(name) {
+                    found.push(value.as_ref().ok_or_else(|| {
+                        RedactError::Refused("a removed Type 3 glyph drew with something written inside the resources of the page".into())
+                    })?);
+                }
+            }
+        }
+    }
+    for (holder, res) in form_holders {
+        let mut listed = HashMap::new();
+        collect_type3_fonts(doc, *holder, res, &mut listed)?;
+        if !listed.contains_key(font_key) {
+            continue;
+        }
+        for (category, name) in &borrowed {
+            if let Some(value) = res_dict(doc, res, category).get(name) {
+                found.push(value.as_ref().ok_or_else(|| {
+                    RedactError::Refused("a removed Type 3 glyph drew with something written inside the resources of the page".into())
+                })?);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// Add the names the glyph program `glyph` uses to `used`.
+fn read_glyph(doc: &Document, glyph: &Object, reads: &mut GlyphReads, used: &mut UsedInGlyphs) -> Result<(), RedactError> {
+    if let Some(known) = glyph.as_ref().and_then(|r| reads.used.get(&r)) {
+        used.merge(known);
+        return Ok(());
+    }
+    let resolved = doc.resolve(glyph);
+    let Object::Stream(s) = &*resolved else {
+        return Err(RedactError::Refused("a Type 3 font's glyph isn't a stream".into()));
+    };
+    // Past the allowance the cleanup can't be shown complete, and the redaction is refused, as
+    // in `resource_ops`; a glyph that doesn't decode says why.
+    let refused = reads.budget.refused();
+    let data = reads
+        .budget
+        .decode(&doc.with_direct_parms(s))
+        .map_err(|e| if reads.budget.refused() > refused { RedactError::past_glyph_allowance(e) } else { e.into() })?;
+    let mut own = UsedInGlyphs::default();
+    collect_used_resources_in_stream(&data, &mut own)?;
+    used.merge(&own);
+    if let Some(r) = glyph.as_ref() {
+        reads.used.insert(r, own);
+    }
+    Ok(())
+}
+
 /// Unlink the glyph programs of one Type 3 font that no longer draw, then either remove the font
 /// (when no glyph survives) or prune the resources only its surviving glyphs used.
 fn clean_type3_font(
@@ -933,28 +1138,8 @@ fn clean_type3_font(
     let mut f_res = doc.resolve(f_res_val).as_dict().cloned().unwrap_or_default();
 
     let mut used_in_glyphs = UsedInGlyphs::default();
-    for (_, proc_val) in char_procs.iter() {
-        if let Some(used) = proc_val.as_ref().and_then(|r| reads.used.get(&r)) {
-            used_in_glyphs.merge(used);
-            continue;
-        }
-        let resolved = doc.resolve(proc_val);
-        let Object::Stream(s) = &*resolved else {
-            return Err(RedactError::Refused("a Type 3 font's glyph isn't a stream".into()));
-        };
-        // Past the allowance the cleanup can't be shown complete, and the redaction is refused, as
-        // in `resource_ops`; a glyph that doesn't decode says why.
-        let refused = reads.budget.refused();
-        let data = reads
-            .budget
-            .decode(&doc.with_direct_parms(s))
-            .map_err(|e| if reads.budget.refused() > refused { RedactError::past_glyph_allowance(e) } else { e.into() })?;
-        let mut used = UsedInGlyphs::default();
-        collect_used_resources_in_stream(&data, &mut used)?;
-        used_in_glyphs.merge(&used);
-        if let Some(r) = proc_val.as_ref() {
-            reads.used.insert(r, used);
-        }
+    for (_, glyph) in char_procs.iter() {
+        read_glyph(doc, glyph, reads, &mut used_in_glyphs)?;
     }
 
     if prune_type3_font_resources(doc, &mut f_res, &used_in_glyphs) {
@@ -968,7 +1153,7 @@ fn clean_type3_font(
             }
         })?;
     }
-    prune_font_forms(doc, &f_res)?;
+    prune_font_forms(doc, &f_res, &mut DecodeBudget::page())?;
     Ok(())
 }
 
@@ -1061,7 +1246,15 @@ mod tests {
         let map = type3_code_to_glyph(&doc, &font).unwrap();
         let font_maps = HashMap::from([(FontKey::Ref(first), map.clone()), (FontKey::Ref(second), map)]);
         let mut shown = HashMap::new();
-        let mut ctx = ScanContext { doc: &doc, font_maps: &font_maps, used_glyphs: &mut shown, seen_forms: &mut HashSet::new() };
+        let mut budget = DecodeBudget::page();
+        let mut ctx = ScanContext {
+            doc: &doc,
+            font_maps: &font_maps,
+            used_glyphs: &mut shown,
+            seen_forms: &mut HashSet::new(),
+            visited_forms: HashSet::new(),
+            budget: &mut budget,
+        };
         let page = doc.root().unwrap();
         let content = [b"Q /F1 12 Tf q /F2 9 Tf (B) Tj Q 1 Do 2 gs 0.5 scn 2 10 Tf 3 Tj 4 TJ [(A) -50 <0043>] TJ".to_vec()];
         scan_content_stream(&mut ctx, &content, page, &res, None, MAX_DEPTH).unwrap();
@@ -1147,5 +1340,187 @@ mod tests {
             )])),
         )]);
         assert!(collect_type3_fonts(&doc, holder, &direct_gs_res, &mut HashMap::new()).is_err(), "direct ExtGState Type 3 font must refuse");
+    }
+
+    #[test]
+    fn descendant_resources_skips_duplicate_kids() {
+        let mut doc = Document::new_empty();
+        let child =
+            doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Page")), (b"Resources".to_vec(), Object::Dict(Dict::new()))])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(child), Object::Ref(child)])),
+        ])));
+        assert_eq!(descendant_resources(&doc, pages).len(), 1);
+    }
+
+    #[test]
+    fn decode_within_maps_budget_refusal_and_filter_errors() {
+        let doc = Document::new_empty();
+        let stream = pdfcraft_cos::Stream::from_raw(Dict::new(), b"hello world".to_vec());
+        assert_eq!(decode_within(&doc, &mut DecodeBudget::page(), &stream).unwrap(), b"hello world");
+
+        let err = decode_within(&doc, &mut DecodeBudget::new(4, 0), &stream).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        let bad = pdfcraft_cos::Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("UnknownFilter"))]), b"raw".to_vec());
+        let err = decode_within(&doc, &mut DecodeBudget::page(), &bad).unwrap_err();
+        assert!(matches!(err, RedactError::Cos(_)), "{err:?}");
+    }
+
+    fn with_scan_ctx<R>(
+        doc: &Document,
+        font_maps: &HashMap<FontKey, [Option<Vec<u8>>; 256]>,
+        visited_forms: HashSet<ObjRef>,
+        mut budget: DecodeBudget,
+        run: impl FnOnce(&mut ScanContext<'_>) -> R,
+    ) -> (R, HashMap<FontKey, HashSet<Vec<u8>>>) {
+        let mut used_glyphs = HashMap::new();
+        let mut seen_forms = HashSet::new();
+        let mut ctx = ScanContext { doc, font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_forms, visited_forms, budget: &mut budget };
+        let result = run(&mut ctx);
+        (result, used_glyphs)
+    }
+
+    #[test]
+    fn type3_form_decodes_respect_tight_budget() {
+        let mut doc = Document::new_empty();
+        let form_dict = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("XObject")),
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"Resources".to_vec(), Object::Dict(Dict::new())),
+        ]);
+        let form_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(form_dict, b"0 0 10 10 re f".to_vec())));
+        let font_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Fm1".to_vec(), Object::Ref(form_ref))])))]);
+        let err = prune_font_forms(&mut doc, &font_res, &mut DecodeBudget::new(4, 0)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        // Outer form fits the budget, but a nested child form pushes `resource_ops` past the shared budget.
+        let nested_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Child".to_vec(), Object::Ref(form_ref))])))]);
+        let outer_dict = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("XObject")),
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"Resources".to_vec(), Object::Dict(nested_res)),
+        ]);
+        let outer_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(outer_dict, b"/Child Do".to_vec())));
+        let outer_font_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Outer".to_vec(), Object::Ref(outer_ref))])))]);
+        let err = prune_font_forms(&mut doc, &outer_font_res, &mut DecodeBudget::new(12, 0)).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        let font_maps = HashMap::new();
+        let (res, _) = with_scan_ctx(&doc, &font_maps, HashSet::new(), DecodeBudget::new(4, 0), |ctx| {
+            scan_stream_object(ctx, &Dict::new(), doc.root().unwrap(), form_ref, None, 0)
+        });
+        let err = res.unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        // Soft mask group without resources of its own also respects the shared decode budget.
+        let mask_group = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+            Dict::from_iter([(b"Type".to_vec(), Object::name("XObject")), (b"Subtype".to_vec(), Object::name("Form"))]),
+            b"0 0 10 10 re f".to_vec(),
+        )));
+        let smask = Dict::from_iter([(b"G".to_vec(), Object::Ref(mask_group))]);
+        let gs = Dict::from_iter([(b"SMask".to_vec(), Object::Dict(smask))]);
+        let mask_res = Dict::from_iter([(b"ExtGState".to_vec(), Object::Dict(Dict::from_iter([(b"GS1".to_vec(), Object::Dict(gs))])))]);
+        let mut ops = pdfcraft_content::parse(b"/GS1 gs").ops;
+        let known = ops.len();
+        let err = add_soft_mask_ops(&doc, &mut DecodeBudget::new(4, 0), &mask_res, &mut ops, known).unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+    }
+
+    #[test]
+    fn each_page_shares_its_allowance_with_its_forms_only() {
+        let mut doc = Document::new_empty();
+        let mut page = || {
+            let form = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Form"))]);
+            let child = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(form, b"q Q".to_vec())));
+            let xo = Dict::from_iter([(b"A".to_vec(), Object::Ref(child))]);
+            let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(xo))]);
+            let content = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), b"/A Do".to_vec())));
+            let dict = Dict::from_iter([(b"Resources".to_vec(), Object::Dict(resources)), (b"Contents".to_vec(), Object::Ref(content))]);
+            pdfcraft_model::Page { obj: doc.add(Object::Dict(dict.clone())), dict }
+        };
+        let pages = [page(), page()];
+        let fresh = || DecodeBudget::new(8, 0);
+        let (result, _) = with_scan_ctx(&doc, &HashMap::new(), HashSet::new(), fresh(), |ctx| {
+            scan_pages(ctx, &pages, &[], fresh)?;
+            assert_eq!(ctx.visited_forms.len(), 2);
+            // An unreached form is scanned separately from the final page.
+            let stream = pdfcraft_cos::Stream::from_raw(Dict::new(), b"q Q".to_vec());
+            decode_within(ctx.doc, ctx.budget, &stream)
+        });
+        assert_eq!(result.unwrap(), b"q Q");
+        let (result, _) = with_scan_ctx(&doc, &HashMap::new(), HashSet::new(), DecodeBudget::new(7, 0), |ctx| scan_pages(ctx, &pages, &[], fresh));
+        assert!(matches!(result, Err(RedactError::PageRefused { page: 1, .. })));
+        let (result, _) = with_scan_ctx(&doc, &HashMap::new(), HashSet::new(), DecodeBudget::new(3, 0), |ctx| scan_pages(ctx, &pages, &[], fresh));
+        assert!(matches!(result, Err(RedactError::Unreadable(1))));
+    }
+
+    #[test]
+    fn scan_unreached_forms_uses_visited_forms_and_budget() {
+        let mut doc = Document::new_empty();
+        let font = Dict::from_iter([(b"Subtype".to_vec(), Object::name("Type3")), (b"Encoding".to_vec(), Object::name("StandardEncoding"))]);
+        let font_ref = doc.add(Object::Dict(font.clone()));
+        let form_res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Ref(font_ref))])))]);
+        let make_form = |doc: &mut Document, body: &[u8]| {
+            let d = Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"Resources".to_vec(), Object::Dict(form_res.clone())),
+            ]);
+            doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(d, body.to_vec())))
+        };
+        let reached = make_form(&mut doc, b"/F1 10 Tf (A) Tj");
+        let already_visited = make_form(&mut doc, b"/F1 10 Tf (C) Tj");
+        let unreached = make_form(&mut doc, b"/F1 10 Tf (B) Tj");
+        let not_a_stream = doc.add(Object::Dict(Dict::new()));
+
+        let font_maps = HashMap::from([(FontKey::Ref(font_ref), type3_code_to_glyph(&doc, &font).unwrap())]);
+        let holders =
+            vec![(reached, form_res.clone()), (already_visited, form_res.clone()), (unreached, form_res.clone()), (not_a_stream, form_res.clone())];
+        let ((), shown) = with_scan_ctx(&doc, &font_maps, HashSet::from([already_visited]), DecodeBudget::page(), |ctx| {
+            scan_stream_object(ctx, &Dict::new(), doc.root().unwrap(), reached, None, 0).unwrap();
+            assert!(ctx.visited_forms.contains(&reached));
+            scan_unreached_forms(ctx, &holders, DecodeBudget::page).unwrap();
+        });
+        assert_eq!(shown[&FontKey::Ref(font_ref)], HashSet::from([b"A".to_vec(), b"B".to_vec()]));
+
+        let fresh = || DecodeBudget::new(16, 0);
+        let (result, shown) =
+            with_scan_ctx(&doc, &font_maps, HashSet::from([already_visited]), fresh(), |ctx| scan_unreached_forms(ctx, &holders, fresh));
+        result.unwrap();
+        assert_eq!(shown[&FontKey::Ref(font_ref)], HashSet::from([b"A".to_vec(), b"B".to_vec()]));
+
+        // Tight budget on an unreached form refuses with past_allowance (both directly and in a child form).
+        let (res, _) = with_scan_ctx(&doc, &font_maps, HashSet::new(), DecodeBudget::new(4, 0), |ctx| {
+            scan_unreached_forms(ctx, &[(unreached, form_res.clone())], DecodeBudget::page)
+        });
+        let err = res.unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        let child = make_form(&mut doc, b"0 0 10 10 re f");
+        let parent_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Ch".to_vec(), Object::Ref(child))])))]);
+        let parent = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+            Dict::from_iter([
+                (b"Type".to_vec(), Object::name("XObject")),
+                (b"Subtype".to_vec(), Object::name("Form")),
+                (b"Resources".to_vec(), Object::Dict(parent_res.clone())),
+            ]),
+            b"/Ch Do".to_vec(),
+        )));
+        let (res, _) = with_scan_ctx(&doc, &font_maps, HashSet::new(), DecodeBudget::new(10, 0), |ctx| {
+            scan_unreached_forms(ctx, &[(parent, parent_res)], DecodeBudget::page)
+        });
+        let err = res.unwrap_err();
+        assert!(matches!(err, RedactError::Refused(ref r) if r.contains("past what one page may read")), "{err:?}");
+
+        // A self-referential unreached form is decoded once rather than twice.
+        let self_ref = make_form(&mut doc, b"/Self Do");
+        let self_res = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Self".to_vec(), Object::Ref(self_ref))])))]);
+        doc.update_dict(self_ref, |d| d.set(b"Resources".to_vec(), Object::Dict(self_res.clone()))).unwrap();
+        let (res, _) = with_scan_ctx(&doc, &font_maps, HashSet::new(), DecodeBudget::new(8, 0), |ctx| {
+            scan_unreached_forms(ctx, &[(self_ref, self_res)], DecodeBudget::page)
+        });
+        res.unwrap();
     }
 }

@@ -52,7 +52,7 @@ fn choose(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
             };
             ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
             // An unusable ID is greyed, with the reason where the issuer would be.
-            let (icon, name_color) = if usable { (t.accent, t.text) } else { (t.text_muted, t.text_muted) };
+            let (icon, name_color) = if usable { (t.accent_text, t.text) } else { (t.text_muted, t.text_muted) };
             icons::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 15.0), vec2(20.0, 20.0)), "badge-check", 18.0, icon);
             // Certificate names can be any length: cut both lines with "…" at the row's edge
             // and show them whole on hover.
@@ -340,8 +340,7 @@ fn preview(
     cache: &mut Option<(SavedSig, egui::TextureHandle)>,
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), egui::Sense::hover());
-    let bg = if t.dark() { Color32::from_gray(0xF4) } else { Color32::WHITE };
-    ui.painter().rect(rect, CornerRadius::same(4), bg, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(4), Color32::WHITE, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let inner = rect.shrink(10.0);
     // As in the signature itself: a graphic with no details beside it fills the box.
     let alone = graphic.is_some() && lines.is_empty();
@@ -353,7 +352,7 @@ fn preview(
         ui.painter().galley(half.left_center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::BLACK);
     }
     let x = if (a.name || graphic.is_some()) && !alone { inner.center().x + 6.0 } else { inner.left() };
-    let galley = ui.painter().layout(lines.join("\n"), theme::regular(11.0), Color32::from_gray(0x20), inner.right() - x);
+    let galley = ui.painter().layout(lines.join("\n"), theme::regular(11.0), Color32::BLACK, inner.right() - x);
     ui.painter().galley(egui::pos2(x, inner.center().y - galley.size().y / 2.0), galley, Color32::BLACK);
 }
 

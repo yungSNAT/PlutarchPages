@@ -20,6 +20,9 @@
 //! The other simple types are text. A field a structure doesn't define, and a property a
 //! namespace doesn't define, are left to the clauses about them.
 
+mod info;
+
+pub(super) use info::different_entry;
 use std::collections::BTreeMap;
 
 use crate::xmp::NsScope;
@@ -596,7 +599,7 @@ const SCHEMAS: &[Schema] = &[
 
 /// Calls `f` with every metadata stream among the indirect objects `objs` (ISO 32000-1 14.3.2) that
 /// parses as XML, and the stream's object, each decoded once within one allowance.
-pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &El)) {
+pub(crate) fn for_each_packet_text(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &str)) {
     let mut budget = DecodeBudget::new(MAX_METADATA_BYTES, 0);
     for (r, o) in objs {
         let Object::Stream(s) = &**o else { continue };
@@ -607,60 +610,99 @@ pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: 
             break;
         }
         let Ok(bytes) = budget.decode_within(s, crate::xmp::MAX_XMP_BYTES) else { continue };
-        let text = unicode(&bytes);
-        if let Some(parsed) = crate::xmp::parse(&text) {
-            f(*r, &parsed);
+        let text = unicode(&bytes, PacketUse::Properties);
+        f(*r, &text);
+    }
+}
+
+pub(crate) fn for_each_packet(objs: &[(ObjRef, std::sync::Arc<Object>)], mut f: impl FnMut(ObjRef, &El)) {
+    for_each_packet_text(objs, |r, text| {
+        if let Some(parsed) = crate::xmp::parse(text) {
+            f(r, &parsed);
+        }
+    });
+}
+
+pub(super) enum PacketUse {
+    Identification,
+    Properties,
+}
+
+impl PacketUse {
+    /// A broken packet cannot identify the document. Still report mistyped properties
+    /// in the text we can recover.
+    fn text(&self, chars: impl Iterator<Item = Option<char>>, tail: &[u8]) -> String {
+        match self {
+            Self::Identification if tail.is_empty() => chars.collect::<Option<_>>().unwrap_or_default(),
+            Self::Identification => String::new(),
+            Self::Properties => chars.map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect(),
         }
     }
 }
 
-/// A packet's text in the Unicode encoding its byte order mark gives: UTF-16 big- or
-/// little-endian, or UTF-8 (ISO 16684-1 7.3).
-fn unicode(bytes: &[u8]) -> String {
-    let utf16 = |data: &[u8], big: bool| -> String {
-        let (units, _) = data.as_chunks::<2>();
-        let units = units.iter().map(|&[a, b]| if big { u16::from_be_bytes([a, b]) } else { u16::from_le_bytes([a, b]) });
-        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+/// Read the byte order mark or opening XML delimiter. Check UTF-32 first because
+/// little-endian UTF-16 and UTF-32 share the first two bytes.
+pub(super) fn unicode(bytes: &[u8], purpose: PacketUse) -> String {
+    let utf32 = |data: &[u8], decode: fn([u8; 4]) -> u32| {
+        let (units, tail) = data.as_chunks::<4>();
+        purpose.text(units.iter().copied().map(decode).map(char::from_u32), tail)
+    };
+    let utf16 = |data: &[u8], decode: fn([u8; 2]) -> u16| {
+        let (units, tail) = data.as_chunks::<2>();
+        purpose.text(char::decode_utf16(units.iter().copied().map(decode)).map(Result::ok), tail)
     };
     match bytes {
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, true),
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, false),
+        [0, 0, 0xFE, 0xFF, rest @ ..] => utf32(rest, u32::from_be_bytes),
+        [0xFF, 0xFE, 0, 0, rest @ ..] => utf32(rest, u32::from_le_bytes),
+        [0, 0, 0, b'<', ..] => utf32(bytes, u32::from_be_bytes),
+        [b'<', 0, 0, 0, ..] => utf32(bytes, u32::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0, b'<', ..] => utf16(bytes, u16::from_be_bytes),
+        [b'<', 0, ..] => utf16(bytes, u16::from_le_bytes),
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => String::from_utf8_lossy(bytes).into_owned(),
     }
+}
+
+/// Visit document properties, excluding descriptions nested inside qualified values.
+fn descriptions<'a>(doc: &'a El, mut visit: impl FnMut(&'a El, &NsScope<'a>)) {
+    fn walk<'a>(el: &'a El, parent_scope: &NsScope<'a>, parent_is_rdf: bool, visit: &mut impl FnMut(&'a El, &NsScope<'a>)) {
+        let scope = parent_scope.child(el);
+        if parent_is_rdf && scope.is(el, RDF, "Description") {
+            visit(el, &scope);
+        }
+        let is_rdf = scope.is(el, RDF, "RDF");
+        for child in el.elements() {
+            walk(child, &scope, is_rdf, visit);
+        }
+    }
+    walk(doc, &NsScope::root(), false, &mut visit);
 }
 
 /// The properties of predefined schemas in the packet `doc` whose values don't have their type, in
 /// name order: each by its name with the namespace's preferred prefix and by its name as the packet
 /// writes it (see [`written`]), with the type it should have as [`named`] gives it.
 pub(crate) fn mistyped(doc: &El) -> BTreeMap<(String, String), String> {
-    fn walk<'a>(el: &'a El, parent_scope: &NsScope<'a>, parent_is_rdf: bool, out: &mut BTreeMap<(String, String), String>) {
-        let scope = parent_scope.child(el);
-        if parent_is_rdf && scope.is(el, RDF, "Description") {
-            for (k, v) in &el.attrs {
-                let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
-                if let Some((schema, ty)) = scope.attr_ns(k).and_then(|ns| property(ns, local))
-                    && !simple(ty, v)
-                {
-                    out.insert((format!("{}:{}", schema.prefix, local), written(k, local)), named(ty));
-                }
-            }
-            for p in el.elements() {
-                let p_scope = scope.child(p);
-                if let Some((schema, ty)) = p_scope.el_ns(p).and_then(|ns| property(ns, p.local()))
-                    && !fits(ty, p, &p_scope, 0)
-                {
-                    out.insert((format!("{}:{}", schema.prefix, p.local()), written(&p.name, p.local())), named(ty));
-                }
-            }
-        }
-        let is_rdf = scope.is(el, RDF, "RDF");
-        for child in el.elements() {
-            walk(child, &scope, is_rdf, out);
-        }
-    }
     let mut out = BTreeMap::new();
-    walk(doc, &NsScope::root(), false, &mut out);
+    descriptions(doc, |el, scope| {
+        for (k, v) in &el.attrs {
+            let local = k.split_once(':').map_or(k.as_str(), |(_, l)| l);
+            if let Some((schema, ty)) = scope.attr_ns(k).and_then(|ns| property(ns, local))
+                && !simple(ty, v)
+            {
+                out.insert((format!("{}:{}", schema.prefix, local), written(k, local)), named(ty));
+            }
+        }
+        for p in el.elements() {
+            let p_scope = scope.child(p);
+            if let Some((schema, ty)) = p_scope.el_ns(p).and_then(|ns| property(ns, p.local()))
+                && !fits(ty, p, &p_scope, 0)
+            {
+                out.insert((format!("{}:{}", schema.prefix, p.local()), written(&p.name, p.local())), named(ty));
+            }
+        }
+    });
     out
 }
 
@@ -972,8 +1014,19 @@ mod tests {
 
     #[test]
     fn xmp_types_edge_cases_coverage() {
-        // UTF-8 BOM stripping in `unicode`.
-        assert_eq!(unicode(b"\xEF\xBB\xBFhello"), "hello");
+        // UTF-8 BOM stripping and BOM-less UTF-16 decoding in `unicode`.
+        assert_eq!(unicode(b"\xEF\xBB\xBFhello", PacketUse::Properties), "hello");
+        assert_eq!(unicode(b"\0<\0a\0/\0>", PacketUse::Properties), "<a/>");
+        assert_eq!(unicode(b"<\0a\0/\0>\0", PacketUse::Properties), "<a/>");
+
+        // `descriptions` visits only direct `rdf:Description` children of `rdf:RDF`.
+        let nested = crate::xmp::parse(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description><x><r:Description/></x></r:Description><r:Other/></r:RDF>"#,
+        )
+        .unwrap();
+        let mut seen = 0;
+        descriptions(&nested, |_, _| seen += 1);
+        assert_eq!(seen, 1);
 
         // `named` for `Alt` and `OneOf`.
         assert_eq!(named(Ty::Alt(&Ty::Text)), "alt Text");

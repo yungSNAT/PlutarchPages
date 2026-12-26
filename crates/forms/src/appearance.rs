@@ -446,19 +446,19 @@ fn stroke_op(fill: &str) -> String {
 /// check button's ([`is_round`]) are a circle inside the widget instead of its rectangle.
 fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
     let mk = wd.get(b"MK").map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned());
+    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
+    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
+    let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
     let mut c = String::new();
     if is_round(doc, wd) {
-        return round_frame(doc, wd, mk.as_ref(), w, h);
+        return round_frame(doc, mk.as_ref(), bw, &style, w, h);
     }
     if let Some(bg) = color_array(doc, mk.as_ref(), b"BG") {
         c.push_str(&format!("{bg}\n0 0 {} {} re f\n", n(w), n(h)));
     }
-    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
     if let Some(bc) = color_array(doc, mk.as_ref(), b"BC")
         && bw > 0.0
     {
-        let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
         if style == b"U" {
             // Underline: only the bottom edge.
             c.push_str(&format!("{}\n{} w\n0 {} m {} {} l S\n", stroke_op(&bc), n(bw), n(bw / 2.0), n(w), n(bw / 2.0)));
@@ -525,15 +525,12 @@ pub(crate) fn is_round(doc: &Document, wd: &Dict) -> bool {
 /// border as a circle, both centred in the `w` × `h` box and as wide as its shorter side. A
 /// dashed border stays dashed and an underline stays an underline; any other style is drawn
 /// solid, and a border as wide as the circle fills it. Returns the border width.
-fn round_frame(doc: &Document, wd: &Dict, mk: Option<&Dict>, w: f64, h: f64) -> (String, f64) {
+fn round_frame(doc: &Document, mk: Option<&Dict>, bw: f64, style: &[u8], w: f64, h: f64) -> (String, f64) {
     let mut c = String::new();
     let (cx, cy, r) = (w / 2.0, h / 2.0, w.min(h).max(0.0) / 2.0);
     if let Some(bg) = color_array(doc, mk, b"BG") {
         c.push_str(&format!("{bg}\n{}f\n", circle_path(cx, cy, r)));
     }
-    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
-    let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
     match color_array(doc, mk, b"BC") {
         // An underline stays one: only the bottom edge, as for any widget.
         Some(bc) if bw > 0.0 && style == b"U" => {
@@ -1124,37 +1121,7 @@ fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color:
             polygon(&pts)
         }
         CheckStyle::Circle => {
-            let r = s * 0.25;
-            let k = 0.5523 * r;
-            format!(
-                "{fill}\n{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f\n",
-                n(cx + r),
-                n(cy),
-                n(cx + r),
-                n(cy + k),
-                n(cx + k),
-                n(cy + r),
-                n(cx),
-                n(cy + r),
-                n(cx - k),
-                n(cy + r),
-                n(cx - r),
-                n(cy + k),
-                n(cx - r),
-                n(cy),
-                n(cx - r),
-                n(cy - k),
-                n(cx - k),
-                n(cy - r),
-                n(cx),
-                n(cy - r),
-                n(cx + k),
-                n(cy - r),
-                n(cx + r),
-                n(cy - k),
-                n(cx + r),
-                n(cy)
-            )
+            format!("{fill}\n{}f\n", circle_path(cx, cy, s * 0.25))
         }
     }
 }

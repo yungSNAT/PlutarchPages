@@ -295,7 +295,7 @@ fn body(ui: &mut egui::Ui, d: &mut FieldTableDraft, info: &PageInfo, form: &[For
         });
     }
     if let Err(e) = &laid.edit {
-        ui.add(egui::Label::new(RichText::new(e.said(&i18n::words)).color(t.danger).size(11.0)).wrap());
+        widgets::problem(ui, e.said(&i18n::words), 11.0);
     }
 
     ui.add_space(14.0);
@@ -420,19 +420,19 @@ pub(crate) fn paint_preview(painter: &egui::Painter, xf: &PageXform, page: usize
     let on_screen = |r: [f64; 4]| xf.view_rect([r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]);
     let outline = on_screen(preview.laid.table.rect);
     let visible = painter.clip_rect();
-    // A tag of `text` in the middle of `area`, kept inside it: platinum, or black on red, with a
-    // platinum edge for a black page.
+    // A tag of `text` in the middle of `area`, kept inside it: platinum, with a platinum edge for a
+    // black page, or a red one for an error.
     let tag = |area: Rect, text: String, fill: Color32| {
-        let ink = if fill == ERROR_RED { Color32::BLACK } else { crate::theme::PLATINUM };
-        let galley = painter.layout_no_wrap(text, font.clone(), ink);
+        let edge = if fill == Color32::BLACK { ERROR_RED } else { crate::theme::PLATINUM };
+        let galley = painter.layout_no_wrap(text, font.clone(), crate::theme::PLATINUM);
         let tag = Rect::from_center_size(area.center(), galley.size() + vec2(6.0, 2.0));
         let inside = painter.with_clip_rect(painter.clip_rect().intersect(area));
-        inside.rect(tag, CornerRadius::same(1), fill, Stroke::new(1.0, crate::theme::PLATINUM), egui::StrokeKind::Outside);
-        inside.galley(tag.min + vec2(3.0, 1.0), galley, ink);
+        inside.rect(tag, CornerRadius::same(1), fill, Stroke::new(1.0, edge), egui::StrokeKind::Outside);
+        inside.galley(tag.min + vec2(3.0, 1.0), galley, crate::theme::PLATINUM);
     };
     match &preview.laid.cells {
         Ok(cells) => {
-            painter.rect_stroke(outline, CornerRadius::ZERO, Stroke::new(1.0, SELECT.gamma_multiply(0.3)), egui::StrokeKind::Outside);
+            painter.rect_stroke(outline, CornerRadius::ZERO, Stroke::new(1.0, SELECT), egui::StrokeKind::Outside);
             for cell in cells {
                 let r = on_screen(cell.rect);
                 if !visible.intersects(r) {
@@ -447,7 +447,7 @@ pub(crate) fn paint_preview(painter: &egui::Painter, xf: &PageXform, page: usize
         }
         Err(e) => {
             painter.rect_stroke(outline, CornerRadius::ZERO, Stroke::new(1.5, ERROR_RED), egui::StrokeKind::Inside);
-            tag(outline, e.said(&i18n::words), ERROR_RED);
+            tag(outline, e.said(&i18n::words), Color32::BLACK);
         }
     }
 }

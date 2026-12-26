@@ -239,24 +239,24 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     for (i, line) in lines.iter().enumerate() {
         let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
             let gap = line.frame_rect()[0] - prev.frame_rect()[2];
+            let rise = prev.frame_origin().1 - line.frame_origin().1;
+            let (smaller, larger, smaller_rise) =
+                if prev.size.total_cmp(&line.size).is_lt() { (prev.size, line.size, rise) } else { (line.size, prev.size, -rise) };
+            // Only non-zero rises reach the wide branch (`rise.abs() < smaller * 0.2` handles 0.0).
+            let smaller_raised = smaller_rise.is_sign_positive();
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
             scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
-                // A superscript or subscript run (a footnote marker, say) sits on the same visual
-                // row as the text around it, raised or lowered by `Ts` from the body baseline
-                // (#3252). That shift is typically up to half the body size, not the marker's own
-                // smaller size — but the wider tolerance only applies between a run and a
-                // distinctly smaller or larger one, with no horizontal overlap (`gap >= 0.0`):
-                // two equal-size runs can land within it too, at a baseline shift tight columns
-                // or compressed text (`Tz`) can produce between genuinely separate rows, and the
-                // original 20% tolerance is what keeps those apart.
-                && ((prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.min(line.size) * 0.2
-                    || (gap >= 0.0
-                        && prev.size.min(line.size) < prev.size.max(line.size) * 0.9
-                        && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
+                // The wider baseline tolerance joins unlike sizes at an adjoining edge (#3252).
+                // A raised smaller run can overlap that edge by rounding its advance (#7190).
+                // Allow only 1% of its size, so overprinted text and truly stacked rows stay apart.
+                && (rise.abs() < smaller * 0.2
+                    || (gap >= if smaller_raised { -smaller * 0.01 } else { 0.0 }
+                        && smaller < larger * 0.9
+                        && rise.abs() < larger * 0.5))
                 && gap >= -prev.size.min(line.size) * 0.2
                 && gap < prev.size.max(line.size) * 1.5
                 // Separate same-style text objects that merely touch or overlap, with no space
@@ -492,7 +492,7 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
 mod cov_tests {
     use pdfcraft_cos::{Dict, Document, Object, Stream};
 
-    use super::{TextBlock, group_reading_blocks, reflow_text};
+    use super::{TextBlock, group_blocks, group_reading_blocks, reflow_text};
 
     #[test]
     fn reflow_text_returns_editor_text_when_row_count_mismatches() {
@@ -551,5 +551,41 @@ mod cov_tests {
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].lines.len(), 2);
         assert_eq!(blocks[0].size, 0.0);
+    }
+
+    #[test]
+    fn raised_footnote_overlap_boundaries_and_subscript_exclusion() {
+        let doc = crate::tests::text_page("BT /F1 15 Tf 30 682 Td (A) Tj ET");
+        let template = crate::text::text_lines(&doc, 0).expect("lines").remove(0);
+        let span = |text: &str, x0: f64, x1: f64, y: f64, size: f64| {
+            let mut l = template.clone();
+            l.text = text.into();
+            l.size = size;
+            l.origin.x = x0;
+            l.origin.baseline = y;
+            l.rect = [x0, y, x1, y + size];
+            l.frame = [x0, y, x1, y + size];
+            l
+        };
+        let joins_row = |a, b| {
+            let blocks = group_blocks(&[a, b]);
+            blocks.len() == 1 && blocks[0].rows.len() == 1
+        };
+
+        // Raised smaller run before/after body within 1% overlap (including exact -smaller * 0.01 boundary) joins.
+        assert!(joins_row(span("Fenn", 30.0, 64.204, 682.0, 15.0), span("3", 64.2, 69.2, 688.0, 9.0)));
+        assert!(joins_row(span("3", 64.2, 69.204, 688.0, 9.0), span(".", 69.2, 120.0, 682.0, 15.0)));
+        assert!(joins_row(span("3", 10.0, 70.0, 712.0, 100.0), span(".", 69.0, 180.0, 682.0, 150.0)));
+        // Past 1% overlap (-0.10) stays split.
+        assert!(!joins_row(span("3", 64.2, 69.3, 688.0, 9.0), span(".", 69.2, 120.0, 682.0, 15.0)));
+        // Lowered smaller run (subscript) rejects negative overlap in either order, but joins at gap >= 0.0.
+        assert!(!joins_row(span("H", 30.0, 40.004, 682.0, 15.0), span("2", 40.0, 45.0, 676.0, 9.0)));
+        assert!(!joins_row(span("2", 40.0, 45.004, 676.0, 9.0), span("O", 45.0, 56.0, 682.0, 15.0)));
+        assert!(joins_row(span("2", 40.0, 45.0, 676.0, 9.0), span("O", 45.0, 56.0, 682.0, 15.0)));
+        assert!(joins_row(span("2", 40.0, 45.0, 676.0, 9.0), span("O", 45.5, 56.5, 682.0, 15.0)));
+        // Exact size-ratio (0.9), rise (0.5 * larger) and equal-size baseline (0.2 * smaller) boundaries stay split.
+        assert!(!joins_row(span("a", 30.0, 40.0, 682.0, 10.0), span("b", 40.0, 50.0, 685.0, 9.0)));
+        assert!(!joins_row(span("a", 30.0, 40.0, 682.0, 15.0), span("b", 40.0, 50.0, 689.5, 9.0)));
+        assert!(!joins_row(span("a", 30.0, 40.0, 682.0, 10.0), span("b", 41.0, 51.0, 684.0, 10.0)));
     }
 }

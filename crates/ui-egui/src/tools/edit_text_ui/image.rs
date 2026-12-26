@@ -329,12 +329,7 @@ fn crop_input(cx: &ImageCx<'_>, view: &mut DocView, i: usize, image: &pdfcraft_e
     }
 
     // Faint ghost outline of the full uncropped image underneath
-    painter.rect_stroke(
-        b,
-        CornerRadius::ZERO,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(crate::theme::PLATINUM.r(), crate::theme::PLATINUM.g(), crate::theme::PLATINUM.b(), 80)),
-        egui::StrokeKind::Outside,
-    );
+    painter.rect_stroke(b, CornerRadius::ZERO, Stroke::new(1.0, crate::theme::PLATINUM), egui::StrokeKind::Outside);
 
     // Dim outer excluded bands
     let dim = Color32::from_black_alpha(96);
@@ -412,9 +407,9 @@ fn crop_input(cx: &ImageCx<'_>, view: &mut DocView, i: usize, image: &pdfcraft_e
 
     // Done button: platinum on blue, with a platinum edge for a black page.
     let done_bg = if done_resp.is_pointer_button_down_on() {
-        crate::theme::ON_PAGE_LABEL.gamma_multiply(0.8)
+        Color32::BLACK
     } else if done_resp.hovered() {
-        crate::theme::ON_PAGE_LABEL.lerp_to_gamma(crate::theme::TYRIAN_PURPLE, 0.25)
+        crate::theme::TYRIAN_PURPLE
     } else {
         crate::theme::ON_PAGE_LABEL
     };
@@ -430,10 +425,8 @@ fn crop_input(cx: &ImageCx<'_>, view: &mut DocView, i: usize, image: &pdfcraft_e
             t.card
         };
         let border = Stroke::new(1.0, if response.hovered() { ACCENT } else { t.border });
-        // Lavender text fails 4.5:1 on either theme's hover; blue fails on black.
-        let text = if response.hovered() && !t.dark() { crate::theme::ON_PAGE_LABEL } else { t.text };
         painter.rect(r, CornerRadius::same(11), background, border, egui::StrokeKind::Inside);
-        painter.text(r.center(), egui::Align2::CENTER_CENTER, label, font.clone(), text);
+        painter.text(r.center(), egui::Align2::CENTER_CENTER, label, font.clone(), t.text);
     };
     neutral_pill(cancel, &cancel_resp, tl!("Cancel"));
     if let (Some(r), Some(response)) = (reset, reset_resp.as_ref()) {
@@ -750,10 +743,10 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
                 if obb.is_rotated {
                     let pts = obb.corners();
                     for k in 0..4 {
-                        painter.line_segment([pts[k], pts[(k + 1) % 4]], Stroke::new(0.75, ACCENT.gamma_multiply(0.35)));
+                        painter.line_segment([pts[k], pts[(k + 1) % 4]], Stroke::new(0.75, ACCENT));
                     }
                 } else {
-                    painter.rect_stroke(*b, CornerRadius::ZERO, Stroke::new(0.75, ACCENT.gamma_multiply(0.35)), egui::StrokeKind::Outside);
+                    painter.rect_stroke(*b, CornerRadius::ZERO, Stroke::new(0.75, ACCENT), egui::StrokeKind::Outside);
                 }
             }
         }
@@ -767,7 +760,7 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
         for i in selected.filter(|_| moving.is_none()).into_iter().chain(hovered_box.filter(|h| Some(*h) != selected)) {
             if let (Some(b), Some(img)) = (boxes.get(i).filter(|b| b.is_positive()), images.get(i)) {
                 let obb = ImageObb::from_image(img, xf, info, page);
-                picture_frame(painter, &obb, *b, Color32::TRANSPARENT, Stroke::new(0.75, ACCENT.gamma_multiply(0.35)));
+                picture_frame(painter, &obb, *b, Color32::TRANSPARENT, Stroke::new(0.75, ACCENT));
             }
         }
     }
@@ -776,10 +769,10 @@ pub(crate) fn image_input(cx: &ImageCx<'_>, images: &[pdfcraft_engine::PageImage
         let obb = ImageObb::from_image(img, xf, info, page);
         if selected == Some(i) {
             if !dragging {
-                picture_frame(painter, &obb, b, ACCENT.gamma_multiply(0.04), Stroke::NONE);
+                picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::NONE);
             }
         } else {
-            picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT.gamma_multiply(0.7)));
+            picture_frame(painter, &obb, b, Color32::TRANSPARENT, Stroke::new(1.5, ACCENT));
         }
     }
 

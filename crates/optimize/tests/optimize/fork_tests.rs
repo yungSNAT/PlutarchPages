@@ -89,6 +89,37 @@ fn gray_conversion_leaves_a_page_whose_content_is_cut_short() {
     assert_eq!(s.raw, cut.raw);
 }
 
+#[test]
+fn gray_conversion_reads_a_forms_indirect_decode_parameters() {
+    let mut doc = Document::new_empty();
+    let data = b"0 0 0 rg\n";
+    let params = pdfcraft_filters::Params { predictor: 11, colors: 1, bits_per_component: 8, columns: data.len() as i64, early_change: 1 };
+    let encoded = pdfcraft_filters::encode(&pdfcraft_filters::Filter::Flate, &params, data).unwrap();
+    let mut parms = Dict::new();
+    parms.set(b"Predictor".to_vec(), Object::Int(params.predictor));
+    parms.set(b"Columns".to_vec(), Object::Int(params.columns));
+    let mut dict = form_dict(None);
+    dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+    dict.set(b"DecodeParms".to_vec(), Object::Ref(doc.add(Object::Dict(parms))));
+    let form = doc.add(Object::Stream(Stream::from_raw(dict, encoded)));
+    page(&mut doc, &[("X", form)], "/X Do");
+    let report = pdfcraft_optimize::convert_to_gray(&mut doc, None).unwrap();
+    assert_eq!((report.forms, report.operators, report.left), (1, 1, 0));
+}
+
+#[test]
+fn gray_conversion_keeps_a_damaged_form_instead_of_rewriting_its_prefix() {
+    let mut doc = Document::new_empty();
+    let whole = Stream::flate(form_dict(None), &b"0 0 0 rg 0 0 10 10 re f\n".repeat(400));
+    let cut = Stream::from_raw(whole.dict, whole.raw[..whole.raw.len() / 2].to_vec());
+    let form = doc.add(Object::Stream(cut));
+    let p = page(&mut doc, &[("X", form)], "/X Do /X Do");
+    let before = doc.get(p);
+    let report = pdfcraft_optimize::convert_to_gray(&mut doc, None).unwrap();
+    assert_eq!((report.forms, report.operators, report.left), (0, 0, 1));
+    assert_eq!(doc.get(p), before);
+}
+
 fn form_dict(child: Option<ObjRef>) -> Dict {
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("XObject"));

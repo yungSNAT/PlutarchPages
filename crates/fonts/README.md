@@ -60,7 +60,7 @@ set). Without that variable `CRAFT_FONTS` is empty and everything below copes:
   Sara Am; cluster ToUnicode entries preserve the original text. The shared Type 3 writer
   (`shaped_text`) embeds outlines, so reopening does not depend on installed fonts: Add text,
   text boxes, Fill & Sign text, form fields, headers, footers and watermarks all write with it
-  (`shaped_text::appearance_lines` for appearances, whose glyph streams `store_streams` moves into
+  (`shaped_text::fallback_appearance_lines` for appearances, whose glyph streams `store_streams` moves into
   the document). `wrap_with` never breaks a line before a Thai mark.
 - `craft_glyph(face, ch)` and `face_has(bytes, ch)`: bounded outlines and glyph coverage for any bundled face.
 - `SHIPPORI_MINCHO`: Shippori Mincho's bytes, or `None`.

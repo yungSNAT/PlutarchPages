@@ -27,7 +27,6 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, pages: us
         // Outlined boxes (the panel and the check-box fill are alike), as in dialogs.
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.bg_stroke = egui::Stroke::new(1.0, t.border);
-        w.inactive.bg_fill = t.hover;
         let a = ui.add(widgets::checkbox(&mut find.whole_words, tl!("Whole words only"))).changed();
         let b = ui.add(widgets::checkbox(&mut find.case_sensitive, tl!("Case-sensitive"))).changed();
         if a || b {
@@ -74,16 +73,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, pages: us
         let font = FontId::new(12.5, egui::FontFamily::Proportional);
         let plain = TextFormat { font_id: font.clone(), color: t.text_muted, ..Default::default() };
         job.append(&format!("…{} ", flat(before)), 0.0, plain.clone());
-        job.append(
-            &flat(hit),
-            0.0,
-            TextFormat {
-                font_id: theme::semibold(12.5),
-                color: t.text,
-                background: Color32::from_rgba_unmultiplied(theme::BRIGHT_GOLD.r(), theme::BRIGHT_GOLD.g(), theme::BRIGHT_GOLD.b(), 90),
-                ..Default::default()
-            },
-        );
+        let (hit_fg, hit_bg) = if t.dark() { (Color32::BLACK, theme::BRIGHT_GOLD) } else { (theme::PLATINUM, theme::TYRIAN_PURPLE) };
+        job.append(&flat(hit), 0.0, TextFormat { font_id: theme::semibold(12.5), color: hit_fg, background: hit_bg, ..Default::default() });
         job.append(&format!(" {}…", flat(after)), 0.0, plain);
         job.wrap.max_width = ui.available_width();
         let selected = find.current == Some(i);

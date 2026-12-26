@@ -274,3 +274,18 @@ fn review_intents_clear_restore_and_apply_only_the_current_page() {
     assert!(page_text(&app.session, id, 0).is_empty());
     assert_eq!(page_text(&app.session, id, 1).matches("second").count(), 1);
 }
+
+#[test]
+fn recoverable_error_message_uses_the_danger_colour() {
+    let (mut app, _) = app_review(vec![vec![word("scan", Some(50.0))]]);
+    app.ocr_verify.phase = Phase::RecoverableError;
+    app.ocr_verify.message = "OCR stopped".into();
+    let h = review_screen(app);
+    assert!(h.query_by_label("OCR stopped").is_some());
+    let danger = crate::theme::Tokens::get(&h.ctx).danger;
+    let painted_danger = h.output().shapes.iter().any(|s| match &s.shape {
+        egui::Shape::Text(t) => t.galley.job.sections.iter().any(|sec| sec.format.color == danger) && t.galley.text() == "OCR stopped",
+        _ => false,
+    });
+    assert!(painted_danger, "recoverable OCR errors paint with Tokens::danger");
+}

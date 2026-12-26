@@ -14026,6 +14026,71 @@ fn saving_without_deleting_pages_stays_incremental() {
     assert!(saved.starts_with(original.as_slice()), "an edit that deletes nothing is still appended");
 }
 
+fn pdfa_header_fixture(catalog_extra: &str) -> Vec<u8> {
+    let raw = pdf_of_objects(&[
+        format!("<< /Type /Catalog /Pages 2 0 R{catalog_extra} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+    ]);
+    let doc = pdfcraft_cos::Document::open(Arc::new(raw)).unwrap();
+    pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() }).unwrap()
+}
+
+#[test]
+fn saving_after_converting_to_pdfa_rewrites_file_without_removed_actions() {
+    for extra in ["", " /OpenAction << /S /JavaScript /JS (app.alert('removed-pdfa-action')) >>"] {
+        let original = pdfa_header_fixture(extra);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("doc.pdf", None, Arc::new(original.clone()), None).unwrap();
+        s.apply(id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        assert!(!saved.starts_with(original.as_slice()), "a full rewrite, not an update appended to the old file");
+        assert!(!contains(&saved, b"removed-pdfa-action"), "a removed action must not remain in an earlier revision");
+        let reopened = pdfcraft_cos::Document::open(saved).unwrap();
+        assert!(pdfcraft_preflight::verify(&reopened, pdfcraft_preflight::Level::A2b).is_empty());
+    }
+}
+
+#[test]
+fn saving_after_a_batch_that_converts_to_pdfa_rewrites_the_file() {
+    let original = pdfa_header_fixture("");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("doc.pdf", None, Arc::new(original.clone()), None).unwrap();
+    let batch = Edit::Batch {
+        label: "Convert and rotate".into(),
+        edits: vec![
+            Edit::Batch { label: "Convert".into(), edits: vec![Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }] },
+            Edit::RotatePages { pages: vec![0], degrees: 90 },
+        ],
+    };
+    s.apply(id, batch).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(!saved.starts_with(original.as_slice()), "a full rewrite, not an update appended to the old file");
+}
+
+#[test]
+fn saving_after_converting_a_signed_file_with_compliant_header_stays_incremental() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let opts = || SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..SignOptions::default() };
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("clean.pdf", None, Arc::new(pdfa_header_fixture("")), None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    s.mark_signed(id, signed.clone(), None).unwrap();
+    s.apply(id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(saved.starts_with(signed.as_ref()), "the signed bytes stay an incremental update");
+    assert!(s.get(id).unwrap().is_signed());
+
+    // Removing a forbidden action or rewriting the header requires a full rewrite, so signed files refuse it.
+    for (name, bytes) in [("action.pdf", pdfa_header_fixture(" /OpenAction << /S /JavaScript /JS (app.alert(1)) >>")), ("plain.pdf", fixture(1))] {
+        let doc_id = s.open(name, None, Arc::new(bytes), None).unwrap();
+        let signed_bytes = s.sign(doc_id, &digital_id, opts()).unwrap();
+        s.mark_signed(doc_id, signed_bytes, None).unwrap();
+        assert!(matches!(s.apply(doc_id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }), Err(EditError::SignedRewrite(_))));
+    }
+}
+
 #[test]
 fn original_image_edit_does_not_match_an_added_sibling_of_the_same_xobject() {
     let mut document = pdfcraft_cos::Document::open(Arc::new(jpeg_cover_pdf(650))).unwrap();

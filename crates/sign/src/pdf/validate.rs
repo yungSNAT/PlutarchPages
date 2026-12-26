@@ -741,8 +741,8 @@ mod x509_rsa_sha1_tests;
 #[cfg(test)]
 mod cov_gap_tests {
     use super::{
-        DigestAlg, DigestCache, MAX_DSS_ENTRIES, Modification, SignatureInfo, SignatureValidation, Status, TrustStore, VerifiedSignature,
-        finish_validation, signature_contents,
+        DigestAlg, DigestCache, MAX_DSS_ENTRIES, SignatureInfo, SignatureValidation, Status, TrustStore, VerifiedSignature, finish_validation,
+        signature_contents,
     };
     use crate::der::{self, tag};
     use crate::{SignError, Time};
@@ -750,34 +750,7 @@ mod cov_gap_tests {
     use std::sync::Arc;
 
     fn blank_info(field: &str) -> SignatureInfo {
-        SignatureInfo {
-            field: field.into(),
-            signed: true,
-            page: None,
-            rect: None,
-            visible: false,
-            signer: None,
-            certificate: None,
-            chain: Vec::new(),
-            date: None,
-            signing_time: None,
-            reason: None,
-            location: None,
-            contact: None,
-            sub_filter: Some("ETSI.CAdES.detached".into()),
-            doc_timestamp: false,
-            certify: None,
-            revision: 1,
-            signed_len: 3,
-            digest: None,
-            algorithm: None,
-            timestamp: false,
-            timestamp_time: None,
-            status: Status::Unknown,
-            modification: Modification::None,
-            verdict_shown: false,
-            details: Vec::new(),
-        }
+        SignatureInfo { sub_filter: Some("ETSI.CAdES.detached".into()), revision: 1, signed_len: 3, ..SignatureInfo::blank(field.into(), true) }
     }
 
     #[test]

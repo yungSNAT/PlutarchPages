@@ -296,7 +296,7 @@ pub(crate) fn grid(
                 }
                 if start.page.is_some() {
                     let band = cell_rect(first.saturating_add(run)).union(cell_rect(first.saturating_add(end))).shrink2(vec2(2.0, 4.0));
-                    ui.painter().rect_filled(band, CornerRadius::same(10), t.accent_soft.gamma_multiply(0.45));
+                    ui.painter().rect_stroke(band, CornerRadius::same(10), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                 }
                 run = end.saturating_add(1);
             }

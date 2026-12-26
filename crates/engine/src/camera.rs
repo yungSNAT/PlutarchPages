@@ -38,12 +38,14 @@ pub fn warp(rgba: &[u8], width: u32, height: u32, quad: [Point; 4]) -> Result<Wa
     let dist = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]);
     let mut ow = dist(tl, tr).max(dist(bl, br));
     let mut oh = dist(tl, bl).max(dist(tr, br));
-    let k = (MAX_PIXELS / (ow * oh).max(1.0)).sqrt().min(1.0);
-    ow = (ow * k).floor().max(1.0);
-    oh = (oh * k).floor().max(1.0);
-    if !(ow.is_finite() && oh.is_finite()) {
+    // Check the area before scaling and clamping can mask an overflow as a single pixel.
+    let area = ow * oh;
+    if !area.is_finite() {
         return Err("the corners are out of range".into());
     }
+    let k = (MAX_PIXELS / area.max(1.0)).sqrt().min(1.0);
+    ow = (ow * k).floor().max(1.0);
+    oh = (oh * k).floor().max(1.0);
     // Both are at least 1 and their product is at most MAX_PIXELS, so the casts are exact.
     let (ow, oh) = (ow as u32, oh as u32);
     let rect = [[0.0, 0.0], [ow as f64, 0.0], [ow as f64, oh as f64], [0.0, oh as f64]];
@@ -248,6 +250,12 @@ mod tests {
         let src = vec![0u8; 8 * 8 * 4];
         let out = warp(&src, 8, 8, [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]]).unwrap();
         assert!(out.rgb.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn warp_rejects_finite_sides_whose_area_overflows() {
+        let quad = [[0.0, 0.0], [1e200, 0.0], [1e200, 1e200], [0.0, 1e200]];
+        assert_eq!(warp(&[0; 4], 1, 1, quad).unwrap_err(), "the corners are out of range");
     }
 
     #[test]

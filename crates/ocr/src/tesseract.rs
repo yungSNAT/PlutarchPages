@@ -247,6 +247,16 @@ pub struct TesseractCli {
     langs: Mutex<Vec<(String, String)>>,
 }
 
+fn allowed_child_env(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    vars.into_iter()
+        .filter(|(k, _)| {
+            k.to_str().is_some_and(|name| {
+                name.eq_ignore_ascii_case("TESSDATA_PREFIX") || name.eq_ignore_ascii_case("PATH") || name.eq_ignore_ascii_case("SystemRoot")
+            })
+        })
+        .collect()
+}
+
 impl TesseractCli {
     /// The program at `path` (a user preference; never taken from document data).
     pub fn new(program: PathBuf) -> TesseractCli {
@@ -340,24 +350,21 @@ impl TesseractCli {
             // output files above are unaffected.
             command.creation_flags(0x0800_0000);
         }
-        let mut child =
-            command
-                .args(args)
-                .stdin(std::process::Stdio::null())
-                .stdout(out_file)
-                .stderr(err_file)
-                .current_dir(&dir.path)
-                // A minimal environment: nothing from the document or the caller's shell beyond
-                // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
-                // and DLL loading), the Windows system root, and a temp dir it may write to.
-                .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| {
-                    k.eq_ignore_ascii_case("TESSDATA_PREFIX") || k.eq_ignore_ascii_case("PATH") || k.eq_ignore_ascii_case("SystemRoot")
-                }))
-                .env("TMP", &dir.path)
-                .env("TEMP", &dir.path)
-                .spawn()
-                .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
+        let mut child = command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(out_file)
+            .stderr(err_file)
+            .current_dir(&dir.path)
+            // A minimal environment: nothing from the document or the caller's shell beyond
+            // what an installed tesseract needs — its data prefix, the PATH (bare-name lookup
+            // and DLL loading), the Windows system root, and a temp dir it may write to.
+            .env_clear()
+            .envs(allowed_child_env(std::env::vars_os()))
+            .env("TMP", &dir.path)
+            .env("TEMP", &dir.path)
+            .spawn()
+            .map_err(|e| OcrError::NoTesseract(format!("{} could not start: {e}", self.program.display())))?;
         let status = wait_child(&self.program, (timeout, max_output), (&out_path, &err_path), |kill| {
             if kill {
                 let _ = child.kill();
@@ -847,10 +854,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_hung_program_is_killed_at_the_timeout() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-hang");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-hang");
         std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         make_executable(&script);
         let mut t = TesseractCli::new(script);
@@ -859,7 +864,6 @@ mod tests {
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(matches!(r, Err(OcrError::Timeout(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "killed, not waited out");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Output past the cap kills the run EARLY, while the child is still writing (Unix only,
@@ -868,10 +872,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn flooding_output_is_capped_and_killed_early() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-cap-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-flood");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-flood");
         std::fs::write(&script, "#!/bin/sh\nhead -c 100000000 /dev/zero | tr '\\0' 'x'\nsleep 30\n").unwrap();
         make_executable(&script);
         let mut t = TesseractCli::new(script);
@@ -881,7 +883,6 @@ mod tests {
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(matches!(r, Err(OcrError::OutputTooLarge(_))), "{r:?}");
         assert!(started.elapsed() < Duration::from_secs(10), "killed early, at {:?}", started.elapsed());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An stderr flood does not block the child, so it does not cause a false timeout (Unix
@@ -890,10 +891,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_stderr_flood_does_not_cause_a_false_timeout() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-err-flood");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-err-flood");
         // (below MAX_STDERR, past which the child is stopped: `an_stderr_flood_is_killed_while_the_child_runs`)
         std::fs::write(&script, "#!/bin/sh\nhead -c 200000 /dev/zero | tr '\\0' 'e' >&2\necho flooded away\n").unwrap();
         make_executable(&script);
@@ -901,7 +900,6 @@ mod tests {
         t.timeout = Duration::from_secs(10);
         let r = t.recognize(&blot(8, 8, 0, 0, 4, 4), &RecognizeOptions::default());
         assert!(r.is_ok(), "stderr flood must not fail the run: {r:?}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The child runs with a minimal environment (its data prefix, the PATH, the Windows
@@ -910,23 +908,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_child_gets_a_minimal_environment() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-test-env-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("tesseract-env");
+        let dir = TempDir::create().unwrap();
+        let script = dir.path.join("tesseract-env");
         std::fs::write(&script, "#!/bin/sh\nenv | grep -v '^_='\n").unwrap();
         make_executable(&script);
         let t = TesseractCli::new(script);
         let png = encode_png(&blot(8, 8, 0, 0, 4, 4)).unwrap();
-        std::fs::write(dir.join("page.png"), png).unwrap();
-        let png_arg = dir.join("page.png").to_string_lossy().into_owned();
+        std::fs::write(dir.path.join("page.png"), png).unwrap();
+        let png_arg = dir.path.join("page.png").to_string_lossy().into_owned();
         let tsv = t.run(&[png_arg.as_str(), "stdout", "-l", "eng", "tsv"], t.timeout, t.max_output).unwrap();
         for (why, name) in [("the child's temp dir", "TMP="), ("temp", "TEMP="), ("lookup path", "PATH=")] {
             assert!(tsv.contains(name), "{why} must be passed: {tsv}");
         }
         // cargo always sets CARGO_* for the test process; env_clear must drop them.
         assert!(!tsv.contains("CARGO_"), "the caller's environment must not leak: {tsv}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The program starts without a console window (Windows): the app has no console, so a
@@ -949,6 +944,44 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
         assert_eq!(window, "0", "the program has a console window: {text}");
         let attached: Vec<u32> = attached.split(',').map(|id| id.parse().unwrap()).collect();
         assert!(!attached.is_empty() && !attached.contains(&std::process::id()), "the program shares this process's console: {text}");
+    }
+
+    #[test]
+    fn allowed_child_env_keeps_only_allowlisted_vars_and_handles_non_unicode() {
+        use std::ffi::OsString;
+        let kept = allowed_child_env([
+            (OsString::from("Path"), OsString::from("/usr/bin")),
+            (OsString::from("tessdata_prefix"), OsString::from("/share/tessdata")),
+            (OsString::from("systemroot"), OsString::from(r"C:\Windows")),
+            (OsString::from("SECRET"), OsString::from("nope")),
+            (OsString::from("CARGO_HOME"), OsString::from("/cargo")),
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                (OsString::from("Path"), OsString::from("/usr/bin")),
+                (OsString::from("tessdata_prefix"), OsString::from("/share/tessdata")),
+                (OsString::from("systemroot"), OsString::from(r"C:\Windows")),
+            ]
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad_key = OsString::from_vec(vec![0xff]);
+            let bad_val = OsString::from_vec(b"/usr/bin:\xff".to_vec());
+            let kept = allowed_child_env([(bad_key, OsString::from("ignored")), (OsString::from("PATH"), bad_val.clone())]);
+            assert_eq!(kept, vec![(OsString::from("PATH"), bad_val)]);
+        }
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let bad_key = OsString::from_wide(&[0xD800]);
+            let bad_val = OsString::from_wide(&[b'C' as u16, b':' as u16, 0xD800]);
+            let kept = allowed_child_env([(bad_key, OsString::from("ignored")), (OsString::from("PATH"), bad_val.clone())]);
+            assert_eq!(kept, vec![(OsString::from("PATH"), bad_val)]);
+        }
     }
 
     #[cfg(unix)]
@@ -999,21 +1032,15 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
     /// relative PATH entry would resolve against the caller's working directory.
     #[test]
     fn path_search_skips_relative_entries() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let program = dir.join(program_file_names()[0]);
+        let dir = TempDir::create().unwrap();
+        let program = dir.path.join(program_file_names()[0]);
         std::fs::write(&program, b"").unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755));
-        }
-        let found = path_search_in([PathBuf::from("relative/dir"), PathBuf::from("definitely/missing"), dir.clone()].into_iter());
+        make_executable(&program);
+        let found = path_search_in([PathBuf::from("relative/dir"), PathBuf::from("definitely/missing"), dir.path.clone()].into_iter());
         assert_eq!(found.as_deref(), Some(program.as_path()), "the absolute entry with the program wins, relative entries are skipped");
         let none = path_search_in([PathBuf::from("relative/dir")].into_iter());
         assert_eq!(none, None, "only relative entries: nothing is found");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// "HELLO" as blocky 5×7 glyphs, 8 pixels per dot with wide tracking, at roughly 300 dpi

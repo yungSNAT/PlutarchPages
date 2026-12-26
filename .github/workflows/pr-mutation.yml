@@ -1,16 +1,22 @@
 name: Pull request mutation
 
 # Mutation tests the lines a pull request changes in each workspace package's
-# src/, one job per changed package, so a pull request that touches several
-# crates gets a 45-minute job for each, run side by side. A missed or timed-out
-# mutant fails the run, as does a failing baseline, a tool error or a run cut
-# off before every mutant was tested. Unviable mutants (ones that do not build)
-# pass. Plain pull_request with read-only contents and no secrets, so pull
-# requests from forks are safe.
+# src/. The plan job counts discovered candidate mutants per changed package and
+# shards large diffs round-robin across up to 12 parallel 45-minute jobs per
+# package (1 job when a package has 25 or fewer mutants, or 10 for
+# pdfcraft-ui-egui, at most 256 matrix jobs per workflow run). A missed or timed-out mutant fails the run, as does a failing
+# baseline, a tool error or a run cut off before every mutant was tested.
+# Unviable mutants (ones that do not build) pass. Plain pull_request with
+# read-only contents and no secrets, so pull requests from forks are safe.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'crates/*/src/**/*.rs'
+      - 'apps/*/src/**/*.rs'
+      - 'xtask/src/**/*.rs'
+      - .github/workflows/pr-mutation.yml
 
 permissions:
   contents: read
@@ -18,6 +24,29 @@ permissions:
 concurrency:
   group: pr-mutation-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+
+env:
+  # Code inside #[cfg(windows)], #[cfg(target_os = "windows")] or
+  # #[cfg(target_os = "macos")] items never compiles on Linux, so its mutants
+  # would all be reported as missed. Only exclude whole modules or unambiguous
+  # names. Line numbers move when a pull request edits the file.
+  MUTANTS_EXCLUDE_FILES: |
+    apps/pdfcraft/src/apple_events.rs
+    apps/pdfcraft/src/motion.rs
+    crates/sign/src/windows.rs
+  MUTANTS_EXCLUDE_RES: |
+    ^apps/pdfcraft/src/main\.rs:.*(replace | in )(taskbar_icon|install_taskbar_icon|set_taskbar_icon|windows_display_gpus)( |$)
+    ^apps/pdfcraft/src/single_instance\.rs:.*(replace | in )session_id( |$)
+    ^crates/automation/src/bates\.rs:.*(replace | in )probe_files_for_resolved_outputs( |$)
+    ^crates/external/src/lib\.rs:.*(replace | in )windows_system_root( |$)
+    ^crates/platform/src/owner_only\.rs:.*(replace | in )(system_tool|sid_lookups_on_this_thread|current_user_sid|restrict_to_owner|create_private_dir|set_access_list|icacls|read_with_sddl|sddl_of)( |$)
+    ^crates/platform/src/zone\.rs:.*(replace | in )(read_zone|has_zone_id|zone_stream)( |$)
+    ^crates/print/src/spool\.rs:.*(replace | in )(missing_print_dll_in|missing_print_dll|unavailable|print_ticket_provider|printer_papers_internal|resolve_paper_name)( |$)
+    ^crates/print/src/spool/windows_duplex\.rs:.*(replace | in )job( |$)
+    ^crates/ui-egui/src/i18n\.rs:.*(replace | in )windows_ui_language( |$)
+    ^crates/ui-egui/src/persist/paper\.rs:.*(replace | in )windows_paper( |$)
+    ^crates/ui-egui/src/persist/units\.rs:.*(replace | in )windows_measure( |$)
+    ^crates/ui-egui/src/tools/sign_ui\.rs:.*(replace | in )entry_unusable( |$)
 
 jobs:
   # From the merge base with the event base commit, so commits that landed on the
@@ -29,17 +58,20 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
+      CARGO_TERM_COLOR: never
     outputs:
-      base: ${{ steps.plan.outputs.base }}
-      packages: ${{ steps.plan.outputs.packages }}
+      base: ${{ steps.dirs.outputs.base }}
+      entries: ${{ steps.plan.outputs.entries }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: List the changed packages
-        id: plan
+      - name: Find changed package directories
+        id: dirs
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -48,25 +80,96 @@ jobs:
           base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
           dirs=$(git diff --name-only -z "$base" "$HEAD_SHA" -- 'crates/*/src/*.rs' 'apps/*/src/*.rs' 'xtask/src/*.rs' \
             | jq -Rsc 'split("\u0000") | map(select(. != "") | split("/src/")[0]) | unique')
-          packages=$(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -c --arg root "$PWD/" --argjson dirs "$dirs" \
-              '[.packages[] | {dir: (.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")), name} | select(.dir | IN($dirs[]))]')
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "packages=$packages" >> "$GITHUB_OUTPUT"
-          if [ "$packages" = '[]' ]; then
-            echo "No Rust change under a workspace package's src/ since ${base:0:12}, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          echo "dirs=$dirs" >> "$GITHUB_OUTPUT"
+          if [ "$dirs" = '[]' ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No Rust change under workspace src/ since ${base:0:12}, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install the Rust toolchain
+        if: steps.dirs.outputs.run == 'true'
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        if: steps.dirs.outputs.run == 'true'
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - name: List changed packages and shard counts
+        id: plan
+        env:
+          BASE: ${{ steps.dirs.outputs.base }}
+          DIRS: ${{ steps.dirs.outputs.dirs }}
+          RUN: ${{ steps.dirs.outputs.run }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN" != 'true' ]; then
+            echo "entries=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
+          skip=()
+          while IFS= read -r file; do
+            [[ -n "$file" ]] && skip+=(--exclude "$file")
+          done <<< "$MUTANTS_EXCLUDE_FILES"
+          while IFS= read -r pattern; do
+            [[ -n "$pattern" ]] && skip+=(-E "$pattern")
+          done <<< "$MUTANTS_EXCLUDE_RES"
+          packages=$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r --arg root "$PWD/" --argjson dirs "$DIRS" \
+              '.packages[] | {dir: (.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")), name} | select(.dir | IN($dirs[])) | "\(.dir)\t\(.name)"')
+          entries='[]'
+          while IFS=$'\t' read -r dir name; do
+            [[ -n "$dir" ]] || continue
+            git -c core.quotePath=false diff "$BASE" "$HEAD_SHA" -- "$dir/src/*.rs" > "$RUNNER_TEMP/pr.diff"
+            n=$(cargo mutants --no-config --no-shuffle --list --json --package "$name" \
+              --in-diff "$RUNNER_TEMP/pr.diff" "${skip[@]}" | jq -s 'add // [] | length')
+            if [ "$n" -eq 0 ]; then
+              echo "No mutants left for $name after exclusions." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            per_shard=25
+            if [ "$name" = "pdfcraft-ui-egui" ]; then
+              per_shard=10
+            fi
+            shards=$(( (n + per_shard - 1) / per_shard ))
+            if [ "$shards" -gt 12 ]; then
+              shards=12
+            fi
+            echo "Planned $name: $n mutants across $shards shard(s)." >> "$GITHUB_STEP_SUMMARY"
+            for (( s = 0; s < shards; s++ )); do
+              if [ "$shards" -eq 1 ]; then
+                label="$name"
+              else
+                label="$name $s/$shards"
+              fi
+              entries=$(jq -c --arg dir "$dir" --arg name "$name" \
+                --argjson s "$s" --argjson shards "$shards" --arg label "$label" \
+                '. + [{dir: $dir, name: $name, shard: $s, shards: $shards, label: $label}]' <<< "$entries")
+            done
+          done <<< "$packages"
+          total=$(jq 'length' <<< "$entries")
+          if [ "$total" -gt 256 ]; then
+            echo "Planned $total matrix jobs, exceeding GitHub Actions' 256-job limit; split the pull request." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "entries=$entries" >> "$GITHUB_OUTPUT"
+          if [ "$entries" = '[]' ]; then
+            echo "No Rust mutants to run since ${BASE:0:12}." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   mutants:
     needs: plan
-    if: needs.plan.outputs.packages != '[]'
-    name: mutants (${{ matrix.package.name }})
+    if: needs.plan.outputs.entries != '[]'
+    name: mutants (${{ matrix.entry.label }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        package: ${{ fromJSON(needs.plan.outputs.packages) }}
+        entry: ${{ fromJSON(needs.plan.outputs.entries) }}
     defaults:
       run:
         shell: bash
@@ -91,9 +194,9 @@ jobs:
           path: craft-fonts
           persist-credentials: false
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
@@ -102,7 +205,7 @@ jobs:
         env:
           BASE: ${{ needs.plan.outputs.base }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DIR: ${{ matrix.package.dir }}
+          DIR: ${{ matrix.entry.dir }}
         run: git -c core.quotePath=false diff "$BASE" "$HEAD_SHA" -- "$DIR/src/*.rs" > "$RUNNER_TEMP/pr.diff"
       - name: Install the Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
@@ -114,39 +217,38 @@ jobs:
       # --in-place reuses one target directory for every mutant in this
       # disposable checkout. Exit codes: 0 every viable mutant caught, 2 missed,
       # 3 timeout, 4 failing baseline, 124 stopped at the soft limit.
+      # pdfcraft-ui-egui's integration-test baseline can exceed 90 s.
       - name: Mutate the changed lines
         env:
-          PACKAGE: ${{ matrix.package.name }}
+          PACKAGE: ${{ matrix.entry.name }}
+          SHARD: ${{ matrix.entry.shard }}/${{ matrix.entry.shards }}
+          SHARDS: ${{ matrix.entry.shards }}
         run: |
           set -euo pipefail
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
-          # Code inside #[cfg(windows)], #[cfg(target_os = "windows")] or
-          # #[cfg(target_os = "macos")] items never compiles on Linux, so its
-          # mutants would all be reported as missed. Only exclude whole modules
-          # or unambiguous names. Line numbers move when a pull request edits
-          # the file.
-          skip=(
-            --exclude apps/pdfcraft/src/apple_events.rs
-            --exclude apps/pdfcraft/src/motion.rs
-            --exclude crates/sign/src/windows.rs
-            -E '^apps/pdfcraft/src/main\.rs:.*(replace | in )(taskbar_icon|install_taskbar_icon|set_taskbar_icon|windows_display_gpus)( |$)'
-            -E '^apps/pdfcraft/src/single_instance\.rs:.*(replace | in )session_id( |$)'
-            -E '^crates/automation/src/bates\.rs:.*(replace | in )probe_files_for_resolved_outputs( |$)'
-            -E '^crates/external/src/lib\.rs:.*(replace | in )windows_system_root( |$)'
-            -E '^crates/platform/src/owner_only\.rs:.*(replace | in )(system_tool|sid_lookups_on_this_thread|current_user_sid|restrict_to_owner|create_private_dir|set_access_list|icacls|read_with_sddl|sddl_of)( |$)'
-            -E '^crates/platform/src/zone\.rs:.*(replace | in )(read_zone|has_zone_id|zone_stream)( |$)'
-            -E '^crates/print/src/spool\.rs:.*(replace | in )(missing_print_dll_in|missing_print_dll|unavailable|print_ticket_provider|printer_papers_internal|resolve_paper_name)( |$)'
-            -E '^crates/print/src/spool/windows_duplex\.rs:.*(replace | in )job( |$)'
-            -E '^crates/ui-egui/src/i18n\.rs:.*(replace | in )windows_ui_language( |$)'
-            -E '^crates/ui-egui/src/persist/paper\.rs:.*(replace | in )windows_paper( |$)'
-            -E '^crates/ui-egui/src/persist/units\.rs:.*(replace | in )windows_measure( |$)'
-            -E '^crates/ui-egui/src/tools/sign_ui\.rs:.*(replace | in )entry_unusable( |$)'
-          )
+          skip=()
+          while IFS= read -r file; do
+            [[ -n "$file" ]] && skip+=(--exclude "$file")
+          done <<< "$MUTANTS_EXCLUDE_FILES"
+          while IFS= read -r pattern; do
+            [[ -n "$pattern" ]] && skip+=(-E "$pattern")
+          done <<< "$MUTANTS_EXCLUDE_RES"
+          shard_args=()
+          heading="## Mutation testing of changed lines in $PACKAGE"
+          if [ "$SHARDS" -gt 1 ]; then
+            shard_args=(--shard "$SHARD" --sharding round-robin)
+            heading="$heading, part $SHARD"
+          fi
+          per_mutant_timeout=90
+          if [ "$PACKAGE" = "pdfcraft-ui-egui" ]; then
+            per_mutant_timeout=240
+          fi
           code=0
           timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place --package "$PACKAGE" \
-            --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 "${skip[@]}" || code=$?
+            "${shard_args[@]}" --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout "$per_mutant_timeout" \
+            "${skip[@]}" || code=$?
           {
-            echo "## Mutation testing of changed lines in $PACKAGE"
+            echo "$heading"
             echo
             echo "cargo-mutants exit code: $code"
             echo
@@ -167,7 +269,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out-${{ github.event.pull_request.number }}-${{ matrix.package.name }}-${{ github.run_attempt }}
+          name: mutants-out-${{ github.event.pull_request.number }}-${{ matrix.entry.name }}-${{ matrix.entry.shard }}-${{ github.run_attempt }}
           path: mutants.out
           if-no-files-found: ignore
           retention-days: 7
