@@ -667,13 +667,10 @@ pub(crate) fn reading_order<T>(page: &Page, parts: Vec<([f64; 4], f64, T)>) -> V
     let mut order: Vec<usize> = Vec::with_capacity(n);
     let mut top_cursor = 0usize;
     let mut prev: Option<usize> = None;
-    loop {
-        while top_cursor < n && !alive[top_cursor] {
-            top_cursor += 1;
-        }
-        if top_cursor == n {
-            break;
-        }
+    // Each pass takes 1 item, so `n` passes take them all.
+    for _ in 0..n {
+        let Some(taken) = alive[top_cursor..].iter().position(|&a| a) else { break };
+        top_cursor += taken;
         let top = top_cursor;
         let next_in_column = prev.and_then(|p| {
             let (pb, ph) = (rects[p], heights[p]);
