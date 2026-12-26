@@ -229,6 +229,9 @@ pub const WORDINGS: &[&str] = &[
     "Content sets the rendering intent {}, which isn't a standard one",
     "Content sets a rendering intent that isn't a name",
     "The form asks viewers to make appearances (NeedAppearances)",
+    "The form uses XFA, which isn't allowed",
+    "The document catalog has a NeedsRendering entry",
+    "The document catalog has a Requirements entry",
     "Some content could not be read for device colour",
     "Some objects could not be read",
     // Pages, actions, annotations and fields.
@@ -769,14 +772,15 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     check_identification(doc, level, &mut issue);
     let (objs, unreadable) = read_objects(doc).unwrap_or_default();
     if !unreadable.is_empty() {
-        let unfixable_form = catalog(doc).get(b"AcroForm").and_then(Object::as_ref).is_some_and(|r| unreadable.iter().any(|u| u.num == r.num));
-        issue("6.1.9", "Some objects could not be read", None, None, !unfixable_form);
+        let protected = protected_unreadable(doc, &catalog(doc));
+        issue("6.1.9", "Some objects could not be read", None, None, protected.is_empty());
     }
     check_xmp_packets(&objs, ("6.6.2.3.1", "6.6.2.3.3"), &located_issue);
     // Pages: annotations and page actions.
     let pages = pdfcraft_model::pages(doc);
     check_output_intent(doc, &objs, &pages, &mut issue);
     check_need_appearances(doc, &mut issue);
+    check_xfa_and_requirements(doc, &mut issue);
     // Each annotation's page: the first page that lists it.
     let mut annot_pages: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
     for (i, p) in pages.iter().enumerate() {
@@ -1040,6 +1044,72 @@ fn check_need_appearances(doc: &Document, issue: &mut impl FnMut(&'static str, &
         && af.as_dict().is_some_and(|a| matches!(a.get(b"NeedAppearances"), Some(Object::Bool(true))))
     {
         issue("6.4.1", "The form asks viewers to make appearances (NeedAppearances)", None, None, true);
+    }
+}
+
+/// Whether `v` resolves cleanly to `Object::Null` (absent per ISO 32000-1 7.3.7). Unreadable
+/// indirect targets return `false` so compliance checks fail closed.
+fn is_resolved_null(doc: &Document, v: &Object) -> bool {
+    matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Null))
+}
+
+/// If `obj` is an indirect reference chain ending at an unreadable object, return its object
+/// number.
+fn unreadable_ref(doc: &Document, obj: &Object) -> Option<u32> {
+    let mut cur = obj.as_ref()?.num;
+    let mut seen = std::collections::HashSet::new();
+    while seen.insert(cur) {
+        match doc.try_get(cur) {
+            Ok(o) => match *o {
+                Object::Ref(next) => cur = next.num,
+                _ => return None,
+            },
+            Err(_) => return Some(cur),
+        }
+    }
+    None
+}
+
+/// Unreadable object numbers referenced by `/AcroForm`, `/NeedsRendering` or `/AcroForm /XFA`.
+/// Nulling those during conversion would corrupt a form or disable a dynamic-form flag, so they
+/// remain unfixable.
+fn protected_unreadable(doc: &Document, cat: &Dict) -> Vec<u32> {
+    let mut out = Vec::new();
+    for key in [b"AcroForm".as_slice(), b"NeedsRendering"] {
+        if let Some(num) = cat.get(key).and_then(|v| unreadable_ref(doc, v)) {
+            out.push(num);
+        }
+    }
+    if let Some(Ok(af)) = cat.get(b"AcroForm").map(|a| doc.try_resolve(a))
+        && let Some(xfa) = af.as_dict().and_then(|d| d.get(b"XFA"))
+    {
+        if let Some(num) = unreadable_ref(doc, xfa) {
+            out.push(num);
+        } else if let Ok(o) = doc.try_resolve(xfa)
+            && let Object::Array(items) = &*o
+        {
+            out.extend(items.iter().filter_map(|item| unreadable_ref(doc, item)));
+        }
+    }
+    out
+}
+
+/// ISO 19005-2/-3 6.4.2 (XFA forms and `/NeedsRendering`) and 6.11 (document `/Requirements`).
+/// Flagging `/NeedsRendering false` follows the literal ISO 19005-2 6.4.2 prohibition and is
+/// intentionally stricter than veraPDF's `NeedsRendering == false` check.
+fn check_xfa_and_requirements(doc: &Document, issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool)) {
+    let cat = catalog(doc);
+    if let Some(Ok(af)) = cat.get(b"AcroForm").map(|a| doc.try_resolve(a))
+        && af.as_dict().is_some_and(|a| a.get(b"XFA").is_some_and(|v| !is_resolved_null(doc, v)))
+    {
+        issue("6.4.2", "The form uses XFA, which isn't allowed", None, None, false);
+    }
+    if let Some(v) = cat.get(b"NeedsRendering").filter(|v| !is_resolved_null(doc, v)) {
+        let fixable = matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Bool(false)));
+        issue("6.4.2", "The document catalog has a NeedsRendering entry", None, None, fixable);
+    }
+    if cat.get(b"Requirements").is_some_and(|v| !is_resolved_null(doc, v)) {
+        issue("6.11", "The document catalog has a Requirements entry", None, None, true);
     }
 }
 
@@ -1886,6 +1956,15 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
         cat.set(b"AcroForm".to_vec(), Object::Dict(af));
         fixed.push("Cleared NeedAppearances".into());
     }
+    if cat.get(b"NeedsRendering").is_some_and(|v| matches!(doc.try_resolve(v), Ok(o) if matches!(*o, Object::Bool(false)))) {
+        cat.remove(b"NeedsRendering");
+        fixed.push("Removed NeedsRendering from the catalog".into());
+    }
+    if cat.get(b"Requirements").is_some_and(|v| !is_resolved_null(doc, v)) {
+        cat.remove(b"Requirements");
+        doc.require_full_save();
+        fixed.push("Removed document requirements (Requirements)".into());
+    }
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
     // needs a CMYK output condition, which only the user can choose (#667). Content that could
     // not all be read may hold CMYK too, so it gets none either.
@@ -1978,9 +2057,13 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, ConvertError>
     for (r, o) in changed {
         doc.set_existing(r, o)?;
     }
-    let nulled = unreadable.len();
+    let protected = protected_unreadable(doc, &catalog(doc));
+    let mut nulled = 0;
     for r in unreadable {
-        doc.set_existing(r, Object::Null)?;
+        if !protected.contains(&r.num) {
+            doc.set_existing(r, Object::Null)?;
+            nulled += 1;
+        }
     }
     // Removed actions, multimedia annotations and unreadable objects must not survive in an
     // earlier incremental revision.
