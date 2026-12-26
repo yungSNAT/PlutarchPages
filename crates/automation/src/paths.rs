@@ -121,12 +121,19 @@ pub(crate) fn child(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// `<stem>.pdf` in `dir`, or `<stem> (2).pdf` and so on when that name is taken.
-pub(crate) fn unused(dir: &Path, stem: &str) -> PathBuf {
+pub(crate) fn unused(dir: &Path, stem: &str) -> Result<PathBuf> {
+    unused_within(dir, stem, 10_000)
+}
+
+fn unused_within(dir: &Path, stem: &str, max: u32) -> Result<PathBuf> {
     let first = child(dir, &format!("{stem}.pdf"));
     if !first.exists() {
-        return first;
+        return Ok(first);
     }
-    (2..10_000u32).map(|n| child(dir, &format!("{stem} ({n}).pdf"))).find(|p| !p.exists()).unwrap_or(first)
+    (2..=max)
+        .map(|n| child(dir, &format!("{stem} ({n}).pdf")))
+        .find(|p| !p.exists())
+        .ok_or_else(|| failed(format!("all {max} output names for {stem} are occupied")))
 }
 
 /// Largest input file a tool reads into memory (512 MiB, matching `doc_batch`).
@@ -134,15 +141,20 @@ pub(crate) const MAX_INPUT: u64 = 512 * 1024 * 1024;
 
 /// Read a resolved input file of at most [`MAX_INPUT`] bytes without buffering past the cap.
 pub(crate) fn read_input_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_input_bytes_within(path, MAX_INPUT, "input exceeds 512 MiB")
+}
+
+/// Read a resolved input file of at most `max` bytes without buffering past the cap.
+pub(crate) fn read_input_bytes_within(path: &Path, max: u64, limit_msg: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let file = std::fs::File::open(path)?;
-    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_INPUT) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
+    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > max) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, limit_msg));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "input exceeds 512 MiB"));
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, limit_msg));
     }
     Ok(bytes)
 }
@@ -183,4 +195,29 @@ pub(crate) fn write_atomic_synced(
     // any step removes it and leaves the destination as it was.
     pdfcraft_platform::staging::write_atomically_with(path, bytes, StagingName::SuffixThenTag, suffixes, sync)
         .map_err(|e| failed(format!("{}: {e}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_input_bytes_within, unused_within};
+
+    #[test]
+    fn unused_within_errors_when_all_names_are_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(unused_within(dir.path(), "doc", 3).unwrap(), dir.path().join("doc.pdf"));
+        std::fs::write(dir.path().join("doc.pdf"), b"1").unwrap();
+        assert_eq!(unused_within(dir.path(), "doc", 3).unwrap(), dir.path().join("doc (2).pdf"));
+        std::fs::write(dir.path().join("doc (2).pdf"), b"2").unwrap();
+        assert_eq!(unused_within(dir.path(), "doc", 3).unwrap(), dir.path().join("doc (3).pdf"));
+        std::fs::write(dir.path().join("doc (3).pdf"), b"3").unwrap();
+        let err = unused_within(dir.path(), "doc", 3).unwrap_err().to_string();
+        assert!(err.contains("all 3 output names"), "{err}");
+
+        // read_input_bytes_within accepts exact cap and rejects cap + 1.
+        let sample = dir.path().join("sample.bin");
+        std::fs::write(&sample, b"12345").unwrap();
+        assert_eq!(read_input_bytes_within(&sample, 5, "over").unwrap(), b"12345");
+        let err = read_input_bytes_within(&sample, 4, "over").unwrap_err();
+        assert_eq!(err.to_string(), "over");
+    }
 }

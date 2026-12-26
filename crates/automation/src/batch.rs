@@ -1,6 +1,6 @@
 //! One-shot folder jobs shared by CLI and MCP. Discovery finishes before any output is made.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(windows)]
 use std::fs::File;
 use std::io::{Read, Write};
@@ -224,6 +224,7 @@ impl Automation {
         let (mut completed, mut failed_count) = (0, 0);
         let mut stopped = false;
         let mut planned_outputs: HashSet<PathBuf> = HashSet::new();
+        let mut next_suffix: HashMap<(PathBuf, String), u32> = HashMap::new();
         for (path, relative) in discovery.files {
             if stopped || !recipe.accepts(&path) {
                 files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":if stopped {"stopped after error"} else {"unsupported input extension"}}));
@@ -238,15 +239,10 @@ impl Automation {
                     }
                     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
                     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy().into_owned();
-                    for n in 1..=10_000 {
-                        let candidate = if n == 1 { target.clone() } else { dir.join(format!("{stem} ({n}).pdf")) };
-                        if candidate.symlink_metadata().is_ok() || planned_outputs.contains(&candidate) {
-                            continue;
-                        }
-                        planned_outputs.insert(candidate.clone());
-                        return Ok(candidate);
-                    }
-                    Err(failed("all 10000 output names are occupied"))
+                    let candidate =
+                        next_free_output(&mut next_suffix, &target, dir, &stem, |c| c.symlink_metadata().is_ok() || planned_outputs.contains(c))?;
+                    planned_outputs.insert(candidate.clone());
+                    Ok(candidate)
                 })();
                 match planned {
                     Ok(target) => files.push(json!({"path":path.to_string_lossy(),"status":"planned","output":target.to_string_lossy().replace('\\', "/"),"steps":recipe.steps})),
@@ -270,7 +266,7 @@ impl Automation {
                 if !target.starts_with(&out) {
                     return Err(failed("output path leaves out_dir"));
                 }
-                let output = publish(&target, &bytes)?;
+                let output = batch_publish(&target, &bytes, &mut next_suffix)?;
                 Ok((output, bytes.len(), log))
             }))
             .unwrap_or_else(|_| Err(failed("batch conversion panicked; no output was published")));
@@ -291,6 +287,36 @@ impl Automation {
     }
 }
 
+fn next_free_output(
+    next_suffix: &mut HashMap<(PathBuf, String), u32>,
+    target: &Path,
+    dir: &Path,
+    stem: &str,
+    mut is_taken: impl FnMut(&Path) -> bool,
+) -> Result<PathBuf> {
+    let key = (dir.to_path_buf(), stem.to_owned());
+    let start = next_suffix.get(&key).copied().unwrap_or(1);
+    for n in start..=10_000 {
+        let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
+        if is_taken(&candidate) {
+            continue;
+        }
+        next_suffix.insert(key, n + 1);
+        return Ok(candidate);
+    }
+    Err(failed("all 10000 output names are occupied"))
+}
+
+fn batch_publish(target: &Path, bytes: &[u8], next_suffix: &mut HashMap<(PathBuf, String), u32>) -> Result<PathBuf> {
+    let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy().into_owned();
+    let key = (dir.to_path_buf(), stem);
+    let start = next_suffix.get(&key).copied().unwrap_or(1);
+    let (output, used) = publish_from(target, bytes, start)?;
+    next_suffix.insert(key, used + 1);
+    Ok(output)
+}
+
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 ///
 /// `target` is the absolute path the caller checked. Its folder is opened from the file system
@@ -298,11 +324,20 @@ impl Automation {
 /// and the file is written through that open folder, so a folder swapped for a link after the
 /// check cannot redirect the write.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    publish_from(target, bytes, 1).map(|(path, _)| path)
+}
+
+fn publish_from(target: &Path, bytes: &[u8], start: u32) -> Result<(PathBuf, u32)> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     let name = target.file_name().ok_or_else(|| failed("output has no name"))?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
-    let names = std::iter::once(name.to_os_string()).chain((2..=10_000).map(|n| format!("{stem} ({n}).pdf").into()));
-    Folder::open_checked(dir)?.publish(bytes, names).map(|name| dir.join(name))
+    let mut tried = start;
+    let names = (start..=10_000).map(|n| {
+        tried = n;
+        if n == 1 { name.to_os_string() } else { format!("{stem} ({n}).pdf").into() }
+    });
+    let chosen = Folder::open_checked(dir)?.publish(bytes, names)?;
+    Ok((dir.join(chosen), tried))
 }
 
 #[cfg(any(unix, windows))]
@@ -1594,5 +1629,45 @@ public static class InPlaceJunction {
         assert_eq!(report["files"][0]["status"], "planned", "{report}");
         assert!(report["files"][0]["output"].as_str().unwrap().ends_with("out/a.pdf"), "{report}");
         assert!(!dir.path().join("out").exists());
+    }
+
+    #[test]
+    fn next_free_output_and_batch_publish_advance_suffix_cursor_without_rescanning() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("dup.pdf");
+        let mut cursor = HashMap::new();
+        let mut probes = 0usize;
+        let first = next_free_output(&mut cursor, &target, dir.path(), "dup", |_| {
+            probes += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(first, target);
+        assert_eq!(probes, 1);
+
+        // Second call starts directly at suffix 2 (1 probe) and skips an occupied suffix 2 -> 3.
+        probes = 0;
+        let third = next_free_output(&mut cursor, &target, dir.path(), "dup", |p| {
+            probes += 1;
+            p.ends_with("dup (2).pdf")
+        })
+        .unwrap();
+        assert_eq!(third, dir.path().join("dup (3).pdf"));
+        assert_eq!(probes, 2);
+        assert_eq!(cursor.get(&(dir.path().to_path_buf(), "dup".to_string())), Some(&4));
+
+        cursor.insert((dir.path().to_path_buf(), "dup".to_string()), 10_001);
+        assert!(next_free_output(&mut cursor, &target, dir.path(), "dup", |_| false).is_err());
+
+        // batch_publish honours and advances the per-(dir, stem) cursor on disk.
+        let mut pub_cursor = HashMap::new();
+        let p1 = batch_publish(&target, b"%PDF-1.4\n", &mut pub_cursor).unwrap();
+        assert_eq!(p1, target);
+        assert_eq!(pub_cursor.get(&(dir.path().to_path_buf(), "dup".to_string())), Some(&2));
+        pub_cursor.insert((dir.path().to_path_buf(), "dup".to_string()), 5);
+        let p5 = batch_publish(&target, b"%PDF-1.4\n", &mut pub_cursor).unwrap();
+        assert_eq!(p5, dir.path().join("dup (5).pdf"));
+        assert_eq!(pub_cursor.get(&(dir.path().to_path_buf(), "dup".to_string())), Some(&6));
+        assert!(!dir.path().join("dup (2).pdf").exists());
     }
 }
