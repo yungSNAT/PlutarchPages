@@ -57,8 +57,23 @@ $upgradeCode = $view.Fetch().StringData(1)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
 
 function Invoke-Msi([string[]] $Arguments) {
-  $process = Start-Process msiexec.exe -ArgumentList $Arguments -Wait -PassThru
-  if ($process.ExitCode -ne 0) { throw "msiexec $($Arguments -join ' ') exited with $($process.ExitCode)" }
+  $msiLog = Join-Path ([System.IO.Path]::GetTempPath()) ("pdfcraft-msi-$([guid]::NewGuid().ToString('N')).log")
+  $fullArgs = $Arguments + @('/l*v', "`"$msiLog`"")
+  $process = Start-Process msiexec.exe -ArgumentList $fullArgs -PassThru
+  try {
+    if (-not $process.WaitForExit(300000)) {
+      try { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } catch { Write-Warning "Could not stop msiexec: $($_.Exception.Message)" }
+      $tail = if (Test-Path -LiteralPath $msiLog) { (Get-Content -LiteralPath $msiLog -Tail 30) -join "`n" } else { '(no msiexec log)' }
+      throw "msiexec $($Arguments -join ' ') timed out after 300s:`n$tail"
+    }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+      $tail = if (Test-Path -LiteralPath $msiLog) { (Get-Content -LiteralPath $msiLog -Tail 30) -join "`n" } else { '(no msiexec log)' }
+      throw "msiexec $($Arguments -join ' ') exited with $($process.ExitCode):`n$tail"
+    }
+  } finally {
+    Remove-Item -LiteralPath $msiLog -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # The installed product with this upgrade code. Two would mean an upgrade left the old one behind.
@@ -118,17 +133,23 @@ function Assert-Installed {
 # Starts the app, waits for its window, stops it and returns the window's title.
 function Test-App {
   $app = Start-Process (Join-Path $folder 'pdfcraft.exe') -PassThru
-  $deadline = (Get-Date).AddSeconds(60)
-  do {
-    Start-Sleep -Seconds 2
-    $app.Refresh()
-    if ($app.HasExited) { throw "pdfcraft.exe exited with $($app.ExitCode) before showing a window" }
-  } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
-  if ($app.MainWindowHandle -eq 0) { throw 'pdfcraft.exe showed no window within 60 seconds' }
-  $title = $app.MainWindowTitle
-  Stop-Process -Id $app.Id -Force
-  $app.WaitForExit()
-  return $title
+  try {
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+      Start-Sleep -Seconds 2
+      $app.Refresh()
+      if ($app.HasExited) { throw "pdfcraft.exe exited with $($app.ExitCode) before showing a window" }
+    } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
+    if ($app.MainWindowHandle -eq 0) { throw 'pdfcraft.exe showed no window within 60 seconds' }
+    return $app.MainWindowTitle
+  } finally {
+    if (-not $app.HasExited) {
+      try { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue } catch { Write-Warning "Could not stop pdfcraft.exe: $($_.Exception.Message)" }
+    }
+    if (-not $app.WaitForExit(15000)) {
+      Write-Warning "pdfcraft.exe ($($app.Id)) did not exit within 15s after Stop-Process"
+    }
+  }
 }
 
 function Uninstall-AndCheck {
