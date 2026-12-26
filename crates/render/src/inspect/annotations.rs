@@ -1464,8 +1464,8 @@ mod tail_cov_tests {
         // H(1+1) + ext(3, once!) + k1(2 + 6) + k2(2 + 6) = 21 bytes; never_billed(12) was not charged.
         assert_eq!(insp.field_text.get(), 100 - 21);
 
-        // qualified_name returns empty when /T exceeds the field text budget.
+        // qualified_name is `None` when /T exceeds the field text budget.
         insp.field_text.set(1);
-        assert_eq!(insp.qualified_name(ext_parent), "");
+        assert_eq!(insp.qualified_name(ext_parent), None);
     }
 }
