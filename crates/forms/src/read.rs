@@ -4,8 +4,22 @@ use super::{DecodeBudget, Dict, Document, Field, FieldKind, ObjRef, Object, PdfS
 /// At most this many `/State` entries of a set-layer-visibility action are read.
 const MAX_LAYER_STATE: usize = 1024;
 
+/// Reuse the pages read for the widgets. Only forms with GoTo buttons need the reverse index.
+struct ButtonPages {
+    refs: Vec<ObjRef>,
+    numbers: Option<std::collections::HashMap<ObjRef, usize>>,
+}
+
+impl ButtonPages {
+    fn number(&mut self, target: ObjRef) -> Option<usize> {
+        // PageWalk yields each reference once, in page order.
+        let numbers = self.numbers.get_or_insert_with(|| self.refs.iter().copied().enumerate().map(|(i, page)| (page, i)).collect());
+        numbers.get(&target).copied()
+    }
+}
+
 /// A push button's mouse-up action (`/A`, or `/AA /U`, on the field or its widget).
-fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> Option<af::ButtonAction> {
+fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget, pages: &mut ButtonPages) -> Option<af::ButtonAction> {
     // A button PdfCraft generated for an XFA image field (`/PCXfaImage true`, no PDF action):
     // clicking it picks a picture, as `buttonImportIcon()` does.
     if matches!(d.get(b"PCXfaImage").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))) {
@@ -35,7 +49,7 @@ fn button_action(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Dec
         b"GoTo" => {
             let dest = doc.resolve(a.get(b"D")?);
             let target = dest.as_array()?.first()?.as_ref()?;
-            af::ButtonAction::GoTo(page_refs(doc).iter().position(|p| *p == target)?)
+            af::ButtonAction::GoTo(pages.number(target)?)
         }
         b"Hide" => {
             let fields = a.get(b"T").map(|t| action_fields(doc, t)).unwrap_or_default();
@@ -305,6 +319,8 @@ fn nums(doc: &Document, o: Option<&Object>) -> Option<Vec<f64>> {
 
 /// Leaf page objects in order (a small walker; `organize` and `annot` have their own).
 pub(crate) fn page_refs(doc: &Document) -> Vec<ObjRef> {
+    #[cfg(test)]
+    PAGE_WALKS.with(|count| count.set(count.get() + 1));
     let Some(root) = doc.root() else { return Vec::new() };
     let Some(pages) = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")) else { return Vec::new() };
     PageWalk::new(doc, pages).collect()
@@ -492,6 +508,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         .filter_map(Object::as_ref)
         .collect();
     let mut seen = Seen {
+        pages: ButtonPages { refs: pages, numbers: None },
         fields: std::collections::HashSet::new(),
         widgets: std::collections::HashSet::new(),
         roots: listed_roots.iter().copied().collect(),
@@ -519,7 +536,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
     let listed = out.len();
     adopt_page_fields(doc, &annots, &adoptable, &base, &page_of, &mut seen, &mut out);
     let adopted = out.len() - listed;
-    rank_tabs(doc, &pages, &annot_index, &mut out);
+    rank_tabs(doc, &seen.pages.refs, &annot_index, &mut out);
     (out, adopted)
 }
 
@@ -571,6 +588,7 @@ fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<Obj
 /// What one reading of the form's fields has used: the field and widget dictionaries read, the
 /// script budget their actions share, and the budget their value streams share.
 struct Seen {
+    pages: ButtonPages,
     fields: std::collections::HashSet<ObjRef>,
     /// A widget belongs to the first field that lists it, however often it is listed.
     widgets: std::collections::HashSet<ObjRef>,
@@ -705,7 +723,7 @@ fn walk(
     let widget_refs: Vec<ObjRef> = widget_refs.into_iter().filter(|w| seen.widgets.insert(*w)).collect();
     let actions = actions_of(doc, d, &widget_refs, &mut seen.scripts);
     let button = (inh.ft.as_deref() == Some(b"Btn") && inh.ff.unwrap_or(0) & flags::PUSH_BUTTON != 0)
-        .then(|| button_action(doc, d, &widget_refs, &mut seen.scripts))
+        .then(|| button_action(doc, d, &widget_refs, &mut seen.scripts, &mut seen.pages))
         .flatten();
     let widgets = widget_refs
         .into_iter()
@@ -808,8 +826,53 @@ pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {
 }
 
 #[cfg(test)]
+thread_local! {
+    static PAGE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn goto_buttons_share_one_page_walk() {
+        let mut doc = Document::new_empty();
+        let root = doc.root().unwrap();
+        let pages = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages));
+        let first = doc.add(Object::Dict(page.clone()));
+        let last = doc.add(Object::Dict(page));
+        doc.update_dict(pages, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(last)]));
+            p.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+        let mut buttons = Vec::new();
+        for target in [last, first, last, pages] {
+            let mut action = Dict::new();
+            action.set(b"S".to_vec(), Object::name("GoTo"));
+            action.set(b"D".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
+            let mut button = Dict::new();
+            button.set(b"FT".to_vec(), Object::name("Btn"));
+            button.set(b"Ff".to_vec(), Object::Int(i64::from(flags::PUSH_BUTTON)));
+            button.set(b"T".to_vec(), PdfString::text(&format!("button{}", buttons.len())));
+            button.set(b"A".to_vec(), Object::Dict(action));
+            buttons.push(Object::Ref(doc.add(Object::Dict(button))));
+        }
+        let mut form = Dict::new();
+        form.set(b"Fields".to_vec(), Object::Array(buttons));
+        doc.update_dict(root, |catalog| {
+            catalog.set(b"AcroForm".to_vec(), Object::Dict(form));
+        })
+        .unwrap();
+        let before = PAGE_WALKS.with(std::cell::Cell::get);
+        let actions: Vec<_> = fields(&doc).into_iter().map(|field| field.button).collect();
+        let goto = |page| Some(af::ButtonAction::GoTo(page));
+        assert_eq!(actions, [goto(1), goto(0), goto(1), None]);
+        assert_eq!(PAGE_WALKS.with(std::cell::Cell::get) - before, 1);
+    }
 
     #[test]
     fn keystroke_only_mask_script_sets_mask_format() {
@@ -849,11 +912,12 @@ mod tests {
         goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(p0), Object::name("Fit")]));
         let mut btn = Dict::new();
         btn.set(b"A".to_vec(), Object::Dict(goto));
-        assert_eq!(button_action(&doc, &btn, &[], &mut budget), Some(af::ButtonAction::GoTo(0)));
+        let mut pages = ButtonPages { refs: page_refs(&doc), numbers: None };
+        assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), Some(af::ButtonAction::GoTo(0)));
         let mut unk = Dict::new();
         unk.set(b"S".to_vec(), Object::name("Sound"));
         btn.set(b"A".to_vec(), Object::Dict(unk));
-        assert_eq!(button_action(&doc, &btn, &[], &mut budget), None);
+        assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), None);
 
         // Cyclic /Kids in action_fields and non-string /JS in script().
         let cyc = doc.add(Object::Null);
