@@ -1,7 +1,7 @@
 //! A page's content streams rewritten one at a time: each stream keeps its own dictionary
 //! (and so its marks, such as `/PCMark`), and only the streams that changed are replaced.
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use crate::EditError;
 
@@ -14,10 +14,11 @@ pub(crate) struct PageStreams {
 }
 
 impl PageStreams {
-    /// The streams of `page_dict`'s `/Contents`. `None` when one of them is not a stream or
-    /// cannot be decoded: rewriting the others would draw the page differently, so the page is
-    /// left alone. A page without content has no streams.
-    pub(crate) fn read(doc: &Document, page_dict: &Dict) -> Option<Self> {
+    /// The streams of `page_dict`'s `/Contents`, decoded strictly within `budget` (resolving
+    /// indirect `/DecodeParms`). `None` when one of them is not a stream, is damaged, or exceeds
+    /// `budget`: rewriting the others would draw the page differently, so the page is left alone.
+    /// A page without content has no streams.
+    pub(crate) fn read(doc: &Document, page_dict: &Dict, budget: &mut DecodeBudget) -> Option<Self> {
         let refs: Vec<Object> = match page_dict.get(b"Contents") {
             None => Vec::new(),
             Some(c) => match &*doc.resolve(c) {
@@ -30,7 +31,7 @@ impl PageStreams {
         for e in &refs {
             let r = e.as_ref()?;
             let (dict, bytes) = match &*doc.get(r) {
-                Object::Stream(s) => (s.dict.clone(), s.decoded().ok()?),
+                Object::Stream(s) => (s.dict.clone(), budget.decode_strict(doc, s).ok()?),
                 _ => return None,
             };
             data.push(bytes);
@@ -70,7 +71,7 @@ impl PageStreams {
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{Dict, Document, Object, PageStreams};
+    use super::{DecodeBudget, Dict, Document, Object, PageStreams, Stream};
 
     #[test]
     fn read_returns_none_when_contents_ref_is_not_stream() {
@@ -78,6 +79,29 @@ mod cov_tests {
         let non_stream = doc.add(Object::Null);
         let mut page = Dict::new();
         page.set(b"Contents".to_vec(), Object::Ref(non_stream));
-        assert!(PageStreams::read(&doc, &page).is_none());
+        assert!(PageStreams::read(&doc, &page, &mut DecodeBudget::page()).is_none());
+
+        // Shared decode budget across `/Contents` streams, non-identity indirect `/DecodeParms`, and strict damage check.
+        let r1 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q Q q Q ")));
+        let r2 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q Q q Q ")));
+        page.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(r1), Object::Ref(r2)]));
+        assert!(PageStreams::read(&doc, &page, &mut DecodeBudget::new(16, 0)).is_some());
+        assert!(PageStreams::read(&doc, &page, &mut DecodeBudget::new(15, 0)).is_none());
+
+        let parms = doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(12)), (b"Columns".to_vec(), Object::Int(8))])));
+        let mut pred_stream = Stream::flate(Dict::new(), b"\x02q Q q Q ");
+        pred_stream.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+        let pred_ref = doc.add(Object::Stream(pred_stream));
+        page.set(b"Contents".to_vec(), Object::Ref(pred_ref));
+        let pred_read = PageStreams::read(&doc, &page, &mut DecodeBudget::page()).expect("indirect DecodeParms");
+        assert_eq!(pred_read.data, vec![b"q Q q Q ".to_vec()]);
+
+        let mut damaged = Stream::flate(Dict::new(), b"0 0 m 10 10 l S 20 20 l S 30 30 l S");
+        let mut cut = damaged.raw.to_vec();
+        cut.truncate(cut.len() / 2);
+        damaged.raw = cut.into();
+        let bad = doc.add(Object::Stream(damaged));
+        page.set(b"Contents".to_vec(), Object::Ref(bad));
+        assert!(PageStreams::read(&doc, &page, &mut DecodeBudget::page()).is_none());
     }
 }

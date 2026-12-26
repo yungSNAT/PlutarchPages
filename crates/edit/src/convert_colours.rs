@@ -20,7 +20,7 @@
 //! [`Converted::images_left`].
 
 use pdfcraft_content::{Op, parse, serialize_ops};
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 use std::collections::{HashMap, HashSet};
 
 use crate::colour::{Space, rgb, space_of};
@@ -134,7 +134,14 @@ struct State {
 /// Rewrite one content stream's colour operators, starting from `state` and leaving in it the
 /// state at the stream's end. `cs_res` is its `/ColorSpace` resource dictionary. Returns the
 /// new bytes when anything changed, and how many operators.
-fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settings: &ConvertColours) -> (Option<Vec<u8>>, usize) {
+fn rewrite(
+    data: &[u8],
+    state: &mut State,
+    doc: &Document,
+    cs_res: &Dict,
+    settings: &ConvertColours,
+    decode: &mut DecodeBudget,
+) -> (Option<Vec<u8>>, usize) {
     let mut ops: Vec<Op> = parse(data).ops;
     let mut count = 0usize;
     let mut out: Vec<Op> = Vec::with_capacity(ops.len());
@@ -161,7 +168,7 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
             }
             b"cs" | b"CS" => {
                 let is_stroke = op.op.as_slice() == b"CS";
-                let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
+                let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0, decode)).unwrap_or(Space::Gray);
                 let pattern = space == Space::Pattern;
                 if is_stroke {
                     *stroke = Some(space);
@@ -248,9 +255,9 @@ fn in_target(space: &Space, target: ColourTarget) -> bool {
 
 /// Whether the picture `s` is outside `target`: a stencil mask has no colours of its own (it
 /// paints with the fill colour, which is converted).
-fn needs_converting(doc: &Document, s: &Stream, target: ColourTarget) -> bool {
+fn needs_converting(doc: &Document, s: &Stream, target: ColourTarget, decode: &mut DecodeBudget) -> bool {
     let stencil = s.dict.get(b"ImageMask").is_some_and(|m| matches!(&*doc.resolve(m), Object::Bool(true)));
-    !stencil && !s.dict.get(b"ColorSpace").is_some_and(|cs| in_target(&space_of(doc, cs, &Dict::default(), 0), target))
+    !stencil && !s.dict.get(b"ColorSpace").is_some_and(|cs| in_target(&space_of(doc, cs, &Dict::default(), 0, decode), target))
 }
 
 fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
@@ -263,6 +270,7 @@ fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
 struct Run {
     done: HashMap<ObjRef, ObjRef>,
     shared: HashSet<ObjRef>,
+    decode: DecodeBudget,
 }
 
 /// The XObjects (forms and images, and those the forms draw), and appearance streams, that
@@ -354,9 +362,15 @@ fn convert_xobjects(
             Some(b"Form") => {
                 let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
                 let cs = cs_resources(doc, res.as_ref());
-                let (new, n) = match s.decoded() {
-                    Ok(data) => rewrite(&data, &mut State::default(), doc, &cs, settings),
-                    Err(_) => (None, 0),
+                let before_refused = run.decode.refused();
+                let (new, n) = match run.decode.decode_strict(doc, &s) {
+                    Ok(data) => rewrite(&data, &mut State::default(), doc, &cs, settings, &mut run.decode),
+                    Err(_) => {
+                        if run.decode.refused() != before_refused {
+                            run.done.remove(&r);
+                        }
+                        (None, 0)
+                    }
                 };
                 let inner = convert_xobjects(doc, res.as_ref(), settings, recolour, run, result, true);
                 if new.is_none() && inner.is_none() {
@@ -385,7 +399,7 @@ fn convert_xobjects(
                     Some(put(doc, run, r, Object::Stream(new)))
                 }
                 None => {
-                    result.images_left += usize::from(needs_converting(doc, &s, settings.target));
+                    result.images_left += usize::from(needs_converting(doc, &s, settings.target, &mut run.decode));
                     None
                 }
             },
@@ -412,19 +426,20 @@ pub fn convert_colours(
     let all = page_list(doc);
     check(pages, all.len())?;
     let mut result = Converted::default();
-    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages) };
+    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), decode: DecodeBudget::page() };
     for &i in pages {
+        run.decode = DecodeBudget::page();
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         let cs = cs_resources(doc, resources.as_ref());
         let before = (result.colours, result.images);
         // Each content stream on its own (state carries across them); a page with a stream
         // that cannot be read keeps its content as it is.
-        if let Some(streams) = PageStreams::read(doc, &page.dict) {
+        if let Some(streams) = PageStreams::read(doc, &page.dict, &mut run.decode) {
             let mut state = State::default();
             let mut new: Vec<Option<Vec<u8>>> = Vec::with_capacity(streams.data.len());
             for data in &streams.data {
-                let (bytes, n) = rewrite(data, &mut state, doc, &cs, settings);
+                let (bytes, n) = rewrite(data, &mut state, doc, &cs, settings, &mut run.decode);
                 result.colours += n;
                 new.push(bytes);
             }
@@ -523,7 +538,7 @@ mod tests {
         // Deep q stack (>512) and unmatched Q.
         let deep = format!("{} {} Q 1 0 0 rg", "q ".repeat(514), "Q ".repeat(514));
         let mut st = State::default();
-        let (out, n) = rewrite(deep.as_bytes(), &mut st, &empty, &Dict::new(), &ConvertColours::default());
+        let (out, n) = rewrite(deep.as_bytes(), &mut st, &empty, &Dict::new(), &ConvertColours::default(), &mut DecodeBudget::page());
         assert!(out.is_some() && n == 1);
 
         // Two-page doc with shared form (referenced twice on p0), bad-filter form, unchanged form,
@@ -636,5 +651,17 @@ mod tests {
         assert_eq!(p1_xo_after.get(b"A").and_then(Object::as_ref), Some(shared_form));
         assert_eq!(stream_of(&doc, shared_form).expect("orig").decoded().expect("dec"), b"1 0 0 rg");
         assert_eq!(stream_of(&doc, shared_ap).expect("ap").decoded().expect("dec"), b"1 0 0 rg");
+
+        // Tight DecodeBudget skips form conversion without poisoning `run.done` across pages,
+        // while a genuinely undecodable form with remaining budget stays recorded in `run.done`.
+        let mut tight_run = Run { done: HashMap::new(), shared: HashSet::new(), decode: DecodeBudget::new(4, 0) };
+        let mut tight_res = Converted::default();
+        let shared_xo = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::Ref(shared_form))])))]);
+        assert!(convert_xobjects(&mut doc, Some(&shared_xo), &settings, &mut |_, _, _| None, &mut tight_run, &mut tight_res, true).is_none());
+        assert!(!tight_run.done.contains_key(&shared_form));
+        tight_run.decode = DecodeBudget::page();
+        let bad_xo = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"B".to_vec(), Object::Ref(bad_form))])))]);
+        assert!(convert_xobjects(&mut doc, Some(&bad_xo), &settings, &mut |_, _, _| None, &mut tight_run, &mut tight_res, true).is_none());
+        assert!(tight_run.done.contains_key(&bad_form));
     }
 }

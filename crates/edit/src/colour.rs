@@ -5,7 +5,11 @@
 //! (exponential) tint transform into the alternate space; a sampled or PostScript tint function,
 //! or a pattern, falls back to a plain darkness so nothing reads as the wrong hue.
 
-use pdfcraft_cos::{Dict, Document, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, Object};
+
+/// Maximum decoded bytes for an Indexed colour-space lookup table (ISO 32000-2 §8.6.6.3 allows at
+/// most 256 entries × base components; 64 KiB covers padded tables while blocking decompression bombs).
+const MAX_INDEXED_TABLE: usize = 65_536;
 
 /// A colour space as far as a fill colour needs it.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,8 +55,9 @@ fn nums(doc: &Document, o: &Object) -> Vec<f64> {
 }
 
 /// The colour space an operand of `cs` names: a device space, or a name in the resources'
-/// `/ColorSpace` dictionary, or (inside arrays) a family.
-pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8) -> Space {
+/// `/ColorSpace` dictionary, or (inside arrays) a family. Indexed lookup streams are charged to
+/// `decode`.
+pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u8, decode: &mut DecodeBudget) -> Space {
     if depth > 4 {
         return Space::Gray;
     }
@@ -64,7 +69,7 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
             b"DeviceCMYK" | b"CMYK" => Space::Cmyk,
             b"Pattern" => Space::Pattern,
             other => match cs_res.get(other) {
-                Some(o) => space_of(doc, o, &Dict::default(), depth + 1),
+                Some(o) => space_of(doc, o, &Dict::default(), depth + 1, decode),
                 None => Space::Gray,
             },
         },
@@ -78,7 +83,7 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                         _ => None,
                     });
                     if let Some(alt) = dict.as_ref().and_then(|d| d.get(b"Alternate").cloned()) {
-                        return space_of(doc, &alt, cs_res, depth + 1);
+                        return space_of(doc, &alt, cs_res, depth + 1, decode);
                     }
                     match dict.and_then(|d| d.int(b"N")) {
                         Some(1) => Space::Gray,
@@ -97,12 +102,12 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                     Space::Lab { white, range }
                 }
                 b"Indexed" | b"I" => {
-                    let base = a.get(1).map(|b| space_of(doc, b, cs_res, depth + 1)).unwrap_or(Space::Rgb);
+                    let base = a.get(1).map(|b| space_of(doc, b, cs_res, depth + 1, decode)).unwrap_or(Space::Rgb);
                     let hival = a.get(2).and_then(|h| doc.resolve(h).as_f64()).unwrap_or(0.0).clamp(0.0, 255.0) as usize;
                     let table = match a.get(3).map(|t| doc.resolve(t)) {
                         Some(t) => match &*t {
                             Object::String(s) => s.bytes.clone(),
-                            Object::Stream(st) => st.decoded().unwrap_or_default(),
+                            Object::Stream(st) => decode.decode_stages_within(doc, st, MAX_INDEXED_TABLE).unwrap_or_default(),
                             _ => Vec::new(),
                         },
                         None => Vec::new(),
@@ -124,7 +129,7 @@ pub(crate) fn space_of(doc: &Document, operand: &Object, cs_res: &Dict, depth: u
                     } else {
                         a.get(1).map(|n| doc.resolve(n)).and_then(|n| n.as_array().map(Vec::len)).unwrap_or(1).max(1)
                     };
-                    let alt = a.get(2).map(|b| space_of(doc, b, cs_res, depth + 1)).unwrap_or(Space::Gray);
+                    let alt = a.get(2).map(|b| space_of(doc, b, cs_res, depth + 1, decode)).unwrap_or(Space::Gray);
                     let exp = a.get(3).map(|f| doc.resolve(f)).and_then(|f| {
                         let d = match &*f {
                             Object::Dict(d) => d.clone(),
@@ -231,43 +236,102 @@ pub(crate) fn rgb(space: &Space, values: &[f64]) -> [f64; 3] {
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{Space, rgb, space_of};
+    use super::{DecodeBudget, Space, rgb, space_of};
     use pdfcraft_cos::{Dict, Document, Object, Stream};
 
     #[test]
     fn space_of_components_and_rgb_cover_edge_variants() {
         let doc = Document::new_empty();
         let cs = Dict::new();
+        let mut budget = DecodeBudget::page();
 
-        assert_eq!(space_of(&doc, &Object::name("DeviceRGB"), &cs, 5), Space::Gray);
-        assert_eq!(space_of(&doc, &Object::name("Pattern"), &cs, 0), Space::Pattern);
-        assert_eq!(space_of(&doc, &Object::name("UnknownCS"), &cs, 0), Space::Gray);
-        assert_eq!(space_of(&doc, &Object::Null, &cs, 0), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::name("DeviceRGB"), &cs, 5, &mut budget), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::name("Pattern"), &cs, 0, &mut budget), Space::Pattern);
+        assert_eq!(space_of(&doc, &Object::name("UnknownCS"), &cs, 0, &mut budget), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::Null, &cs, 0, &mut budget), Space::Gray);
 
         // ICCBased with non-stream and with N=1.
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Null]), &cs, 0), Space::Rgb);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Null]), &cs, 0, &mut budget), Space::Rgb);
         let mut icc1 = Dict::new();
         icc1.set(b"N".to_vec(), Object::Int(1));
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Stream(Stream::flate(icc1, b""))]), &cs, 0), Space::Gray);
+        assert_eq!(
+            space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Stream(Stream::flate(icc1, b""))]), &cs, 0, &mut budget),
+            Space::Gray
+        );
 
-        // Indexed with non-string/stream table and with missing table.
-        let idx_null = space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Null]), &cs, 0);
+        // Indexed with non-string/stream table, missing table, non-identity indirect /DecodeParms,
+        // exact MAX_INDEXED_TABLE boundary, over-limit stream and shared DecodeBudget exhaustion.
+        let idx_null = space_of(
+            &doc,
+            &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Null]),
+            &cs,
+            0,
+            &mut budget,
+        );
         assert_eq!(idx_null.components(), 1);
-        let idx_short = space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1)]), &cs, 0);
+        let idx_short = space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1)]), &cs, 0, &mut budget);
         assert_eq!(idx_short.components(), 1);
+        let mut idx_doc = Document::new_empty();
+        // PNG Up predictor (12) on 1 row of 3 bytes: filter byte 2 + [255, 0, 0] -> [255, 0, 0].
+        let parms = idx_doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(12)), (b"Columns".to_vec(), Object::Int(3))])));
+        let mut ok_stream = Stream::flate(Dict::new(), &[2, 255, 0, 0]);
+        ok_stream.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+        let ok_ref = idx_doc.add(Object::Stream(ok_stream));
+        let idx_obj = Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(0), Object::Ref(ok_ref)]);
+        let ok_space = space_of(&idx_doc, &idx_obj, &cs, 0, &mut budget);
+        assert_eq!(rgb(&ok_space, &[0.0]), [1.0, 0.0, 0.0]);
+        let tight_space = space_of(&idx_doc, &idx_obj, &cs, 0, &mut DecodeBudget::new(2, 0));
+        assert!(matches!(tight_space, Space::Indexed { table, .. } if table.is_empty()));
+        let exact_ref = idx_doc.add(Object::Stream(Stream::flate(Dict::new(), &vec![255u8; super::MAX_INDEXED_TABLE])));
+        let exact_space = space_of(
+            &idx_doc,
+            &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(0), Object::Ref(exact_ref)]),
+            &cs,
+            0,
+            &mut budget,
+        );
+        assert!(matches!(exact_space, Space::Indexed { table, .. } if table.len() == super::MAX_INDEXED_TABLE));
+        let big_ref = idx_doc.add(Object::Stream(Stream::flate(Dict::new(), &vec![0u8; super::MAX_INDEXED_TABLE + 1])));
+        let big_space = space_of(
+            &idx_doc,
+            &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(0), Object::Ref(big_ref)]),
+            &cs,
+            0,
+            &mut budget,
+        );
+        assert!(matches!(big_space, Space::Indexed { table, .. } if table.is_empty()));
 
         // Separation with non-dict/stream transform.
-        let sep =
-            space_of(&doc, &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceGray"), Object::Null]), &cs, 0);
+        let sep = space_of(
+            &doc,
+            &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceGray"), Object::Null]),
+            &cs,
+            0,
+            &mut budget,
+        );
         assert_eq!(sep.components(), 1);
 
         // Array-form device spaces and unknown array family.
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceGray")]), &cs, 0), Space::Gray);
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceRGB")]), &cs, 0), Space::Rgb);
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceCMYK")]), &cs, 0), Space::Cmyk);
-        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("Other")]), &cs, 0), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceGray")]), &cs, 0, &mut budget), Space::Gray);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceRGB")]), &cs, 0, &mut budget), Space::Rgb);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("DeviceCMYK")]), &cs, 0, &mut budget), Space::Cmyk);
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("Other")]), &cs, 0, &mut budget), Space::Gray);
 
         assert_eq!(Space::Pattern.components(), 0);
         assert_eq!(rgb(&Space::Pattern, &[]), [0.0, 0.0, 0.0]);
+
+        // Depth boundary (`depth = 4`): each recursive arm must increment `depth` past 4 to `Gray`.
+        let cs_rgb = Dict::from_iter([(b"R".to_vec(), Object::name("DeviceRGB"))]);
+        assert_eq!(space_of(&doc, &Object::name("R"), &cs_rgb, 4, &mut budget), Space::Gray);
+        let alt_icc = Stream::flate(Dict::from_iter([(b"Alternate".to_vec(), Object::name("DeviceRGB"))]), b"");
+        assert_eq!(space_of(&doc, &Object::Array(vec![Object::name("ICCBased"), Object::Stream(alt_icc)]), &cs, 4, &mut budget), Space::Gray);
+        assert!(matches!(
+            space_of(&doc, &Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(0), Object::Null]), &cs, 4, &mut budget),
+            Space::Indexed { base, .. } if *base == Space::Gray
+        ));
+        assert!(matches!(
+            space_of(&doc, &Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceRGB"), Object::Null]), &cs, 4, &mut budget),
+            Space::Tint { alt, .. } if *alt == Space::Gray
+        ));
     }
 }
