@@ -256,6 +256,10 @@ pub enum RenderError {
     /// texture coordinates.
     #[error("the placed model has more vertices than the assembly ceiling")]
     TooManyVertices,
+    /// The decoded or placed model has more than [`crate::MAX_ASSEMBLED_ENTRIES`] auxiliary mesh
+    /// entries and tessellation slots or more than [`crate::MAX_ASSEMBLED_MESHES`] meshes.
+    #[error("the model has more mesh entries, slots or meshes than the assembly ceiling")]
+    TooManyMeshEntries,
     /// Drawing would test more than [`MAX_RENDER_WORK`] pixel centres.
     #[error("the render would test more pixels than the work ceiling")]
     TooMuchWork,
