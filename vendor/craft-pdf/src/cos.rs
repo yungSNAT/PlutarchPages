@@ -58,4 +58,6 @@ pub enum CosError {
     Poisoned,
     #[error("this document was opened read-only with a decode limit and cannot be saved")]
     ReadOnlyLimit,
+    #[error("the file is damaged, and it holds more compressed data than can be read to repair it, so saving it could lose content")]
+    RebuildLimit,
 }
