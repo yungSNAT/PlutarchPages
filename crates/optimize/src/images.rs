@@ -441,14 +441,19 @@ pub(crate) fn components(doc: &Document, cs: &Object) -> Option<usize> {
     }
 }
 
+fn is_lossless_filter(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW" | b"RunLengthDecode" | b"RL" | b"ASCII85Decode" | b"A85" | b"ASCIIHexDecode" | b"AHx"
+    )
+}
+
 pub(crate) fn is_dct(s: &Stream) -> Option<bool> {
     match s.dict.get(b"Filter") {
         None => Some(false),
         Some(Object::Name(n)) => match n.as_slice() {
             b"DCTDecode" | b"DCT" => Some(true),
-            b"FlateDecode" | b"Fl" | b"LZWDecode" | b"LZW" | b"RunLengthDecode" | b"RL" | b"ASCII85Decode" | b"A85" | b"ASCIIHexDecode" | b"AHx" => {
-                Some(false)
-            }
+            name if is_lossless_filter(name) => Some(false),
             _ => None,
         },
         Some(Object::Array(a)) => {
@@ -458,24 +463,7 @@ pub(crate) fn is_dct(s: &Stream) -> Option<bool> {
             }
             match names.as_slice() {
                 [b"DCTDecode" | b"DCT"] => Some(true),
-                n if n.iter().all(|f| {
-                    matches!(
-                        *f,
-                        b"FlateDecode"
-                            | b"Fl"
-                            | b"LZWDecode"
-                            | b"LZW"
-                            | b"RunLengthDecode"
-                            | b"RL"
-                            | b"ASCII85Decode"
-                            | b"A85"
-                            | b"ASCIIHexDecode"
-                            | b"AHx"
-                    )
-                }) =>
-                {
-                    Some(false)
-                }
+                n if n.iter().all(|name| is_lossless_filter(name)) => Some(false),
                 _ => None,
             }
         }
@@ -1384,13 +1372,7 @@ pub(crate) fn run(
         ppi.keys().filter(|r| (packs && device_rgb(doc, **r)) || (settings.mono.downsample && indexed(doc, **r))).map(|r| r.num).collect();
     defaults.extend(used_elsewhere(doc, &checked, &read));
     // Soft masks are processed with their image, not on their own.
-    let masks: HashSet<ObjRef> = ppi
-        .keys()
-        .filter_map(|r| match &*doc.get(*r) {
-            Object::Stream(s) => s.dict.reference(b"SMask"),
-            _ => None,
-        })
-        .collect();
+    let masks: HashSet<ObjRef> = ppi.keys().filter_map(|r| smask_of(doc, *r)).collect();
     let mut refs: Vec<(ObjRef, f64)> = ppi.into_iter().filter(|(r, _)| !masks.contains(r)).collect();
     refs.sort_by_key(|(r, _)| (r.num, r.generation));
     // Then the pictures' masks of one bit a sample, each once ([`decide_mask`]).
@@ -1784,10 +1766,10 @@ pub fn recolour_image(doc: &Document, s: &Stream, target: ImageTarget) -> Option
     if d.get(b"SMask").is_some_and(|m| matches!(&*doc.resolve(m), Object::Stream(m) if m.dict.contains(b"Matte"))) {
         return None;
     }
-    if d.get(b"Decode").is_some_and(|a| !is_identity_decode(doc, a, 3)) && d.get(b"Decode").is_some_and(|a| !is_identity_decode(doc, a, 1)) {
+    let n = components(doc, d.get(b"ColorSpace")?)?;
+    if d.get(b"Decode").is_some_and(|a| !is_identity_decode(doc, a, n)) {
         return None;
     }
-    let n = components(doc, d.get(b"ColorSpace")?)?;
     let want = match target {
         ImageTarget::Gray => 1,
         ImageTarget::Rgb => 3,
@@ -2909,6 +2891,10 @@ mod coverage_tests {
         let mut bad_dec = gray_d.clone();
         bad_dec.set(b"Decode".to_vec(), Object::Array(vec![Object::Int(1), Object::Int(0)]));
         assert!(recolour_image(&doc, &Stream::from_raw(bad_dec, vec![0, 255]), ImageTarget::Rgb).is_none());
+
+        let mut wrong_channels = gray_d.clone();
+        wrong_channels.set(b"Decode".to_vec(), Object::Array([0, 1, 0, 1, 0, 1].into_iter().map(Object::Int).collect()));
+        assert!(recolour_image(&doc, &Stream::from_raw(wrong_channels, vec![0, 255]), ImageTarget::Rgb).is_none());
 
         let gray_s = Stream::from_raw(gray_d, vec![100, 200]);
         let to_rgb = recolour_image(&doc, &gray_s, ImageTarget::Rgb).unwrap();
