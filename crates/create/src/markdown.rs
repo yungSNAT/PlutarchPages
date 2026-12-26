@@ -10,7 +10,7 @@ use pdfcraft_cos::Document;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::CreateError;
-use crate::flow::{Block, Face, MAX_COLUMNS, PageSetup, Para, Span, Table, render};
+use crate::flow::{Block, Face, MAX_COLUMNS, PageSetup, Para, Span, Table, render, safe_uri};
 
 const BODY: f64 = 10.5;
 const LIST_INDENT: f64 = 18.0;
@@ -50,8 +50,10 @@ impl State {
             alt.push_str(t);
             return;
         }
-        if let Some((_, _, cell)) = self.table.as_mut() {
-            cell.push_str(t);
+        if let Some((_, row, cell)) = self.table.as_mut() {
+            if row.len() < MAX_COLUMNS {
+                cell.push_str(t);
+            }
             return;
         }
         let link = self.links.last().cloned().flatten();
@@ -130,7 +132,7 @@ fn blocks(text: &str) -> Vec<Block> {
                 }
                 Tag::Emphasis => st.italic = st.italic.saturating_add(1),
                 Tag::Strong => st.bold = st.bold.saturating_add(1),
-                Tag::Link { dest_url, .. } => st.links.push(Some(dest_url.into_string())),
+                Tag::Link { dest_url, .. } => st.links.push(safe_uri(&dest_url).then(|| dest_url.into_string())),
                 Tag::Image { .. } => st.image_alt = Some(String::new()),
                 Tag::Table(_) => {
                     st.flush(BODY, 0.0, false);
@@ -183,13 +185,13 @@ fn blocks(text: &str) -> Vec<Block> {
                 }
                 TagEnd::TableCell => {
                     let Some((_, row, cell)) = st.table.as_mut() else { continue };
-                    row.push(std::mem::take(cell));
+                    if row.len() < MAX_COLUMNS {
+                        row.push(std::mem::take(cell));
+                    }
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {
                     let Some((rows, row, _)) = st.table.as_mut() else { continue };
-                    let mut r = std::mem::take(row);
-                    r.truncate(MAX_COLUMNS);
-                    rows.push(r);
+                    rows.push(std::mem::take(row));
                 }
                 TagEnd::Table => {
                     let Some((rows, ..)) = st.table.take() else { continue };
@@ -291,5 +293,27 @@ mod tests {
             let (doc, _) = from_markdown("t", s, crate::LETTER).unwrap();
             assert!(!pdfcraft_model::pages(&doc).is_empty());
         }
+        // Unsafe link URLs are rejected at Tag::Link without populating spans; wide Markdown table
+        // rows stop accumulating cells at MAX_COLUMNS.
+        let unsafe_md = blocks("[one *two*](javascript:alert(1))");
+        assert!(!unsafe_md.is_empty());
+        assert!(unsafe_md.iter().all(|b| !matches!(b, Block::Para(p) if p.spans.iter().any(|s| s.link.is_some()))));
+        let hdr = format!("|{}|\n", (0..MAX_COLUMNS + 5).map(|i| format!("c{i}")).collect::<Vec<_>>().join("|"));
+        let sep = format!("|{}|\n", vec!["---"; MAX_COLUMNS + 5].join("|"));
+        let body = format!("|{}|\n", (0..MAX_COLUMNS + 5).map(|i| format!("r{i}")).collect::<Vec<_>>().join("|"));
+        let wide_md = blocks(&format!("{hdr}{sep}{body}"));
+        let tables: Vec<_> = wide_md
+            .iter()
+            .filter_map(|b| match b {
+                Block::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].rows.len(), 2);
+        assert_eq!(tables[0].rows[0].len(), MAX_COLUMNS);
+        assert_eq!(tables[0].rows[1].len(), MAX_COLUMNS);
+        assert_eq!(tables[0].rows[0][0], "c0");
+        assert_eq!(tables[0].rows[1][0], "r0");
     }
 }
