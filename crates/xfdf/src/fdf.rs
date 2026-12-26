@@ -832,8 +832,19 @@ mod cov_tests {
         stamp.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
         stamp.set(b"AP".to_vec(), Object::Dict(ap));
         let stamp_ref = doc.add(Object::Dict(stamp));
-        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(stamp_ref)]))).unwrap();
+        // An annotation of a kind that is no comment stays out, its /Subtype indirect or not.
+        let kind = doc.add(Object::name("Widget"));
+        let mut widgets = Vec::new();
+        for subtype in [Object::Ref(kind), Object::name("Widget")] {
+            let mut widget = Dict::new();
+            widget.set(b"Subtype".to_vec(), subtype);
+            widget.set(b"NM".to_vec(), PdfString::text("no comment"));
+            widgets.push(Object::Ref(doc.add(Object::Dict(widget))));
+        }
+        widgets.push(Object::Ref(stamp_ref));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(widgets))).unwrap();
         let exported = export_fdf(&doc, true, false, "a.pdf").unwrap();
-        assert!(String::from_utf8_lossy(&exported).contains("/AP"));
+        let exported = String::from_utf8_lossy(&exported);
+        assert!(exported.contains("/AP") && !exported.contains("no comment"), "{exported}");
     }
 }

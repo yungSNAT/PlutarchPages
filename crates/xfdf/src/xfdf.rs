@@ -725,6 +725,27 @@ pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> 
 
 // ── import ──────────────────────────────────────────────────────────────────────────────────
 
+/// Most times the form is recalculated again after an import: one for each step between a total
+/// and the values it stands on, where the calculation order lists the total first.
+const MAX_RECALCULATIONS: usize = 16;
+
+/// Recalculate until nothing changes. A total that `/CO` lists before a subtotal it reads takes
+/// the subtotal's old value, so the one pass after a batch can leave it stale. Where the totals
+/// never settle (one that reads its own result grows each time), they stay as that one pass left
+/// them, and the repair log says so.
+fn settle_calculations(doc: &mut Document) {
+    let first = doc.clone();
+    for _ in 0..MAX_RECALCULATIONS {
+        if matches!(pdfcraft_forms::recalculate(doc), Ok(0)) {
+            return;
+        }
+    }
+    *doc = first;
+    doc.note_repair(format!(
+        "imported form data and calculated the form once: its totals had not settled after {MAX_RECALCULATIONS} more calculations, so check them and the calculation order"
+    ));
+}
+
 /// Set the values of fields named in `values` (full names), counting what took.
 pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)], report: &mut Report) {
     let all = pdfcraft_forms::fields(doc);
@@ -778,6 +799,9 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     let results = pdfcraft_forms::set_values(doc, &batch).unwrap_or_default();
     for (&obj, &flags) in &unlocked {
         let _ = doc.update_dict(obj, |d| d.set(b"Ff".to_vec(), Object::Int(flags as i64)));
+    }
+    if results.iter().any(Result::is_ok) {
+        settle_calculations(doc);
     }
     for (i, (name, _)) in batch.into_iter().enumerate() {
         match results.get(i) {
@@ -1444,7 +1468,7 @@ mod cov_tests {
             </ink>
             <text page="0" name="n1" rect="0,0,10,10" opacity="0.5"><popup rect="10,10,50,50" open="yes"/></text>
             <text page="0" name="n1" rect="5,5,15,15"><popup rect="20,20,60,60" open="no"/></text>
-            <text page="0" name="n2" rect="0,0,10,10" inreplyto="n1"/>
+            <text page="0" name="n2" rect="0,0,10,10" inreplyto="n1"><popup rect="70,70,90,90" open="yes"/></text>
             <text page="0" name="n3" rect="0,0,10,10" inreplyto="n2"/>
         </annots></xfdf>"#;
         let rep = import_xfdf(&mut doc, xml).unwrap();
@@ -1456,22 +1480,29 @@ mod cov_tests {
         let rc = k1.get(b"RC").unwrap().as_string().unwrap().to_text();
         assert_eq!(rc.matches("xmlns:p=\"urn:p\"").count(), 2, "{rc}");
 
-        // 2. Replacing n1 inside the same batch dropped its first popup (only the second popup remains).
+        // 2. Replacing n1 inside the same batch dropped its first popup: its second, closed, and
+        // the open one of n2 remain.
         let annots = doc.get(page).as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
         let popups: Vec<ObjRef> =
             annots.iter().filter_map(Object::as_ref).filter(|r| doc.get(*r).as_dict().and_then(|d| d.name(b"Subtype")) == Some(b"Popup")).collect();
-        assert_eq!(popups.len(), 1);
+        let open: Vec<bool> =
+            popups.iter().map(|r| doc.get(*r).as_dict().and_then(|d| d.get(b"Open").cloned()) == Some(Object::Bool(true))).collect();
+        assert_eq!(open, [false, true]);
         // Indirect /Open on popup is resolved on export.
         let open_true = doc.add(Object::Bool(true));
         doc.update_dict(popups[0], |d| d.set(b"Open".to_vec(), Object::Ref(open_true))).unwrap();
         let exported = export_xfdf(&doc, true, false, "a.pdf");
-        assert!(exported.contains("open=\"yes\""), "{exported}");
+        assert_eq!(exported.matches("open=\"yes\"").count(), 2, "{exported}");
 
         // 3. annots_with_replies walks a 2-hop reply chain in linear time and skips missing positions.
         let n1_ref = find_by_name(&doc, "n1").unwrap();
         let n1_pos = annots.iter().position(|o| o.as_ref() == Some(n1_ref)).unwrap();
         let thread = annots_with_replies(&doc, &[(0, n1_pos), (0, n1_pos), (9, 0)]);
         assert_eq!(thread.len(), 3);
+        // A reply chosen along with the comment it answers is taken once.
+        let n2_ref = find_by_name(&doc, "n2").unwrap();
+        let n2_pos = annots.iter().position(|o| o.as_ref() == Some(n2_ref)).unwrap();
+        assert_eq!(annots_with_replies(&doc, &[(0, n1_pos), (0, n2_pos)]), thread);
 
         // 4. translate refuses non-finite overflow.
         let mut td = Dict::new();
@@ -1527,5 +1558,99 @@ mod cov_tests {
         assert_eq!(after[0].as_ref(), Some(locked_ref));
         assert!(doc.get(after[1].as_ref().unwrap()).as_dict().unwrap().get(b"NM").is_none());
         assert!(doc.get(after[2].as_ref().unwrap()).as_dict().unwrap().get(b"NM").is_none());
+    }
+
+    /// A form with a text field `in`, a list `pick` and `totals` calculated fields. Each total reads
+    /// the next, which the calculation order lists after it, and the last one reads `last`.
+    fn chained_totals(totals: usize, last: &str) -> (Document, Vec<ObjRef>) {
+        let mut doc = Document::new_empty();
+        let text = |name: &str| {
+            let mut f = Dict::new();
+            f.set(b"Type".to_vec(), Object::name("Annot"));
+            f.set(b"Subtype".to_vec(), Object::name("Widget"));
+            f.set(b"FT".to_vec(), Object::name("Tx"));
+            f.set(b"T".to_vec(), PdfString::text(name));
+            f.set(b"Rect".to_vec(), arr(&[0.0, 0.0, 80.0, 20.0]));
+            f
+        };
+        let input = doc.add(Object::Dict(text("in")));
+        let mut pick = text("pick");
+        pick.set(b"FT".to_vec(), Object::name("Ch"));
+        pick.set(b"Opt".to_vec(), Object::Array(vec![PdfString::text("A").into()]));
+        let pick = doc.add(Object::Dict(pick));
+        let sums: Vec<ObjRef> = (0..totals)
+            .map(|i| {
+                let reads = if i + 1 == totals { last.to_string() } else { format!("t{}", i + 1) };
+                let mut script = Dict::new();
+                script.set(b"S".to_vec(), Object::name("JavaScript"));
+                script.set(b"JS".to_vec(), PdfString::text(&format!("AFSimple_Calculate(\"SUM\", new Array(\"{reads}\"));")));
+                let mut actions = Dict::new();
+                actions.set(b"C".to_vec(), Object::Dict(script));
+                let mut f = text(&format!("t{i}"));
+                f.set(b"V".to_vec(), PdfString::text("0"));
+                f.set(b"AA".to_vec(), Object::Dict(actions));
+                doc.add(Object::Dict(f))
+            })
+            .collect();
+        let refs = |list: &[ObjRef]| Object::Array(list.iter().copied().map(Object::Ref).collect());
+        let mut acro = Dict::new();
+        acro.set(b"Fields".to_vec(), refs(&[[input, pick].as_slice(), &sums].concat()));
+        acro.set(b"CO".to_vec(), refs(&sums));
+        acro.set(b"DA".to_vec(), PdfString::literal(b"/Helv 0 Tf 0 g".to_vec()));
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+        (doc, sums)
+    }
+
+    fn value_of(doc: &Document, field: ObjRef) -> String {
+        doc.get(field).as_dict().unwrap().get(b"V").unwrap().as_string().unwrap().to_text()
+    }
+
+    /// A total the calculation order lists before its subtotals is right after an import, whichever
+    /// format the values come in.
+    #[test]
+    fn an_import_settles_totals_listed_before_their_subtotals() {
+        let xfdf = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><fields><field name="in"><value>7</value></field></fields></xfdf>"#;
+        let fdf = "%FDF-1.2\n1 0 obj\n<< /FDF << /Fields [<< /T (in) /V (7) >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        for source in [xfdf, fdf, "in\tpick\n7\tA\n"] {
+            let (mut doc, totals) = chained_totals(3, "in");
+            let report = crate::import(&mut doc, source.as_bytes()).unwrap();
+            assert!(report.fields > 0 && report.rejected.is_empty(), "{source}: {report:?}");
+            for t in totals {
+                assert_eq!(value_of(&doc, t), "7", "{source}");
+            }
+            assert!(doc.repair_log().is_empty(), "{source}");
+        }
+    }
+
+    /// The recalculations stop at their limit, and the repair log says when nothing had settled.
+    #[test]
+    fn an_import_reports_totals_that_do_not_settle() {
+        let fill = |doc: &mut Document, name: &str, value: &str| {
+            let mut report = Report::default();
+            apply_values(doc, &[(name.into(), vec![value.into()])], &mut report);
+            report
+        };
+        // The longest chain that settles within the limit is right and not reported.
+        let (mut doc, totals) = chained_totals(MAX_RECALCULATIONS, "in");
+        assert_eq!(fill(&mut doc, "in", "7").fields, 1);
+        assert_eq!(value_of(&doc, totals[0]), "7");
+        assert!(doc.repair_log().is_empty());
+        // One step more is still changing in the last pass.
+        let (mut doc, _) = chained_totals(MAX_RECALCULATIONS + 1, "in");
+        assert_eq!(fill(&mut doc, "in", "7").fields, 1);
+        assert_eq!(doc.repair_log().len(), 1);
+        // A total that reads itself never settles: it is calculated once, not grown each time.
+        let (mut doc, totals) = chained_totals(1, "in\", \"t0");
+        assert_eq!(fill(&mut doc, "in", "7").fields, 1);
+        assert_eq!(value_of(&doc, totals[0]), "7");
+        assert!(doc.repair_log()[0].contains("had not settled after 16 more calculations"), "{:?}", doc.repair_log());
+
+        // A value the form refuses changes nothing, so nothing is recalculated.
+        let (mut doc, totals) = chained_totals(1, "in");
+        let input = pdfcraft_forms::fields(&doc).iter().find(|f| f.name == "in").unwrap().obj;
+        doc.update_dict(input, |d| d.set(b"V".to_vec(), PdfString::text("7"))).unwrap();
+        assert_eq!(fill(&mut doc, "pick", "Z").rejected, ["pick"]);
+        assert_eq!(value_of(&doc, totals[0]), "0");
     }
 }
