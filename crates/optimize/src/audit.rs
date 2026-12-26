@@ -203,16 +203,33 @@ fn annotation_category(doc: &Document, annot: &Object) -> SpaceCategory {
     if widget { SpaceCategory::Forms } else { SpaceCategory::Comments }
 }
 
-fn serialized_len(doc: &Document, num: u32) -> Option<u64> {
-    let obj = doc.try_get(num).ok()?;
-    let mut out = Vec::new();
-    pdfcraft_cos::serialize(&obj, &mut out);
-    Some(out.len() as u64)
+const STREAM_FRAMING_LEN: u64 = b"\nstream\n".len() as u64 + b"\nendstream".len() as u64;
+
+/// Exact byte length `pdfcraft_cos::serialize` emits for `obj`, without copying stream bytes.
+fn object_serialized_len(obj: &Object, scratch: &mut Vec<u8>) -> u64 {
+    scratch.clear();
+    match obj {
+        Object::Stream(s) => {
+            let mut d = s.dict.clone();
+            d.set(b"Length".to_vec(), Object::Int(s.raw.len() as i64));
+            pdfcraft_cos::serialize(&Object::Dict(d), scratch);
+            (scratch.len() as u64).saturating_add(STREAM_FRAMING_LEN).saturating_add(s.raw.len() as u64)
+        }
+        other => {
+            pdfcraft_cos::serialize(other, scratch);
+            scratch.len() as u64
+        }
+    }
 }
 
-fn size(doc: &Document, num: u32) -> u64 {
+fn serialized_len(doc: &Document, num: u32, scratch: &mut Vec<u8>) -> Option<u64> {
+    let obj = doc.try_get(num).ok()?;
+    Some(object_serialized_len(&obj, scratch))
+}
+
+fn size(doc: &Document, num: u32, scratch: &mut Vec<u8>) -> u64 {
     // "n g obj\n … \nendobj\n" and its cross-reference entry.
-    serialized_len(doc, num).map_or(0, |len| len + 20 + 20)
+    serialized_len(doc, num, scratch).map_or(0, |len| len + 20 + 20)
 }
 
 /// The unedited object stream `num` is packed in, when `num` itself has no unsaved edit.
@@ -288,11 +305,12 @@ pub fn audit_space(doc: &Document, file_len: u64) -> Vec<SpaceUse> {
             streams.entry(stream).or_insert(([0; SpaceCategory::ALL.len()], 0, 0));
         }
     }
+    let mut scratch = Vec::new();
     for num in doc.object_numbers() {
         if let Some(stream) = object_stream(doc, num)
             && let Some((by_cat, total_u, count)) = streams.get_mut(&stream)
         {
-            if let Some(len) = serialized_len(doc, num) {
+            if let Some(len) = serialized_len(doc, num, &mut scratch) {
                 let u = len + 1;
                 *total_u += u;
                 *count += 1;
@@ -303,7 +321,7 @@ pub fn audit_space(doc: &Document, file_len: u64) -> Vec<SpaceUse> {
         } else if !streams.contains_key(&num)
             && let Some(&c) = a.owner.get(&num)
         {
-            *bytes.entry(c).or_default() += size(doc, num);
+            *bytes.entry(c).or_default() += size(doc, num, &mut scratch);
         }
     }
     for (stream, (by_cat, mut total_u, count)) in streams {
@@ -597,5 +615,27 @@ mod tests {
         assert!(bytes_of(SpaceCategory::Comments) > 0);
         assert!(bytes_of(SpaceCategory::StructureInfo) > 0);
         assert!(bytes_of(SpaceCategory::EmbeddedFiles) > 128);
+    }
+
+    #[test]
+    fn object_serialized_len_matches_serialize_without_copying_streams() {
+        let mut stale_dict = Dict::new();
+        stale_dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        stale_dict.set(b"Length".to_vec(), Object::Int(999_999_999));
+        let objs = [
+            Object::Null,
+            Object::Int(-42),
+            Object::String(PdfString::literal(b"hello (world)".to_vec())),
+            Object::Array(vec![Object::Int(1), Object::name("Foo")]),
+            Object::Dict(stale_dict.clone()),
+            Object::Stream(Stream::from_raw(Dict::new(), Vec::new())),
+            Object::Stream(Stream::from_raw(stale_dict, vec![b'x'; 2048])),
+        ];
+        let mut scratch = Vec::new();
+        for obj in &objs {
+            let mut exact = Vec::new();
+            pdfcraft_cos::serialize(obj, &mut exact);
+            assert_eq!(object_serialized_len(obj, &mut scratch), exact.len() as u64, "{obj:?}");
+        }
     }
 }

@@ -1579,3 +1579,32 @@ fn bilevel_image_mask_g4_and_jbig2_fixtures() {
         }
     }
 }
+
+#[test]
+fn apply_multi_page_with_inherited_resources_stamps_only_marked_pages() {
+    let font = FONT.replace("95 0 R", "10 0 R");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 300] /Resources << /Font << /F1 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 200 Td (SECRET-ZERO) Tj ET"),
+        stream("", b"BT /F1 10 Tf 10 200 Td (KEEP-ONE) Tj ET"),
+        stream("", b"BT /F1 10 Tf 10 200 Td (SECRET-TWO) Tj ET"),
+        font.into_bytes(),
+        widths(),
+    ]);
+    mark(&mut doc, 0, &[[5.0, 195.0, 100.0, 215.0]], "RED-0");
+    mark(&mut doc, 2, &[[5.0, 195.0, 100.0, 215.0]], "RED-2");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!(report.pages, 2);
+    assert_eq!(report.overlays.len(), 2);
+    let mut saved = reopen(&doc);
+    let (c0, c1, c2) = (content(&saved, 0), content(&saved, 1), content(&saved, 2));
+    assert!(!c0.contains("SECRET-ZERO") && c0.contains("RED-0"), "{c0}");
+    assert!(c1.contains("KEEP-ONE") && !c1.contains("RED-"), "{c1}");
+    assert!(!c2.contains("SECRET-TWO") && c2.contains("RED-2"), "{c2}");
+    assert_eq!(under(&mut saved, 0, &[[5.0, 195.0, 100.0, 215.0]]), 0);
+    assert_eq!(under(&mut saved, 2, &[[5.0, 195.0, 100.0, 215.0]]), 0);
+}

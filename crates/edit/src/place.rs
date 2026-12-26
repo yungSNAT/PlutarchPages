@@ -494,6 +494,13 @@ pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Re
     stamp_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)
 }
 
+/// Draw `content` on top of `page` as permanent page content (see [`stamp`]), reusing an
+/// already-resolved [`pdfcraft_model::Page`] so callers stamping multiple pages avoid re-walking
+/// the page tree. `page.dict` must reflect the page's current `/Resources`.
+pub fn stamp_page(doc: &mut Document, page: &pdfcraft_model::Page, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    stamp_page_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)
+}
+
 /// Draw the content `make` builds on top of a page, with standard Helvetica as `/PCHelv` and
 /// the plan's Type3 fonts added to the page's resources first (so the content can reference
 /// them by the names the plan carries). The original content is wrapped in q/Q first; the
@@ -507,15 +514,35 @@ pub fn stamp_with_fonts(
     plan: &mut pdfcraft_fonts::TextPlan,
     make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
 ) -> Result<ObjRef, EditError> {
-    let all = page_list(doc);
-    check(&[page], all.len())?;
-    check_on_top(doc, &all[page])?;
-    add_type3_fonts(doc, page, plan)?;
+    let p = pdfcraft_model::page_at(doc, page).ok_or(EditError::NoSuchPage(page))?;
+    stamp_page_with_fonts(doc, &p, tag, plan, make)
+}
+
+/// Draw the content `make` builds on top of `page` (see [`stamp_with_fonts`]), reusing an
+/// already-resolved [`pdfcraft_model::Page`]. `page.dict` must reflect the page's current
+/// `/Resources`.
+pub fn stamp_page_with_fonts(
+    doc: &mut Document,
+    page: &pdfcraft_model::Page,
+    tag: &str,
+    plan: &mut pdfcraft_fonts::TextPlan,
+    make: impl FnOnce(&pdfcraft_fonts::TextPlan) -> Vec<u8>,
+) -> Result<ObjRef, EditError> {
+    check_on_top(doc, page)?;
+    let updated_res = add_type3_fonts_on_page(doc, page, plan)?;
     let content = make(plan);
-    let all = page_list(doc);
-    add_resources(doc, &all[page], None, Some(&content))?;
-    let p = page_list(doc).swap_remove(page);
-    place_tagged(doc, &p, tag, content, false)
+    let updated;
+    let target = match updated_res {
+        Some(res) => {
+            let mut p = page.clone();
+            p.dict.set(b"Resources".to_vec(), Object::Dict(res));
+            updated = p;
+            &updated
+        }
+        None => page,
+    };
+    add_resources(doc, target, None, Some(&content))?;
+    place_tagged(doc, target, tag, content, false)
 }
 
 /// Add the plan's Type3 fonts to a page's (0-based) resources, building each font once and
@@ -528,10 +555,17 @@ pub fn add_type3_fonts(doc: &mut Document, page: usize, plan: &mut pdfcraft_font
     if plan.fonts.is_empty() {
         return Ok(());
     }
-    let all = page_list(doc);
-    check(&[page], all.len())?;
-    let p = &all[page];
-    let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let p = pdfcraft_model::page_at(doc, page).ok_or(EditError::NoSuchPage(page))?;
+    add_type3_fonts_on_page(doc, &p, plan).map(drop)
+}
+
+/// Register `plan`'s Type3 fonts on `page`, returning the updated `/Resources` dictionary when
+/// anything was written so callers reusing `page` avoid re-walking the page tree.
+fn add_type3_fonts_on_page(doc: &mut Document, page: &pdfcraft_model::Page, plan: &mut pdfcraft_fonts::TextPlan) -> Result<Option<Dict>, EditError> {
+    if plan.fonts.is_empty() {
+        return Ok(None);
+    }
+    let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     for i in 0..plan.fonts.len() {
         let object = match plan.fonts[i].object {
@@ -558,10 +592,10 @@ pub fn add_type3_fonts(doc: &mut Document, page: usize, plan: &mut pdfcraft_font
         fonts.set(plan.fonts[i].name.as_bytes().to_vec(), Object::Ref(object));
     }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
+    let updated = res.clone();
     // The page gets its own (possibly copied) resources; shared dictionaries stay untouched.
-    let obj = p.obj;
-    doc.update_dict(obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
-    Ok(())
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    Ok(Some(updated))
 }
 
 pub(crate) fn begin(kind: MarkKind, subtype: &str, matrix: [f64; 6]) -> String {
@@ -647,5 +681,59 @@ mod cov_tests {
         assert_eq!(stream_bytes(&doc2, &Object::Null), None);
         let too_many = vec![Object::Null; ISOLATION_MAX_STREAMS + 1];
         assert!(matches!(isolation(&doc2, &too_many), Isolation::Unknown { unclosed: 0, marked: 0 }));
+    }
+
+    #[test]
+    fn stamp_page_and_stamp_page_with_fonts_preserve_resources_and_match_stamp() {
+        let mut doc = doc_with_contents(Object::Stream(Stream::flate(Dict::new(), b"q Q\n")));
+        let mut p1_dict = Dict::new();
+        p1_dict.set(b"Type".to_vec(), Object::name("Page"));
+        p1_dict.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(100), Object::Int(100)]));
+        let mut existing_font = Dict::new();
+        existing_font.set(b"Type".to_vec(), Object::name("Font"));
+        existing_font.set(b"Subtype".to_vec(), Object::name("Type1"));
+        existing_font.set(b"BaseFont".to_vec(), Object::name("Courier"));
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Ref(doc.add(Object::Dict(existing_font))));
+        let mut res = Dict::new();
+        res.set(b"Font".to_vec(), Object::Dict(fonts));
+        p1_dict.set(b"Resources".to_vec(), Object::Dict(res));
+        let p1_ref = doc.add(Object::Dict(p1_dict));
+        let root = doc.root().unwrap();
+        let pages_ref = doc.get(root).as_dict().unwrap().reference(b"Pages").unwrap();
+        doc.update_dict(p1_ref, |d| d.set(b"Parent".to_vec(), Object::Ref(pages_ref))).unwrap();
+        doc.update_dict(pages_ref, |d| {
+            let mut kids = d.get(b"Kids").and_then(Object::as_array).cloned().unwrap_or_default();
+            kids.push(Object::Ref(p1_ref));
+            d.set(b"Kids".to_vec(), Object::Array(kids));
+            d.set(b"Count".to_vec(), Object::Int(2));
+        })
+        .unwrap();
+
+        let all = page_list(&doc);
+        let s0 = super::stamp_page(&mut doc, &all[0], "Redaction", b"0 0 10 10 re f\n".to_vec()).unwrap();
+        assert_eq!(super::stream_tag(&doc, &Object::Ref(s0)).as_deref(), Some("Redaction"));
+        let p0_fonts = super::page_fonts(&doc, &page_list(&doc)[0]);
+        assert!(p0_fonts.contains(b"PCHelv"));
+
+        // Registering a pre-built font whose name collides with /F1 must pick a free name and
+        // keep that entry in /Resources/Font after `add_resources` runs.
+        let mut type3 = Dict::new();
+        type3.set(b"Type".to_vec(), Object::name("Font"));
+        type3.set(b"Subtype".to_vec(), Object::name("Type3"));
+        let type3_ref = doc.add(Object::Dict(type3));
+        let mut plan = pdfcraft_fonts::TextPlan::default();
+        plan.fonts.push(pdfcraft_fonts::PlannedType3 { family: "Test", glyphs: Vec::new(), name: "F1".into(), object: Some(type3_ref) });
+        let s1 = super::stamp_page_with_fonts(&mut doc, &all[1], "OCR", &mut plan, |p| format!("/{} 1 Tf\n", p.fonts[0].name).into_bytes()).unwrap();
+        assert_eq!(super::stream_tag(&doc, &Object::Ref(s1)).as_deref(), Some("OCR"));
+        assert_ne!(plan.fonts[0].name, "F1");
+        let p1_fonts = super::page_fonts(&doc, &page_list(&doc)[1]);
+        assert!(p1_fonts.contains(b"F1"));
+        assert!(p1_fonts.contains(b"PCHelv"));
+        assert_eq!(p1_fonts.get(plan.fonts[0].name.as_bytes()), Some(&Object::Ref(type3_ref)));
+        // Non-empty `add_type3_fonts` caller path and out-of-range page error.
+        super::add_type3_fonts(&mut doc, 0, &mut plan).unwrap();
+        assert!(super::page_fonts(&doc, &page_list(&doc)[0]).contains(plan.fonts[0].name.as_bytes()));
+        assert!(matches!(super::add_type3_fonts(&mut doc, 9, &mut plan), Err(super::EditError::NoSuchPage(9))));
     }
 }

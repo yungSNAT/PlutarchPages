@@ -1002,8 +1002,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     };
     // 0. Where each form XObject is drawn over the marks, on every page, so each such draw is
     // redacted with the marks of all of them (changes nothing).
+    let work_pages = pdfcraft_model::pages(doc);
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = work_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
         let mut budget = pdfcraft_cos::DecodeBudget::page();
         let (_, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1020,10 +1021,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     }
     applying.shared.collect = false;
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = work_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
-        redact_page_content(doc, &mut applying, pi, &page, &rects).map_err(|e| e.on_page(pi + 1))?;
-        remove_page_annotations(doc, &mut applying, pi, &page, &rects, page_marks)?;
+        redact_page_content(doc, &mut applying, pi, page, &rects).map_err(|e| e.on_page(pi + 1))?;
+        remove_page_annotations(doc, &mut applying, pi, page, &rects, page_marks)?;
     }
     if applying.images.refused() > 0 {
         return Err(RedactError::ImagesPastAllowance);
@@ -1153,9 +1154,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     }
 
     // 4. The boxes.
+    let stamp_pages = pdfcraft_model::pages(doc);
     for (pi, content) in overlays {
         if !content.is_empty() {
-            report.overlays.push(pdfcraft_edit::stamp(doc, pi, "Redaction", content)?);
+            let page = stamp_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
+            report.overlays.push(pdfcraft_edit::stamp_page(doc, page, "Redaction", content)?);
         }
     }
 
@@ -1171,9 +1174,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
 
     // 5. Verify: nothing readable may remain under a region.
+    let verify_pages = pdfcraft_model::pages(doc);
     let mut residue = 0;
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = verify_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
         let mut budget = pdfcraft_cos::DecodeBudget::page();
         let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1209,7 +1213,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // `apply` runs on a copy, so the refusal leaves the caller's document as it was.
     let shared_appearance_possible = appearance_scan_limit
         || !removed_appearances.is_empty()
-            && pdfcraft_model::pages(doc).iter().enumerate().any(|(index, page)| {
+            && verify_pages.iter().enumerate().any(|(index, page)| {
                 !by_page.contains(&index)
                     && annots_of(doc, &page.dict).iter().any(|annotation| {
                         doc.resolve(annotation).as_dict().is_some_and(|dict| {
@@ -1218,8 +1222,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
                     })
             });
     let first_page = by_page.first().map_or(1, |p| p + 1);
-    let check_pages =
-        if shared_pattern_possible || shared_appearance_possible { (0..pdfcraft_model::pages(doc).len()).collect::<Vec<_>>() } else { by_page };
+    let check_pages = if shared_pattern_possible || shared_appearance_possible { (0..verify_pages.len()).collect::<Vec<_>>() } else { by_page };
     // A pruned pattern may also stay named by a /Pages node no page inherits from, or by one a
     // page with a broken /Parent link still reaches: then every page-tree node is inspected too.
     pattern_guard::check(doc, &check_pages, shared_pattern_possible || !pruned_patterns.is_empty())?;
