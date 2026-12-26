@@ -418,7 +418,7 @@ fn check_object(
     }
     // An indirect holder is checked once in each of its roles, however many objects name it.
     if let Some(resources) = d.get(b"Resources") {
-        check_resources(doc, resources, checked, 0, part1_issue);
+        check_resources(doc, resources, checked, 8, part1_issue);
     }
     if let Some(group) = d.get(b"Group").map(|g| doc.resolve(g))
         && group.as_dict().is_some_and(|g| g.name(b"S") == Some(b"Transparency"))
@@ -433,10 +433,13 @@ fn check_resources(
     doc: &Document,
     resources: &Object,
     checked: &mut HashSet<(&'static str, ObjRef)>,
-    depth: u8,
+    depth_left: u8,
     part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
 ) {
-    if depth >= 8 || !resources.as_ref().is_none_or(|r| checked.insert(("Resources", super::font_object(doc, r)))) {
+    if depth_left == 0 {
+        return;
+    }
+    if !resources.as_ref().is_none_or(|r| checked.insert(("Resources", super::font_object(doc, r)))) {
         return;
     }
     let res = doc.resolve(resources);
@@ -463,7 +466,7 @@ fn check_resources(
                 if font_dict.name(b"Subtype") == Some(b"Type3")
                     && let Some(nested) = font_dict.get(b"Resources")
                 {
-                    check_resources(doc, nested, checked, depth + 1, part1_issue);
+                    check_resources(doc, nested, checked, depth_left - 1, part1_issue);
                 }
             }
         }

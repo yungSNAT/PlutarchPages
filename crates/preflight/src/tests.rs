@@ -3384,6 +3384,8 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
         ("quoted-pi-end", "<?xpacket begin=\"?>\" bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
         ("bare-before-bytes", "<?xpacket bare bytes=\"10\"?>", "<?xpacket end=\"w\"?>", true),
         ("unquoted-before-encoding", "<?xpacket foo=bar encoding='UTF-8'?>", "<?xpacket end=\"w\"?>", true),
+        ("lone-question-and-unquoted-token", "<?other foo?bar?><?xpacket foo=encoding=\"1\"?>", "<?xpacket end=\"w\"?>", false),
+        ("stray-punct-before-bytes", "<?xpacket = bytes=\"1\"?>", "<?xpacket end=\"w\"?>", true),
     ] {
         let doc = xmp_doc(header, trailer);
         let has = verify(&doc, Level::A1b)
@@ -3414,11 +3416,12 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
     assert!(!xmp::packet_header_has_forbidden_attr("<?xpacket bytes=\"unclosed?>"));
 
     // 6.3.4: direct fonts in `/Resources /Font` (indirect `/Font` dict, embedded vs unembedded,
-    // unnamed, and direct Type 3 font holding a nested direct unembedded font).
+    // unnamed, non-font dict with only `/Subtype`, direct Type 3 font holding a nested direct
+    // unembedded font, shared indirect `/Resources`, and depth cap at 8 nested Type 3 fonts).
     let direct_fonts = build(
         &[
             "<< /Type /Catalog /Pages 2 0 R >>",
-            base_pages[0],
+            "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
             "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
             "<< /Font 5 0 R >>",
             "<< \
@@ -3427,8 +3430,10 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
                /F3 << /Type /Font /Subtype /Type1 /BaseFont /EmbeddedOk /FontDescriptor << /FontFile 6 0 R >> >> \
                /F4 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] \
                       /Resources << /Font << /Nested << /Type /Font /Subtype /Type1 /BaseFont /Courier >> >> >> >> \
+               /Skip << /Subtype /Type1 >> \
              >>",
             "<< /Length 1 >>\nstream\nx\nendstream",
+            "<< /Type /Page /Parent 2 0 R /Resources 4 0 R >>",
         ],
         "/ID [<01> <02>]",
     );
@@ -3439,4 +3444,20 @@ fn part1_checks_inline_lzw_q_depth_xpacket_header_and_direct_fonts() {
     assert!(font_msgs.contains(&"The font Courier isn't embedded"), "{font_msgs:#?}");
     assert!(!font_msgs.iter().any(|m| m.contains("EmbeddedOk")), "{font_msgs:#?}");
     assert_eq!(font_msgs.len(), 3, "{font_msgs:#?}");
+
+    // 6.3.4: direct Type 3 resource recursion stops at depth_left == 0 (8 levels total).
+    let wrap_type3 = |inner: String, depth: usize| -> String {
+        (0..depth).fold(inner, |acc, _| {
+            format!(
+                "<< /Font << /T << /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << >> /FirstChar 0 /LastChar 0 /Widths [1] /Resources {acc} >> >> >>"
+            )
+        })
+    };
+    let leaf = "<< /Font << /Leaf << /Type /Font /Subtype /Type1 /BaseFont /DeepFont >> >> >>".to_string();
+    let at_7 = format!("<< /Type /Page /Parent 2 0 R /Resources {} >>", wrap_type3(leaf.clone(), 7));
+    let at_8 = format!("<< /Type /Page /Parent 2 0 R /Resources {} >>", wrap_type3(leaf, 8));
+    let doc_7 = build(&["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], &at_7], "/ID [<01> <02>]");
+    let doc_8 = build(&["<< /Type /Catalog /Pages 2 0 R >>", base_pages[0], &at_8], "/ID [<01> <02>]");
+    assert!(verify(&doc_7, Level::A1b).iter().any(|i| i.message == "The font DeepFont isn't embedded"));
+    assert!(verify(&doc_8, Level::A1b).iter().all(|i| i.message != "The font DeepFont isn't embedded"));
 }

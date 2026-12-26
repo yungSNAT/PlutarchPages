@@ -177,8 +177,7 @@ impl ContentScanner<'_> {
             return 0;
         }
         let mut peak = 0;
-        if self.budget.remaining() > 0
-            && let Object::Stream(s) = &*self.doc.get(form)
+        if let Object::Stream(s) = &*self.doc.get(form)
             && s.dict.name(b"Subtype") == Some(b"Form")
             && let Ok((data, _)) = self.budget.decode_with_damage(self.doc, s, usize::MAX)
         {

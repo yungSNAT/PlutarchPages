@@ -216,20 +216,19 @@ fn trim_xml_ws(s: &str) -> &str {
 
 /// Splits a processing instruction body from what follows its closing `?>` outside quotes.
 fn split_pi_end(s: &str) -> Option<(&str, &str)> {
-    let bytes = s.as_bytes();
     let mut quote = 0u8;
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
+    for (i, b) in s.bytes().enumerate() {
         if quote != 0 {
             if b == quote {
                 quote = 0;
             }
         } else if b == b'"' || b == b'\'' {
             quote = b;
-        } else if b == b'?' && bytes.get(i + 1) == Some(&b'>') {
-            return s.get(..i).zip(s.get(i + 2..));
+        } else if let Some((head, tail)) = s.split_at_checked(i)
+            && let Some(rest) = tail.strip_prefix("?>")
+        {
+            return Some((head, rest));
         }
-        i += 1;
     }
     None
 }
@@ -259,11 +258,18 @@ pub(crate) fn packet_header_has_forbidden_attr(xmp: &str) -> bool {
 fn pi_has_forbidden_attr(mut s: &str) -> bool {
     loop {
         s = trim_xml_ws(s);
-        let name_len = s.bytes().take_while(|&b| !is_xml_ws(b) && !matches!(b, b'=' | b'"' | b'\'')).count();
-        let Some((name, after_name)) = s.split_at_checked(name_len).filter(|(n, _)| !n.is_empty()) else {
+        if s.is_empty() {
             return false;
+        }
+        let (name, rest) = match s.find([' ', '\t', '\r', '\n', '=', '"', '\'']) {
+            Some(0) => {
+                s = s.get(1..).unwrap_or("");
+                continue;
+            }
+            Some(n) => s.split_at(n),
+            None => (s, ""),
         };
-        let after_ws = trim_xml_ws(after_name);
+        let after_ws = trim_xml_ws(rest);
         let Some(after_eq) = after_ws.strip_prefix('=') else {
             s = after_ws;
             continue;
@@ -271,8 +277,7 @@ fn pi_has_forbidden_attr(mut s: &str) -> bool {
         let val = trim_xml_ws(after_eq);
         let quoted = val.strip_prefix('"').map(|r| ('"', r)).or_else(|| val.strip_prefix('\'').map(|r| ('\'', r)));
         let Some((quote, after_open)) = quoted else {
-            let skip = val.bytes().take_while(|&b| !is_xml_ws(b)).count();
-            s = val.get(skip..).unwrap_or("");
+            s = val.split_once([' ', '\t', '\r', '\n']).map_or("", |(_, tail)| tail);
             continue;
         };
         let Some((_, tail)) = after_open.split_once(quote) else { return false };
