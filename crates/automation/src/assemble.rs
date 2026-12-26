@@ -1,10 +1,17 @@
+use std::collections::HashMap;
+
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, read_input, read_input_bytes, unused, write_atomic};
+use super::paths::{MAX_INPUT, child, read_input, read_input_bytes, read_input_bytes_within, unused, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 /// The largest table, Markdown, email, HTML or Office file `doc_create` reads.
 const MAX_SOURCE: u64 = 256 << 20;
+/// Maximum images or files accepted in a single `doc_create` (`from: "images"`) or `doc_combine`.
+const MAX_IMAGE_INPUTS: usize = 10_000;
+const MAX_COMBINE_PATHS: usize = 10_000;
+/// Cumulative raw byte limit across all image inputs in one `doc_create` (`from: "images"`), 1 GiB.
+const MAX_IMAGES_TOTAL_BYTES: u64 = 1_073_741_824;
 
 /// Read `path`, refusing it once it passes [`MAX_SOURCE`] bytes (never reading more than that).
 fn read_source(path: &Path) -> Result<Vec<u8>> {
@@ -29,12 +36,8 @@ impl Automation {
             }
             "images" => {
                 let resolution = a.opt_num("dpi")?.map_or(pdfcraft_engine::ImageResolution::Embedded, pdfcraft_engine::ImageResolution::Dpi);
-                let mut images = Vec::new();
-                for p in a.strs("paths")? {
-                    let path = self.resolve(p, false)?;
-                    let bytes = read_input(&path)?;
-                    images.push((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
-                }
+                let paths = a.strs("paths")?;
+                let images = self.read_image_inputs(&paths, MAX_IMAGE_INPUTS, MAX_IMAGES_TOTAL_BYTES)?;
                 let name = if images.len() == 1 {
                     format!("{}.pdf", images[0].0.rsplit_once('.').map_or(images[0].0.as_str(), |(s, _)| s))
                 } else {
@@ -132,6 +135,23 @@ impl Automation {
             o.insert("notes".into(), json!(notes));
         }
         Ok(out)
+    }
+
+    fn read_image_inputs(&self, paths: &[&str], max_count: usize, max_bytes: u64) -> Result<Vec<(String, Vec<u8>)>> {
+        if paths.len() > max_count {
+            return Err(ToolError::InvalidArgs(format!("at most {max_count} images are allowed")));
+        }
+        let mut images = Vec::with_capacity(paths.len());
+        let mut total = 0u64;
+        for &p in paths {
+            let path = self.resolve(p, false)?;
+            let remaining = max_bytes.saturating_sub(total);
+            let bytes = read_input_bytes_within(&path, remaining.min(MAX_INPUT), "input exceeds 512 MiB or cumulative image limit")
+                .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            total = total.saturating_add(bytes.len() as u64);
+            images.push((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
+        }
+        Ok(images)
     }
 
     /// Read Out Loud: speak `pages` (default: all, at most 50) of a document with the system's speech
@@ -348,7 +368,7 @@ impl Automation {
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
                 Ok((_, stem, pdf)) => {
-                    let target = unused(&dir, &stem);
+                    let target = unused(&dir, &stem)?;
                     write_atomic(&target, &pdf)?;
                     json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() })
                 }
@@ -421,8 +441,8 @@ impl Automation {
 
     pub(crate) fn doc_combine(&mut self, a: &Args) -> Result<Value> {
         let paths = a.strs("paths")?;
-        if paths.len() < 2 {
-            return Err(ToolError::InvalidArgs("combine needs at least two files".into()));
+        if paths.len() < 2 || paths.len() > MAX_COMBINE_PATHS {
+            return Err(ToolError::InvalidArgs(format!("combine needs between 2 and {MAX_COMBINE_PATHS} files")));
         }
         let ranges: Vec<Option<String>> = match a.get("pages") {
             None | Some(Value::Null) => vec![None; paths.len()],
@@ -460,13 +480,12 @@ impl Automation {
             }
         };
         let mut sources: Vec<CombineSource> = Vec::new();
-        let mut firsts: Vec<(u64, PathBuf, usize)> = Vec::new();
+        let mut firsts: HashMap<u64, (PathBuf, usize)> = HashMap::new();
         for (i, (p, range)) in paths.into_iter().zip(ranges).enumerate() {
             let path = self.resolve(p, false)?;
             let group = groups.as_ref().and_then(|g| g.get(i).copied().flatten());
-            let first = group.and_then(|g| firsts.iter().find(|f| f.0 == g));
-            let bytes = match first {
-                Some((g, first_path, at)) => {
+            let bytes = match group.and_then(|g| firsts.get(&g).map(|f| (g, f))) {
+                Some((g, (first_path, at))) => {
                     if *first_path != path {
                         return Err(ToolError::InvalidArgs(format!("groups[{i}]: group {g} is {}, not {}", first_path.display(), path.display())));
                     }
@@ -474,7 +493,7 @@ impl Automation {
                 }
                 None => {
                     if let Some(g) = group {
-                        firsts.push((g, path.clone(), sources.len()));
+                        firsts.insert(g, (path.clone(), sources.len()));
                     }
                     let bytes = Arc::new(read_input(&path)?);
                     // Images and text files are made into PDFs first (#569), as in the Combine files tab.
@@ -627,6 +646,21 @@ mod tests {
         assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "every": 0 }))).is_err());
         let split = a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "before": [2] }))).unwrap();
         assert_eq!(split["files"].as_array().unwrap().len(), 2);
+
+        // read_image_inputs enforces both count and cumulative byte caps; doc_combine caps path count.
+        let img1 = dir.path().join("i1.bin");
+        let img2 = dir.path().join("i2.bin");
+        std::fs::write(&img1, b"12345").unwrap();
+        std::fs::write(&img2, b"67890").unwrap();
+        let s1 = img1.to_string_lossy().into_owned();
+        let s2 = img2.to_string_lossy().into_owned();
+        assert_eq!(a.read_image_inputs(&[&s1, &s2], 2, 10).unwrap().len(), 2);
+        assert!(matches!(a.read_image_inputs(&[&s1, &s2], 1, 10), Err(ToolError::InvalidArgs(ref m)) if m.contains("at most 1")));
+        let over = a.read_image_inputs(&[&s1, &s2], 2, 9).unwrap_err().to_string();
+        assert!(over.contains("cumulative image limit"), "{over}");
+
+        let too_many: Vec<&str> = vec!["a.pdf"; super::MAX_COMBINE_PATHS + 1];
+        assert!(matches!(a.doc_combine(&Args(&json!({ "paths": too_many }))), Err(ToolError::InvalidArgs(ref m)) if m.contains("between 2")));
     }
 }
 
