@@ -38,13 +38,22 @@ pub(crate) trait Structure {
     }
 
     fn page_ids(&self) -> Vec<ObjectId> {
+        self.page_ids_within(1_000_000, 2_000_000)
+    }
+
+    fn page_ids_within(&self, max_nodes: usize, max_edges: usize) -> Vec<ObjectId> {
         let mut pages = Vec::new();
         let Ok(root) = self.catalog().and_then(|c| c.get(b"Pages")).and_then(Object::as_reference) else { return pages };
         let mut pending = vec![(root, 0usize)];
         let mut seen = HashSet::new();
+        let mut seen_kids = HashSet::new();
+        let mut edges = 0usize;
         while let Some((id, depth)) = pending.pop() {
-            if depth > 256 || !seen.insert(id) {
+            if !seen.insert(id) {
                 continue;
+            }
+            if seen.len() > max_nodes {
+                break;
             }
             let Ok(dict) = self.get_dictionary(id) else { continue };
             match dict.get_type() {
@@ -55,9 +64,24 @@ pub(crate) trait Structure {
                     }
                     pages.push(id);
                 }
-                Ok(b"Pages") => {
-                    if let Ok(kids) = dict.get(b"Kids").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_array()) {
-                        pending.extend(kids.iter().rev().filter_map(|k| k.as_reference().ok()).map(|id| (id, depth + 1)));
+                Ok(b"Pages") if depth < 256 => {
+                    if let Ok((kids_id, Object::Array(kids))) = dict.get(b"Kids").and_then(|o| self.dereference(o)) {
+                        if let Some(arr_id) = kids_id
+                            && !seen_kids.insert(arr_id)
+                        {
+                            continue;
+                        }
+                        for k in kids.iter().rev() {
+                            let Ok(child) = k.as_reference() else { continue };
+                            if seen.contains(&child) {
+                                continue;
+                            }
+                            if edges >= max_edges {
+                                return pages;
+                            }
+                            edges += 1;
+                            pending.push((child, depth + 1));
+                        }
                     }
                 }
                 _ => {}
@@ -379,6 +403,68 @@ trailer
         pdf = pdf.obj("<< /Type /Pages >>");
         let view = LazyStructure::new(Arc::new(pdf.build()), None).unwrap();
         assert!(matches!(view.get_page_fonts((2, 0)), Err(Error::RecursionLimit)));
+    }
+
+    #[test]
+    fn page_ids_deduplicates_shared_kids_and_enforces_node_and_edge_limits() {
+        // Three /Pages nodes share one indirect /Kids array holding a non-ref entry (`null`),
+        // node 5 and leaf 6. With seen_kids, only node 3 pushes [6, 5] (5 edges total); without `!`,
+        // node 3 skips, node 4 pushes [6, 5] and node 5 re-walks before 6 pops, hitting max_edges = 5.
+        let shared = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 1 >>")
+            .obj("<< /Type /Pages /Kids 7 0 R /Count 1 >>")
+            .obj("<< /Type /Pages /Kids 7 0 R /Count 1 >>")
+            .obj("<< /Type /Pages /Kids 7 0 R /Count 1 >>")
+            .obj("<< /Type /Page /Parent 3 0 R >>")
+            .obj("[null 5 0 R 6 0 R]")
+            .build();
+        let view = LazyStructure::new(Arc::new(shared), None).unwrap();
+        assert_eq!(view.page_ids_within(10, 5), vec![(6, 0)]);
+
+        // Direct duplicate child already in `seen` does not spend an edge on the second branch.
+        let dup_direct = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+            .obj("<< /Type /Pages /Kids [5 0 R] /Count 1 >>")
+            .obj("<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 2 >>")
+            .obj("<< /Type /Page /Parent 3 0 R >>")
+            .obj("<< /Type /Page /Parent 4 0 R >>")
+            .build();
+        let view = LazyStructure::new(Arc::new(dup_direct), None).unwrap();
+        assert_eq!(view.page_ids_within(10, 4), vec![(5, 0), (6, 0)]);
+
+        // Exact max_nodes and max_edges boundaries.
+        let three = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .obj("<< /Type /Page /Parent 2 0 R >>")
+            .build();
+        let view = LazyStructure::new(Arc::new(three), None).unwrap();
+        assert_eq!(view.page_ids_within(2, 10), vec![(3, 0)]);
+        assert_eq!(view.page_ids_within(3, 10), vec![(3, 0), (4, 0)]);
+        assert_eq!(view.page_ids_within(10, 2), Vec::<ObjectId>::new());
+        assert_eq!(view.page_ids_within(10, 3), vec![(3, 0), (4, 0), (5, 0)]);
+
+        // Depth cap: a page at depth 256 is included; a /Pages at depth 256 stops without
+        // pushing depth-257 children or poisoning shared indirect /Kids arrays.
+        let mut chain = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        for i in 2..=257u32 {
+            chain = chain.obj(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1 >>", i + 1));
+        }
+        chain = chain.obj("<< /Type /Page /Parent 258 0 R >>");
+        let view = LazyStructure::new(Arc::new(chain.build()), None).unwrap();
+        assert_eq!(view.page_ids(), vec![(258, 0)]);
+
+        let mut too_deep = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
+        for i in 2..=258u32 {
+            too_deep = too_deep.obj(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1 >>", i + 1));
+        }
+        too_deep = too_deep.obj("<< /Type /Page /Parent 259 0 R >>");
+        let view = LazyStructure::new(Arc::new(too_deep.build()), None).unwrap();
+        assert!(view.page_ids().is_empty());
     }
 }
 
