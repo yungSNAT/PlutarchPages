@@ -4,17 +4,25 @@ use super::{DecodeBudget, Dict, Document, Field, FieldKind, ObjRef, Object, PdfS
 /// At most this many `/State` entries of a set-layer-visibility action are read.
 const MAX_LAYER_STATE: usize = 1024;
 
-/// Reuse the pages read for the widgets. Only forms with GoTo buttons need the reverse index.
+/// Reuse the pages read for the widgets. A few scans cost less than indexing a large document.
+#[derive(Default)]
 struct ButtonPages {
     refs: Vec<ObjRef>,
-    numbers: Option<std::collections::HashMap<ObjRef, usize>>,
+    lookups: usize,
+    numbers: std::collections::HashMap<ObjRef, usize>,
 }
 
 impl ButtonPages {
     fn number(&mut self, target: ObjRef) -> Option<usize> {
-        // PageWalk yields each reference once, in page order.
-        let numbers = self.numbers.get_or_insert_with(|| self.refs.iter().copied().enumerate().map(|(i, page)| (page, i)).collect());
-        numbers.get(&target).copied()
+        const DIRECT_SCANS: usize = 8;
+        self.lookups = self.lookups.saturating_add(1);
+        // Try once. If reservation fails, keep scanning the original page list.
+        if self.lookups == DIRECT_SCANS + 1 && self.numbers.try_reserve(self.refs.len()).is_ok() {
+            for (i, &page) in self.refs.iter().enumerate() {
+                self.numbers.entry(page).or_insert(i);
+            }
+        }
+        if self.numbers.is_empty() { self.refs.iter().position(|p| *p == target) } else { self.numbers.get(&target).copied() }
     }
 }
 
@@ -508,7 +516,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         .filter_map(Object::as_ref)
         .collect();
     let mut seen = Seen {
-        pages: ButtonPages { refs: pages, numbers: None },
+        pages: ButtonPages { refs: pages, ..Default::default() },
         fields: std::collections::HashSet::new(),
         widgets: std::collections::HashSet::new(),
         roots: listed_roots.iter().copied().collect(),
@@ -835,6 +843,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn button_pages_index_only_after_eight_scans_and_keep_the_first_match() {
+        let first = ObjRef::new(3, 0);
+        let last = ObjRef::new(3, 1);
+        let missing = ObjRef::new(3, 2);
+        let mut pages = ButtonPages { refs: vec![first, last, first], ..Default::default() };
+        for target in [first, last, missing, last, first, missing, first, last] {
+            assert_eq!(pages.number(target), pages.refs.iter().position(|&p| p == target));
+        }
+        assert_eq!(pages.numbers.capacity(), 0);
+        assert_eq!(pages.number(missing), None);
+        assert_eq!(pages.numbers.len(), 2);
+        assert_eq!(pages.number(first), Some(0));
+        assert_eq!(pages.number(last), Some(1));
+
+        // The state after a failed reservation must still resolve pages without retrying.
+        pages.numbers = Default::default();
+        assert_eq!(pages.number(last), Some(1));
+        assert_eq!(pages.numbers.capacity(), 0);
+    }
+
+    #[test]
     fn goto_buttons_share_one_page_walk() {
         let mut doc = Document::new_empty();
         let root = doc.root().unwrap();
@@ -845,14 +874,14 @@ mod tests {
         let first = doc.add(Object::Dict(page.clone()));
         let last = doc.add(Object::Dict(page));
         doc.update_dict(pages, |p| {
-            p.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(last)]));
+            p.set(b"Kids".to_vec(), Object::Array([first, first, pages, last, first].into_iter().map(Object::Ref).collect()));
             p.set(b"Count".to_vec(), Object::Int(2));
         })
         .unwrap();
         let mut buttons = Vec::new();
         // A checkbox can carry a valid action dictionary without being a push button.
         let push = flags::PUSH_BUTTON;
-        for (target, flags) in [(last, push), (first, push), (last, push), (pages, push), (first, 0)] {
+        for (target, flags) in [(last, push), (first, push), (last, push), (pages, push), (first, 0), (first, push)] {
             let mut action = Dict::new();
             action.set(b"S".to_vec(), Object::name("GoTo"));
             action.set(b"D".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
@@ -872,7 +901,7 @@ mod tests {
         let before = PAGE_WALKS.with(std::cell::Cell::get);
         let actions: Vec<_> = fields(&doc).into_iter().map(|field| field.button).collect();
         let goto = |page| Some(af::ButtonAction::GoTo(page));
-        assert_eq!(actions, [goto(1), goto(0), goto(1), None, None]);
+        assert_eq!(actions, [goto(1), goto(0), goto(1), None, None, goto(0)]);
         assert_eq!(PAGE_WALKS.with(std::cell::Cell::get) - before, 1);
     }
 
@@ -908,18 +937,23 @@ mod tests {
         .unwrap();
 
         let mut budget = script_budget();
-        // GoTo action and unknown action.
-        let mut goto = Dict::new();
-        goto.set(b"S".to_vec(), Object::name("GoTo"));
-        goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(p0), Object::name("Fit")]));
+        let mut pages = ButtonPages { refs: page_refs(&doc), ..Default::default() };
         let mut btn = Dict::new();
-        btn.set(b"A".to_vec(), Object::Dict(goto));
-        let mut pages = ButtonPages { refs: page_refs(&doc), numbers: None };
-        assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), Some(af::ButtonAction::GoTo(0)));
         let mut unk = Dict::new();
         unk.set(b"S".to_vec(), Object::name("Sound"));
         btn.set(b"A".to_vec(), Object::Dict(unk));
         assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), None);
+        let mut goto = Dict::new();
+        goto.set(b"S".to_vec(), Object::name("GoTo"));
+        for dest in [vec![], vec![Object::Int(0)]] {
+            goto.set(b"D".to_vec(), Object::Array(dest));
+            btn.set(b"A".to_vec(), Object::Dict(goto.clone()));
+            assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), None);
+        }
+        assert_eq!(pages.lookups, 0);
+        goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(p0), Object::name("Fit")]));
+        btn.set(b"A".to_vec(), Object::Dict(goto));
+        assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), Some(af::ButtonAction::GoTo(0)));
 
         // Cyclic /Kids in action_fields and non-string /JS in script().
         let cyc = doc.add(Object::Null);
