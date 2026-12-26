@@ -3064,6 +3064,32 @@ fn a_rebuild_keeps_the_newest_compressed_copy_of_an_object() {
     assert_eq!(held(&[(10, 1), (20, 2), (10, 3)]), Object::Int(3));
 }
 
+/// The last trailer whose `/Root` is a catalog wins, whichever kind each trailer is. A catalog without
+/// its `/Type` is told by its `/Pages`; another dictionary doesn't count, however late it comes.
+#[test]
+fn a_rebuild_takes_the_last_trailer_that_names_a_catalog() {
+    let root = |trailers: &[(&str, u32)]| {
+        let mut bytes = file_to_rebuild(&[]).to_vec();
+        bytes.truncate(rfind(&bytes, b"trailer", 0).unwrap());
+        bytes.extend_from_slice(b"3 0 obj\n<< /Pages 2 0 R >>\nendobj\n4 0 obj\n<< /Title (Info) >>\nendobj\n");
+        for (i, (kind, root)) in trailers.iter().enumerate() {
+            let written = match *kind {
+                "stream" => {
+                    format!("{} 0 obj\n<< /Type /XRef /Size 20 /W [1 1 1] /Root {root} 0 R /Length 0 >>\nstream\n\nendstream\nendobj\n", 10 + i)
+                }
+                _ => format!("trailer\n<< /Root {root} 0 R >>\n"),
+            };
+            bytes.extend_from_slice(written.as_bytes());
+        }
+        Document::open(Arc::new(bytes)).unwrap().root().unwrap().num
+    };
+    for (earlier, later) in [("stream", "keyword"), ("keyword", "stream"), ("keyword", "keyword"), ("stream", "stream")] {
+        assert_eq!(root(&[(earlier, 1), (later, 3)]), 3, "{earlier}, {later}");
+        assert_eq!(root(&[(earlier, 3), (later, 1)]), 1, "{earlier}, {later}");
+        assert_eq!(root(&[(earlier, 3), (later, 4)]), 3, "{earlier}, {later}");
+    }
+}
+
 /// `/Encrypt` protection with `user` as the password that opens the document.
 fn protection(algorithm: crate::crypt::Algorithm, user: &str) -> crate::crypt::NewEncryption<'_> {
     crate::crypt::NewEncryption { algorithm, user_password: user, owner_password: "owner", permissions: -4, encrypt_metadata: true, seed: [9; 32] }
