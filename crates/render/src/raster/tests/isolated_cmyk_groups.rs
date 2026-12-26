@@ -332,7 +332,7 @@ trailer << /Root 1 0 R >>
 %%EOF",
         group.len()
     );
-    let mut r = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default());
+    let mut r = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default());
     let request = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 2.0, tag: 0, ..Default::default() };
     let whole = r.render(request);
     // 400 device pixels a row: bands of 7 rows, the last one shorter.

@@ -2112,7 +2112,8 @@ fn allocation_budget_page(width: f32, height: f32, content: &str) -> Arc<Vec<u8>
 fn rounded_pixel_budget_rejects_before_actual_allocation() {
     use crate::pixels::allocation_probe::{Attempts, observe};
     for reject_oversize in [false, true] {
-        let mut renderer = PageRenderer::new(allocation_budget_page(8000.5, 7999.5, ""), RenderConfig { reject_oversize, ..Default::default() });
+        let mut renderer =
+            PageRenderer::new_inline(allocation_budget_page(8000.5, 7999.5, ""), RenderConfig { reject_oversize, ..Default::default() });
         assert_eq!(renderer.page_count(), 1);
         let (out, attempts) = observe(|| renderer.render(RenderRequest { scale: 1.0, ..Default::default() }));
         assert_eq!(attempts, Attempts::default(), "rounded over-cap raster reached allocator; strict={reject_oversize}");
@@ -2127,7 +2128,8 @@ fn rounded_pixel_budget_rejects_before_actual_allocation() {
 fn rounded_pixel_budget_allows_exact_cap_to_reach_allocator() {
     use crate::pixels::allocation_probe::{Attempts, observe};
     for reject_oversize in [false, true] {
-        let mut renderer = PageRenderer::new(allocation_budget_page(8000.0, 8000.0, ""), RenderConfig { reject_oversize, ..Default::default() });
+        let mut renderer =
+            PageRenderer::new_inline(allocation_budget_page(8000.0, 8000.0, ""), RenderConfig { reject_oversize, ..Default::default() });
         let (out, attempts) = observe(|| renderer.render(RenderRequest { scale: 1.0, ..Default::default() }));
         assert_eq!(attempts, Attempts { calls: 1, first: Some((8000, 8000)) });
         // The test probe refuses the actual allocation: this is admission evidence,
@@ -2171,7 +2173,7 @@ fn rounded_pixel_budget_preserves_small_pixels_and_large_page_tiles() {
 fn rounded_pixel_budget_invalid_requests_never_reach_allocator() {
     use crate::pixels::allocation_probe::{Attempts, observe};
     for reject_oversize in [false, true] {
-        let mut renderer = PageRenderer::new(allocation_budget_page(16.0, 12.0, ""), RenderConfig { reject_oversize, ..Default::default() });
+        let mut renderer = PageRenderer::new_inline(allocation_budget_page(16.0, 12.0, ""), RenderConfig { reject_oversize, ..Default::default() });
         let (out, attempts) = observe(|| renderer.render(RenderRequest { page: 1, scale: 1.0, ..Default::default() }));
         assert_eq!(attempts, Attempts::default());
         assert!(out.error.is_some());
@@ -2179,7 +2181,7 @@ fn rounded_pixel_budget_invalid_requests_never_reach_allocator() {
         assert!(out.rgba.is_empty());
         assert_eq!(renderer.stats().parser_builds, 1);
     }
-    let mut renderer = PageRenderer::new(allocation_budget_page(16.0, 12.0, ""), RenderConfig { reject_oversize: true, ..Default::default() });
+    let mut renderer = PageRenderer::new_inline(allocation_budget_page(16.0, 12.0, ""), RenderConfig { reject_oversize: true, ..Default::default() });
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let (out, attempts) = observe(|| renderer.render(RenderRequest { scale, ..Default::default() }));
         assert_eq!(attempts, Attempts::default());
@@ -8745,7 +8747,7 @@ trailer << /Root 1 0 R >>
         content.len(),
         tile.len()
     );
-    let page = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
+    let page = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
         page: 0,
         kind: RequestKind::Pixels,
         scale: 1.0,
@@ -8808,7 +8810,7 @@ trailer << /Root 1 0 R >>
         tile.len(),
         group.len()
     );
-    let page = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
+    let page = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
         page: 0,
         kind: RequestKind::Pixels,
         scale: 1.0,
@@ -8856,7 +8858,7 @@ trailer << /Root 1 0 R >>
         glyph.len(),
         tile.len()
     );
-    let page = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
+    let page = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
         page: 0,
         kind: RequestKind::Pixels,
         scale: 1.0,
@@ -9507,7 +9509,7 @@ trailer << /Root 1 0 R >>
             content.len(),
             pixels.len()
         );
-        let mut r = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default());
+        let mut r = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default());
         let mut both = |tile| {
             let req = RenderRequest { scale: 2.0, tile, ..Default::default() };
             let skipped = r.render(req);
@@ -10061,7 +10063,7 @@ mod symbolic_truetype_mac_roman_text;
 
 /// Render `pdf`'s first page at 72 dpi with no time limit beyond the test's own.
 fn render_first_page(pdf: Vec<u8>) -> RenderedPage {
-    let mut r = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
+    let mut r = PageRenderer::new_inline(Arc::new(pdf), RenderConfig::default());
     let out = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
     assert!(out.error.is_none(), "{:?}", out.error);
     out
@@ -11507,7 +11509,7 @@ fn a_long_chain_of_crypt_filters_takes_no_time() {
     );
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let page = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
+        let page = PageRenderer::new_inline(Arc::new(pdf.into_bytes()), RenderConfig::default()).render(RenderRequest {
             page: 0,
             kind: RequestKind::Pixels,
             tile: None,

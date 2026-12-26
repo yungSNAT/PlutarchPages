@@ -791,24 +791,55 @@ impl<'a> Device<'a> for TextDevice {
     }
 }
 
+/// Extract the text of one page using a caller-owned interpreter cache. Panics inside the
+/// interpreter are the caller's to catch.
+pub(crate) fn extract_page_cached<'a>(pdf: &'a Pdf, cache: &InterpreterCache<'a>, page: usize, settings: &InterpreterSettings) -> Option<PageText> {
+    extract_page_filtered_cached(pdf, cache, page, settings, TextFilter::default()).ok()
+}
+
 /// Extract the text of one page. Panics inside the interpreter are the caller's to catch.
+#[cfg(test)]
 pub(crate) fn extract_page(pdf: &Pdf, page: usize, settings: &InterpreterSettings) -> Option<PageText> {
-    extract_page_filtered(pdf, page, settings, TextFilter::default()).ok()
+    extract_page_cached(pdf, &InterpreterCache::new(), page, settings)
+}
+
+/// [`extract_page_cached`] with, for each returned glyph, why it paints nothing: one entry per
+/// glyph of the text, in its order. Panics inside the interpreter are the caller's to catch.
+pub(crate) fn extract_page_hidden_cached<'a>(
+    pdf: &'a Pdf,
+    cache: &InterpreterCache<'a>,
+    page: usize,
+    settings: &InterpreterSettings,
+) -> Option<(PageText, Vec<Option<HiddenReason>>)> {
+    extract(pdf, cache, page, settings, TextFilter::default(), true).ok()
 }
 
 /// [`extract_page`] with, for each returned glyph, why it paints nothing: one entry per glyph of
 /// the text, in its order. Panics inside the interpreter are the caller's to catch.
+#[cfg(test)]
 pub(crate) fn extract_page_hidden(pdf: &Pdf, page: usize, settings: &InterpreterSettings) -> Option<(PageText, Vec<Option<HiddenReason>>)> {
-    extract(pdf, page, settings, TextFilter::default(), true).ok()
+    extract_page_hidden_cached(pdf, &InterpreterCache::new(), page, settings)
 }
 
+pub(crate) fn extract_page_filtered_cached<'a>(
+    pdf: &'a Pdf,
+    cache: &InterpreterCache<'a>,
+    page: usize,
+    settings: &InterpreterSettings,
+    filter: TextFilter,
+) -> Result<PageText, String> {
+    extract(pdf, cache, page, settings, filter, false).map(|(text, _)| text)
+}
+
+#[cfg(test)]
 pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &InterpreterSettings, filter: TextFilter) -> Result<PageText, String> {
-    extract(pdf, page, settings, filter, false).map(|(text, _)| text)
+    extract_page_filtered_cached(pdf, &InterpreterCache::new(), page, settings, filter)
 }
 
 /// The page's text and, when `classify`, each returned glyph's class (else all `None`).
-fn extract(
-    pdf: &Pdf,
+fn extract<'a>(
+    pdf: &'a Pdf,
+    cache: &InterpreterCache<'a>,
     page: usize,
     settings: &InterpreterSettings,
     filter: TextFilter,
@@ -817,7 +848,6 @@ fn extract(
     let pages = pdf.pages();
     let p = pages.get(page).ok_or("the page could not be read")?;
     let (w, h) = p.render_dimensions();
-    let cache = InterpreterCache::new();
     // Annotation appearances are included: form-field values and comment text are searchable,
     // as in Acrobat, and match what other extractors report.
     // The interpreter says when the content was cut at its limits (#623): the text is then
@@ -838,7 +868,7 @@ fn extract(
     };
     let initial = p.initial_transform(true).to_kurbo();
     let c = p.intersected_crop_box();
-    let mut ctx = Context::new(initial, Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), &cache, p.xref(), settings);
+    let mut ctx = Context::new(initial, Rect::new(0.0, 0.0, f64::from(w), f64::from(h)), cache, p.xref(), settings);
     let mut dev = TextDevice::new();
     dev.page = initial.transform_rect_bbox(Rect::new(c.x0, c.y0, c.x1, c.y1));
     dev.filter = filter;
