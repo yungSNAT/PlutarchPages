@@ -42,11 +42,7 @@ use pdfcraft_ui_egui::{OsEvent, OsEventsFn};
 #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
 const MAX_REQUEST: usize = 1 << 20;
 
-/// Most paths one hand-off request may carry.
-#[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-const MAX_OPEN_PATHS: usize = 256;
-
-/// Most paths kept queued before the UI drains them.
+/// Most paths kept queued before the UI drains them, so also the most one request may carry.
 #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
 const MAX_QUEUED_PATHS: usize = 1024;
 
@@ -162,7 +158,7 @@ pub fn request(paths: &[String], combine: bool) -> String {
 pub fn parse_request(line: &str) -> Option<(Vec<String>, bool)> {
     let value: serde_json::Value = serde_json::from_str(line.trim_end()).ok()?;
     let open = value.get("open")?.as_array()?;
-    if open.is_empty() || open.len() > MAX_OPEN_PATHS {
+    if open.is_empty() {
         return None;
     }
     let paths = open.iter().map(|p| p.as_str().filter(|s| !s.is_empty()).map(str::to_string)).collect::<Option<Vec<String>>>()?;
@@ -269,9 +265,9 @@ fn check_unix_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Create `dir` with owner-only permissions on Unix and verify it is a real private directory.
-/// An existing non-symlink directory left with looser permissions by an earlier release is
-/// tightened to `0o700` before verification.
+/// Create `dir`, and on Unix verify that it is a real directory only the user can reach, after
+/// tightening one that an earlier release left with looser permissions to `0o700`. On Windows a
+/// junction is followed: some users move `%LOCALAPPDATA%\PdfCraft` to another drive that way.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
@@ -282,14 +278,11 @@ fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)?;
-    let meta = std::fs::symlink_metadata(dir)?;
-    if !meta.file_type().is_dir() {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "socket directory is not a directory"));
-    }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-        if (meta.mode() & 0o077) != 0 {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Never through a link, which would change the folder it leads to.
+        if std::fs::symlink_metadata(dir)?.is_dir() {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
         check_unix_private_dir(dir)?;
@@ -458,39 +451,40 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
     Claim::Alone
 }
 
-/// Read one newline-delimited UTF-8 message up to `max_bytes` before wall-clock `deadline`,
-/// defeating slow-drip peers that send one byte every few seconds to reset a per-read timeout.
+/// `stream` read before wall-clock `deadline`, defeating slow-drip peers that send one byte every
+/// few seconds to reset a per-read timeout.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn read_line_until(stream: &UnixStream, max_bytes: usize, deadline: std::time::Instant) -> std::io::Result<String> {
-    use std::io::Read as _;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut reader = stream;
-    loop {
-        let remaining = deadline
+struct UntilDeadline<'a> {
+    stream: &'a UnixStream,
+    deadline: std::time::Instant,
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+impl std::io::Read for UntilDeadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read as _;
+        let remaining = self
+            .deadline
             .checked_duration_since(std::time::Instant::now())
             .filter(|d| !d.is_zero())
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out waiting for single-instance message"))?;
+        let mut stream = self.stream;
         stream.set_read_timeout(Some(remaining))?;
-        let room = max_bytes.saturating_add(1).saturating_sub(out.len()).min(buf.len());
-        let n = reader.read(&mut buf[..room])?;
-        if n == 0 {
-            break;
-        }
-        let chunk = &buf[..n];
-        let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
-            Some(nl) => (&chunk[..=nl], true),
-            None => (chunk, false),
-        };
-        out.extend_from_slice(take);
-        if out.len() > max_bytes {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "single-instance message too large"));
-        }
-        if done {
-            break;
-        }
+        stream.read(buf)
     }
-    String::from_utf8(out).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Read one newline-delimited UTF-8 message of up to `max_bytes`. `read_line` retries a read that
+/// a signal interrupted, so a signal during the reply doesn't open the files here as well.
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn read_message(reader: impl std::io::Read, max_bytes: usize) -> std::io::Result<String> {
+    use std::io::{BufRead as _, Read as _};
+    let mut line = String::new();
+    std::io::BufReader::new(reader.take(max_bytes.saturating_add(1) as u64)).read_line(&mut line)?;
+    if line.len() > max_bytes {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "single-instance message too large"));
+    }
+    Ok(line)
 }
 
 /// Send `files` over `stream` and wait for the running app's `ok`.
@@ -501,7 +495,7 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut writer = stream;
     writer.write_all(request(files, combine).as_bytes())?;
-    let reply = read_line_until(stream, 16, deadline)?;
+    let reply = read_message(UntilDeadline { stream, deadline }, 16)?;
     if reply == "ok\n" { Ok(()) } else { Err(std::io::Error::other("the running PlutarchPages didn't confirm")) }
 }
 
@@ -535,7 +529,7 @@ fn receive(stream: &UnixStream, server: &Server) -> std::io::Result<()> {
     use std::io::Write;
     let deadline = std::time::Instant::now() + TIMEOUT;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    let line = read_line_until(stream, MAX_REQUEST, deadline)?;
+    let line = read_message(UntilDeadline { stream, deadline }, MAX_REQUEST)?;
     // A launch that wanted its own window only checked that this one is running.
     if line.is_empty() {
         return Ok(());
@@ -742,31 +736,21 @@ mod tests {
     }
 
     #[test]
-    fn request_count_and_inbox_queue_are_bounded() {
-        let exact: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("{i}.pdf")).collect();
-        assert_eq!(parse_request(&request(&exact, false)).map(|(p, _)| p.len()), Some(MAX_OPEN_PATHS));
-        let mut too_many = exact;
-        too_many.push("extra.pdf".into());
-        assert_eq!(parse_request(&request(&too_many, false)), None);
-
+    fn the_inbox_queue_is_bounded_and_refuses_a_request_whole() {
         let server = Server::new();
-        assert!(server.deliver(Vec::new(), false));
-        let batch: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("b{i}.pdf")).collect();
-        for _ in 0..4 {
-            assert!(server.deliver(batch.clone(), false));
-        }
-        // Queue is now at MAX_QUEUED_PATHS (1024): any further request is rejected without losing files.
-        assert!(!server.deliver(vec!["overflow.pdf".into()], false));
         let mut poll = server.connect(&egui::Context::default(), false);
-        let events = poll();
-        let total: usize = events
-            .iter()
-            .map(|e| match e {
-                OsEvent::Open(p) | OsEvent::Combine(p) => p.len(),
-                OsEvent::Quit => 0,
-            })
-            .sum();
-        assert_eq!(total, MAX_QUEUED_PATHS);
+        assert!(server.deliver(Vec::new(), false));
+        let mut paths: Vec<String> = (0..=MAX_QUEUED_PATHS).map(|i| format!("{i}.pdf")).collect();
+        // One path too many: none is queued, so the launch that keeps them opens them all.
+        assert!(!server.deliver(paths.clone(), false));
+        assert!(poll().is_empty());
+        // As many as the queue holds arrive in one request (257 files to combine, say).
+        paths.pop();
+        assert_eq!(parse_request(&request(&paths, true)), Some((paths.clone(), true)));
+        assert!(server.deliver(paths.clone(), true));
+        // The queue is full: any further request is refused without losing files.
+        assert!(!server.deliver(vec!["overflow.pdf".into()], false));
+        assert!(matches!(poll().as_slice(), [OsEvent::Combine(p)] if *p == paths));
         // Draining resets the queue budget so later launches are accepted again.
         assert!(server.deliver(vec!["after.pdf".into()], false));
         assert!(matches!(poll().as_slice(), [OsEvent::Open(p)] if p == &["after.pdf"]));
@@ -817,6 +801,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn the_election_lock_is_exclusive_and_a_leftover_lock_file_is_taken_again() {
+        let path = socket("election");
+        ensure_private_dir(path.parent().unwrap()).unwrap();
+        let held = election(&path).expect("the first launch takes the lock");
+        let other = std::fs::File::open(path.with_extension("lock")).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)), "a second launch waits its turn");
+        drop((held, other));
+        // The file stays behind, as after a crash.
+        assert!(path.with_extension("lock").is_file());
+        assert!(election(&path).is_some());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// `%LOCALAPPDATA%\PdfCraft` moved to another drive behind a junction still holds the socket.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_to_the_socket_folder_is_followed() {
+        let path = socket("junction");
+        let dir = path.parent().unwrap();
+        let moved = dir.with_extension("moved");
+        std::fs::create_dir_all(&moved).unwrap();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(dir).arg(&moved).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert!(matches!(claim_at(&path, &[], true, false), Claim::Primary(_)));
+        let _ = std::fs::remove_dir(dir);
+        let _ = std::fs::remove_dir_all(&moved);
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn unix_socket_validation_rejects_shared_runtime_dir_and_non_socket_file() {
@@ -835,9 +849,13 @@ mod tests {
         std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&sock_dir).unwrap();
         assert_eq!(std::fs::symlink_metadata(&sock_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let linked = dir.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let dir_link = dir.join("pdfcraft-link");
-        std::os::unix::fs::symlink(&sock_dir, &dir_link).unwrap();
+        std::os::unix::fs::symlink(&linked, &dir_link).unwrap();
         assert_eq!(ensure_private_dir(&dir_link).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::metadata(&linked).unwrap().permissions().mode() & 0o777, 0o755, "the folder it leads to is left alone");
 
         // A regular file or symlink at the socket path must not be unlinked or connected to.
         let regular = sock_dir.join("regular.sock");
@@ -849,6 +867,16 @@ mod tests {
         std::os::unix::fs::symlink(&regular, &link).unwrap();
         assert!(matches!(claim_at(&link, &["a.pdf".into()], true, false), Claim::Alone));
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        // Nor is a link followed to a lock file.
+        std::os::unix::fs::symlink(&regular, sock_dir.join("linked.lock")).unwrap();
+        assert!(election(&sock_dir.join("linked.sock")).is_none());
+
+        // A socket that refuses this launch without being dead (here one of another type) stays.
+        let busy = sock_dir.join("busy.sock");
+        let _datagram = std::os::unix::net::UnixDatagram::bind(&busy).unwrap();
+        assert!(matches!(claim_at(&busy, &["a.pdf".into()], true, false), Claim::Alone));
+        assert!(std::fs::symlink_metadata(&busy).is_ok(), "only a dead socket is cleared");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -860,11 +888,7 @@ mod tests {
         ensure_private_dir(path.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let server = Server::new();
-        assert!(server.deliver(Vec::new(), false));
-        let batch: Vec<String> = (0..MAX_OPEN_PATHS).map(|i| format!("b{i}.pdf")).collect();
-        for _ in 0..4 {
-            assert!(server.deliver(batch.clone(), false));
-        }
+        assert!(server.deliver((0..MAX_QUEUED_PATHS).map(|i| format!("b{i}.pdf")).collect(), false));
         let mut client = UnixStream::connect(&path).unwrap();
         let (peer, _) = listener.accept().unwrap();
         client.write_all(request(&["extra.pdf".into()], false).as_bytes()).unwrap();
@@ -886,32 +910,30 @@ mod tests {
             (client, server)
         };
 
+        let soon = || std::time::Instant::now() + TIMEOUT;
+
         // Exact limit with newline succeeds; one byte over fails with InvalidData.
         let (mut client, server) = pair();
         client.write_all(b"1234\n").unwrap();
-        assert_eq!(read_line_until(&server, 5, std::time::Instant::now() + TIMEOUT).unwrap(), "1234\n");
+        assert_eq!(read_message(UntilDeadline { stream: &server, deadline: soon() }, 5).unwrap(), "1234\n");
 
         let (mut client, server) = pair();
         client.write_all(b"12345\n").unwrap();
-        assert_eq!(read_line_until(&server, 5, std::time::Instant::now() + TIMEOUT).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(read_message(UntilDeadline { stream: &server, deadline: soon() }, 5).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 
         // Invalid UTF-8 fails with InvalidData; immediate EOF returns empty string.
         let (mut client, server) = pair();
         client.write_all(b"\xff\n").unwrap();
-        assert_eq!(read_line_until(&server, 16, std::time::Instant::now() + TIMEOUT).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(read_message(UntilDeadline { stream: &server, deadline: soon() }, 16).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
 
         let (client, server) = pair();
         drop(client);
-        assert_eq!(read_line_until(&server, 16, std::time::Instant::now() + TIMEOUT).unwrap(), "");
+        assert_eq!(read_message(UntilDeadline { stream: &server, deadline: soon() }, 16).unwrap(), "");
 
         // An already-expired deadline times out immediately without waiting on the socket.
         let (_client, server) = pair();
-        assert_eq!(
-            read_line_until(&server, 16, std::time::Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(std::time::Instant::now))
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::TimedOut
-        );
+        let deadline = std::time::Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(std::time::Instant::now);
+        assert_eq!(read_message(UntilDeadline { stream: &server, deadline }, 16).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
 
         // Slow-drip peer sending one byte every 25ms hits the 60ms wall-clock deadline.
         let (mut client, server) = pair();
@@ -923,10 +945,29 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(25));
             }
         });
-        let err = read_line_until(&server, 64, std::time::Instant::now() + Duration::from_millis(60)).unwrap_err();
+        let deadline = std::time::Instant::now() + Duration::from_millis(60);
+        let err = read_message(UntilDeadline { stream: &server, deadline }, 64).unwrap_err();
         assert!(matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock), "{err:?}");
         drop(server);
         let _ = drip.join();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn a_read_interrupted_by_a_signal_is_retried() {
+        use std::io::Read as _;
+        /// Every other read is interrupted; the rest give one byte.
+        struct Interrupted {
+            left: &'static [u8],
+            signal: bool,
+        }
+        impl std::io::Read for Interrupted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.signal = !self.signal;
+                if self.signal { Err(std::io::ErrorKind::Interrupted.into()) } else { self.left.read(&mut buf[..1]) }
+            }
+        }
+        assert_eq!(read_message(Interrupted { left: b"ok\n", signal: false }, 16).unwrap(), "ok\n");
     }
 }

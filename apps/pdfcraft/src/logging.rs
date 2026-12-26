@@ -146,8 +146,8 @@ pub fn rotate(dir: &Path) -> std::io::Result<(PathBuf, File)> {
 }
 
 /// Escape terminal control characters (`\r`, ESC, C0/DEL/C1) so untrusted PDF fields or file
-/// names cannot spoof log entries or inject ANSI sequences; tabs and (for multi-line panic
-/// backtraces) newlines in messages are preserved.
+/// names cannot inject ANSI sequences; tabs and (for multi-line panic backtraces) newlines in
+/// messages are preserved.
 fn sanitize_log_text(s: &str, allow_newline: bool) -> std::borrow::Cow<'_, str> {
     let bad = |c: char| c.is_control() && c != '\t' && !(allow_newline && c == '\n');
     if !s.chars().any(bad) {
@@ -164,12 +164,13 @@ fn sanitize_log_text(s: &str, allow_newline: bool) -> std::borrow::Cow<'_, str> 
     std::borrow::Cow::Owned(out)
 }
 
-/// One formatted log line: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`.
+/// One formatted record: `<timestamp> <LEVEL> [<thread>] <target>: <message>\n`. The further lines
+/// of a message are indented, so a file name with a newline in it can't pass for another record.
 pub fn format_line(ts: &str, level: log::Level, thread: &str, target: &str, message: &str) -> String {
     let message = message.strip_suffix('\n').unwrap_or(message);
     let thread = sanitize_log_text(thread, false);
     let target = sanitize_log_text(target, false);
-    let message = sanitize_log_text(message, true);
+    let message = sanitize_log_text(message, true).replace('\n', "\n    ");
     format!("{ts} {level:<5} [{thread}] {target}: {message}\n")
 }
 
@@ -428,7 +429,13 @@ mod tests {
             "2026-10-08T07:59:17.728Z WARN  [main] pdfcraft_ui_egui::recovery: autosave failed: disk full\n"
         );
         // A multi-line message (a panic with a backtrace) keeps its lines; the record still ends in one newline.
-        assert!(format_line("t", log::Level::Error, "w", "x", "a\nb\n").ends_with("x: a\nb\n"));
+        assert_eq!(format_line("t", log::Level::Error, "w", "x", "a\nb\n"), "t ERROR [w] x: a\n    b\n");
+        // Its further lines are indented: a file name can't write a line that looks like a record.
+        let forged = "a\n2026-12-27T00:00:00.000Z ERROR [main] pdfcraft: forged.pdf";
+        assert_eq!(
+            format_line("t", log::Level::Info, "main", "pdfcraft", forged),
+            "t INFO  [main] pdfcraft: a\n    2026-12-27T00:00:00.000Z ERROR [main] pdfcraft: forged.pdf\n"
+        );
         // Terminal escapes, CR and C1 controls are escaped; newlines are escaped in thread/target but tabs stay.
         let escaped = format_line("t", log::Level::Warn, "th\n1", "mod\r2", "ok\t\x1b[31mred\r\u{009b}end\n");
         assert_eq!(escaped, "t WARN  [th\\n1] mod\\r2: ok\t\\u{1b}[31mred\\r\\u{9b}end\n");

@@ -164,6 +164,11 @@ mod tests {
             assert!(parsed.control_file.is_none(), "{bad:?}");
             assert!(!parsed.may_hand_off(), "{bad:?}");
         }
+        let good = parse(&["--control", "control.json", "first.pdf"]);
+        assert_eq!(good.control_file.as_deref(), Some("control.json"));
+        assert!(good.error.is_none());
+        assert_eq!(good.files, ["first.pdf"]);
+
         let end = parse(&["--", "--report.pdf", "--version"]);
         assert!(end.error.is_none() && !end.version);
         assert_eq!(end.files, ["--report.pdf", "--version"]);

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static STAGING_ID: AtomicU64 = AtomicU64::new(0);
 /// Maximum size of a legacy `app.ron` preferences file migrated to XDG config.
-const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SETTINGS_BYTES: u64 = 16 << 20;
 
 pub fn directory(
     xdg: bool,
@@ -29,36 +29,18 @@ pub fn directory(
     }
     create_private_directory(&preferred)?;
     if let Some(source) = legacy.map(|p| p.join("app.ron")) {
-        match std::fs::symlink_metadata(&source) {
-            Ok(at_path) if !at_path.file_type().is_file() => {
+        // Links are followed, as dotfile managers make them. The type is checked before opening,
+        // since opening a FIFO waits for a writer, and `migrate` checks the opened file again.
+        match std::fs::metadata(&source) {
+            Ok(meta) if !meta.is_file() => {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings is not a regular file"));
             }
-            Ok(at_path) => {
-                let mut file = std::fs::File::open(&source)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt as _;
-                    let opened = file.metadata()?;
-                    check_opened_settings(opened.file_type().is_file(), (opened.dev(), opened.ino()), (at_path.dev(), at_path.ino()))?;
-                }
-                #[cfg(not(unix))]
-                let _ = at_path;
-                migrate(&mut file, &preferred, &target)?;
-            }
+            Ok(_) => migrate(&mut std::fs::File::open(&source)?, &preferred, &target)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
     Ok(Some(preferred))
-}
-
-/// Verify that the opened legacy settings handle still refers to the regular file checked at the path.
-#[cfg(any(test, unix))]
-fn check_opened_settings(opened_is_file: bool, opened_id: (u64, u64), path_id: (u64, u64)) -> std::io::Result<()> {
-    if !opened_is_file || opened_id != path_id {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings was replaced while being opened"));
-    }
-    Ok(())
 }
 
 /// Create private configuration directories without changing existing directory permissions.
@@ -213,28 +195,43 @@ mod tests {
         migrate_bounded(&mut std::fs::File::open(&exact).unwrap(), &config, &target, 16).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"0123456789abcdef");
 
-        // A non-regular legacy entry (directory or Unix symlink) is refused before opening.
+        // A non-regular legacy entry is refused.
         let bad_data = f.0.join("bad-data");
         std::fs::create_dir_all(bad_data.join("app.ron")).unwrap();
         let err = directory(true, None, Some(bad_data), Some(f.0.join("cfg2")), None).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
-        assert!(check_opened_settings(true, (1, 2), (1, 2)).is_ok());
-        assert_eq!(check_opened_settings(false, (1, 2), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(check_opened_settings(true, (1, 3), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-        assert_eq!(check_opened_settings(true, (2, 2), (1, 2)).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-
         #[cfg(unix)]
         {
-            let link_data = f.0.join("link-data");
-            std::fs::create_dir_all(&link_data).unwrap();
-            std::os::unix::fs::symlink(&exact, link_data.join("app.ron")).unwrap();
-            let err = directory(true, None, Some(link_data), Some(f.0.join("cfg3")), None).unwrap_err();
+            // A special file is refused without opening it: opening a socket fails with another
+            // error, and opening a FIFO would wait for a writer.
+            let special = f.0.join("s");
+            std::fs::create_dir_all(&special).unwrap();
+            let _socket = std::os::unix::net::UnixListener::bind(special.join("app.ron")).unwrap();
+            let err = directory(true, None, Some(special), Some(f.0.join("cfg3")), None).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
             let mut dir_file = std::fs::File::open(&f.0).unwrap();
             let err = migrate_bounded(&mut dir_file, &config, &f.0.join("never.ron"), 16).unwrap_err();
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_follows_a_link_to_the_preferences_and_leaves_it_in_place() {
+        let f = Fixture::new();
+        let data = f.0.join("data");
+        let kept = f.0.join("dotfiles.ron");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&kept, b"(theme:Dark)").unwrap();
+        std::os::unix::fs::symlink(&kept, data.join("app.ron")).unwrap();
+        let selected = directory(true, None, Some(data.clone()), Some(f.0.join("config")), None).unwrap().unwrap();
+        assert_eq!(selected, f.0.join("config/pdfcraft"));
+        let copy = selected.join("app.ron");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"(theme:Dark)");
+        assert!(std::fs::symlink_metadata(&copy).unwrap().is_file(), "a copy, not a link");
+        assert!(std::fs::symlink_metadata(data.join("app.ron")).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&kept).unwrap(), b"(theme:Dark)");
     }
 
     #[test]
