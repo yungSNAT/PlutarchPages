@@ -35,10 +35,15 @@ impl Layouter<'_> {
         // doesn't fit here can turn out so. The item count goes back with the items taken off the
         // page; the measurement budget doesn't, as that work was done. (A text field draws no
         // picture, so the picture budget is untouched.)
-        let undo = (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items));
+        let undo = (splits && y + h > rect.bottom() + 0.01).then_some((self.fields, self.items));
+        if undo.is_some() {
+            self.name_undo = Some(Vec::new());
+        }
         self.leaves.clear();
         self.field_border = None;
-        self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib)?;
+        let drawn_res = self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib);
+        let name_log = self.name_undo.take();
+        drawn_res?;
         let border_items = self.field_border.take();
         let page_h = self.pages.last().map_or(f64::INFINITY, |p| p.height);
         // What was drawn, when it is lower than the block's own height says (content that
@@ -58,15 +63,28 @@ impl Layouter<'_> {
             return Ok(());
         }
         let Some(som) = (if splits { self.splittable_widget_since(first, rect.bottom() - self.frames_bottom()) } else { None }) else {
-            if let Some((fields, names, taken, items)) = undo {
+            if let Some((fields, items)) = undo {
                 // Not split after all (a value, or no room for a line of it here): undone, and
                 // placed as before, moving to the next content area whole.
                 if let Some(p) = self.pages.last_mut() {
                     p.items.truncate(first);
                 }
                 self.fields = fields;
-                self.names = names;
-                self.taken = taken;
+                if let Some(entries) = name_log {
+                    for (taken_name, prev_count) in entries.into_iter().rev() {
+                        self.taken.remove(&taken_name);
+                        if let Some((base, prev)) = prev_count {
+                            match prev {
+                                Some(n) => {
+                                    self.names.insert(base, n);
+                                }
+                                None => {
+                                    self.names.remove(&base);
+                                }
+                            }
+                        }
+                    }
+                }
                 self.items = items;
                 self.leaves.clear();
                 return self.place_block(node, x, (w, h), ctx, depth, sib, false);
@@ -547,6 +565,7 @@ mod flow_cov_tests {
             cur: None,
             names: HashMap::new(),
             taken: HashSet::new(),
+            name_undo: None,
             template_names: HashSet::new(),
             values: HashMap::new(),
             warnings: Vec::new(),
@@ -671,5 +690,28 @@ mod flow_cov_tests {
         });
         l.split_block(0, 0.0, 900.0, true).unwrap();
         assert!(l.pages.len() >= 2);
+
+        // Undone tentative draws of repeated splittable fields restore both `taken` and `names`
+        // (both `None` -> remove and `Some(n)` -> re-insert), keeping sequential widget names.
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f" layout="tb">
+                <pageSet><pageArea name="p" w="200pt" h="80pt"><contentArea w="200pt" h="65pt"/></pageArea></pageSet>
+                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
+                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
+                <field name="notes" w="180pt" h="60pt"><ui><textEdit multiLine="1"/></ui></field>
+            </subform>
+        </template>"#;
+        let (tpl_undo, _) = parse(xml).unwrap();
+        let form_undo = layout(&tpl_undo, None).unwrap();
+        let widget_names: Vec<&str> = form_undo
+            .pages
+            .iter()
+            .flat_map(|p| p.items.iter())
+            .filter_map(|i| match i {
+                Item::Widget(w) => Some(w.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widget_names, vec!["notes", "notes_2", "notes_3"]);
     }
 }

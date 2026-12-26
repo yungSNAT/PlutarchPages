@@ -159,6 +159,10 @@ struct Splitting {
     pieces: Vec<(usize, usize, Rect)>,
 }
 
+/// One field-name allocation recorded during a tentative splittable-field draw: the inserted
+/// `taken` name and, when `names` was touched, the `(base, previous_count)` to restore on undo.
+type NameUndo = (String, Option<(String, Option<usize>)>);
+
 struct Layouter<'t> {
     tpl: &'t Template,
     data: Option<&'t DataNode>,
@@ -170,6 +174,8 @@ struct Layouter<'t> {
     names: HashMap<String, usize>,
     /// Every PDF field name handed out so far.
     taken: HashSet<String>,
+    /// Undo log for tentative splittable-field draws (`place_block`), avoiding O(F^2) map clones.
+    name_undo: Option<Vec<NameUndo>>,
     /// The names the template's fields, groups and groups' members take as written
     /// ([`common::collect_names`]), which a made-up `_2`, `_3` name must not take.
     template_names: HashSet<String>,
@@ -264,6 +270,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         cur: None,
         names: HashMap::new(),
         taken: HashSet::new(),
+        name_undo: None,
         template_names,
         values,
         warnings: Vec::new(),

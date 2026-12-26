@@ -378,6 +378,7 @@ mod cov_tests {
             cur: None,
             names: HashMap::new(),
             taken: HashSet::new(),
+            name_undo: None,
             template_names: HashSet::new(),
             values: HashMap::new(),
             warnings: Vec::new(),

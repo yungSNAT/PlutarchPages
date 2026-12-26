@@ -52,6 +52,8 @@ enum NodeKind {
         attrs: Vec<AttrData>,
         /// Nearest `Document::ns_frames` entry holding in-scope `xmlns` declarations.
         ns_frame: Option<usize>,
+        /// Whether `ns_frame` holds declarations written directly on this element.
+        own_ns: bool,
         range: Range<usize>,
     },
     Text(String),
@@ -193,6 +195,11 @@ impl Document {
     }
 
     pub(crate) fn parse_with_options(text: &str, options: ParsingOptions) -> Result<Self, String> {
+        let default_attrs = craft_xml::Options::default().limits.max_attrs_total;
+        Self::parse_with_limits(text, options, default_attrs)
+    }
+
+    fn parse_with_limits(text: &str, options: ParsingOptions, max_attrs_total: usize) -> Result<Self, String> {
         let mut opts = craft_xml::Options {
             strict: true,
             doctype: if options.allow_dtd { craft_xml::Doctype::Ignore } else { craft_xml::Doctype::Reject },
@@ -200,6 +207,7 @@ impl Document {
         };
         opts.limits.max_nodes = options.nodes_limit as usize;
         opts.limits.max_depth = crate::MAX_XML_DEPTH;
+        opts.limits.max_attrs_total = max_attrs_total;
 
         let mut events = opts.events(text.as_bytes());
         let mut nodes: Vec<NodeData> = Vec::new();
@@ -209,6 +217,7 @@ impl Document {
         let mut scope_keys: Vec<Arc<str>> = Vec::new();
         let mut root: Option<usize> = None;
         let mut names: HashSet<Arc<str>> = HashSet::new();
+        let mut total_attrs = 0usize;
 
         while let Some(ev) = events.next().map_err(|e| e.to_string())? {
             let span = events.span();
@@ -216,6 +225,10 @@ impl Document {
                 craft_xml::Event::Start { name, attrs } => {
                     if nodes.len() >= options.nodes_limit as usize {
                         return Err("nodes limit reached".to_string());
+                    }
+                    total_attrs = total_attrs.saturating_add(attrs.len());
+                    if total_attrs > max_attrs_total {
+                        return Err("attributes limit reached".to_string());
                     }
                     let scope_mark = scope_keys.len();
                     let mut declared: Vec<(Arc<str>, Arc<str>)> = Vec::new();
@@ -241,12 +254,13 @@ impl Document {
                         el_attrs.push(AttrData { ns: ans, name: al.to_string(), value: v });
                     }
                     let parent_frame = open.last().and_then(|e| e.ns_frame);
-                    let ns_frame = if declared.is_empty() {
-                        parent_frame
-                    } else {
+                    let own_ns = !declared.is_empty();
+                    let ns_frame = if own_ns {
                         let idx = ns_frames.len();
                         ns_frames.push(NsFrame { parent: parent_frame, declared });
                         Some(idx)
+                    } else {
+                        parent_frame
                     };
                     let id = nodes.len();
                     nodes.push(NodeData {
@@ -255,6 +269,7 @@ impl Document {
                             name: intern(&mut names, el_local),
                             attrs: el_attrs,
                             ns_frame,
+                            own_ns,
                             range: span.start..span.end,
                         },
                         children: Vec::new(),
@@ -370,6 +385,15 @@ impl<'a> Node<'a> {
             NodeKind::Text(_) => &[],
         };
         attrs.iter().map(|attr| Attribute { attr })
+    }
+
+    /// Namespace bindings declared directly on this element (not merely inherited).
+    pub(crate) fn own_namespaces(&self) -> impl Iterator<Item = (Option<&'a str>, &'a str)> + use<'a> {
+        let declared = match &self.doc.nodes[self.id].kind {
+            NodeKind::Element { ns_frame: Some(idx), own_ns: true, .. } => self.doc.ns_frames[*idx].declared.as_slice(),
+            _ => &[],
+        };
+        declared.iter().map(|(p, u)| ((!p.is_empty()).then_some(p.as_ref()), u.as_ref()))
     }
 
     pub(crate) fn namespaces(&self) -> impl ExactSizeIterator<Item = Namespace<'a>> + use<'a> {
@@ -490,6 +514,17 @@ mod cov_tests {
         // nodes_limit hit on a text node returns Err.
         let opts = ParsingOptions { allow_dtd: false, nodes_limit: 1 };
         assert!(Document::parse_with_options("<a>hi</a>", opts).is_err());
+
+        // max_attrs_total bounds cumulative attributes across elements.
+        let xml = "<r a=\"1\" b=\"2\"><c d=\"3\"/></r>";
+        assert!(Document::parse_with_limits(xml, ParsingOptions::default(), 3).is_ok());
+        assert!(Document::parse_with_limits(xml, ParsingOptions::default(), 2).is_err());
+
+        // own_namespaces reports only declarations written on the element itself.
+        let child = root.children().find(|c| c.is_element()).unwrap();
+        assert_eq!(root.own_namespaces().collect::<Vec<_>>(), vec![(Some("a"), "http://example.com/a")]);
+        assert!(child.own_namespaces().next().is_none());
+        assert!(text.own_namespaces().next().is_none());
 
         // resolve_ns handles the reserved xmlns prefix.
         assert_eq!(super::resolve_ns(&std::collections::HashMap::new(), "xmlns", true).unwrap().as_deref(), Some(XMLNS_NS));

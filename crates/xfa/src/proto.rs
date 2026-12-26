@@ -351,9 +351,12 @@ impl<'a> Writer<'a> {
     /// element, by prefix, and return the scope inside it: the nearest layer's binding of a prefix
     /// wins, and a prefix bound around the element to another URI is bound again here (an XHTML
     /// `body` inside a template whose default namespace is XFA's).
-    fn namespaces(&mut self, layers: &[Node<'a>], scope: &Scope<'a>) -> Scope<'a> {
+    fn namespaces(&mut self, layers: &[Node<'a>], scope: &Scope<'a>, no_default: bool) -> Scope<'a> {
         let mut inner: Scope<'a> = scope.clone();
         let mut decided: HashSet<Option<&'a str>> = HashSet::new();
+        if no_default {
+            decided.insert(None);
+        }
         for layer in layers {
             for ns in layer.namespaces() {
                 let (name, uri) = (ns.name(), ns.uri());
@@ -474,7 +477,7 @@ impl<'a> Writer<'a> {
         let qname = format!("{}{tag}", prefix(top, top.tag_name().namespace()));
         self.out.push('<');
         self.out.push_str(&qname);
-        let mut inner = self.namespaces(&layers, scope);
+        let mut inner = self.namespaces(&layers, scope, top.tag_name().namespace().is_none());
         // An element in no namespace inside a default namespace undeclares it.
         if top.tag_name().namespace().is_none() && inner.get(&None).is_some_and(|u| !u.is_empty()) {
             self.out.push_str(" xmlns=\"\"");
@@ -620,5 +623,19 @@ mod cov_tests {
         let (out_shared, warns_shared) = expand(doc_shared.root_element());
         assert!(out_shared.is_some());
         assert!(warns_shared.is_empty(), "{warns_shared:?}");
+
+        // A child that unbinds the default namespace (`xmlns=""`) while inheriting from a namespaced
+        // prototype emits only one `xmlns=""` and reparses cleanly.
+        let unbind = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <proto>
+                <subform id="p" xmlns="http://proto.example" w="10pt"/>
+            </proto>
+            <subform><subform xmlns="" use="#p"/></subform>
+        </template>"##;
+        let doc_unbind = crate::xml::Document::parse(unbind).unwrap();
+        let (out_unbind, warns_unbind) = expand(doc_unbind.root_element());
+        let expanded_unbind = out_unbind.unwrap();
+        assert!(warns_unbind.is_empty(), "{warns_unbind:?}");
+        assert!(crate::xml::Document::parse(&expanded_unbind).is_ok(), "{expanded_unbind}");
     }
 }

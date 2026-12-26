@@ -93,9 +93,12 @@ fn text_of(n: XmlNode) -> String {
         if d.is_text()
             && let Some(t) = d.text()
         {
-            s.push_str(t);
-            if s.len() > MAX_TEXT {
-                s.truncate(s.char_indices().take_while(|(i, _)| *i < MAX_TEXT).last().map_or(0, |(i, c)| i + c.len_utf8()));
+            let room = MAX_TEXT.saturating_sub(s.len());
+            if t.len() <= room {
+                s.push_str(t);
+            } else {
+                let cut = t.char_indices().take_while(|(i, c)| i + c.len_utf8() <= room).last().map_or(0, |(i, c)| i + c.len_utf8());
+                s.push_str(t.get(..cut).unwrap_or_default());
                 break;
             }
         }
@@ -1315,10 +1318,19 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         apply_saved_state(&mut root_sf.children, saved_root, 0);
     }
     let mut page_roles = Vec::new();
-    let root_node = [Node::Subform(Box::new(root_sf.clone()))];
-    collect_page_roles(&root_node, &mut page_roles, 0);
+    collect_page_roles(&root_sf.children, &mut page_roles, 1);
+    if let Some(ps) = &root_sf.page_set {
+        for a in &ps.areas {
+            collect_page_roles(&a.items, &mut page_roles, 1);
+        }
+    }
     let mut embedded = std::collections::BTreeSet::new();
-    collect_embedded(&root_node, &mut embedded, 0);
+    collect_embedded(&root_sf.children, &mut embedded, 1);
+    if let Some(ps) = &root_sf.page_set {
+        for a in &ps.areas {
+            collect_embedded(&a.items, &mut embedded, 1);
+        }
+    }
     let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
     let paths = crate::data::fields_with_ids(&tpl)
         .into_iter()
@@ -1348,6 +1360,12 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
     if depth > MAX_DEPTH {
         return;
     }
+    let mut by_name: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, n) in nodes.iter().enumerate() {
+        if let Some(name) = n.common().name.as_deref() {
+            by_name.entry(name.to_string()).or_default().push(i);
+        }
+    }
     let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for c in saved.children().filter(|c| c.is_element()) {
         if !matches!(c.tag_name().name(), "subform" | "subformSet" | "area" | "field" | "draw" | "exclGroup") {
@@ -1359,9 +1377,8 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
             *k += 1;
             *k - 1
         };
-        let same: Vec<usize> = nodes.iter().enumerate().filter(|(_, n)| n.common().name.as_deref() == Some(name)).map(|(i, _)| i).collect();
         // More saved objects of the name than the template has: further instances.
-        let Some(target) = same.get(nth).copied().and_then(|i| nodes.get_mut(i)) else { continue };
+        let Some(target) = by_name.get(name).and_then(|v| v.get(nth)).copied().and_then(|i| nodes.get_mut(i)) else { continue };
         let presence = c.attribute("presence").map(|p| Presence::parse(Some(p)));
         match target {
             Node::Subform(s) => {
@@ -1600,5 +1617,18 @@ mod cov_tests {
         let xdp_raw = template(&format!(r#"<draw name="big2"><value><image transferEncoding="none">{too_big_raw}</image></value></draw>"#));
         let (_, warns_raw) = parse(&xdp_raw).unwrap();
         assert!(warns_raw.iter().any(|w| w.contains("larger than 32 MB")));
+
+        // text_of caps strictly at MAX_TEXT without splitting multi-byte UTF-8 characters.
+        let over_straddle = format!("<t>{}€z</t>", "a".repeat(super::MAX_TEXT - 1));
+        let doc_straddle = crate::xml::Document::parse(&over_straddle).unwrap();
+        let out_straddle = super::text_of(doc_straddle.root_element());
+        assert_eq!(out_straddle.len(), super::MAX_TEXT - 1);
+        assert!(out_straddle.ends_with('a'));
+
+        let over_exact = format!("<t>{}€z</t>", "a".repeat(super::MAX_TEXT - 3));
+        let doc_exact = crate::xml::Document::parse(&over_exact).unwrap();
+        let out_exact = super::text_of(doc_exact.root_element());
+        assert_eq!(out_exact.len(), super::MAX_TEXT);
+        assert!(out_exact.ends_with('€'));
     }
 }
