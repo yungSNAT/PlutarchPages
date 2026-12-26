@@ -427,6 +427,8 @@ mod tests {
         assert_eq!(identifier(r#"<root foo:bar="1"/>"#, PDFA_ID, "part"), None);
         // `xml_limits_ok` skips CDATA and `<!...>` declarations.
         assert!(xml_limits_ok("<!DOCTYPE root><root><![CDATA[x]]></root>"));
+        // Trailing bare token in `<?xpacket ...?>` hits the no-separator arm cleanly.
+        assert!(!packet_header_has_forbidden_attr(r#"<?xpacket begin="" stray?>"#));
 
         // `packet` emits Author, Subject, Keywords and Creator from trailer /Info.
         let mut out = b"%PDF-1.7\n".to_vec();
