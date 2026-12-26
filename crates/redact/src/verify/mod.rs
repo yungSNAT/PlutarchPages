@@ -74,6 +74,42 @@ mod util;
 
 pub(crate) use extract::{bbox_of, matrix_of};
 pub use snapshot::Snapshot;
+
+/// Unclipped page-content hits and fail-closed unread pages found by [`page_contents_hold`].
+#[derive(Default)]
+pub(crate) struct PageContentHits {
+    pub(crate) hits: Vec<(ObjRef, usize)>,
+    pub(crate) unread: Vec<(ObjRef, usize)>,
+}
+
+/// Pages whose unclipped content (including off-`/CropBox` margins, clipped runs, invoked Form
+/// XObjects, tiling patterns, soft masks and annotation appearances) contains `pattern` (matched
+/// case-sensitively and whitespace-blind across decoded text and raw character codes), together
+/// with pages whose content could not be read or decoded in full (fail-closed, including
+/// undecodable streams and opaque composite fonts lacking a usable `/ToUnicode` map).
+#[must_use]
+pub(crate) fn page_contents_hold(doc: &pdfcraft_cos::Document, pattern: &str) -> PageContentHits {
+    let needle = util::squash(pattern);
+    if needle.is_empty() {
+        return PageContentHits::default();
+    }
+    let ctx = util::Ctx::new(std::collections::HashSet::new());
+    let mut out = PageContentHits::default();
+    for (i, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let Ok(extracted) = extract::extract_page(doc, &page.dict, &ctx, &[]) else {
+            out.unread.push((page.obj, i));
+            continue;
+        };
+        if extracted.text.contains(&needle) || extracted.raw.contains(&needle) {
+            out.hits.push((page.obj, i));
+        }
+        if extracted.undecodable_ops != 0 {
+            out.unread.push((page.obj, i));
+        }
+    }
+    out
+}
+
 /// What the proof established for one region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
