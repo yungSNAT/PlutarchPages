@@ -1092,6 +1092,23 @@ mod cov_tests {
         assert!(!reading_lines(&doc2, 0).expect("rl").0.is_empty());
     }
 
+    fn attach_single_page(doc: &mut Document, res: Dict, contents: Object) {
+        let p = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+            (b"Resources".to_vec(), Object::Dict(res)),
+            (b"Contents".to_vec(), contents),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
+        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+    }
+
     #[test]
     fn form_call_non_stream_and_unchanged_visual_indic_reading_lines() {
         let non_stream = super::FormCall {
@@ -1117,23 +1134,35 @@ mod cov_tests {
         ]);
         let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"BT /F1 12 Tf 10 100 Td (A) Tj ET".to_vec())));
         let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(indic))])))]);
-        let p = doc.add(Object::Dict(Dict::from_iter([
-            (b"Type".to_vec(), Object::name("Page")),
-            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
-            (b"Resources".to_vec(), Object::Dict(res)),
-            (b"Contents".to_vec(), Object::Ref(s)),
-        ])));
-        let pages = doc.add(Object::Dict(Dict::from_iter([
-            (b"Type".to_vec(), Object::name("Pages")),
-            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(p)])),
-            (b"Count".to_vec(), Object::Int(1)),
-        ])));
-        doc.update_dict(p, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).expect("parent");
-        let cat = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
-        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(cat));
+        attach_single_page(&mut doc, res, Object::Ref(s));
         let (lines, _) = reading_lines(&doc, 0).expect("reading");
         assert_eq!(lines.len(), 1);
         assert!(lines[0].visual_order);
         assert_eq!(lines[0].text, "\u{0915}");
+    }
+
+    #[test]
+    fn add_shown_join_reach_and_ocr_gap_boundaries() {
+        let courier_lines = |content: &[u8]| {
+            let mut doc = Document::new_empty();
+            let font = Dict::from_iter([
+                (b"Type".to_vec(), Object::name("Font")),
+                (b"Subtype".to_vec(), Object::name("Type1")),
+                (b"BaseFont".to_vec(), Object::name("Courier")),
+            ]);
+            let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), content.to_vec())));
+            let res = Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))])))]);
+            attach_single_page(&mut doc, res, Object::Ref(s));
+            text_lines(&doc, 0).expect("text_lines")
+        };
+
+        // Courier at 10pt has exact 6.0pt glyph advance: gap = 20.0 (2.0 * size) joins within
+        // one BT..ET (reach 3.0) and splits across separate BT..ET blocks (reach 1.5).
+        assert_eq!(courier_lines(b"BT /F1 10 Tf 10 100 Td (a) Tj 26 0 Td (b) Tj ET").len(), 1);
+        assert_eq!(courier_lines(b"BT /F1 10 Tf 10 100 Td (a) Tj ET BT /F1 10 Tf 36 100 Td (b) Tj ET").len(), 2);
+
+        // Invisible OCR (3 Tr) joins strictly below 0.6 * size (6.0pt) and splits at exact 6.0pt.
+        assert_eq!(courier_lines(b"BT /F1 10 Tf 3 Tr 10 100 Td (a) Tj 11 0 Td (b) Tj ET").len(), 1);
+        assert_eq!(courier_lines(b"BT /F1 10 Tf 3 Tr 10 100 Td (a) Tj 12 0 Td (b) Tj ET").len(), 2);
     }
 }

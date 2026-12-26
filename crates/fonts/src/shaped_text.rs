@@ -642,6 +642,7 @@ mod tests {
         assert!(if has_thai { fallback_w > 0.0 } else { fallback_w == 30.0 }, "fallback_width={fallback_w}");
         assert_eq!(first_undrawable("ok\nชื่อ น้ำ"), if has_thai { None } else { Some('ช') });
         assert_eq!(thai_refusal("ok\nน้ำ").map(|m| m.contains("CRAFT_FONTS_DIR")), (!has_thai).then_some(true));
+        assert!(thai_refusal("ok\n\u{0E00}").is_some(), "unshapeable Thai code point is refused");
         let true = has_thai else { return };
         assert_eq!((first_undrawable("ชื่อ: น้ำ\nOK"), thai_refusal("ชื่อ: น้ำ")), (None, None));
         assert_eq!(first_undrawable("น้ำ ☃"), Some('☃'));

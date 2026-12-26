@@ -407,4 +407,12 @@ mod expand_tests {
         let hf = HeaderFooter { text: ["H".into(), String::new(), String::new(), String::new(), String::new(), String::new()], ..Default::default() };
         assert!(shrink_matrix(&hf, (612.0, 792.0), [0.0; 6]).is_err());
     }
+
+    #[test]
+    fn empty_mark_text_draws_thai_via_plain_latin_fallback() {
+        let mut out = Vec::new();
+        let mut current = None;
+        MarkText::default().show(&mut out, "ก", 10.0, 20.0, 12.0, "F1", |_| 0.0, &mut current);
+        assert!(std::str::from_utf8(&out).expect("utf8").contains("(?) Tj"), "expected plain Latin fallback");
+    }
 }
