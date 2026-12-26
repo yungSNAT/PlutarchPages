@@ -284,6 +284,8 @@ pub const WORDINGS: &[&str] = &[
     "A form field performs an action (A)",
     "A real number is outside ±32767",
     "A string is longer than 65535 bytes",
+    "Content nests graphics state (q/Q) deeper than 28 levels",
+    "The XMP packet header uses a forbidden bytes or encoding attribute",
 ];
 
 /// What a document declares (the Standards panel).
