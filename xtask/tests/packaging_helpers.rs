@@ -41,3 +41,8 @@ fn windows_packager_unit_tests_pass() {
 fn windows_checks_unit_tests_pass() {
     run_unit_tests("packaging/windows/win_checks.rs", "win_checks");
 }
+
+#[test]
+fn release_publisher_unit_tests_pass() {
+    run_unit_tests("packaging/release_publish.rs", "release_publish");
+}
