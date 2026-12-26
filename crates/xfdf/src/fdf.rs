@@ -705,6 +705,12 @@ mod cov_tests {
         assert_eq!(items[2], Object::Null);
         assert_eq!(items[3], Object::Int(7));
         assert_eq!(items[4], Object::Int(7));
+
+        let mut chain = src.add(Object::Int(7));
+        for _ in 0..=MAX_COPY_DEPTH {
+            chain = src.add(Object::Ref(chain));
+        }
+        assert!(matches!(deep(&src, &mut target, &Object::Ref(chain), 0, &mut HashSet::new(), &mut budget), Err(DataError::Malformed(_))));
     }
 
     #[test]
