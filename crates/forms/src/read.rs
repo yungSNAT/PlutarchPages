@@ -8,18 +8,32 @@ const MAX_LAYER_STATE: usize = 1024;
 #[derive(Default)]
 struct ButtonPages {
     refs: Vec<ObjRef>,
-    lookups: usize,
+    direct: [Option<(ObjRef, Option<usize>)>; 8],
+    tried_index: bool,
     numbers: std::collections::HashMap<ObjRef, usize>,
 }
 
 impl ButtonPages {
     fn number(&mut self, target: ObjRef) -> Option<usize> {
-        const DIRECT_SCANS: usize = 8;
-        self.lookups = self.lookups.saturating_add(1);
-        // Try once. If reservation fails, keep scanning the original page list.
-        if self.lookups == DIRECT_SCANS + 1 && self.numbers.try_reserve(self.refs.len()).is_ok() {
-            for (i, &page) in self.refs.iter().enumerate() {
-                self.numbers.entry(page).or_insert(i);
+        if !self.tried_index {
+            // A form can repeat the same destination, including a broken one, on every page.
+            for slot in &mut self.direct {
+                match *slot {
+                    Some((page, number)) if page == target => return number,
+                    Some(_) => continue,
+                    None => {
+                        let number = self.refs.iter().position(|p| *p == target);
+                        *slot = Some((target, number));
+                        return number;
+                    }
+                }
+            }
+            // Try once. If reservation fails, keep scanning the original page list.
+            self.tried_index = true;
+            if self.numbers.try_reserve(self.refs.len()).is_ok() {
+                for (i, &page) in self.refs.iter().enumerate() {
+                    self.numbers.entry(page).or_insert(i);
+                }
             }
         }
         if self.numbers.is_empty() { self.refs.iter().position(|p| *p == target) } else { self.numbers.get(&target).copied() }
@@ -843,17 +857,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn button_pages_index_only_after_eight_scans_and_keep_the_first_match() {
+    fn button_pages_index_only_after_eight_distinct_targets_and_keep_the_first_match() {
         let first = ObjRef::new(3, 0);
         let last = ObjRef::new(3, 1);
         let missing = ObjRef::new(3, 2);
         let mut pages = ButtonPages { refs: vec![first, last, first], ..Default::default() };
-        for target in [first, last, missing, last, first, missing, first, last] {
-            assert_eq!(pages.number(target), pages.refs.iter().position(|&p| p == target));
+        for _ in 0..12 {
+            assert_eq!(pages.number(first), Some(0));
+            assert_eq!(pages.number(last), Some(1));
+            assert_eq!(pages.number(missing), None);
         }
+        for id in 4..9 {
+            assert_eq!(pages.number(ObjRef::new(id, 0)), None);
+        }
+        assert_eq!(pages.number(first), Some(0));
+        assert!(!pages.tried_index);
         assert_eq!(pages.numbers.capacity(), 0);
-        assert_eq!(pages.number(missing), None);
+        assert_eq!(pages.number(ObjRef::new(9, 0)), None);
         assert_eq!(pages.numbers.len(), 2);
+        assert_eq!(pages.number(missing), None);
         assert_eq!(pages.number(first), Some(0));
         assert_eq!(pages.number(last), Some(1));
 
@@ -950,7 +972,7 @@ mod tests {
             btn.set(b"A".to_vec(), Object::Dict(goto.clone()));
             assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), None);
         }
-        assert_eq!(pages.lookups, 0);
+        assert!(pages.direct[0].is_none());
         goto.set(b"D".to_vec(), Object::Array(vec![Object::Ref(p0), Object::name("Fit")]));
         btn.set(b"A".to_vec(), Object::Dict(goto));
         assert_eq!(button_action(&doc, &btn, &[], &mut budget, &mut pages), Some(af::ButtonAction::GoTo(0)));
