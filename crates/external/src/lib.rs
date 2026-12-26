@@ -595,12 +595,7 @@ fn office_version_with_timeout(soffice: &Path, timeout: Duration) -> Result<(u32
     cmd.stdout(out);
     let mut child = supervise::spawn_with_stdout(cmd, "LibreOffice").map_err(|e| ExternalError::Unavailable(e.to_string()))?;
     let ended = supervise::wait(&mut child, Instant::now() + timeout, &AtomicBool::new(false), || false);
-    let mut version_bytes = Vec::new();
-    if let Ok(file) = open_result(&out_path)
-        && file.metadata().is_ok_and(|m| m.file_type().is_file())
-    {
-        let _ = file.take(4096).read_to_end(&mut version_bytes);
-    }
+    let version_bytes = read_version_output(&out_path);
     let text = String::from_utf8_lossy(&version_bytes).into_owned();
     let _ = stage.dir.close();
     match ended {
@@ -609,6 +604,17 @@ fn office_version_with_timeout(soffice: &Path, timeout: Duration) -> Result<(u32
         }
         _ => Err(ExternalError::Unavailable("LibreOffice didn't report its version".into())),
     }
+}
+
+/// Read up to 4 KiB of a converter's stdout version file when it is a regular file.
+fn read_version_output(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Ok(file) = open_result(path)
+        && file.metadata().is_ok_and(|m| m.file_type().is_file())
+    {
+        let _ = file.take(4096).read_to_end(&mut out);
+    }
+    out
 }
 
 /// Refuse a LibreOffice older than [`MIN_LIBREOFFICE`]. The answer is remembered per program.
@@ -833,12 +839,16 @@ mod tests {
         let started = Instant::now();
         let r = html_to_pdf(&bloated, "p.html", b"<p>x</p>", &limits, &cancel);
         assert!(matches!(&r, Err(ExternalError::InvalidOutput(m)) if m.contains("larger")) && started.elapsed() < Duration::from_secs(10), "{r:?}");
-        // A FIFO at out.pdf must not block tail() or read_output().
+        // A FIFO at out.pdf must not block tail(), read_output() or read_version_output().
         let fifo = dir.path().join("pipe.pdf");
-        if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
-            assert_eq!(tail(&fifo, 16), None);
-            assert!(matches!(&read_output(&fifo, 1024), Err(ExternalError::InvalidOutput(m)) if m.contains("not a regular file")));
-        }
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert_eq!(tail(&fifo, 16), None);
+        assert!(matches!(&read_output(&fifo, 1024), Err(ExternalError::InvalidOutput(m)) if m.contains("not a regular file")));
+        assert!(read_version_output(&fifo).is_empty());
+        assert!(read_version_output(&dir.path().join("missing.txt")).is_empty());
+        let big_ver = dir.path().join("big-version.txt");
+        std::fs::write(&big_ver, vec![b'v'; 5000]).unwrap();
+        assert_eq!(read_version_output(&big_ver).len(), 4096);
     }
 
     #[test]
