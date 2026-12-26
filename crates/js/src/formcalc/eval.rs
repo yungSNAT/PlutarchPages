@@ -1,8 +1,8 @@
 use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text};
 use super::{
-    CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendant_instances, instances, reset_names, resolve_som,
+    CALLS_TOO_DEEP, Flow, Func, HashMap, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc, TOO_DEEP,
+    XfaEffect, child_named, clip, instances, reset_names, resolve_som,
 };
 
 impl Interp<'_> {
@@ -40,11 +40,7 @@ impl Interp<'_> {
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
-                let mut out = Vec::new();
-                let mut seen = HashSet::new();
-                for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
-                }
+                let out = self.descend(self.nodes_list(&b), name)?;
                 match out.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),
