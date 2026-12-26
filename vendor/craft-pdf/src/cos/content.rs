@@ -231,13 +231,13 @@ impl Iterator for Ops<'_> {
                         *rescanned = rescanned.saturating_add(read);
                         let number = matches!(b, b'+' | b'-' | b'.') || b.is_ascii_digit();
                         if (number && read > MAX_RETRIED_TOKEN)
-                            || (lx.too_deep() && read > 0)
+                            || ((lx.too_deep() || lx.over_budget()) && read > 0)
                             || *rescanned > data.len().saturating_mul(MAX_RESCANS)
                         {
                             // A long unreadable number, an operand nested deeper than the parser
-                            // follows, or any operand once failed ones have read the stream
-                            // MAX_RESCANS times, is skipped whole: retrying from each of its bytes
-                            // would read the rest of it again every time.
+                            // follows or past its node budget, or any operand once failed ones
+                            // have read the stream MAX_RESCANS times, is skipped whole: retrying
+                            // from each of its bytes would read the rest of it again every time.
                             lx.pos = lx.pos.max(at + 1);
                             *skipped += lx.pos - at;
                         } else {
