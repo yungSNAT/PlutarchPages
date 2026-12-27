@@ -373,15 +373,14 @@ impl Automation {
             }));
         }
         let (y, m, d) = self.session.today();
-        let hash = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
         let record = json!({
             "schema": 1,
             "date": format!("{y}-{m:02}-{d:02}"),
-            "before": { "name": before.name, "sha256": hash(before.bytes.as_slice()), "summary": {
+            "before": { "name": before.name, "sha256": review_hash(before.bytes.as_slice()), "summary": {
                 "passed": before_report.count(Status::Passed), "failed": before_report.count(Status::Failed),
                 "manual": before_report.count(Status::Manual), "skipped": before_report.count(Status::Skipped),
             } },
-            "after": { "name": after.name, "sha256": hash(after.bytes.as_slice()), "summary": {
+            "after": { "name": after.name, "sha256": review_hash(after.bytes.as_slice()), "summary": {
                 "passed": after_report.count(Status::Passed), "failed": after_report.count(Status::Failed),
                 "manual": after_report.count(Status::Manual), "skipped": after_report.count(Status::Skipped),
             } },
@@ -538,62 +537,33 @@ impl Automation {
     }
 
     pub(crate) fn accessibility_set_tag_property(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let property_id = a.str("property")?;
         let property = pdfcraft_engine::a11y::TagProperty::from_id(property_id)
             .ok_or_else(|| ToolError::InvalidArgs(format!("unknown tag property {property_id:?}")))?;
         let value = a.opt_str("value")?.map(str::to_owned);
         let id = self.doc(a)?.id;
-        self.session
-            .apply(id, pdfcraft_engine::Edit::SetTagProperty { object: pdfcraft_cos::ObjRef::new(object, generation), property, value })
-            .map_err(failed)?;
+        self.session.apply(id, pdfcraft_engine::Edit::SetTagProperty { object, property, value }).map_err(failed)?;
         self.accessibility_tags(a)
     }
 
     pub(crate) fn accessibility_mark_tag_artifact(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let id = self.doc(a)?.id;
-        let warnings =
-            self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object: pdfcraft_cos::ObjRef::new(object, generation) })?;
+        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object })?;
         Ok(with_warnings(self.accessibility_tags(a)?, warnings))
     }
 
     pub(crate) fn accessibility_layout_table_to_blocks(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let id = self.doc(a)?.id;
-        self.session
-            .apply(id, pdfcraft_engine::Edit::LayoutTableToBlocks { object: pdfcraft_cos::ObjRef::new(object, generation) })
-            .map_err(failed)?;
+        self.session.apply(id, pdfcraft_engine::Edit::LayoutTableToBlocks { object }).map_err(failed)?;
         self.accessibility_tags(a)
     }
 
     pub(crate) fn accessibility_move_tag(&mut self, a: &Args) -> Result<Value> {
-        let reference = |number: &str, generation: &str| -> Result<pdfcraft_cos::ObjRef> {
-            let n = u32::try_from(a.int(number)?).map_err(|_| ToolError::InvalidArgs(format!("{number} must be a positive tag object number")))?;
-            if n == 0 {
-                return Err(ToolError::InvalidArgs(format!("{number} must be a positive tag object number")));
-            }
-            let g = u16::try_from(a.int(generation)?)
-                .map_err(|_| ToolError::InvalidArgs(format!("{generation} must be a PDF object generation from accessibility_tags")))?;
-            Ok(pdfcraft_cos::ObjRef::new(n, g))
-        };
-        let object = reference("object", "generation")?;
-        let anchor = reference("anchor", "anchor_generation")?;
+        let object = tag_reference(a, "object", "generation")?;
+        let anchor = tag_reference(a, "anchor", "anchor_generation")?;
         let placement = match a.str("placement")? {
             "before" => pdfcraft_engine::a11y::TagPlacement::Before,
             "after" => pdfcraft_engine::a11y::TagPlacement::After,
@@ -610,6 +580,16 @@ impl Automation {
         let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
         Ok(out.errors)
     }
+}
+
+fn tag_reference(a: &Args, number: &str, generation: &str) -> Result<pdfcraft_cos::ObjRef> {
+    let n = u32::try_from(a.int(number)?).map_err(|_| ToolError::InvalidArgs(format!("{number} must be a positive tag object number")))?;
+    if n == 0 {
+        return Err(ToolError::InvalidArgs(format!("{number} must be a positive tag object number")));
+    }
+    let g = u16::try_from(a.int(generation)?)
+        .map_err(|_| ToolError::InvalidArgs(format!("{generation} must be a PDF object generation from accessibility_tags")))?;
+    Ok(pdfcraft_cos::ObjRef::new(n, g))
 }
 
 /// `out` with `warnings` added to its `warnings` list (made when it has none).

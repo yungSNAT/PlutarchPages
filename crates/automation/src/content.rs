@@ -309,8 +309,7 @@ impl Automation {
         let (pw, ph) = (f64::from(info.width), f64::from(info.height));
         let at = match a.get("at") {
             Some(v) => {
-                let p: Option<Vec<f64>> = v.as_array().and_then(|x| x.iter().map(Value::as_f64).collect());
-                let [x, y]: [f64; 2] = p.and_then(|p| p.try_into().ok()).ok_or_else(|| bad("at must be [x, y]"))?;
+                let [x, y] = crate::json::numbers(v).ok_or_else(|| bad("at must be [x, y]"))?;
                 Some([x, ph - y])
             }
             None => None,

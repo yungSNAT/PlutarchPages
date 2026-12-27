@@ -354,7 +354,7 @@ impl Walker<'_> {
         let Some(s) = d.name(b"S") else { return };
         let page = self.page_of(d).or(page);
         let alt = self.has_text(d, b"Alt") || self.has_text(d, b"ActualText");
-        let ty = self.standard(s);
+        let ty = crate::alt::standard(self.doc, &self.role_map, s);
         let kind = kind_of(&ty);
         let attrs = if matches!(kind, Kind::Table | Kind::Td | Kind::Th) { self.attr_dicts(d) } else { Vec::new() };
         let frame = Frame {
@@ -408,21 +408,6 @@ impl Walker<'_> {
     /// Whether `key` holds a string with some text in it.
     fn has_text(&self, d: &Dict, key: &[u8]) -> bool {
         d.get(key).map(|o| self.doc.resolve(o)).and_then(|o| o.as_string().map(|s| !s.to_text().trim().is_empty())).unwrap_or(false)
-    }
-
-    /// The standard type of `ty`, following the role map (a bounded number of steps).
-    fn standard(&self, ty: &[u8]) -> Vec<u8> {
-        let mut t = ty.to_vec();
-        for _ in 0..12 {
-            if STANDARD.contains(&t.as_slice()) {
-                return t;
-            }
-            match self.role_map.get(&t).map(|o| self.doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec)) {
-                Some(n) if n != t => t = n,
-                _ => break,
-            }
-        }
-        t
     }
 
     /// The attribute dictionaries of an element: the dictionaries its /A entry holds, one or an array.

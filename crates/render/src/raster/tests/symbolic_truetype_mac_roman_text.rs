@@ -147,26 +147,7 @@ fn font(inked: &[u8], mac: Option<&[(u8, u8)]>, windows: &[(u8, u8)], named: boo
         }
         tables.push((*b"post", post));
     }
-    let mut out = vec![0, 1, 0, 0];
-    be16(&mut out, tables.len() as u16);
-    for n in [64u16, 2, 48] {
-        be16(&mut out, n);
-    }
-    let mut payload = Vec::new();
-    let mut offset = 12 + 16 * tables.len();
-    for (tag, bytes) in tables {
-        out.extend(tag);
-        let mut padded = bytes.clone();
-        padded.resize(bytes.len().div_ceil(4) * 4, 0);
-        let sum = padded.as_chunks::<4>().0.iter().fold(0u32, |s, b| s.wrapping_add(u32::from_be_bytes(*b)));
-        be32(&mut out, sum);
-        be32(&mut out, offset as u32);
-        be32(&mut out, bytes.len() as u32);
-        offset += padded.len();
-        payload.extend(padded);
-    }
-    out.extend(payload);
-    out
+    super::symbolic_truetype_cmap::sfnt(&tables)
 }
 
 /// The text extracted from a page that shows `codes` in `font`, marked symbolic and with no
