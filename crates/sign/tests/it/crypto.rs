@@ -1,12 +1,9 @@
 //! The cryptographic core against files made by OpenSSL 3 (tests/data/README.md).
 
+use super::data;
 use pdfcraft_sign::der::{Time, Tlv};
 use pdfcraft_sign::keys::DigestAlg;
 use pdfcraft_sign::{Certificate, Name, PublicKey, SignError, cms, pkcs12};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
 
 fn pem(name: &str) -> Vec<u8> {
     let text = String::from_utf8(data(name)).unwrap();
@@ -636,7 +633,7 @@ fn tolerated_encodings_are_noted_and_standard_ones_are_not() {
 }
 
 /// `a + b` for big-endian numbers of equal width, or `None` if the sum does not fit.
-fn add_be(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn add_be(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
     let mut out = vec![0u8; a.len()];
     let mut carry = 0u16;
     for i in (0..a.len()).rev() {
