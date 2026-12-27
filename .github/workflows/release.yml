@@ -186,7 +186,8 @@ jobs:
     name: Windows x64 install test
     needs: [version, windows]
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Successful installs took under 2 minutes. Bound the wait if a runner disconnects.
+    timeout-minutes: 10
     env:
       VERSION: ${{ needs.version.outputs.version }}
       INPUT_VERSION: ${{ inputs.version }}
@@ -225,7 +226,7 @@ jobs:
           if ($actual -ne $listed[0].Substring(0, 64)) { throw "$name is $actual, SHA256SUMS.txt says $($listed[0])" }
           Write-Output "$name matches SHA256SUMS.txt: $actual"
       - name: Install, run and uninstall the MSI, and upgrade to it
-        timeout-minutes: 20
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $upgrade = @{}
