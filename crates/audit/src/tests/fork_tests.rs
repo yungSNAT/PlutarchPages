@@ -1088,7 +1088,7 @@ fn dense_table_inside_text_bounds_completes_under_default_budget() {
 }
 
 #[test]
-fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
+fn line_index_orders_unique_hits_and_charges_per_area() {
     // Line 0 is painted at higher Y than line 1 so y0-ascending order reverses original line order.
     let content = b"BT /F1 12 Tf 72 720 Td (First) Tj ET\nBT /F1 12 Tf 72 680 Td (Second) Tj ET\nBT /F1 12 Tf 300 720 Td (Side) Tj ET\n";
     let doc = open(one_page(content, ""));
@@ -1158,7 +1158,10 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     inv_line.rect = [120.0, 735.0, 70.0, 718.0];
     inv_line.ink = vec![[130.0, 740.0, 65.0, 715.0]];
     assert_eq!(crate::line_bounds(&inv_line), Some([65.0, 715.0, 130.0, 740.0]));
+}
 
+#[test]
+fn gap_index_matches_linear_scan_at_tolerance_and_paint_boundaries() {
     // `build_gap_index`: empty and non-finite coordinates fail closed (NaN checked before min/max).
     assert!(crate::build_gap_index(&[]).is_none());
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -1172,7 +1175,8 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     let gaps = [gap];
     let gap_index = crate::build_gap_index(&gaps).unwrap();
     let rect = |r| crate::cover::FilledRect { rect: r, rgb: Some([0.0; 3]), pos: vec![0, 1], opaque: true, alpha: Some(1.0), image: false };
-    budget.comparisons = 0;
+    let mut budget = crate::Budget::new(crate::Limits { comparisons: 200, covered_text: usize::MAX });
+    let mut cands = Vec::new();
     assert!(crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([100.04, 99.96, 119.96, 100.04]), &mut cands).unwrap());
     assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([100.06, 99.96, 119.96, 100.04]), &mut cands).unwrap());
     assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([f64::NAN, 99.0, 121.0, 101.0]), &mut cands).unwrap());
