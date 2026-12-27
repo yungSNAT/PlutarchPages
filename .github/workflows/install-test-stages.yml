@@ -1,4 +1,4 @@
-# Runs the stages of packaging/windows/test-install.ps1 as separate steps, so each has its own result.
+# Runs packaging/windows/test-install.ps1 on several machines, with and without its upgrade half.
 name: Install test stages
 
 on:
@@ -11,59 +11,37 @@ permissions:
 
 jobs:
   stages:
-    name: ${{ matrix.app }} ${{ matrix.n }}
+    name: ${{ matrix.half }} ${{ matrix.n }}
     runs-on: windows-latest
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        app: [auto, gl, none]
-        n: [1, 2, 3, 4, 5]
-        include:
-          - app: auto
-            n: 6
+        half: [fresh, upgrade]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      MSI: ${{ github.workspace }}\dist\pdfcraft-0.24.5-windows-x64.msi
-      PDFCRAFT_RENDERER: ${{ matrix.app == 'gl' && 'gl' || '' }}
+      MSI: dist/pdfcraft-0.24.5-windows-x64.msi
     defaults:
       run:
         shell: pwsh
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows-x64
           path: dist
           run-id: 52017384679
           github-token: ${{ github.token }}
-      - name: Install
-        timeout-minutes: 3
-        run: |
-          $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$env:MSI`"", '/qn', '/norestart' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "msiexec exited with $($p.ExitCode)" }
-      - name: Check the CLI version
-        timeout-minutes: 1
-        run: |
-          & "$env:LOCALAPPDATA\Programs\PlutarchPages\pdfcraft-cli.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "exited with $LASTEXITCODE" }
-      - name: Start the app
-        if: matrix.app != 'none'
-        timeout-minutes: 2
-        run: |
-          $app = Start-Process "$env:LOCALAPPDATA\Programs\PlutarchPages\pdfcraft.exe" -PassThru
-          $deadline = (Get-Date).AddSeconds(60)
-          do {
-            Start-Sleep -Seconds 2
-            $app.Refresh()
-            if ($app.HasExited) { throw "exited with $($app.ExitCode) before showing a window" }
-          } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
-          if ($app.MainWindowHandle -eq 0) { throw 'no window within 60 seconds' }
-          "Window '$($app.MainWindowTitle)'"
-      - name: Stop the app
-        if: matrix.app != 'none'
-        timeout-minutes: 1
-        run: Stop-Process -Name pdfcraft -Force
-      - name: Uninstall
-        timeout-minutes: 3
-        run: |
-          $p = Start-Process msiexec.exe -ArgumentList '/x', "`"$env:MSI`"", '/qn', '/norestart' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "msiexec exited with $($p.ExitCode)" }
+      - name: Download the previous MSI
+        if: matrix.half == 'upgrade'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v0.24.4 --repo $env:GITHUB_REPOSITORY --dir previous --pattern pdfcraft-0.24.4-windows-x64.msi
+      - name: Fresh install only
+        if: matrix.half == 'fresh'
+        run: ./packaging/windows/test-install.ps1 -Path $env:MSI -ExpectedVersion 0.24.5 -StageLog stage.log
+      - name: Fresh install, then upgrade
+        if: matrix.half == 'upgrade'
+        run: ./packaging/windows/test-install.ps1 -Path $env:MSI -ExpectedVersion 0.24.5 -StageLog stage.log -PreviousPath previous/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4
