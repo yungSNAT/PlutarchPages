@@ -7,8 +7,7 @@
 //! The font is built here: `.notdef` and two 500-unit squares, CID 1 in the first font dict and
 //! CID 2 in the second, which is empty.
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
-use std::sync::Arc;
+use super::{inked, pixels};
 
 /// A CFF INDEX with one-byte offsets.
 fn index(items: &[&[u8]]) -> Vec<u8> {
@@ -119,32 +118,7 @@ fn page(program: &[u8], codes: &str) -> Vec<u8> {
         stream,
     ];
 
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, object) in objects.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(object);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for offset in offsets {
-        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
-    bytes
-}
-
-fn pixels(bytes: Vec<u8>) -> Vec<u8> {
-    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
-    let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(image.error.is_none(), "{:?}", image.error);
-    image.rgba.to_vec()
-}
-
-fn inked(rgba: &[u8]) -> usize {
-    rgba.chunks(4).filter(|p| p.first().is_some_and(|r| *r < 128)).count()
+    super::rotated_image_snap::pdf(&objects)
 }
 
 #[test]
