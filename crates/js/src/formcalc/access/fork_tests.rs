@@ -248,3 +248,28 @@ fn list_scalar_coercions_stay_consistent_across_operators_and_builtins() {
     assert_eq!(ok("Str(row[*].multi, 3, 0)"), "  3");
     assert_eq!(ok("if (row[*].zero_first) then 1 else 0 endif"), "0");
 }
+
+#[test]
+fn list_comparisons_and_has_value_use_the_first_non_null_scalar() {
+    let root = form1(vec![
+        field("text", "form1[0].text[0]", "", false),
+        field("text", "form1[0].text[1]", "ok", false),
+        field("blank", "form1[0].blank[0]", "  ", false),
+        field("blank", "form1[0].blank[1]", "second", false),
+        field("empty", "form1[0].empty[0]", "", false),
+        field("empty", "form1[0].empty[1]", "", false),
+        field("flag", "form1[0].flag[0]", "1", true),
+    ]);
+    for (script, expected) in [
+        ("empty[*] == null", "1"),
+        ("0 == empty[*]", "0"),
+        (r#"text[*] == "other""#, "0"),
+        (r#""no" < text[*]"#, "1"),
+        ("text[*] <> blank[*]", "1"),
+        ("HasValue(blank[*])", "0"),
+    ] {
+        let out = eval_on(&root, "form1[0].flag[0]", script);
+        assert_eq!(out.error, None, "{script}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}

@@ -908,3 +908,14 @@ fn insert_text_icon_is_distinct_from_edit_text_and_matches_its_command() {
     assert_eq!(insert, command, "the annotation toolbar and command use the same icon");
     assert!(crate::widgets::icons::exists(insert));
 }
+
+#[test]
+fn status_badges_use_palette_colours_for_each_review_state() {
+    let t = theme::Tokens::for_kind(theme::ThemeKind::Light);
+    assert_eq!(super::menu::status_badge(&t, "Accepted"), Some(("thumbs-up", "Accepted", theme::RHODESIAN_GREEN, theme::PLATINUM)));
+    assert_eq!(super::menu::status_badge(&t, "Rejected"), Some(("thumbs-down", "Rejected", Color32::BLACK, theme::RED)));
+    assert_eq!(super::menu::status_badge(&t, "Cancelled"), Some(("circle-x", "Cancelled", Color32::TRANSPARENT, t.text_muted)));
+    assert_eq!(super::menu::status_badge(&t, "Completed"), Some(("check", "Completed", theme::RHODESIAN_GREEN, theme::PLATINUM)));
+    assert_eq!(super::menu::status_badge(&t, "None"), Some(("minus", "None", Color32::TRANSPARENT, t.text_muted)));
+    assert_eq!(super::menu::status_badge(&t, "Unknown"), None);
+}

@@ -201,12 +201,7 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, page: usize, info: 
     for l in links.iter().filter(|l| l.page == page) {
         let r = screen_rect(xf, info, page, l.rect);
         let selected = view.links.selected == Some((page, l.index));
-        painter.rect_stroke(
-            r,
-            CornerRadius::ZERO,
-            Stroke::new(if selected { 2.0 } else { 1.0 }, LINK.gamma_multiply(if selected { 1.0 } else { 0.6 })),
-            egui::StrokeKind::Outside,
-        );
+        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(if selected { 2.0 } else { 1.0 }, LINK), egui::StrokeKind::Outside);
     }
     if let (Some((dp, start)), Some(p)) = (view.links.drag, pointer)
         && dp == page

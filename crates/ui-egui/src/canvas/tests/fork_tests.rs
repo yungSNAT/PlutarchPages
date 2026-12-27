@@ -69,3 +69,22 @@ fn a_page_that_failed_to_render_says_why_on_a_platinum_sheet() {
         "the reason sits on a platinum sheet"
     );
 }
+
+#[test]
+fn unrendered_page_message_waits_past_six_seconds() {
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        let bytes = app.session.create_blank(300.0, 400.0, 1).unwrap();
+        app.open_bytes("blank.pdf", None, bytes.as_ref().clone()).unwrap();
+        app
+    });
+    for (elapsed, expected) in [(15.9, "Rendering…"), (16.0, "Rendering…"), (16.1, "Still rendering — this page is unusually complex…")] {
+        h.input_mut().time = Some(elapsed);
+        h.state_mut().views[0].pages.clear();
+        h.state_mut().views[0].waiting_since.insert(0, 10.0);
+        h.step();
+        let shown = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected));
+        assert!(shown, "at {elapsed}s expected {expected}");
+    }
+}

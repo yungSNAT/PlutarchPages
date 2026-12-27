@@ -5,8 +5,6 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use common::*;
 use pdfcraft_cos::{Document, SaveOptions, write_full};
 use pdfcraft_redact::{PatternProblem, RedactError, apply};
@@ -126,32 +124,22 @@ fn a_type3_glyph_without_resources_keeps_the_page_pattern_it_paints_with() {
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 300] /Contents 5 0 R /Resources << /Font << /F1 4 0 R /T3 7 0 R >> /Pattern << /P0 6 0 R >> >> >>".to_vec(),
         FONT.to_vec(),
         stream_obj("", b"BT /T3 1 Tf 300 230 Td (a) Tj ET\n/Pattern cs /P0 scn 35 110 170 35 re f\n"),
-        stream_obj(PATTERN, b"0 0 1 rg 0 0 500 300 re f\n"),
-        b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 40 40] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [40] >>".to_vec(),
+        stream_obj(PATTERN, BLUE_CELL),
+        T3.to_vec(),
         stream_obj("", b"40 0 d0 /Pattern cs /P0 scn 0 0 40 40 re f\n"),
     ]);
     let mut doc = doc;
-    let blue_glyph = |doc: &Document| {
-        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
-        let mut r = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
-        let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-        // The glyph covers x 300..340, y 230..270 (rows 30..70 from the top).
-        let i = ((50 * out.width + 320) * 4) as usize;
-        out.rgba[i..i + 3].to_vec()
-    };
-    let before = blue_glyph(&doc);
+    // The glyph covers x 300..340, y 230..270 (rows 30..70 from the top).
+    let before = glyph_pixel(&doc, 320, 50);
     assert_eq!(before, vec![0, 0, 255], "the glyph paints with the page pattern before the redaction");
     mark(&mut doc, 0);
     let report = apply(&mut doc, None).unwrap();
-    assert_eq!(blue_glyph(&doc), before, "the unmarked glyph lost its pattern paint ({report:?})");
+    assert_eq!(glyph_pixel(&doc, 320, 50), before, "the unmarked glyph lost its pattern paint ({report:?})");
 }
 
-/// Text, inline images and XObjects record their fill pattern as they are met, before the hit
-/// test, so a pattern whose only paint was text wholly under the mark is kept, and so is its cell.
-/// That is the documented direction of error (keeping paint over losing it): a cell that carries
-/// text or images is then refused by the guard, so what can stay is vector drawing nothing shows.
+/// A pattern whose only paint was text wholly under the mark goes with its cell.
 #[test]
-fn a_pattern_painted_only_by_redacted_text_keeps_its_vector_cell() {
+fn a_pattern_painted_only_by_redacted_text_goes_with_its_cell() {
     const DRAWING: &[u8] = b"0.1 0.2 0.3 rg 111.11 22.22 m 133.33 44.44 l 155.55 22.22 l f\n";
     let mut doc = open(vec![
         catalog(),
@@ -164,7 +152,7 @@ fn a_pattern_painted_only_by_redacted_text_keeps_its_vector_cell() {
     mark(&mut doc, 0);
     let report = apply(&mut doc, None).unwrap();
     assert!(report.glyphs >= 6, "{report:?}");
-    assert_eq!(report.patterns_removed, 0, "text paint keeps its pattern");
+    assert_eq!(report.patterns_removed, 1, "no text is left to paint with it");
     assert!(!saved_contains(&doc, b"(HIDDEN)"), "the glyphs are gone");
-    assert!(saved_contains(&doc, b"133.33 44.44 l"), "the vector cell is kept, as documented");
+    assert!(!saved_contains(&doc, b"133.33 44.44 l"), "the cell is gone");
 }

@@ -14,13 +14,7 @@ pub struct MarkFile {
 }
 
 /// Embed an image that is placed on a page, turned the way its EXIF Orientation says.
-pub(crate) fn embed_image(
-    doc: &mut pdfcraft_cos::Document,
-    name: &str,
-    bytes: &[u8],
-) -> Result<(pdfcraft_cos::ObjRef, (f64, f64)), pdfcraft_create::CreateError> {
-    pdfcraft_create::image_xobject(doc, name, bytes)
-}
+pub(crate) use pdfcraft_create::image_xobject as embed_image;
 
 /// The largest box of `w`:`h` shape inside `rect`, centred in it: a stamp's picture keeps its
 /// shape in a box of any other shape. A box that is already that shape (to within rounding) is

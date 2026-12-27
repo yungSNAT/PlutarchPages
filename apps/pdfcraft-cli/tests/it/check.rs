@@ -144,3 +144,44 @@ fn a_file_name_cannot_forge_a_stderr_record() {
     assert_eq!(records.len(), 1, "{stderr}");
     assert!(records[0].contains("bad\\n[9] ok forged.pdf"), "{stderr}");
 }
+
+#[test]
+fn check_fail_on_error_exits_nonzero_after_writing_json() {
+    let dir = Workdir::new("fail-on-error");
+    let report = dir.0.join("report.json");
+    let input = dir.0.join("input");
+
+    // All valid PDFs succeed with `--fail-on-error`.
+    let out = Command::new(BIN)
+        .arg("check")
+        .arg(&input)
+        .args(["--dpi", "36", "--timeout", "5", "--fail-on-error", "--json"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ok_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(ok_results.len(), 2);
+
+    // Add a corrupt PDF: default still exits 0, `--fail-on-error` exits 1 after writing all 3 records.
+    std::fs::write(input.join("corrupt.pdf"), b"not a pdf").unwrap();
+    let out_default = Command::new(BIN).arg("check").arg(&input).args(["--dpi", "36", "--timeout", "5", "--json"]).arg(&report).output().unwrap();
+    assert!(out_default.status.success(), "{}", String::from_utf8_lossy(&out_default.stderr));
+    let def_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(def_results.len(), 3);
+
+    let fail_report = dir.0.join("report-fail.json");
+    let out_fail = Command::new(BIN)
+        .arg("check")
+        .arg(&input)
+        .args(["--dpi", "36", "--timeout", "5", "--fail-on-error", "--json"])
+        .arg(&fail_report)
+        .output()
+        .unwrap();
+    assert_eq!(out_fail.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out_fail.stderr);
+    assert!(stderr.contains("check: 1 of 3 file(s) failed"), "{stderr}");
+    let fail_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&fail_report).unwrap()).unwrap();
+    assert_eq!(fail_results.len(), 3);
+    assert!(fail_results.iter().any(|r| r["status"].as_str().is_some_and(|s| s.starts_with("open-error"))), "{fail_results:?}");
+}

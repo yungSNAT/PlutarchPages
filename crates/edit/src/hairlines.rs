@@ -12,7 +12,7 @@
 //! outside the run that uses one changes too; [`Fixed::elsewhere`] counts those.
 
 use pdfcraft_content::{Op, parse, serialize_ops};
-use pdfcraft_cos::{Dict, Document, Name, ObjRef, Object, Stream};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, Name, ObjRef, Object, Stream};
 use std::collections::{HashMap, HashSet};
 
 use crate::page_streams::PageStreams;
@@ -291,6 +291,8 @@ struct Run {
     original: HashMap<ObjRef, Stream>,
     /// Form rewrites left.
     budget: usize,
+    /// Shared decode allowance for the current page.
+    decode: DecodeBudget,
 }
 
 /// The XObjects (forms and images, and those the forms draw), tiling patterns and Type 3
@@ -431,6 +433,18 @@ fn fix_context(
     (new, fixed, changed.then_some(repointed))
 }
 
+/// Keep `r` drawing its original stream `s`: if another use already rewrote `r` in place, make a
+/// copy of `s` so this use does not inherit that rewrite; otherwise leave `r` in place.
+fn keep_unchanged(doc: &mut Document, run: &mut Run, r: ObjRef, s: Stream) -> ObjRef {
+    if run.used.get(&r) == Some(&true) {
+        // `r` was rewritten in place for another use; this one draws it as it was.
+        doc.add(Object::Stream(s))
+    } else {
+        run.used.insert(r, false);
+        r
+    }
+}
+
 /// The object `r` is drawn as under `ctm` with line width `width` in effect, rewritten for
 /// them, and the strokes that rewrite fixed. It is `r` itself, rewritten in place, unless
 /// something else draws `r` differently; then it is a copy.
@@ -453,7 +467,16 @@ fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f
             s
         }
     };
-    let Ok(data) = s.decoded() else { return (r, 0) };
+    let before_refused = run.decode.refused();
+    let Ok(data) = run.decode.decode_strict(doc, &s) else {
+        let to = keep_unchanged(doc, run, r, s);
+        if run.decode.refused() != before_refused {
+            run.done.remove(&(r, k));
+        } else {
+            run.done.insert((r, k), to);
+        }
+        return (to, 0);
+    };
     let matrix = matrix_of(doc, &s.dict, b"Matrix");
     let base = match matrix {
         Some(m) => mul(m, ctm),
@@ -463,13 +486,7 @@ fn fix_form(doc: &mut Document, run: &mut Run, h: &Hairlines, r: ObjRef, ctm: [f
     let (new, fixed, xo) = fix_context(doc, run, h, std::slice::from_ref(&data), &State::new(base, width), res.as_ref(), depth);
     let bytes = new.into_iter().next().flatten();
     let to = if bytes.is_none() && xo.is_none() {
-        if run.used.get(&r) == Some(&true) {
-            // `r` was rewritten in place for another use; this one draws it as it was.
-            doc.add(Object::Stream(s))
-        } else {
-            run.used.insert(r, false);
-            r
-        }
+        keep_unchanged(doc, run, r, s)
     } else {
         let mut form = s;
         if let Some(xo) = xo {
@@ -511,16 +528,23 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
         return Err(EditError::Invalid(format!("the hairline widths must be numbers of points, above 0 and at most {}", Hairlines::MAX_POINTS)));
     }
     let mut result = Fixed::default();
-    let mut run =
-        Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), used: HashMap::new(), original: HashMap::new(), budget: MAX_FORMS };
+    let mut run = Run {
+        done: HashMap::new(),
+        shared: drawn_elsewhere(doc, pages),
+        used: HashMap::new(),
+        original: HashMap::new(),
+        budget: MAX_FORMS,
+        decode: DecodeBudget::page(),
+    };
     let mut done_glyphs: HashSet<ObjRef> = HashSet::new();
     for &i in pages {
+        run.decode = DecodeBudget::page();
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         let mut page_fixed = 0usize;
         // The page's streams, each rewritten on its own (state carries across them), and the
         // forms they draw. A page with a stream that cannot be read is left alone.
-        if let Some(streams) = PageStreams::read(doc, &page.dict) {
+        if let Some(streams) = PageStreams::read(doc, &page.dict, &mut run.decode) {
             let start = State::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
             let (new, fixed, xo) = fix_context(doc, &mut run, h, &streams.data, &start, resources.as_ref(), 0);
             page_fixed += fixed;
@@ -535,7 +559,7 @@ pub fn fix_hairlines(doc: &mut Document, pages: &[usize], h: &Hairlines) -> Resu
         }
         if h.type3 || h.patterns {
             for res in resources_below(doc, resources.as_ref()) {
-                page_fixed += fix_in_resources(doc, Some(&res), h, &mut done_glyphs, &run.shared, &mut result.elsewhere)?;
+                page_fixed += fix_in_resources(doc, Some(&res), h, &mut done_glyphs, &run.shared, &mut result.elsewhere, &mut run.decode)?;
             }
         }
         if page_fixed > 0 {
@@ -584,6 +608,7 @@ fn fix_in_resources(
     done: &mut HashSet<ObjRef>,
     shared: &HashSet<ObjRef>,
     elsewhere: &mut usize,
+    decode: &mut DecodeBudget,
 ) -> Result<usize, EditError> {
     let Some(res) = resources else { return Ok(0) };
     let mut fixed = 0usize;
@@ -624,11 +649,12 @@ fn fix_in_resources(
     }
     let none = Renames::new();
     for (r, base) in targets {
-        if !done.insert(r) {
+        if done.contains(&r) {
             continue;
         }
         let Some(s) = stream_of(doc, r) else { continue };
-        let Ok(data) = s.decoded() else { continue };
+        let Ok(data) = decode.decode_strict(doc, &s) else { continue };
+        done.insert(r);
         let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
         let mut inner = Vec::new();
         let (new, n_fixed) = rewrite(&data, &mut State::new(base, 1.0), h, res.as_ref(), doc, &mut inner, &none);
@@ -683,7 +709,10 @@ mod tests {
         let shared = HashSet::new();
         let mut elsewhere = 0;
         let h = Hairlines { type3: true, ..Default::default() };
-        let fixed = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere).unwrap();
+        let fixed_tight = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere, &mut DecodeBudget::new(4, 0)).unwrap();
+        assert_eq!(fixed_tight, 0);
+        assert!(done.is_empty());
+        let fixed = fix_in_resources(&mut doc, Some(&res), &h, &mut done, &shared, &mut elsewhere, &mut DecodeBudget::page()).unwrap();
         assert_eq!(fixed, 1);
     }
 
@@ -736,8 +765,14 @@ mod tests {
             ]),
             b"/In Do".to_vec(),
         )));
-        let mut run =
-            Run { done: HashMap::new(), shared: HashSet::from([inner_form]), used: HashMap::new(), original: HashMap::new(), budget: MAX_FORMS };
+        let mut run = Run {
+            done: HashMap::new(),
+            shared: HashSet::from([inner_form]),
+            used: HashMap::new(),
+            original: HashMap::new(),
+            budget: MAX_FORMS,
+            decode: DecodeBudget::page(),
+        };
         let id = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
         assert_eq!(fix_form(&mut doc, &mut run, &h, inner_form, id, 1.0, MAX_DEPTH + 1), (inner_form, 0));
         let (outer_to, outer_fixed) = fix_form(&mut doc, &mut run, &h, outer_form, id, 1.0, 0);
@@ -805,6 +840,24 @@ mod tests {
         let mut done = HashSet::new();
         let mut elsewhere_count = 0;
         let h_all = Hairlines { type3: true, patterns: true, ..Default::default() };
-        assert_eq!(fix_in_resources(&mut doc, Some(&p_res), &h_all, &mut done, &elsewhere_set, &mut elsewhere_count).expect("res"), 0);
+        assert_eq!(
+            fix_in_resources(&mut doc, Some(&p_res), &h_all, &mut done, &elsewhere_set, &mut elsewhere_count, &mut DecodeBudget::page())
+                .expect("res"),
+            0
+        );
+        // Tight decode budget stops form decoding cleanly without poisoning `run.done`, and
+        // preserves the original stream as a copy when `r` was already rewritten in place.
+        run.done.clear();
+        run.used.insert(inner_form, true);
+        run.decode = DecodeBudget::new(4, 0);
+        let (copy_ref, copy_fixed) = fix_form(&mut doc, &mut run, &h, inner_form, id, 1.0, 0);
+        assert_eq!(copy_fixed, 0);
+        assert_ne!(copy_ref, inner_form);
+        assert!(!run.done.contains_key(&(inner_form, key_of(id, 1.0))));
+        let bad_form =
+            doc.add(Object::Stream(Stream::from_raw(Dict::from_iter([(b"Filter".to_vec(), Object::name("NoSuchFilter"))]), b"garbage".to_vec())));
+        run.decode = DecodeBudget::page();
+        assert_eq!(fix_form(&mut doc, &mut run, &h, bad_form, id, 1.0, 0), (bad_form, 0));
+        assert_eq!(run.done.get(&(bad_form, key_of(id, 1.0))), Some(&bad_form));
     }
 }

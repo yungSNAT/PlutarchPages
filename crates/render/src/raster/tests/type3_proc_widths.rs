@@ -39,19 +39,7 @@ fn type3_page_with(widths: &str, text: &str, glyph_b: &str) -> Vec<u8> {
         format!("<< /Length {} >>\nstream\n{glyph_a}\nendstream", glyph_a.len()),
         format!("<< /Length {} >>\nstream\n{glyph_b}\nendstream", glyph_b.len()),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, object) in objects.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).into_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).into_bytes());
-    for offset in offsets {
-        pdf.extend(format!("{offset:010} 00000 n \n").into_bytes());
-    }
-    pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).into_bytes());
-    pdf
+    pdfcraft_testkit::Pdf::new().objs(objects).build()
 }
 
 /// The columns (start, end) of the rendered page that hold ink, as runs.

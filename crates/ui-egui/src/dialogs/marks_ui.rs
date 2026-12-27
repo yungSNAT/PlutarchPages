@@ -664,7 +664,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                     let k = ((size_h - top - bottom) / size_h).clamp(0.0, 1.0) as f32;
                     let band = Rect::from_min_max(pos2(r.left(), r.top() + top as f32 * s), pos2(r.right(), r.bottom() - bottom as f32 * s));
                     let content = Rect::from_center_size(band.center(), vec2(r.width() * k, band.height().max(0.0)));
-                    p.rect_filled(content, CornerRadius::ZERO, Color32::from_gray(232));
+                    p.rect_filled(content, CornerRadius::ZERO, crate::theme::PLATINUM);
                 }
                 for (k, text) in hf.text.iter().enumerate() {
                     if text.trim().is_empty() {
@@ -689,10 +689,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                 p.rect_stroke(
                     Rect::from_center_size(centre, vec2(side, side)),
                     CornerRadius::ZERO,
-                    egui::Stroke::new(1.0, Color32::GRAY),
+                    egui::Stroke::new(1.0, crate::theme::SLATE),
                     egui::StrokeKind::Inside,
                 );
-                p.text(centre, egui::Align2::CENTER_CENTER, file_name.clone().unwrap_or_default(), egui::FontId::proportional(10.0), Color32::GRAY);
+                p.text(
+                    centre,
+                    egui::Align2::CENTER_CENTER,
+                    file_name.clone().unwrap_or_default(),
+                    egui::FontId::proportional(10.0),
+                    crate::theme::SLATE,
+                );
             }
             MarkKind::Watermark => {
                 let text = if wm.text.trim().is_empty() { "CONFIDENTIAL" } else { wm.text.trim() };
@@ -710,13 +716,13 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                 p.add(egui::epaint::TextShape::new(centre - offset, galley, Color32::BLACK).with_angle(angle));
             }
             MarkKind::Background if file_name.is_some() => {
-                p.rect_stroke(r.shrink(6.0), CornerRadius::ZERO, egui::Stroke::new(1.0, Color32::GRAY), egui::StrokeKind::Inside);
+                p.rect_stroke(r.shrink(6.0), CornerRadius::ZERO, egui::Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
                 p.text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
                     file_name.clone().unwrap_or_default(),
                     egui::FontId::proportional(10.0),
-                    Color32::GRAY,
+                    crate::theme::SLATE,
                 );
             }
             // A colour is the page's tint.
@@ -756,7 +762,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
     let undrawable = undrawable(kind, d);
     if let Some(c) = undrawable {
         ui.add_space(6.0);
-        ui.label(egui::RichText::new(crate::content_ui::undrawable_message(c)).small().color(t.danger));
+        widgets::problem(ui, crate::content_ui::undrawable_message(c), 11.0);
     }
     ui.add_space(10.0);
     let (mut apply, mut cancel) = (false, false);
@@ -870,7 +876,7 @@ fn backdrop_options(ui: &mut egui::Ui, t: &Tokens, d: &mut MarksDraft, doc: &pdf
             tl!("A picture covers page {pages} (a scan?), so the background won't show there."),
             tl!("Pictures cover pages {pages} (scans?), so the background won't show there."),
         );
-        ui.label(egui::RichText::new(text).small().color(t.danger));
+        widgets::problem(ui, text, 11.0);
     }
 }
 

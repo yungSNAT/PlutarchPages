@@ -6,14 +6,6 @@
 use super::*;
 use crate::sanitize::{Hidden, remove_hidden, scan_only};
 
-fn nested_arrays(depth: usize) -> Object {
-    let mut obj = Object::Null;
-    for _ in 0..depth {
-        obj = Object::Array(vec![obj]);
-    }
-    obj
-}
-
 #[test]
 fn name_tree_len_skips_non_dict_kids() {
     let doc = pdf(vec![
@@ -174,15 +166,16 @@ fn elsewhere_deep_nesting_in_info_and_reachable_objects_fails_closed() {
 
     // /Info entry nested past MAX_SWEEP_DEPTH fails closed as Place::Info.
     let mut info_doc = Document::new_empty();
-    let info_ref = info_doc.add(Object::Dict(Dict::from_iter([(b"Keywords".to_vec(), nested_arrays(260))])));
+    let info_ref = info_doc.add(Object::Dict(Dict::from_iter([(b"Keywords".to_vec(), super::wrap_arrays(Object::Null, 260))])));
     info_doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(info_ref));
     let left = survivors(&info_doc, &removed);
     assert_eq!(left.items, [Survivor { place: Place::Info, object: Some(info_ref), page: None, nth: None }]);
 
     // Reachable objects nested past MAX_SWEEP_DEPTH / MAX_DIRECT_DEPTH report Unread, Field and Xmp.
     let mut doc = Document::new_empty();
-    let extra_ref = doc.add(nested_arrays(260));
-    let field_ref = doc.add(Object::Dict(Dict::from_iter([(b"FT".to_vec(), Object::name("Tx")), (b"V".to_vec(), nested_arrays(260))])));
+    let extra_ref = doc.add(super::wrap_arrays(Object::Null, 260));
+    let field_ref =
+        doc.add(Object::Dict(Dict::from_iter([(b"FT".to_vec(), Object::name("Tx")), (b"V".to_vec(), super::wrap_arrays(Object::Null, 260))])));
     let root = doc.root().unwrap();
     doc.update_dict(root, |d| {
         d.set(b"Extra".to_vec(), Object::Ref(extra_ref));

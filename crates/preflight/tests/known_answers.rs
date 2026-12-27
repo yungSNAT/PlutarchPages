@@ -781,6 +781,35 @@ fn part_1_actions_in_additional_actions() {
 }
 
 #[test]
+fn part_1_checks_additional_actions_on_parent_fields_without_a_field_type() {
+    let form = "/AcroForm << /Fields 6 0 R >>";
+    let branch = |extra: &str| format!("<< /T (group) /Kids [9 0 R] {extra} >>");
+    let root = "<< /T (root) /Kids [8 0 R] >>";
+    let leaf = "<< /FT /Tx /T (leaf) /Parent 8 0 R >>";
+    a1b_case("6.6.2", (PAGE, form, &["[7 0 R]", root, &branch(""), leaf]), (PAGE, form, &["[7 0 R]", root, &branch("/AA << >>"), leaf]));
+
+    // A dictionary outside the field tree does not become a field just because it has Kids.
+    let other = "<< /T (unrelated) /Kids [] /AA << >> >>";
+    assert_not_reported(&a1b(PAGE, "", &[other]), Level::A1b, "6.6.2");
+    let cyclic = a1b(PAGE, form, &["[7 0 R 7 0 R]", "<< /T (loop) /Kids 6 0 R >>"]);
+    assert_not_reported(&cyclic, Level::A1b, "6.6.2");
+    let shared_kids = a1b(PAGE, form, &["[7 0 R 8 0 R]", "<< /T (a) /Kids 9 0 R >>", "<< /T (b) /Kids 9 0 R >>", "[]"]);
+    assert_not_reported(&shared_kids, Level::A1b, "6.6.2");
+    let inline = "/AcroForm << /Fields [<< /T (group) /FT /Tx /Kids [6 0 R] /AA << >> >>] >>";
+    assert_reported(&a1b(PAGE, inline, &["<< /T (leaf) >>"]), Level::A1b, "6.6.2");
+
+    // The same list in an invalid field slot must not prevent its later use as a kids array.
+    let mixed = a1b(PAGE, form, &["[7 0 R 8 0 R]", "[9 0 R]", "<< /T (root) /Kids 7 0 R >>", other]);
+    assert_reported(&mixed, Level::A1b, "6.6.2");
+    for field in [other, "<< /FT /Tx /Kids [9 0 R] /AA << >> >>"] {
+        let aliases = a1b(PAGE, form, &["[7 0 R 8 0 R]", "8 0 R", field, leaf]);
+        assert_eq!(verify(&aliases, Level::A1b).iter().filter(|i| i.clause == "6.6.2").count(), 1);
+    }
+    let invalid = a1b(PAGE, form, &["[null << /T (broken) /Kids 42 >>]"]);
+    assert_not_reported(&invalid, Level::A1b, "6.6.2");
+}
+
+#[test]
 fn part_1_colour_rules() {
     // 6.2.3.3: a Default colour space covers its device space when there is no output intent.
     let packet = xmp(1, "B", None);
@@ -1500,6 +1529,61 @@ fn part_1_resolves_indirect_need_appearances() {
         (PAGE, "/AcroForm << /Fields [] /NeedAppearances 6 0 R >>", &["false"]),
         (PAGE, "/AcroForm << /Fields [] /NeedAppearances 6 0 R >>", &["true"]),
     );
+}
+
+#[test]
+fn part_1_checks_document_information_against_xmp() {
+    let profile = hex_stream("/N 3", &icc::srgb());
+    let packet = xmp(1, "B", None).replace(
+        "</rdf:RDF>",
+        r#"<rdf:Description rdf:about="" xmlns:d="http://purl.org/dc/elements/1.1/"
+             xmlns:p="http://ns.adobe.com/pdf/1.3/" xmlns:x="http://ns.adobe.com/xap/1.0/"
+             p:Keywords="A &amp; B" x:CreatorTool="Writer">
+           <d:creator><rdf:Seq><rdf:li>Sam</rdf:li></rdf:Seq></d:creator>
+           <d:description><rdf:Alt>
+             <rdf:li xml:lang="fr">Rapport</rdf:li><rdf:li xml:lang="x-default">Report</rdf:li>
+           </rdf:Alt></d:description>
+           <p:Producer>Press</p:Producer>
+         </rdf:Description></rdf:RDF>"#,
+    );
+    let file = |entries: &str, xml: &str| {
+        let info = format!("<< {entries} >>");
+        page_document(PAGE, Some(xml), &output_intent(5), &[&profile, &info, "(Press)"], "/Info 6 0 R")
+    };
+    let all = "/Author (Sam) /Subject (Report) /Keywords (A & B) /Creator (Writer) /Producer 7 0 R";
+    assert_not_reported(&file(all, &packet), Level::A1b, "6.7.3");
+    assert_not_reported(&file("/Custom (Extra)", &packet), Level::A1b, "6.7.3");
+    for key in ["Author", "Subject", "Keywords", "Creator", "Producer"] {
+        let different = format!("/{key} (Other)");
+        assert_reported(&file(&different, &packet), Level::A1b, "6.7.3");
+        assert_reported(&file(&different, &xmp(1, "B", None)), Level::A1b, "6.7.3");
+        assert_not_reported(&file(&different, &a2b_packet(None)), Level::A2b, "6.6.3");
+    }
+    let changed = |before: &str, after: &str| file(all, &packet.replace(before, after));
+    assert_reported(&changed("</rdf:Seq>", "<rdf:li>Jo</rdf:li></rdf:Seq>"), Level::A1b, "6.7.3");
+    assert_reported(&changed("x-default", "en"), Level::A1b, "6.7.3");
+    assert_reported(&changed("http://ns.adobe.com/pdf/1.3/", "urn:unrelated"), Level::A1b, "6.7.3");
+    assert_reported(&file(all, "<bad"), Level::A1b, "6.7.3");
+    let repeated = packet.replace("</rdf:RDF>", r#"<rdf:Description xmlns:p="http://ns.adobe.com/pdf/1.3/" p:Producer="Other"/></rdf:RDF>"#);
+    assert_reported(&file(all, &repeated), Level::A1b, "6.7.3");
+    assert_reported(&changed("<p:Producer>", "<p:Producer xmlns:p=\"urn:other\">"), Level::A1b, "6.7.3");
+    assert_reported(&changed("rdf:Seq", "rdf:Bag"), Level::A1b, "6.7.3");
+    let creator = "<d:creator><rdf:Seq><rdf:li>Sam</rdf:li></rdf:Seq></d:creator>";
+    for malformed in [r#"<d:creator rdf:value="Sam"/>"#, r#"<d:creator rdf:resource="Sam"/>"#] {
+        assert_reported(&changed(creator, malformed), Level::A1b, "6.7.3");
+    }
+    let flat = packet.replace(creator, "").replace("p:Keywords=", r#"d:creator="Sam" p:Keywords="#);
+    assert_reported(&file(all, &flat), Level::A1b, "6.7.3");
+    let default = r#"<rdf:li xml:lang="x-default">Report</rdf:li>"#;
+    let qualified = r#"<rdf:li rdf:parseType="Resource"><rdf:value xml:lang="x-default">Report</rdf:value></rdf:li>"#;
+    assert_not_reported(&changed(default, qualified), Level::A1b, "6.7.3");
+    assert_reported(&changed(default, &qualified.replace("x-default", "fr")), Level::A1b, "6.7.3");
+    let wrapped = r#"<rdf:li><rdf:Description xml:lang="x-default"><rdf:value>Report</rdf:value></rdf:Description></rdf:li>"#;
+    assert_not_reported(&changed(default, wrapped), Level::A1b, "6.7.3");
+    assert_reported(&changed(default, &wrapped.replace("<rdf:value>", r#"<rdf:value xml:lang="">"#)), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("Sam", "<rdf:Description rdf:value=\"Sam\"/>"), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("<p:Producer>Press", "<p:Producer rdf:parseType=\"Resource\"><rdf:value>Press</rdf:value>"), Level::A1b, "6.7.3");
+    assert_not_reported(&changed("<p:Producer>Press</p:Producer>", "<p:Producer rdf:value=\"Press\"/>"), Level::A1b, "6.7.3");
 }
 
 #[test]

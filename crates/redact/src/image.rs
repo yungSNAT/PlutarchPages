@@ -288,7 +288,7 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     // partly redacted image. The copy's data is all here: `/F` (null, or a reference to no
     // object, as the original's can only be) and the parameters of data in another file go, so
     // that nothing can point a reader elsewhere.
-    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata", b"F", b"FFilter", b"FDecodeParms"] {
+    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata", b"OPI", b"F", b"FFilter", b"FDecodeParms"] {
         dict.remove(key);
     }
     #[cfg(test)]

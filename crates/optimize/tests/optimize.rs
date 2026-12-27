@@ -331,11 +331,7 @@ fn mono_image(doc: &mut Document, w: u32, h: u32, data: &[u8], predictor: Option
 }
 
 fn render(doc: &Document) -> Vec<u8> {
-    let bytes = write_full(doc, &SaveOptions::default()).unwrap();
-    let mut r = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
-    let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(out.error.is_none(), "{:?}", out.error);
-    out.rgba.to_vec()
+    render_page(doc, 0)
 }
 
 /// Black-and-white images become CCITT Group 4, losslessly: the page looks the same to the pixel.
@@ -1203,15 +1199,6 @@ fn draw_each(names: &[&str]) -> String {
     names.iter().enumerate().map(|(i, n)| format!("q 200 0 0 80 6 {} cm /{n} Do Q ", 690 - 100 * i)).collect()
 }
 
-/// An `/XObject` dictionary of `names`.
-fn xobject_dict(names: &[(&str, ObjRef)]) -> Dict {
-    let mut x = Dict::new();
-    for (n, r) in names {
-        x.set(n.as_bytes().to_vec(), Object::Ref(*r));
-    }
-    x
-}
-
 /// A stream drawing `/Im` (or nothing) whose `/Resources` is `resources`, with `extra` in its
 /// dictionary: a form, an appearance or a tiling pattern.
 fn drawing(doc: &mut Document, resources: Option<Object>, extra: &[(&str, Object)]) -> ObjRef {
@@ -1265,8 +1252,7 @@ fn default_gray() -> Object {
 /// Optimize with colour and grey settings that leave images alone, so only packing acts; the
 /// report's images resampled and stored again.
 fn pack_only(doc: &mut Document) -> (usize, usize) {
-    let keep = ImageSettings { downsample: false, target_ppi: 150.0, above_ppi: 225.0, compression: Compression::Retain };
-    let r = optimize(doc, &Settings { color: keep, gray: keep, ..Settings::default() }).unwrap();
+    let r = optimize(doc, &clean_up_only()).unwrap();
     (r.images_resampled, r.images_recompressed)
 }
 
@@ -1286,7 +1272,7 @@ fn black_and_white_rgb_used_beyond_the_page_content_read_stays_rgb() {
     let [in_annotation, in_pattern, shared_xobjects, shared_form, other_generation, generation_under_defaults, listed, listed_as_1, in_array] =
         [(); 9].map(|_| image(&mut doc));
     let gray_resources = |im: Object| Some(Object::Dict(resources_of(vec![("XObject", im), ("ColorSpace", default_gray())])));
-    let direct = |im: ObjRef| Object::Dict(xobject_dict(&[("Im", im)]));
+    let direct = |im: ObjRef| Object::Dict(xobjects(&[("Im", im)]));
 
     let appearance = drawing(&mut doc, gray_resources(direct(in_annotation)), &form_entries());
     let pattern_entries =
@@ -1305,14 +1291,14 @@ fn black_and_white_rgb_used_beyond_the_page_content_read_stays_rgb() {
 
     // An /XObject dictionary of its own, read for a page, and a form drawn by a page, each also
     // used by an appearance under DefaultGray.
-    let x = doc.add(Object::Dict(xobject_dict(&[("Im", shared_xobjects)])));
+    let x = doc.add(Object::Dict(xobjects(&[("Im", shared_xobjects)])));
     let q = page(&mut doc, &[], &draw_each(&["Im"]));
     doc.update_dict(q, |d| d.set(b"Resources".to_vec(), Object::Dict(resources_of(vec![("XObject", Object::Ref(x))])))).unwrap();
     let appearance = drawing(&mut doc, gray_resources(Object::Ref(x)), &form_entries());
     annotate(&mut doc, q, appearance);
     let form = drawing(&mut doc, Some(Object::Dict(resources_of(vec![("XObject", direct(shared_form))]))), &form_entries());
     let q = page(&mut doc, &[("F", form)], &draw_each(&["F"]));
-    let appearance = drawing(&mut doc, gray_resources(Object::Dict(xobject_dict(&[("Im", form)]))), &form_entries());
+    let appearance = drawing(&mut doc, gray_resources(Object::Dict(xobjects(&[("Im", form)]))), &form_entries());
     annotate(&mut doc, q, appearance);
 
     // The page names it with generation 1 (it is 0); the appearance with 0.
@@ -1324,7 +1310,7 @@ fn black_and_white_rgb_used_beyond_the_page_content_read_stays_rgb() {
     page(&mut doc, &[("Im", generation_under_defaults)], &draw_each(&["Im"]));
     let q = page(&mut doc, &[], &draw_each(&["Im"]));
     let gray = resources_of(vec![
-        ("XObject", Object::Dict(xobject_dict(&[("Im", ObjRef { generation: 1, ..generation_under_defaults })]))),
+        ("XObject", Object::Dict(xobjects(&[("Im", ObjRef { generation: 1, ..generation_under_defaults })]))),
         ("ColorSpace", default_gray()),
     ]);
     doc.update_dict(q, |d| d.set(b"Resources".to_vec(), Object::Dict(gray))).unwrap();
@@ -1333,7 +1319,7 @@ fn black_and_white_rgb_used_beyond_the_page_content_read_stays_rgb() {
     page(&mut doc, &[("A", listed), ("B", listed_as_1)], &draw_each(&["A", "B"]));
     let q = page(&mut doc, &[], "");
     let gray = resources_of(vec![
-        ("XObject", Object::Dict(xobject_dict(&[("A", listed), ("B", ObjRef { generation: 1, ..listed_as_1 })]))),
+        ("XObject", Object::Dict(xobjects(&[("A", listed), ("B", ObjRef { generation: 1, ..listed_as_1 })]))),
         ("ColorSpace", default_gray()),
     ]);
     doc.update_dict(q, |d| d.set(b"Resources".to_vec(), Object::Dict(gray))).unwrap();
@@ -1373,18 +1359,17 @@ fn black_and_white_rgb_drawn_only_where_the_optimizer_reads_becomes_grey() {
         [(); 9].map(|_| image(&mut doc));
     let set_resources = |doc: &mut Document, q: ObjRef, res: Object| doc.update_dict(q, |d| d.set(b"Resources".to_vec(), res)).unwrap();
 
-    let form =
-        drawing(&mut doc, Some(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", everywhere)])))]))), &form_entries());
+    let form = drawing(&mut doc, Some(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", everywhere)])))]))), &form_entries());
     page(&mut doc, &[("E", everywhere), ("F", form)], &draw_each(&["E", "F"]));
     page(&mut doc, &[("E", everywhere), ("G", everywhere)], &draw_each(&["E", "G"]));
 
-    let x = doc.add(Object::Dict(xobject_dict(&[("Im", shared_resources)])));
+    let x = doc.add(Object::Dict(xobjects(&[("Im", shared_resources)])));
     let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Ref(x))])));
     for _ in 0..2 {
         let q = page(&mut doc, &[], &draw_each(&["Im"]));
         set_resources(&mut doc, q, Object::Ref(res));
     }
-    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", resources_object)])))])));
+    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", resources_object)])))])));
     let q = page(&mut doc, &[], &draw_each(&["Im"]));
     set_resources(&mut doc, q, Object::Ref(res));
 
@@ -1394,16 +1379,16 @@ fn black_and_white_rgb_drawn_only_where_the_optimizer_reads_becomes_grey() {
     })
     .unwrap();
     let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
-    set_resources(&mut doc, pages, Object::Dict(resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("I", inherited)])))])));
+    set_resources(&mut doc, pages, Object::Dict(resources_of(vec![("XObject", Object::Dict(xobjects(&[("I", inherited)])))])));
 
-    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", form_resources_object)])))])));
+    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", form_resources_object)])))])));
     let form = drawing(&mut doc, Some(Object::Ref(res)), &form_entries());
     page(&mut doc, &[("F", form)], &draw_each(&["F"]));
     let form = drawing(&mut doc, None, &form_entries());
     page(&mut doc, &[("F", form), ("Im", no_resources)], &draw_each(&["F"]));
 
     page(&mut doc, &[("C", spare_name), ("D", spare_name)], &draw_each(&["C"]));
-    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", no_contents)])))])));
+    let res = doc.add(Object::Dict(resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", no_contents)])))])));
     for drawn in [true, false] {
         let q = page(&mut doc, &[], &draw_each(&["Im"]));
         set_resources(&mut doc, q, Object::Ref(res));
@@ -1417,7 +1402,7 @@ fn black_and_white_rgb_drawn_only_where_the_optimizer_reads_becomes_grey() {
 
     page(&mut doc, &[("Im", unreachable)], &draw_each(&["Im"]));
     // A form nothing refers to, drawing it under DefaultGray.
-    let orphan = resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", unreachable)]))), ("ColorSpace", default_gray())]);
+    let orphan = resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", unreachable)]))), ("ColorSpace", default_gray())]);
     drawing(&mut doc, Some(Object::Dict(orphan)), &form_entries());
 
     let grey = [everywhere, shared_resources, resources_object, inherited, form_resources_object, no_resources, spare_name, no_contents, unreachable];
@@ -1440,14 +1425,14 @@ fn black_and_white_rgb_in_resources_its_page_tree_and_a_form_share_becomes_grey(
         let img = image(&mut doc);
         let res = doc.add(Object::Dict(Dict::new()));
         let form = drawing(&mut doc, Some(Object::Ref(res)), &form_entries());
-        doc.update_dict(res, |d| d.set(b"XObject".to_vec(), Object::Dict(xobject_dict(&[("Im", img), ("Tr", form)])))).unwrap();
+        doc.update_dict(res, |d| d.set(b"XObject".to_vec(), Object::Dict(xobjects(&[("Im", img), ("Tr", form)])))).unwrap();
         let p = page(&mut doc, &[], &draw_each(&["Im", "Tr"]));
         let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
         for holder in [p, pages] {
             doc.update_dict(holder, |d| d.set(b"Resources".to_vec(), Object::Ref(res))).unwrap();
         }
         if outside {
-            let gray = resources_of(vec![("XObject", Object::Dict(xobject_dict(&[("Im", form)]))), ("ColorSpace", default_gray())]);
+            let gray = resources_of(vec![("XObject", Object::Dict(xobjects(&[("Im", form)]))), ("ColorSpace", default_gray())]);
             let appearance = drawing(&mut doc, Some(Object::Dict(gray)), &form_entries());
             annotate(&mut doc, p, appearance);
         }
@@ -2424,8 +2409,7 @@ fn settings_choose_what_happens() {
     page(&mut doc, &[("Im1", big)], "q 144 0 0 72 36 600 cm /Im1 Do Q");
     let mut keep = doc.clone();
     // Off: nothing changes (but the thumbnail goes).
-    let off = ImageSettings { downsample: false, target_ppi: 150.0, above_ppi: 225.0, compression: Compression::Retain };
-    let r = optimize(&mut keep, &Settings { color: off, gray: off, ..Settings::default() }).unwrap();
+    let r = optimize(&mut keep, &clean_up_only()).unwrap();
     assert_eq!((r.images_resampled, r.images_recompressed), (0, 0));
     // Lossless: resampled to 300 ppi, Flate.
     let lossless = ImageSettings { downsample: true, target_ppi: 300.0, above_ppi: 450.0, compression: Compression::Flate };
@@ -4809,13 +4793,6 @@ fn a_page_drawn_from_lzw_streams_renders_the_same_after_conversion() {
     d.set(b"DecodeParms".to_vec(), Object::Dict(decode_parms(&Params { early_change: 0, ..Params::default() })));
     let c = doc.add(Object::Stream(Stream::from_raw(d, lzw(&ops, &Params { early_change: 0, ..Params::default() }))));
     doc.update_dict(pg, |p| p.set(b"Contents".to_vec(), Object::Ref(c))).unwrap();
-    let render = |doc: &Document| {
-        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
-        let mut r = pdfcraft_render::PageRenderer::new(Arc::new(bytes), pdfcraft_render::RenderConfig::default());
-        let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-        assert!(out.error.is_none(), "{:?}", out.error);
-        out.rgba
-    };
     let before = render(&doc);
     // The picture and the rectangle are drawn: the page is not blank.
     assert!(before.chunks(4).any(|p| p[..3] != [255, 255, 255]));
@@ -5135,7 +5112,7 @@ fn an_indexed_image_used_beyond_the_page_content_read_is_not_averaged() {
         if in_annotation {
             let resources = Object::Dict({
                 let mut r = Dict::new();
-                r.set(b"XObject".to_vec(), Object::Dict(xobject_dict(&[("Im", image)])));
+                r.set(b"XObject".to_vec(), Object::Dict(xobjects(&[("Im", image)])));
                 r
             });
             let appearance = drawing(&mut doc, Some(resources), &form_entries());

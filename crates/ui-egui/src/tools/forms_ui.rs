@@ -901,7 +901,7 @@ pub(crate) fn paint_page(
             if view.forms.unbaked.contains(&(f.name.clone(), page)) {
                 paint_unbaked_widget(painter, xf, TextFrame::of(xf, info, page, w, r), f, wi, w, r);
             } else if fillable(f) && hovered == Some((fi, wi)) {
-                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, FOCUS.gamma_multiply(0.8)), egui::StrokeKind::Outside);
+                painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, FOCUS), egui::StrokeKind::Outside);
             }
             if f.kind == FormFieldKind::Combo && fillable(f) {
                 paint_drop_down_arrow(painter, r);
@@ -983,7 +983,7 @@ fn paint_unbaked_widget(painter: &egui::Painter, xf: &PageXform, frame: TextFram
         FormFieldKind::Text | FormFieldKind::Combo => {
             let text = f.value.first().map(String::as_str).unwrap_or("");
             painter.rect_filled(r, CornerRadius::same(1), FIELD_FILL);
-            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
             if !text.is_empty() {
                 let unrotated_w = if xf.rot % 180 == 90 { xf.ph } else { xf.pw };
                 let zoom = xf.rect.width() / unrotated_w.max(1.0);
@@ -1006,7 +1006,7 @@ fn paint_unbaked_widget(painter: &egui::Painter, xf: &PageXform, frame: TextFram
         }
         FormFieldKind::List => {
             painter.rect_filled(r, CornerRadius::same(1), FIELD_FILL);
-            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
             let unrotated_w = if xf.rot % 180 == 90 { xf.ph } else { xf.pw };
             let zoom = (xf.rect.width() / unrotated_w.max(1.0)) as f64;
             let rows = w.list.unwrap_or(form_appearance::ListRows { top: 0, inset: 2.0, row: 12.0 * 1.15, size: 12.0 });
@@ -1038,7 +1038,7 @@ fn paint_unbaked_widget(painter: &egui::Painter, xf: &PageXform, frame: TextFram
         }
         FormFieldKind::CheckBox => {
             painter.rect_filled(r, CornerRadius::same(1), FIELD_FILL);
-            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
             let checked = if w.on_state.is_some() { f.widget_on(wi) } else { f.value.first().is_some_and(|v| v != "Off" && !v.is_empty()) };
             if checked {
                 let sz = (r.height() * 0.75).clamp(8.0, 32.0);
@@ -1047,7 +1047,7 @@ fn paint_unbaked_widget(painter: &egui::Painter, xf: &PageXform, frame: TextFram
         }
         FormFieldKind::Radio => {
             painter.rect_filled(r, CornerRadius::same(1), FIELD_FILL);
-            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
+            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
             let selected = f.widget_on(wi);
             if selected {
                 let radius = (r.height().min(r.width()) * 0.25).clamp(2.0, 16.0);
@@ -1616,18 +1616,18 @@ fn scroll_bar(ui: &egui::Ui, track: Rect, shown: usize, n: usize, st: &mut Choic
     let thumb_at = |first: usize| trough.min.y + travel * first as f32 / max_first as f32;
     let id = ui.scope_id().with("choice-bar");
     let p = ui.painter();
-    p.rect_filled(track, CornerRadius::ZERO, Color32::from_gray(240));
+    p.rect_filled(track, CornerRadius::ZERO, crate::theme::PLATINUM);
     for (r, step, pointing_up) in [(up, -1i64, true), (down, 1, false)] {
         let b = ui.interact(r, id.with(pointing_up), egui::Sense::click());
         if b.clicked() {
             st.first = (st.first as i64 + step).clamp(0, max_first as i64) as usize;
         }
-        p.rect_filled(r.shrink(1.0), CornerRadius::ZERO, if b.hovered() { Color32::from_gray(205) } else { Color32::from_gray(222) });
-        p.rect_stroke(r.shrink(1.0), CornerRadius::ZERO, Stroke::new(1.0, Color32::from_gray(150)), egui::StrokeKind::Inside);
+        p.rect_filled(r.shrink(1.0), CornerRadius::ZERO, if b.hovered() { crate::theme::SILVER } else { crate::theme::PLATINUM });
+        p.rect_stroke(r.shrink(1.0), CornerRadius::ZERO, Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
         let (c, h) = (r.center(), (side * 0.18).max(2.0));
         let tip = if pointing_up { -h } else { h };
         let points = vec![egui::pos2(c.x - h * 1.4, c.y - tip / 2.0), egui::pos2(c.x + h * 1.4, c.y - tip / 2.0), egui::pos2(c.x, c.y + tip / 2.0)];
-        p.add(egui::Shape::convex_polygon(points, Color32::from_gray(40), Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(points, crate::theme::ONYX, Stroke::NONE));
     }
     let thumb = Rect::from_min_size(egui::pos2(trough.min.x, thumb_at(st.first)), vec2(side, thumb_len));
     let t = ui.interact(thumb, id.with("thumb"), egui::Sense::drag());
@@ -1653,16 +1653,13 @@ fn scroll_bar(ui: &egui::Ui, track: Rect, shown: usize, n: usize, st: &mut Choic
         st.first = if q.y < thumb.min.y { st.first.saturating_sub(shown) } else { (st.first + shown).min(max_first) };
     }
     let thumb = Rect::from_min_size(egui::pos2(trough.min.x, thumb_at(st.first)), vec2(side, thumb_len)).shrink2(vec2(1.0, 0.5));
-    p.rect_filled(thumb, CornerRadius::ZERO, if t.dragged() || t.hovered() { Color32::from_gray(176) } else { Color32::from_gray(196) });
-    p.rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_gray(140)), egui::StrokeKind::Inside);
+    p.rect_filled(thumb, CornerRadius::ZERO, if t.dragged() || t.hovered() { crate::theme::SLATE } else { crate::theme::SILVER });
+    p.rect_stroke(thumb, CornerRadius::ZERO, Stroke::new(1.0, crate::theme::SLATE), egui::StrokeKind::Inside);
     // Grip lines across the middle of the thumb.
     if thumb.height() > side {
         for k in -1..=1 {
             let y = thumb.center().y + k as f32 * 3.0;
-            p.line_segment(
-                [egui::pos2(thumb.min.x + side * 0.3, y), egui::pos2(thumb.max.x - side * 0.3, y)],
-                Stroke::new(1.0, Color32::from_gray(120)),
-            );
+            p.line_segment([egui::pos2(thumb.min.x + side * 0.3, y), egui::pos2(thumb.max.x - side * 0.3, y)], Stroke::new(1.0, crate::theme::ONYX));
         }
     }
 }

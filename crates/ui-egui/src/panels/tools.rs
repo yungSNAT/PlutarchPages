@@ -6,10 +6,6 @@ use super::{
 
 const COLLAPSED_TOOLS: usize = 14;
 
-fn hue(g: &ToolGroup, t: &Tokens) -> Color32 {
-    theme::readable(Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2]), t.panel, t.text)
-}
-
 pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // Organize closed another way (the grid's Close, or a page opened from it) closes the tool too,
@@ -124,7 +120,7 @@ fn tool_row(ui: &mut egui::Ui, t: &Tokens, g: &ToolGroup, is_pinned: bool) -> (e
     let press = theme::Press::track(ui, &resp);
     press.wash(ui, rect, 6, false);
     let body = rect.translate(press.offset());
-    icons::paint(ui, Rect::from_min_size(body.min + vec2(6.0, 7.0), vec2(20.0, 20.0)), g.icon, 19.0, hue(g, t));
+    icons::paint(ui, Rect::from_min_size(body.min + vec2(6.0, 7.0), vec2(20.0, 20.0)), g.icon, 19.0, t.tool_tint(g.hue));
 
     let pin_rect = Rect::from_center_size(body.right_center() - vec2(14.0, 0.0), vec2(22.0, 22.0));
     let pin_resp = ui.interact(pin_rect, ui.scope_id().with(("pin_toggle_row", g.id)), Sense::click());
@@ -271,7 +267,7 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, g: &'static
                     Rect::from_min_size(body.min + vec2(6.0, 8.0), vec2(18.0, 18.0)),
                     item.icon,
                     17.0,
-                    if ready { hue(g, t) } else { t.text_faint },
+                    if ready { t.tool_tint(g.hue) } else { t.text_faint },
                 );
                 let (chip, fill, cfg) = match item.availability {
                     Availability::Ready => (tl!("Ready"), t.accent_soft, t.accent_text),

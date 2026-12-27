@@ -14,9 +14,21 @@ param(
   [Parameter(Mandatory)] [string] $Path,
   [Parameter(Mandatory)] [string] $ExpectedVersion,
   [string] $PreviousPath,
-  [string] $PreviousVersion
+  [string] $PreviousVersion,
+  [string] $StageLog
 )
 $ErrorActionPreference = 'Stop'
+$stageLogPath = if ($StageLog) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StageLog) } else { '' }
+function Write-Stage([string] $Message) {
+  $line = "[$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))] $Message"
+  Write-Output $line
+  if ($stageLogPath) {
+    $dir = Split-Path -Parent $stageLogPath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { [void] (New-Item -ItemType Directory -Path $dir -Force) }
+    [System.IO.File]::AppendAllText($stageLogPath, "$line`n", [System.Text.UTF8Encoding]::new($false))
+  }
+}
+try {
 if ([bool] $PreviousPath -ne [bool] $PreviousVersion) { throw '-PreviousPath and -PreviousVersion go together' }
 # MajorUpgrade allows same-version upgrades, so this would pass without showing a version change.
 if ($PreviousVersion -eq $ExpectedVersion) { throw "Upgrading from $PreviousVersion to itself tests nothing" }
@@ -45,8 +57,23 @@ $upgradeCode = $view.Fetch().StringData(1)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
 
 function Invoke-Msi([string[]] $Arguments) {
-  $process = Start-Process msiexec.exe -ArgumentList $Arguments -Wait -PassThru
-  if ($process.ExitCode -ne 0) { throw "msiexec $($Arguments -join ' ') exited with $($process.ExitCode)" }
+  $msiLog = Join-Path ([System.IO.Path]::GetTempPath()) ("pdfcraft-msi-$([guid]::NewGuid().ToString('N')).log")
+  $fullArgs = $Arguments + @('/l*v', "`"$msiLog`"")
+  $process = Start-Process msiexec.exe -ArgumentList $fullArgs -PassThru
+  try {
+    if (-not $process.WaitForExit(300000)) {
+      try { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue } catch { Write-Warning "Could not stop msiexec: $($_.Exception.Message)" }
+      $tail = if (Test-Path -LiteralPath $msiLog) { (Get-Content -LiteralPath $msiLog -Tail 30) -join "`n" } else { '(no msiexec log)' }
+      throw "msiexec $($Arguments -join ' ') timed out after 300s:`n$tail"
+    }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+      $tail = if (Test-Path -LiteralPath $msiLog) { (Get-Content -LiteralPath $msiLog -Tail 30) -join "`n" } else { '(no msiexec log)' }
+      throw "msiexec $($Arguments -join ' ') exited with $($process.ExitCode):`n$tail"
+    }
+  } finally {
+    Remove-Item -LiteralPath $msiLog -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # The installed product with this upgrade code. Two would mean an upgrade left the old one behind.
@@ -106,17 +133,23 @@ function Assert-Installed {
 # Starts the app, waits for its window, stops it and returns the window's title.
 function Test-App {
   $app = Start-Process (Join-Path $folder 'pdfcraft.exe') -PassThru
-  $deadline = (Get-Date).AddSeconds(60)
-  do {
-    Start-Sleep -Seconds 2
-    $app.Refresh()
-    if ($app.HasExited) { throw "pdfcraft.exe exited with $($app.ExitCode) before showing a window" }
-  } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
-  if ($app.MainWindowHandle -eq 0) { throw 'pdfcraft.exe showed no window within 60 seconds' }
-  $title = $app.MainWindowTitle
-  Stop-Process -Id $app.Id -Force
-  $app.WaitForExit()
-  return $title
+  try {
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+      Start-Sleep -Seconds 2
+      $app.Refresh()
+      if ($app.HasExited) { throw "pdfcraft.exe exited with $($app.ExitCode) before showing a window" }
+    } until ($app.MainWindowHandle -ne 0 -or (Get-Date) -gt $deadline)
+    if ($app.MainWindowHandle -eq 0) { throw 'pdfcraft.exe showed no window within 60 seconds' }
+    return $app.MainWindowTitle
+  } finally {
+    if (-not $app.HasExited) {
+      try { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue } catch { Write-Warning "Could not stop pdfcraft.exe: $($_.Exception.Message)" }
+    }
+    if (-not $app.WaitForExit(15000)) {
+      Write-Warning "pdfcraft.exe ($($app.Id)) did not exit within 15s after Stop-Process"
+    }
+  }
 }
 
 function Uninstall-AndCheck {
@@ -130,34 +163,34 @@ function Uninstall-AndCheck {
   if ($products.Count -ne 0) { throw "The uninstall left products: $($products -join ', ')" }
 }
 
-Write-Output 'Installing'
+Write-Stage 'Installing'
 Invoke-Msi @('/i', "`"$msi`"", '/qn', '/norestart')
 Assert-Installed
 $freshProduct = Get-OnlyProduct
 $fresh = @(Get-InstallState)
 
-Write-Output 'Checking the CLI version'
+Write-Stage 'Checking the CLI version'
 Assert-CliVersion $ExpectedVersion
 
-Write-Output 'Starting and stopping the app'
+Write-Stage 'Starting and stopping the app'
 $title = Test-App
 
-Write-Output 'Uninstalling'
+Write-Stage 'Uninstalling'
 Uninstall-AndCheck
-Write-Output "PASS installed, ran $ExpectedVersion, showed the window '$title' and uninstalled."
+Write-Stage "PASS installed, ran $ExpectedVersion, showed the window '$title' and uninstalled."
 
 if (-not $PreviousPath) { return }
 
 # You only install twice: this second pass is the one a user who already has the app gets.
 $previous = (Resolve-Path -LiteralPath $PreviousPath).Path
-Write-Output "Installing $PreviousVersion"
+Write-Stage "Installing $PreviousVersion"
 Invoke-Msi @('/i', "`"$previous`"", '/qn', '/norestart')
 Assert-Installed
 Assert-CliVersion $PreviousVersion
 $oldProduct = Get-OnlyProduct
 $oldVersion = $installer.ProductInfo($oldProduct, 'VersionString')
 
-Write-Output "Upgrading to $ExpectedVersion"
+Write-Stage "Upgrading to $ExpectedVersion"
 Invoke-Msi @('/i', "`"$msi`"", '/qn', '/norestart')
 Assert-Installed
 Assert-CliVersion $ExpectedVersion
@@ -166,16 +199,21 @@ $newVersion = $installer.ProductInfo($newProduct, 'VersionString')
 if ($newProduct -ne $freshProduct) { throw "Installed product is $newProduct, expected $freshProduct" }
 if ($newVersion -eq $oldVersion) { throw "The installed version is still $oldVersion" }
 
-Write-Output 'Comparing with the fresh install'
+Write-Stage 'Comparing with the fresh install'
 $difference = @(Compare-Object $fresh @(Get-InstallState))
 if ($difference.Count -ne 0) {
   $lines = $difference | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }
   throw "The upgrade differs from a fresh install (=> only after the upgrade):`n$($lines -join "`n")"
 }
 
-Write-Output 'Starting and stopping the upgraded app'
+Write-Stage 'Starting and stopping the upgraded app'
 $title = Test-App
 
-Write-Output 'Uninstalling the upgrade'
+Write-Stage 'Uninstalling the upgrade'
 Uninstall-AndCheck
-Write-Output "PASS upgraded $oldVersion to $newVersion, ran it, showed the window '$title' and uninstalled."
+Write-Stage "PASS upgraded $oldVersion to $newVersion, ran it, showed the window '$title' and uninstalled."
+} catch {
+  $msg = $_.Exception.Message
+  try { Write-Stage "FAIL: $msg" } catch { Write-Warning "Could not write stage log: $($_.Exception.Message)" }
+  throw
+}

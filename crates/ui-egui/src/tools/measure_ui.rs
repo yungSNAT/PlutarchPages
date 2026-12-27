@@ -610,7 +610,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     });
     let apply = ui.add_enabled(doc.allows_annotation(), egui::Button::new(tl!("Apply scale"))).clicked();
     if let Some(error) = &state.error {
-        ui.colored_label(t.danger, error);
+        crate::widgets::problem(ui, error, 13.0);
     }
     ui.separator();
     let mut select = None;
@@ -633,7 +633,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             });
         }
         Some(Err(e)) => {
-            ui.colored_label(t.danger, e);
+            crate::widgets::problem(ui, e, 13.0);
         }
     }
     let export = ui.button(tl!("Export measurements as CSV")).clicked();
@@ -989,5 +989,27 @@ mod tests {
             assert!(!set_ratio(&mut state, n));
         }
         assert_eq!((state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit), before);
+    }
+
+    #[test]
+    fn panel_shows_a_measurement_listing_error() {
+        let mut app = PdfCraftApp::new();
+        let bytes = lined_pdf(1);
+        let id = app.session.open("measure.pdf", None, bytes.into(), None).expect("open");
+        let generation = app.session.get(id).expect("doc").edit_generation();
+        let info = app.session.get(id).expect("doc").info.clone();
+        app.views.push(crate::canvas::DocView::new(id, &info, crate::canvas::ViewDefaults::default()));
+        app.active = Some(0);
+        app.views[0].measure.listing = Some((generation, Err("broken measurements".into())));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(320.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut PdfCraftApp| {
+                egui_extras::install_image_loaders(ui.ctx());
+                let t = Tokens::get(ui.ctx());
+                panel(app, ui, &t);
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(egui_kittest::kittest::Queryable::query_by_label_contains(&h, "broken measurements").is_some());
     }
 }

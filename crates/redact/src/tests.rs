@@ -52,15 +52,19 @@ fn content(doc: &Document, page: usize) -> String {
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
 }
 
-/// Glyphs (and inline images) of page `page` under `rects` (the verifier's count).
+/// What the verifier counts on page `page` under `rects`, leaving out the boxes redaction draws
+/// over the marks, as `apply` does.
 fn under(doc: &mut Document, page: usize, rects: &[[f64; 4]]) -> usize {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let mut budget = pdfcraft_cos::DecodeBudget::page();
-    let (_, data) = page_streams_within(doc, &p.dict, page, &mut budget).unwrap();
+    let (list, data) = page_streams_within(doc, &p.dict, page, &mut budget).unwrap();
+    let boxes = |o: &Object| doc.resolve(o).as_dict().is_some_and(|d| d.name(b"PCMark") == Some(b"Redaction"));
+    let data: Vec<Vec<u8>> = list.iter().zip(data).filter(|(o, _)| !boxes(o)).map(|(_, d)| d).collect();
     let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let mut rep = Report::default();
     let mut images = pdfcraft_cos::ImageBudget::with_work(0);
     let mut scope = Scope::new(rects, Mode::Verify, &mut rep, budget, &mut images);
+    scope.page_box = p.crop(doc);
     process(doc, &mut scope, &data, &res, pdfcraft_content::Matrix::IDENTITY).residue
 }
 
@@ -2218,18 +2222,8 @@ fn globals_a_redacted_jbig2_image_shares_with_another_page_leave_the_file() {
         ])
     };
     let mut doc = build(&image);
-    // A page's picture as it is drawn, JBIG2 read with its globals.
-    let picture = |doc: &Document, page: usize, name: &[u8]| {
-        let p = pdfcraft_model::pages(doc).swap_remove(page);
-        let res = doc.resolve(p.dict.get(b"Resources")?).as_dict().cloned()?;
-        let xo = doc.resolve(res.get(b"XObject")?).as_dict().cloned()?;
-        match &*doc.get(xo.get(name)?.as_ref()?) {
-            Object::Stream(s) => decoded_image(doc, s).ok(),
-            _ => None,
-        }
-    };
-    assert_eq!(picture(&doc, 0, b"Im"), Some(first.clone()), "the first page reads its symbols from the globals");
-    assert_eq!(picture(&doc, 1, b"Im"), Some(second.clone()));
+    assert_eq!(named_image(&doc, 0, b"Im"), Some(first.clone()), "the first page reads its symbols from the globals");
+    assert_eq!(named_image(&doc, 1, b"Im"), Some(second.clone()));
     // Columns 0 to 99 of rows 0 to 12.
     mark(&mut doc, 0, &[[0.25, 113.75, 49.75, 120.0]], "");
     let report = apply(&mut doc, None).unwrap();
@@ -2241,8 +2235,8 @@ fn globals_a_redacted_jbig2_image_shares_with_another_page_leave_the_file() {
         }
     }
     let saved = reopen(&doc);
-    assert_eq!(picture(&saved, 0, b"PCRedacted1"), Some(cleared));
-    assert_eq!(picture(&saved, 1, b"Im"), Some(second.clone()), "the second page keeps its picture");
+    assert_eq!(named_image(&saved, 0, b"PCRedacted1"), Some(cleared));
+    assert_eq!(named_image(&saved, 1, b"Im"), Some(second.clone()), "the second page keeps its picture");
     // Stored again as a scan is: Group 4 or JBIG2 when smaller than Flate.
     let restored = named_stream(&saved, 1, b"Im").unwrap();
     let flate = pdfcraft_filters::encode_flate(&second);
@@ -3571,19 +3565,8 @@ fn what_content_draws_through_its_resources_is_read_up_to_two_million_operators(
 /// in a stream with `entries` too: read without the parameters, its bytes are the predictor's tags
 /// and differences, not the operators.
 fn behind_parms_by_reference(doc: &mut Document, entries: &[(&str, Object)], content: &[u8]) -> Stream {
-    let mut rows = Vec::new();
-    let mut above = 0u8;
-    for &b in content {
-        rows.extend([2, b.wrapping_sub(above)]);
-        above = b;
-    }
-    let parms = doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(12))])));
-    let mut s = Stream::flate(Dict::new(), &rows);
-    for (key, value) in entries {
-        s.dict.set(key.as_bytes().to_vec(), value.clone());
-    }
-    s.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
-    s
+    let dict = entries.iter().map(|(key, value)| (key.as_bytes().to_vec(), value.clone())).collect();
+    predicted(doc, dict, content)
 }
 
 /// A form's entries: `/Subtype /Form` and `bbox`.
@@ -5426,12 +5409,6 @@ fn an_element_written_in_place_that_tags_a_removed_annotation_is_refused() {
     assert_eq!(write_full(&original, &SaveOptions::default()).unwrap(), before, "discarding the working copy preserves the original");
 }
 
-/// Whether a full rewrite of `doc` still holds the redacted word.
-fn bluefin_survives(doc: &Document) -> bool {
-    let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    bytes.windows(7).any(|w| w == b"Bluefin")
-}
-
 /// #3285 review (the maintainer's probes): an element written in place in the parent tree that
 /// owns the redacted text can't be changed, so applying is refused; the same element as an object
 /// of its own is cleaned, and nothing of the word is left in a full rewrite. A refusal leaves the
@@ -5465,7 +5442,7 @@ fn an_element_written_in_place_owning_redacted_text_is_refused() {
     let mut doc = pdf(objs("7 0 R"));
     mark(&mut doc, 0, &[[10.0, 140.0, 290.0, 170.0]], "");
     let r = apply(&mut doc, None).unwrap();
-    assert!(r.glyphs > 0 && !bluefin_survives(&doc), "{r:?}");
+    assert!(r.glyphs > 0 && !saved_bytes_hold(&doc, b"Bluefin"), "{r:?}");
 }
 
 /// #3285 review: an element whose inherited page can't be found (more ancestors than the lookup
@@ -5498,7 +5475,7 @@ fn an_element_whose_inherited_page_is_out_of_reach_is_refused() {
     let mut doc = pdf(objs(100));
     mark(&mut doc, 0, &[[10.0, 140.0, 290.0, 170.0]], "");
     apply(&mut doc, None).unwrap();
-    assert!(!bluefin_survives(&doc));
+    assert!(!saved_bytes_hold(&doc, b"Bluefin"));
 }
 
 /// Issue #1325: removing comments keeps the annotations that are not comments: the multimedia
@@ -6402,6 +6379,7 @@ fn unused_descriptions_in_shared_or_inherited_resources_are_retired() {
 }
 
 mod annotation_geometry;
+mod clip_mask_and_mesh;
 mod descriptions;
 mod elsewhere;
 mod form_matrix;

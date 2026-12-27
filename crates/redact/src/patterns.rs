@@ -517,20 +517,11 @@ fn iban(s: &[char], i: usize) -> Option<usize> {
 fn iban_check(digits: &[char]) -> bool {
     let mut rem = 0u32;
     for c in digits.iter().skip(4).chain(digits.iter().take(4)).copied() {
-        let value = iban_value(c);
-        // A letter stands for two decimal digits (A = 10, ..., Z = 35),
-        // a digit for one.
-        rem = if c.is_ascii_digit() { (rem * 10 + value) % 97 } else { (rem * 100 + value) % 97 };
+        let code = u32::from(c);
+        let (scale, value) = if c.is_ascii_digit() { (10, code - u32::from('0')) } else { (100, code - u32::from('A') + 10) };
+        rem = (rem * scale + value) % 97;
     }
     rem == 1
-}
-
-/// The value of an IBAN character: a digit is itself, a letter is 10 (A) to 35 (Z).
-fn iban_value(c: char) -> u32 {
-    match c {
-        '0'..='9' => c as u32 - '0' as u32,
-        _ => c as u32 - 'A' as u32 + 10,
-    }
 }
 
 /// The exact length of an IBAN for each country code of the SWIFT IBAN registry

@@ -235,7 +235,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
         // A small corner triangle marks the flyout.
         let r = resp.rect;
         let tri = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
-        ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if active { t.accent } else { t.text_faint }, Stroke::NONE));
+        ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if active { t.mark } else { t.text_faint }, Stroke::NONE));
         let open = (resp.clicked() && active) || resp.secondary_clicked();
         if resp.clicked() && !active {
             app.execute(current.command());
@@ -258,7 +258,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
                     (row.width() - 34.0 - reserve).max(0.0),
                 );
                 if on {
-                    icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.accent);
+                    icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.mark);
                 }
                 let click = theme::hand(click);
                 let info = tl!(tool.label()).to_string();
@@ -303,7 +303,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
     let resp = icons::button(ui, shown.icon(), cell, current_fill.is_some(), &tip);
     let r = resp.rect;
     let tri = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
-    ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if current_fill.is_some() { t.accent } else { t.text_faint }, Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(tri.to_vec(), if current_fill.is_some() { t.mark } else { t.text_faint }, Stroke::NONE));
     if resp.clicked() && current_fill.is_none() {
         app.execute(shown.command());
     }
@@ -329,7 +329,7 @@ fn core_tool_buttons(ui: &mut egui::Ui, app: &mut PdfCraftApp, cell: f32, popup_
                 (row.width() - 34.0 - reserve).max(0.0),
             );
             if on {
-                icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.accent);
+                icons::paint(ui, Rect::from_min_size(body.right_top() + vec2(-24.0, 7.0), vec2(14.0, 14.0)), "check", 14.0, t.mark);
             }
             let click = theme::hand(click);
             let info = tl!(tool.label()).to_string();
@@ -1169,5 +1169,53 @@ mod tests {
         assert!(matches_search(ink, "comment.ink"), "command ID must still match");
         assert!(!matches_search(ink, "introuvable"));
         crate::i18n::set_current(crate::i18n::Lang::EN);
+    }
+
+    #[test]
+    fn active_comment_and_fill_flyout_entries_show_a_check_mark() {
+        let mut app = PdfCraftApp::new();
+        app.quick_tool = QuickTool::Comment(comments::GROUPS[0][0]);
+        app.fill_tool = crate::fill_sign::FillTool::Text;
+        let mut ready = false;
+        let mut h = Harness::builder().with_size(vec2(800.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    ui.ctx().set_fonts(theme::font_definitions());
+                    ready = true;
+                }
+                let t = Tokens::get(ui.ctx());
+                ui.horizontal(|ui| core_tool_buttons(ui, app, 32.0, egui::RectAlign::BOTTOM_START, &t));
+            },
+            app,
+        );
+        h.run_steps(2);
+        let comment_label = tl!(comments::GROUPS[0][0].label()).to_string();
+        let comment_rect = h.get_by_label(&comment_label).rect();
+        let has_tri = |h: &Harness<'_, PdfCraftApp>, r: Rect| {
+            let expected = [r.right_bottom() + vec2(-4.0, -4.0), r.right_bottom() + vec2(-9.0, -4.0), r.right_bottom() + vec2(-4.0, -9.0)];
+            h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Path(p) if p.points == expected))
+        };
+        assert!(has_tri(&h, comment_rect), "comment flyout triangle sits in the bottom-right corner");
+        h.get_by_label(&comment_label).click();
+        h.run_steps(2);
+        let comment_row = h.get_all_by_label(&comment_label).map(|n| n.rect()).find(|r| r.width() > 100.0).expect("comment menu row");
+        let has_check_in = |h: &Harness<'_, PdfCraftApp>, row: Rect| {
+            h.output().shapes.iter().any(|s| {
+                let r = s.shape.visual_bounding_rect();
+                let row_right = row.left() + 180.0;
+                row.contains(r.center()) && r.center().x > row_right - 32.0 && r.right() <= row_right + 0.5 && r.width() <= 16.0 && r.height() <= 16.0
+            })
+        };
+        assert!(has_check_in(&h, comment_row), "comment check icon sits inside the right edge of its row");
+        h.state_mut().quick_tool = QuickTool::Fill(crate::fill_sign::FillTool::Text);
+        h.run_steps(2);
+        let fill_label = format!("{}: {}", tl!("Fill & Sign"), tl!(crate::fill_sign::FillTool::Text.label()));
+        let fill_rect = h.get_by_label(&fill_label).rect();
+        assert!(has_tri(&h, fill_rect), "fill flyout triangle sits in the bottom-right corner");
+        h.get_by_label(&fill_label).click();
+        h.run_steps(2);
+        let fill_row = h.get_by_label(tl!(crate::fill_sign::FillTool::Text.label())).rect();
+        assert!(has_check_in(&h, fill_row), "fill check icon sits inside the right edge of its row");
     }
 }

@@ -15,16 +15,11 @@ pub const OFFICE_EXTENSIONS: &[&str] = &[
 /// The OLE compound-file signature of Office 97–2003 files (`.doc`, `.xls`, `.ppt`).
 const OLE: &[u8] = &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
-/// `name`'s extension as it appears in [`OFFICE_EXTENSIONS`], if it is one.
-fn office_extension(name: &str) -> Option<&'static str> {
-    let (_, ext) = name.rsplit_once('.')?;
-    OFFICE_EXTENSIONS.iter().copied().find(|e| ext.eq_ignore_ascii_case(e))
-}
-
 /// Whether `bytes` named `name` is an Office document: an Office extension, and the bytes start
 /// like one (an OLE compound file, a ZIP package as OOXML and OpenDocument are, or RTF).
 pub fn is_office(name: &str, bytes: &[u8]) -> bool {
-    office_extension(name).is_some() && (bytes.starts_with(OLE) || bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"{\\rtf"))
+    name.rsplit_once('.').is_some_and(|(_, ext)| OFFICE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+        && (bytes.starts_with(OLE) || bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"{\\rtf"))
 }
 
 #[cfg(test)]
