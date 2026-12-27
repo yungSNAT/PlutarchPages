@@ -636,7 +636,7 @@ fn tolerated_encodings_are_noted_and_standard_ones_are_not() {
 }
 
 /// `a + b` for big-endian numbers of equal width, or `None` if the sum does not fit.
-fn add_be(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn add_be(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
     let mut out = vec![0u8; a.len()];
     let mut carry = 0u16;
     for i in (0..a.len()).rev() {

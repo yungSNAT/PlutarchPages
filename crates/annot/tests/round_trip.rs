@@ -163,25 +163,25 @@ fn opacity_is_written_only_when_it_differs_from_one() {
 /// truncated to the first quad, and that `/Rect` spans both.
 #[test]
 fn markup_kinds_keep_quads_and_rectangles() {
-    let kinds =
+    let markup =
         [("Highlight", Markup::Highlight), ("Underline", Markup::Underline), ("StrikeOut", Markup::StrikeOut), ("Squiggly", Markup::Squiggly)];
     let q1 = [72.0, 712.0, 200.0, 712.0, 72.0, 700.0, 200.0, 700.0];
     let q2 = [72.0, 692.0, 320.0, 692.0, 72.0, 680.0, 320.0, 680.0];
     let mut doc = blank(1);
-    for (k, name) in kinds.iter() {
+    for (k, name) in markup.iter() {
         add_annotation(&mut doc, &ann(0, Shape::TextMarkup { kind: *name, quads: vec![q1] }, "word"), &meta(&format!("m-{k}"))).expect("adds");
     }
     // A two-quad highlight last, so the multi-array case sits at a known index.
     let two = add_annotation(&mut doc, &ann(0, Shape::TextMarkup { kind: Markup::Highlight, quads: vec![q1, q2] }, "two lines"), &meta("m-two"))
         .expect("adds");
-    assert_eq!(two, kinds.len());
+    assert_eq!(two, markup.len());
 
     for path in ALL_SAVES {
         let (file, reopened) = save_and_reopen(&doc, path);
-        let mut want = kinds.iter().map(|(label, _)| (*label).to_string()).collect::<Vec<String>>();
+        let mut want = markup.iter().map(|(label, _)| (*label).to_string()).collect::<Vec<String>>();
         want.push("Highlight".into()); // the two-quad comment added last
-        assert_eq!(kinds_of(&reopened, 0), want, "{path:?}");
-        for (n, label) in kinds.iter().map(|(label, _)| *label).enumerate() {
+        assert_eq!(kinds(&reopened, 0), want, "{path:?}");
+        for (n, label) in markup.iter().map(|(label, _)| *label).enumerate() {
             let d = annot_at(&reopened, 0, n, path);
             assert_eq!(nums(&reopened, &d, b"QuadPoints").as_deref(), Some(&q1[..]), "{path:?}: /QuadPoints verbatim"); // attribution dropped: nothing here tests any specific reader's ordering
             assert_eq!(nums(&reopened, &d, b"Rect").as_deref(), Some(&[72.0, 700.0, 200.0, 712.0][..]), "{path:?}: /Rect bounds the quad");
@@ -200,10 +200,6 @@ fn markup_kinds_keep_quads_and_rectangles() {
             assert_eq!(bytes::numbers_of(&file, "QuadPoints").last(), Some(&sixteen), "{path:?}: 16 fixed-decimal numbers in the file");
         }
     }
-}
-
-fn kinds_of(doc: &Document, page: usize) -> Vec<String> {
-    kinds(doc, page)
 }
 
 /// `Summary` reports quadrilaterals as 8-number chunks; the same list must chunk identically

@@ -5,10 +5,7 @@ use pdfcraft_engine::{DocId, Edit, FieldFont, FieldProps, FieldValue, NewField, 
 use serde_json::{Value, json};
 
 fn call(a: &mut Automation, args: Value) -> Value {
-    match a.call("form_set_props", &args).unwrap().remove(0) {
-        Content::Json(v) => v,
-        other => panic!("expected JSON: {other:?}"),
-    }
+    tool(a, "form_set_props", args)
 }
 
 fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
