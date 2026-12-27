@@ -333,8 +333,14 @@ fn recalculate_values(
                 let current = target_idx.and_then(|i| all.get(i)).unwrap_or(&f);
                 redraw(doc, current, std::slice::from_ref(&v), scripts)?;
             }
-            if let Some(target) = target_idx.and_then(|i| all.get_mut(i)) {
-                target.value = vec![v];
+            if crate::read::has_field_children(doc, obj) {
+                all = fields(doc);
+                index = CalcIndex::new(&all);
+            } else if let Some(target) = target_idx.and_then(|i| all.get_mut(i)) {
+                target.value = crate::read::scalar_values(Some(v));
+                if combo {
+                    target.selected = crate::selected_options(&target.options, &target.value, matched.as_ref().map(std::slice::from_ref));
+                }
             }
             changed += 1;
         }

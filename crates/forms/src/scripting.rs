@@ -275,7 +275,7 @@ fn apply_field_updates(all: &mut [Field], updates: Vec<FieldUpdate>) {
         match update {
             FieldUpdate::Value(idx, t) => {
                 if let Some(field) = all.get_mut(idx) {
-                    field.value = if t.is_empty() || t == "Off" { Vec::new() } else { vec![t] };
+                    field.value = crate::read::scalar_values(Some(t));
                 }
             }
             FieldUpdate::Flags(idx, ff) => {
@@ -293,16 +293,6 @@ fn apply_field_updates(all: &mut [Field], updates: Vec<FieldUpdate>) {
     }
 }
 
-/// Validate every colour in `changes` before applying any part of the script's changes.
-fn validate_change_colors(changes: &[FieldChange]) -> Result<(), FormError> {
-    for c in changes {
-        for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
-            js_color(color)?;
-        }
-    }
-    Ok(())
-}
-
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -316,17 +306,8 @@ pub(crate) fn apply_changes(
     if changes.is_empty() {
         return Ok(());
     }
-    validate_change_colors(changes)?;
-    let mut all = fields(doc);
-    apply_changes_with_fields(doc, changes, except, except_object, scripts, &mut all)?;
+    apply_changes_with_fields(doc, changes, except, except_object, scripts, &mut fields(doc))?;
     Ok(())
-}
-
-struct ChangeCtx<'a> {
-    except: &'a str,
-    except_object: Option<ObjRef>,
-    mk_owners: &'a std::collections::HashMap<ObjRef, Vec<ObjRef>>,
-    updates: &'a mut Vec<FieldUpdate>,
 }
 
 /// Like [`apply_changes`], reusing `all` and updating it in place for text value and flag changes.
@@ -342,216 +323,182 @@ pub(crate) fn apply_changes_with_fields(
     if changes.is_empty() {
         return Ok(false);
     }
-    validate_change_colors(changes)?;
-    let mut by_name: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(all.len());
-    let mut by_obj: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::with_capacity(all.len());
-    for (i, f) in all.iter().enumerate() {
-        by_name.entry(f.name.as_str()).or_insert(i);
-        by_obj.entry(f.obj).or_insert(i);
+    // Validate every colour before applying any part of the script's changes.
+    for c in changes {
+        for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
+            js_color(color)?;
+        }
     }
     let mk_owners = collect_mk_owners(doc, all, changes);
 
     let mut stale = false;
-    let mut updates: Vec<FieldUpdate> = Vec::new();
+    let mut updates = Vec::new();
     for c in changes {
-        let idx = match c.object {
-            Some(obj) => by_obj.get(&obj).copied().filter(|&i| all.get(i).is_some_and(|f| f.name == c.name)),
-            None => by_name.get(c.name.as_str()).copied(),
+        let Some((idx, f)) = all.iter().enumerate().find(|(_, f)| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        stale |= crate::read::has_field_children(doc, f.obj);
+        // New items go first, so a value among them is written against them.
+        let reread;
+        let f = match &c.options {
+            Some(options) => {
+                stale = true;
+                write_options(doc, f, options)?;
+                reread = fields(doc).into_iter().find(|x| x.obj == f.obj).unwrap_or_else(|| f.clone());
+                &reread
+            }
+            None => f,
         };
-        let Some(idx) = idx else { continue };
-        let Some(f) = all.get(idx) else { continue };
-        let mut ctx = ChangeCtx { except, except_object, mk_owners: &mk_owners, updates: &mut updates };
-        stale |= apply_one_change(doc, c, idx, f, scripts, &mut ctx)?;
+        for (trigger, script) in &c.actions {
+            stale = true;
+            set_action(doc, f, trigger, script)?;
+        }
+        if let Some(v) = &c.value
+            && !except_object.map_or(c.name == except, |obj| f.obj == obj)
+            && *v != f.value
+        {
+            let value = match f.kind {
+                FieldKind::Text => Some(FieldValue::Text(v.first().cloned().unwrap_or_default())),
+                FieldKind::CheckBox => Some(f.check_box_value(v.first().map(String::as_str))),
+                FieldKind::Radio => Some(FieldValue::Radio(v.first().cloned())),
+                FieldKind::Combo | FieldKind::List => Some(FieldValue::Choice(v.clone())),
+                _ => None,
+            };
+            if let Some(value) = value {
+                let mut tmp = f.clone();
+                tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
+                tmp.actions = Default::default();
+                crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
+                if c.formatted {
+                    crate::redraw_calculated_value(doc, f, v, scripts)?;
+                }
+                match value {
+                    FieldValue::Text(t) => updates.push(FieldUpdate::Value(idx, t)),
+                    _ => stale = true,
+                }
+            }
+        }
+        let mut ff = f.flags;
+        for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
+            match on {
+                Some(true) => ff |= bit,
+                Some(false) => ff &= !bit,
+                None => {}
+            }
+        }
+        if ff != f.flags {
+            doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(ff as i64)))?;
+            // Clearing the parent's bit can expose a widget's own read-only flag.
+            if f.read_only() && ff & flags::READ_ONLY == 0 && f.widgets.iter().any(|w| w.obj != f.obj) {
+                stale = true;
+            } else {
+                updates.push(FieldUpdate::Flags(idx, ff));
+            }
+        }
+        if let Some(display) = c.display {
+            stale = true;
+            for w in &f.widgets {
+                let old = doc.get(w.obj).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
+                // Hidden 2, Print 4, NoView 32 (Table 167).
+                let base = old & !(2 | 4 | 32);
+                let new = match display {
+                    1 => base | 2 | 4,
+                    2 => base,
+                    3 => base | 4 | 32,
+                    _ => base | 4,
+                };
+                if new != old {
+                    doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(new)))?;
+                }
+            }
+        }
+        if c.fill_color.is_some() || c.stroke_color.is_some() {
+            protect_other_mk_owners(doc, f, &mk_owners)?;
+        }
+        let appearance = crate::LookPatch {
+            text: c.text_color.as_deref().map(js_color).transpose()?.flatten(),
+            fill: c.fill_color.as_deref().map(js_color).transpose()?,
+            border: c.stroke_color.as_deref().map(js_color).transpose()?,
+            width: c.line_width,
+            style: c
+                .border_style
+                .as_deref()
+                .map(|style| {
+                    crate::BorderStyle::ALL
+                        .into_iter()
+                        .find(|s| s.label().to_lowercase() == style)
+                        .ok_or_else(|| FormError::Invalid("unsupported borderStyle".into()))
+                })
+                .transpose()?,
+            ..Default::default()
+        };
+        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+            stale = true;
+            crate::author::set_props_object(
+                doc,
+                &c.name,
+                f.obj,
+                &crate::FieldProps {
+                    appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
+                    font_size: c.text_size,
+                    tooltip: c.user_name.clone(),
+                    ..Default::default()
+                },
+            )?;
+        }
+        if let Some(rect) = c.rect {
+            stale = true;
+            if !rect.iter().all(|v| v.is_finite() && v.abs() <= 1e7) || rect[2] < rect[0] || rect[3] < rect[1] {
+                return Err(FormError::Invalid("invalid script rectangle".into()));
+            }
+            let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
+            doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
+            crate::author::redraw_field_object(doc, &c.name, f.obj)?;
+        }
+        if let Some(icon) = c.icon {
+            stale = true;
+            if f.kind != FieldKind::PushButton {
+                return Err(FormError::Invalid("icons require a push button".into()));
+            }
+            if icon.is_some_and(|id| id >> 48 != 0) {
+                return Err(FormError::Invalid("invalid button icon handle".into()));
+            }
+            let reference = icon.map(|id| pdfcraft_cos::ObjRef::new((id >> 16) as u32, id as u16));
+            if let Some(reference) = reference {
+                let obj = doc.get(reference);
+                let valid = match &*obj {
+                    Object::Stream(stream) => stream.dict.name(b"Subtype") == Some(b"Form".as_slice()),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(FormError::Invalid("button icon is not a form in this document".into()));
+                }
+            }
+            for widget in &f.widgets {
+                let mut mk = doc
+                    .get(widget.obj)
+                    .as_dict()
+                    .and_then(|d| d.get(b"MK").map(|m| doc.resolve(m)))
+                    .and_then(|m| m.as_dict().cloned())
+                    .unwrap_or_default();
+                match reference {
+                    Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
+                    None => {
+                        mk.remove(b"I");
+                    }
+                }
+                doc.update_dict(widget.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
+            }
+            crate::author::redraw_field_object(doc, &c.name, f.obj)?;
+        }
+        if let Some(caption) = &c.caption {
+            stale = true;
+            if f.kind != FieldKind::PushButton {
+                return Err(FormError::Invalid(format!("{} is not a push button", f.name)));
+            }
+            crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
+        }
     }
-    drop(by_name);
-    drop(by_obj);
     if !stale {
         apply_field_updates(all, updates);
-    }
-    Ok(stale)
-}
-
-fn apply_change_value(
-    doc: &mut Document,
-    c: &FieldChange,
-    idx: usize,
-    f: &Field,
-    scripts: &mut dyn Scripts,
-    ctx: &mut ChangeCtx<'_>,
-) -> Result<bool, FormError> {
-    let Some(v) = &c.value else { return Ok(false) };
-    if ctx.except_object.map_or(c.name == ctx.except, |obj| f.obj == obj) || *v == f.value {
-        return Ok(false);
-    }
-    let value = match f.kind {
-        FieldKind::Text => Some(FieldValue::Text(v.first().cloned().unwrap_or_default())),
-        FieldKind::CheckBox => Some(f.check_box_value(v.first().map(String::as_str))),
-        FieldKind::Radio => Some(FieldValue::Radio(v.first().cloned())),
-        FieldKind::Combo | FieldKind::List => Some(FieldValue::Choice(v.clone())),
-        _ => None,
-    };
-    let Some(value) = value else { return Ok(false) };
-    let mut tmp = f.clone();
-    tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
-    tmp.actions = Default::default();
-    crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
-    if c.formatted {
-        crate::redraw_calculated_value(doc, f, v, scripts)?;
-    }
-    if f.kind == FieldKind::Text {
-        ctx.updates.push(FieldUpdate::Value(idx, v.first().cloned().unwrap_or_default()));
-        Ok(false)
-    } else {
-        Ok(true)
-    }
-}
-
-fn apply_change_icon(doc: &mut Document, name: &str, f: &Field, icon: Option<u64>) -> Result<(), FormError> {
-    if f.kind != FieldKind::PushButton {
-        return Err(FormError::Invalid("icons require a push button".into()));
-    }
-    if icon.is_some_and(|id| id >> 48 != 0) {
-        return Err(FormError::Invalid("invalid button icon handle".into()));
-    }
-    let reference = icon.map(|id| pdfcraft_cos::ObjRef::new((id >> 16) as u32, id as u16));
-    if let Some(reference) = reference {
-        let obj = doc.get(reference);
-        let valid = match &*obj {
-            Object::Stream(stream) => stream.dict.name(b"Subtype") == Some(b"Form".as_slice()),
-            _ => false,
-        };
-        if !valid {
-            return Err(FormError::Invalid("button icon is not a form in this document".into()));
-        }
-    }
-    for widget in &f.widgets {
-        let mut mk =
-            doc.get(widget.obj).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m))).and_then(|m| m.as_dict().cloned()).unwrap_or_default();
-        match reference {
-            Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
-            None => {
-                mk.remove(b"I");
-            }
-        }
-        doc.update_dict(widget.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
-    }
-    crate::author::redraw_field_object(doc, name, f.obj)
-}
-
-fn apply_one_change(
-    doc: &mut Document,
-    c: &FieldChange,
-    idx: usize,
-    f: &Field,
-    scripts: &mut dyn Scripts,
-    ctx: &mut ChangeCtx<'_>,
-) -> Result<bool, FormError> {
-    let mut stale = false;
-    // New items go first, so a value among them is written against them.
-    let reread;
-    let f = match &c.options {
-        Some(options) => {
-            stale = true;
-            write_options(doc, f, options)?;
-            reread = fields(doc).into_iter().find(|x| x.obj == f.obj).unwrap_or_else(|| f.clone());
-            &reread
-        }
-        None => f,
-    };
-    if !c.actions.is_empty() {
-        stale = true;
-    }
-    for (trigger, script) in &c.actions {
-        set_action(doc, f, trigger, script)?;
-    }
-    stale |= apply_change_value(doc, c, idx, f, scripts, ctx)?;
-    let mut ff = f.flags;
-    for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
-        match on {
-            Some(true) => ff |= bit,
-            Some(false) => ff &= !bit,
-            None => {}
-        }
-    }
-    if ff != f.flags {
-        doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(ff as i64)))?;
-        let cleared_ro = f.flags & flags::READ_ONLY != 0 && ff & flags::READ_ONLY == 0;
-        if cleared_ro && f.widgets.iter().any(|w| w.obj != f.obj) {
-            stale = true;
-        } else {
-            ctx.updates.push(FieldUpdate::Flags(idx, ff));
-        }
-    }
-    if let Some(display) = c.display {
-        stale = true;
-        for w in &f.widgets {
-            let old = doc.get(w.obj).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
-            // Hidden 2, Print 4, NoView 32 (Table 167).
-            let base = old & !(2 | 4 | 32);
-            let new = match display {
-                1 => base | 2 | 4,
-                2 => base,
-                3 => base | 4 | 32,
-                _ => base | 4,
-            };
-            if new != old {
-                doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(new)))?;
-            }
-        }
-    }
-    if c.fill_color.is_some() || c.stroke_color.is_some() {
-        protect_other_mk_owners(doc, f, ctx.mk_owners)?;
-    }
-    let appearance = crate::LookPatch {
-        text: c.text_color.as_deref().map(js_color).transpose()?.flatten(),
-        fill: c.fill_color.as_deref().map(js_color).transpose()?,
-        border: c.stroke_color.as_deref().map(js_color).transpose()?,
-        width: c.line_width,
-        style: c
-            .border_style
-            .as_deref()
-            .map(|style| {
-                crate::BorderStyle::ALL
-                    .into_iter()
-                    .find(|s| s.label().to_lowercase() == style)
-                    .ok_or_else(|| FormError::Invalid("unsupported borderStyle".into()))
-            })
-            .transpose()?,
-        ..Default::default()
-    };
-    if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
-        stale = true;
-        crate::author::set_props_object(
-            doc,
-            &c.name,
-            f.obj,
-            &crate::FieldProps {
-                appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
-                font_size: c.text_size,
-                tooltip: c.user_name.clone(),
-                ..Default::default()
-            },
-        )?;
-    }
-    if let Some(rect) = c.rect {
-        stale = true;
-        if !rect.iter().all(|v| v.is_finite() && v.abs() <= 1e7) || rect[2] < rect[0] || rect[3] < rect[1] {
-            return Err(FormError::Invalid("invalid script rectangle".into()));
-        }
-        let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
-        doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
-        crate::author::redraw_field_object(doc, &c.name, f.obj)?;
-    }
-    if let Some(icon) = c.icon {
-        stale = true;
-        apply_change_icon(doc, &c.name, f, icon)?;
-    }
-    if let Some(caption) = &c.caption {
-        stale = true;
-        if f.kind != FieldKind::PushButton {
-            return Err(FormError::Invalid(format!("{} is not a push button", f.name)));
-        }
-        crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
     }
     Ok(stale)
 }
@@ -1223,7 +1170,7 @@ mod cov_gap_tests {
         .unwrap();
         assert!(stale);
 
-        // Push button ignores script value assignments (`_ => None` branch in `apply_change_value`).
+        // Push buttons ignore script value assignments.
         add_field(&mut doc, 0, [10.0, 70.0, 80.0, 90.0], &NewField::Button { caption: "Go".into() }, Some("btn")).unwrap();
         let mut all = fields(&doc);
         assert!(
