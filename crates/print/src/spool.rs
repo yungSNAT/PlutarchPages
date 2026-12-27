@@ -326,7 +326,7 @@ fn is_lpoptions_keyword(s: &str) -> bool {
 }
 
 /// `Name/Label` → (`Name`, `Label`), the label falling back to the name.
-#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[cfg(any(test, all(unix, not(target_arch = "wasm32"))))]
 fn lpoptions_name_label(s: &str) -> (&str, &str) {
     match s.split_once('/') {
         Some((n, l)) if !l.trim().is_empty() => (n.trim(), l.trim()),
@@ -630,12 +630,7 @@ pub(crate) fn parse_ppd_papers(ppd: &str) -> Vec<PpdPaper> {
     // `*Prefix key/label: value` → (key, label, value), the label falling back to the key.
     let entry = |line: &str, prefix: &str| -> Option<(String, String, String)> {
         let (head, value) = line.trim_end_matches('\r').strip_prefix(prefix)?.split_once(':')?;
-        let head = head.trim();
-        let (key, label) = match head.split_once('/') {
-            Some((k, l)) if !l.trim().is_empty() => (k.trim(), l.trim()),
-            Some((k, _)) => (k.trim(), k.trim()),
-            None => (head, head),
-        };
+        let (key, label) = lpoptions_name_label(head);
         keyword(key).then(|| (key.to_string(), label.to_string(), value.trim().to_string()))
     };
     let mut names: std::collections::BTreeMap<String, String> = Default::default();

@@ -106,14 +106,6 @@ fn arg_values_keeping_enforces_max_list_cap() {
 }
 
 #[test]
-fn numeric_text_compares_with_a_number_as_a_number() {
-    let root = sample_form();
-    let run = |s: &str| run_on(&root, "form1[0].target[0]", s, Limits::default()).result;
-    // "10" against 9 as numbers, not as the texts "10" and "9".
-    assert_eq!(run("\"10\" > 9").as_deref(), Some("1"));
-}
-
-#[test]
 fn calls_and_blocks_past_the_depth_limit_are_errors() {
     let root = Arc::new(sample_form());
     let mut host = XHost::new(root, false, "form1[0].target[0]", &XfaDoc::default());

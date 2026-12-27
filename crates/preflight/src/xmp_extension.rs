@@ -196,7 +196,7 @@ impl Findings {
             let attributes = n.attrs.iter().map(|(k, _)| (scope.attr_ns(k), k.as_str()));
             for (ns, qname) in std::iter::once(element).chain(attributes) {
                 let Some(&(namespace, own)) = PREFIXES.iter().find(|(uri, _)| Some(*uri) == ns) else { continue };
-                let written = shown(written_prefix(qname));
+                let written = shown(qname.split_once(':').map_or("", |(p, _)| p));
                 if written != own
                     && findings.room()
                     && !findings.prefixes.iter().any(|p| p.object == object && p.namespace == namespace && p.written == written)
@@ -256,11 +256,6 @@ fn value(d: &El, scope: &NsScope<'_>, ns: &str, name: &str) -> Option<String> {
     };
     let text = raw.trim();
     (!text.is_empty()).then(|| shown(text))
-}
-
-/// The prefix of the qualified name `text` begins with, empty when it has none.
-fn written_prefix(text: &str) -> &str {
-    text.split_once(':').map_or("", |(p, _)| p)
 }
 
 fn is(n: &El, scope: &NsScope<'_>, ns: &str, name: &str) -> bool {
