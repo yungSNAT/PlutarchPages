@@ -56,7 +56,7 @@ pub fn outline_tree(doc: &Document, path: &[usize]) -> Result<OutlineTree, Outli
     let mut roots = Vec::new();
     for b in crate::bookmarks(doc).into_iter().filter(|b| b.path.starts_with(path) && !b.path.is_empty()) {
         let depth = b.path.len().saturating_sub(base);
-        if b.path.len() > LIST_DEPTH && has_children(doc, b.obj) {
+        if b.path.len() > LIST_DEPTH && doc.get(b.obj).as_dict().is_some_and(|d| d.reference(b"First").is_some()) {
             truncated = true;
         }
         while open.last().is_some_and(|(d, _)| *d >= depth) {
@@ -83,10 +83,6 @@ fn close(open: &mut Vec<(usize, OutlineNode)>, roots: &mut Vec<OutlineNode>) {
             None => roots.push(node),
         }
     }
-}
-
-fn has_children(doc: &Document, r: ObjRef) -> bool {
-    doc.get(r).as_dict().is_some_and(|d| d.reference(b"First").is_some())
 }
 
 /// A destination's view as [`import_outline`] takes it: a known type with exactly its number of
