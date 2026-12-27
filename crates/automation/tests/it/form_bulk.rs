@@ -1,18 +1,12 @@
 //! End-to-end bulk Field Properties through the same tools used by CLI and MCP.
 
+use super::tool;
 use pdfcraft_automation::{Automation, Content, ToolError};
 use pdfcraft_engine::{DocId, Edit, FieldFont, FieldProps, FieldValue, NewField, Session, field_flags};
 use serde_json::{Value, json};
 
 fn call(a: &mut Automation, args: Value) -> Value {
     tool(a, "form_set_props", args)
-}
-
-fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
-    match a.call(name, &args).unwrap().remove(0) {
-        Content::Json(v) => v,
-        other => panic!("expected JSON: {other:?}"),
-    }
 }
 
 fn setup(test: &str) -> (Automation, u64, std::path::PathBuf) {

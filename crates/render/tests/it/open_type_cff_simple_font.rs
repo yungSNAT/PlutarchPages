@@ -6,8 +6,7 @@
 //! Drawn right, the bare program and the same program in an OpenType wrapper give the same
 //! pixels; the stand-in a serif font falls back to is a different face.
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
-use std::sync::Arc;
+use super::{inked, pixels};
 
 fn foxit_fixed() -> Vec<u8> {
     use craft_pdf::interpret::InterpreterSettings;
@@ -50,17 +49,6 @@ fn page(program: Option<(&[u8], &str)>) -> Vec<u8> {
     }
 
     super::rotated_image_snap::pdf(&objects)
-}
-
-fn pixels(bytes: Vec<u8>) -> Vec<u8> {
-    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
-    let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(image.error.is_none(), "{:?}", image.error);
-    image.rgba.to_vec()
-}
-
-fn inked(rgba: &[u8]) -> usize {
-    rgba.chunks(4).filter(|p| p.first().is_some_and(|r| *r < 128)).count()
 }
 
 #[test]

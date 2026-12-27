@@ -2,23 +2,9 @@
 //! revisions appended by hand that reach back to an older generation, or that replace a signed
 //! form field in place, are refused.
 
-use std::sync::Arc;
-
-use pdfcraft_cos::{Document, Object};
+use super::{data, open, write_pdf};
+use pdfcraft_cos::Object;
 use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, pkcs12, signatures};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-fn open(b: &[u8]) -> Document {
-    Document::open(Arc::new(b.to_vec())).unwrap()
-}
-
-/// A classic-xref PDF of `objs`, numbered from 1, with object 1 as the catalog.
-fn write_pdf(objs: &[&str]) -> Vec<u8> {
-    pdfcraft_testkit::Pdf::new().objs(objs).build()
-}
 
 /// One row of a hand-written revision: `num header obj body` under row generation `row`, or a
 /// free row with its next generation.

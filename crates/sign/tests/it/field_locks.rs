@@ -1,23 +1,9 @@
 //! Fields a signature locks (ISO 32000-2 §12.7.5.5 `/Lock`, §12.8.2.4 FieldMDP): a change made
 //! after signing to a field the signature locks is not a permitted form fill (#6757).
 
-use std::sync::Arc;
-
-use pdfcraft_cos::{Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_incremental};
+use super::{data, edit_after, open, write_pdf};
+use pdfcraft_cos::{Document, ObjRef, Object, PdfString, Stream};
 use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, kind, pkcs12, signatures};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-fn open(b: &[u8]) -> Document {
-    Document::open(Arc::new(b.to_vec())).unwrap()
-}
-
-/// A classic-xref PDF of `objs`, numbered from 1, with object 1 as the catalog.
-fn write_pdf(objs: &[&str]) -> Vec<u8> {
-    pdfcraft_testkit::Pdf::new().objs(objs).build()
-}
 
 const AMOUNT: u32 = 6;
 const AMOUNT_AP: u32 = 7;
@@ -56,12 +42,6 @@ fn signed(lock: &str) -> (Vec<u8>, TrustStore) {
 
 fn approval(bytes: &[u8], trust: &TrustStore) -> pdfcraft_sign::SignatureInfo {
     signatures(&open(bytes), bytes, trust).into_iter().find(|s| s.field == "Approval").unwrap()
-}
-
-fn edit_after(signed: &[u8], f: impl FnOnce(&mut Document)) -> Vec<u8> {
-    let mut doc = open(signed);
-    f(&mut doc);
-    write_incremental(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap()
 }
 
 fn r(num: u32) -> ObjRef {

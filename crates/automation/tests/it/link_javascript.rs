@@ -2,19 +2,9 @@
 //! script, link_run_javascript runs it with ordered answers and reports requests, never
 //! carrying them out.
 
-use pdfcraft_automation::{Automation, Content};
+use super::{pdf_of, tool};
+use pdfcraft_automation::Automation;
 use serde_json::{Value, json};
-
-fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
-    match a.call(name, &args).unwrap().remove(0) {
-        Content::Json(value) => value,
-        other => panic!("expected JSON: {other:?}"),
-    }
-}
-
-fn pdf_of(objs: &[String]) -> Vec<u8> {
-    pdfcraft_testkit::Pdf::new().objs(objs).build()
-}
 
 #[test]
 fn link_run_javascript_answers_menus_and_reports_requests() {

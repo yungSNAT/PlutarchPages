@@ -2,19 +2,9 @@
 //! from #344): the open action runs on doc_open, Will Save on doc_save, Will Print on
 //! doc_print, and js_event runs a widget's pointer and focus scripts, all in one realm.
 
-use pdfcraft_automation::{Automation, Content};
+use super::{pdf_of, tool};
+use pdfcraft_automation::Automation;
 use serde_json::{Value, json};
-
-fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
-    match a.call(name, &args).unwrap().remove(0) {
-        Content::Json(value) => value,
-        other => panic!("expected JSON: {other:?}"),
-    }
-}
-
-fn pdf_of(objs: &[String]) -> Vec<u8> {
-    pdfcraft_testkit::Pdf::new().objs(objs).build()
-}
 
 /// `log` records what ran; `hot` has Mouse Enter and On Blur scripts. The open action counts
 /// in a variable the Will Save and Will Print actions and `hot`'s scripts read.

@@ -1,12 +1,9 @@
 //! The cryptographic core against files made by OpenSSL 3 (tests/data/README.md).
 
+use super::data;
 use pdfcraft_sign::der::{Time, Tlv};
 use pdfcraft_sign::keys::DigestAlg;
 use pdfcraft_sign::{Certificate, Name, PublicKey, SignError, cms, pkcs12};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
 
 fn pem(name: &str) -> Vec<u8> {
     let text = String::from_utf8(data(name)).unwrap();

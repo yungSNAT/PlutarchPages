@@ -1,14 +1,8 @@
 //! Which options a list box has selected, through the tool table (ISO 32000-2 Table 234, `/I`).
 
-use pdfcraft_automation::{Automation, Content};
+use super::tool;
+use pdfcraft_automation::Automation;
 use serde_json::{Value, json};
-
-fn tool(a: &mut Automation, name: &str, args: Value) -> Value {
-    match a.call(name, &args).unwrap().remove(0) {
-        Content::Json(value) => value,
-        other => panic!("expected JSON: {other:?}"),
-    }
-}
 
 /// A PDF of the given objects (numbered from 1).
 fn pdf_of(objs: &[&str]) -> Vec<u8> {

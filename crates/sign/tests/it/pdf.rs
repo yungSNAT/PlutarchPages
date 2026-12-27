@@ -1,18 +1,14 @@
 //! Signing and validating whole documents.
 
-use std::sync::Arc;
-
+use super::{data, edit_after, open};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, write_incremental};
 use pdfcraft_sign::{
     Certificate, Detail, DigitalId, Modification, Name, SignError, SignOptions, Status, Time, TimestampAuthority, TrustStore, WORDINGS, der,
     in_english, kind, pkcs12, signatures,
 };
+use std::sync::Arc;
 
 mod fork_tests;
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
 
 /// One page with text and an unsigned signature field "Approval".
 fn fixture() -> Vec<u8> {
@@ -36,10 +32,6 @@ fn fixture_with(catalog: &[u8], more: &[&[u8]]) -> Vec<u8> {
 /// A classic-xref PDF of `objs`, numbered from 1, with object 1 as the catalog.
 fn write_pdf(objs: &[&[u8]]) -> Vec<u8> {
     pdfcraft_testkit::Pdf::new().objs(objs).build()
-}
-
-fn open(b: &[u8]) -> Document {
-    Document::open(Arc::new(b.to_vec())).unwrap()
 }
 
 #[test]
@@ -398,13 +390,6 @@ fn a_field_whose_value_is_not_a_signature_is_refused_by_name() {
             }
         }
     }
-}
-
-/// Append a revision that changes object `num` with `f`.
-fn edit_after(signed: &[u8], f: impl FnOnce(&mut Document)) -> Vec<u8> {
-    let mut doc = open(signed);
-    f(&mut doc);
-    write_incremental(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap()
 }
 
 fn add_comment(doc: &mut Document) {

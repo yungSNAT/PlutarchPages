@@ -4,8 +4,7 @@
 //! declares `/WinAnsiEncoding` and the nonsymbolic flag: code 0x6D (`m`) is `mu`, as for
 //! `/Symbol` itself (hayro-interpret patch (98)).
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
-use std::sync::Arc;
+use super::{inked, pixels};
 
 /// A page showing "abmp" at 40 pt in a non-embedded font `font` (the inside of its dictionary).
 fn page(font: &str) -> Vec<u8> {
@@ -29,13 +28,6 @@ fn page_with(font: &str, program: Option<&[u8]>) -> Vec<u8> {
     super::rotated_image_snap::pdf(&objects)
 }
 
-fn pixels(bytes: Vec<u8>) -> Vec<u8> {
-    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
-    let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(image.error.is_none(), "{:?}", image.error);
-    image.rgba.to_vec()
-}
-
 /// A TrueType `name` with WinAnsiEncoding, nonsymbolic flags and no font program, as written
 /// by spreadsheet exports.
 fn win_ansi_true_type(name: &str) -> String {
@@ -54,11 +46,6 @@ fn symbol_mt_draws_symbols_through_the_built_in_encoding() {
     }
     let type1 = "/Subtype /Type1 /BaseFont /SymbolMT /Encoding /WinAnsiEncoding";
     assert!(pixels(page(type1)) == symbol, "a Type1 SymbolMT did not draw as Symbol");
-}
-
-/// The number of dark pixels on a page.
-fn inked(rgba: &[u8]) -> usize {
-    rgba.chunks(4).filter(|p| p.first().is_some_and(|r| *r < 128)).count()
 }
 
 /// Only the Symbol name itself, alone or with a style, counts: a font whose name merely starts
