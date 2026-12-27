@@ -57,6 +57,9 @@ $upgradeCode = $view.Fetch().StringData(1)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
 
 function Invoke-Msi([string[]] $Arguments) {
+  if ($env:INSTALL_PROBE_MODE -eq 'disabled') {
+    $Arguments += 'MSIRESTARTMANAGERCONTROL=Disable'
+  }
   $msiLog = Join-Path ([System.IO.Path]::GetTempPath()) ("pdfcraft-msi-$([guid]::NewGuid().ToString('N')).log")
   $fullArgs = $Arguments + @('/l*v', "`"$msiLog`"")
   $process = Start-Process msiexec.exe -ArgumentList $fullArgs -PassThru

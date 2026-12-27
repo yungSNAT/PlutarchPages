@@ -6,18 +6,21 @@ on:
     branches: [ryan/install-test-stages]
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
   stages:
-    name: machine ${{ matrix.n }}
+    name: ${{ matrix.mode }} ${{ matrix.n }}
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 5
+    env:
+      INSTALL_PROBE_MODE: ${{ matrix.mode }}
     strategy:
+      max-parallel: 4
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        mode: [standard, disabled]
     defaults:
       run:
         shell: pwsh
@@ -25,95 +28,103 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-windows-x64
-          path: dist
-          run-id: 52017384679
-          github-token: ${{ github.token }}
-      - name: Download the previous MSI
+      - name: Verify both release installers
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.24.4 --repo $env:GITHUB_REPOSITORY --dir previous --pattern pdfcraft-0.24.4-windows-x64.msi
+        run: |
+          $hashes = @{
+            '0.24.4' = 'd013cfd7244b479020de02893c7524a64a0ab7e62171a58380bc7661c5a8b5dc'
+            '0.24.5' = '50423e5eaa5c8da1e9ac8ad32d2f8505be933c72d828f8d0ad2e301319d5d285'
+          }
+          foreach ($version in $hashes.Keys) {
+            $name = "pdfcraft-$version-windows-x64.msi"
+            gh release download "v$version" --repo $env:GITHUB_REPOSITORY --dir dist --pattern $name
+            if ($LASTEXITCODE -ne 0) { throw "Cannot download $name" }
+            if ((Get-FileHash -LiteralPath "dist/$name").Hash -ne $hashes[$version]) { throw "Unexpected $name" }
+          }
       - name: Start the test
         run: |
           [void] (New-Item stage.log)
-          $test = '-NoProfile -File packaging/windows/test-install.ps1 -StageLog stage.log -Path dist/pdfcraft-0.24.5-windows-x64.msi -ExpectedVersion 0.24.5 -PreviousPath previous/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4'
+          $test = '-NoProfile -File packaging/windows/test-install.ps1 -StageLog stage.log -Path dist/pdfcraft-0.24.5-windows-x64.msi -ExpectedVersion 0.24.5 -PreviousPath dist/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4'
           [void] (Start-Process pwsh -ArgumentList $test -PassThru)
       - name: Installing
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Installing$' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Checking the CLI version
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Checking' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Starting the app
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Starting and stopping the app$' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Uninstalling
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Uninstalling$' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: First half passed
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] PASS installed' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Installing the previous version
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Installing 0' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Upgrading
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Upgrading' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Comparing
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Comparing' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Starting the upgraded app
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Starting and stopping the upgraded' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Uninstalling the upgrade
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] Uninstalling the upgrade' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
       - name: Second half passed
-        timeout-minutes: 6
+        timeout-minutes: 2
         run: |
           while (-not (Select-String -Path stage.log -Pattern '\] PASS upgraded' -Quiet -ErrorAction SilentlyContinue)) {
             if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
             Start-Sleep -Milliseconds 200
           }
+      - name: Repeat the full test on the same machine
+        timeout-minutes: 2
+        run: |
+          ./packaging/windows/test-install.ps1 -Path dist/pdfcraft-0.24.5-windows-x64.msi -ExpectedVersion 0.24.5 -PreviousPath dist/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4
