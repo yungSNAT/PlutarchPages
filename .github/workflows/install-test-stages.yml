@@ -1,4 +1,4 @@
-# Runs packaging/windows/test-install.ps1 on several machines, with and without its upgrade half.
+# Runs packaging/windows/test-install.ps1 and ticks off each stage it reaches in a step of its own.
 name: Install test stages
 
 on:
@@ -11,16 +11,13 @@ permissions:
 
 jobs:
   stages:
-    name: ${{ matrix.half }} ${{ matrix.n }}
+    name: machine ${{ matrix.n }}
     runs-on: windows-latest
     timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        half: [fresh, upgrade]
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
-    env:
-      MSI: dist/pdfcraft-0.24.5-windows-x64.msi
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     defaults:
       run:
         shell: pwsh
@@ -35,13 +32,87 @@ jobs:
           run-id: 52017384679
           github-token: ${{ github.token }}
       - name: Download the previous MSI
-        if: matrix.half == 'upgrade'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download v0.24.4 --repo $env:GITHUB_REPOSITORY --dir previous --pattern pdfcraft-0.24.4-windows-x64.msi
-      - name: Fresh install only
-        if: matrix.half == 'fresh'
-        run: ./packaging/windows/test-install.ps1 -Path $env:MSI -ExpectedVersion 0.24.5 -StageLog stage.log
-      - name: Fresh install, then upgrade
-        if: matrix.half == 'upgrade'
-        run: ./packaging/windows/test-install.ps1 -Path $env:MSI -ExpectedVersion 0.24.5 -StageLog stage.log -PreviousPath previous/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4
+      - name: Start the test
+        run: |
+          $test = '-NoProfile -File packaging/windows/test-install.ps1 -StageLog stage.log -Path dist/pdfcraft-0.24.5-windows-x64.msi -ExpectedVersion 0.24.5 -PreviousPath previous/pdfcraft-0.24.4-windows-x64.msi -PreviousVersion 0.24.4'
+          [void] (Start-Process pwsh -ArgumentList $test -PassThru)
+      - name: Installing
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Installing$' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Checking the CLI version
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Checking' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Starting the app
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Starting and stopping the app$' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Uninstalling
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Uninstalling$' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: First half passed
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] PASS installed' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Installing the previous version
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Installing 0' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Upgrading
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Upgrading' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Comparing
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Comparing' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Starting the upgraded app
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Starting and stopping the upgraded' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Uninstalling the upgrade
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] Uninstalling the upgrade' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
+      - name: Second half passed
+        timeout-minutes: 6
+        run: |
+          while (-not (Select-String -Path stage.log -Pattern '\] PASS upgraded' -Quiet -ErrorAction SilentlyContinue)) {
+            if (Select-String -Path stage.log -Pattern '\] FAIL' -Quiet -ErrorAction SilentlyContinue) { Get-Content stage.log; exit 1 }
+            Start-Sleep -Milliseconds 200
+          }
