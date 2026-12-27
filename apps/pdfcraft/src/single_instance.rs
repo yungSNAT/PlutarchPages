@@ -239,27 +239,37 @@ fn socket_path() -> Option<std::path::PathBuf> {
 fn validated_unix_socket_path(base: Option<std::path::PathBuf>, name: &str) -> Option<std::path::PathBuf> {
     let path = runtime_socket_path(base, "pdfcraft", name)?;
     let runtime_dir = path.parent()?.parent()?;
-    check_unix_private_dir(runtime_dir).ok()?;
+    check_unix_private_dir(runtime_dir, false).ok()?;
     Some(path)
 }
 
 /// Why a Unix socket directory cannot be trusted, if it cannot.
 #[cfg(any(test, all(unix, not(target_os = "macos"))))]
-fn unix_dir_problem(is_dir: bool, mode: u32) -> Option<&'static str> {
-    if !is_dir {
-        return Some("socket directory is not a directory");
+fn unix_dir_problem(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
+    if owner != user {
+        return Some("socket directory belongs to another user");
     }
-    if mode & 0o077 != 0 {
-        return Some("socket directory is accessible to other users");
+    if mode & 0o777 != 0o700 {
+        return Some("socket directory must have mode 0700");
     }
     None
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn check_unix_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::symlink_metadata(dir)?;
-    if let Some(problem) = unix_dir_problem(meta.file_type().is_dir(), meta.mode()) {
+fn check_unix_private_dir(dir: &std::path::Path, tighten: bool) -> std::io::Result<()> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    // Inspect and tighten the same directory, never the target of a substituted link.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let handle = std::fs::File::from(open(dir, flags, Mode::empty())?);
+    let user = rustix::process::geteuid().as_raw();
+    let mut meta = handle.metadata()?;
+    if tighten && meta.uid() == user && meta.mode() & 0o777 != 0o700 {
+        handle.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        meta = handle.metadata()?;
+    }
+    if let Some(problem) = unix_dir_problem(meta.uid(), user, meta.mode()) {
         return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, problem));
     }
     Ok(())
@@ -279,14 +289,7 @@ fn ensure_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     }
     builder.create(dir)?;
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        // Never through a link, which would change the folder it leads to.
-        if std::fs::symlink_metadata(dir)?.is_dir() {
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        }
-        check_unix_private_dir(dir)?;
-    }
+    check_unix_private_dir(dir, true)?;
     Ok(())
 }
 
@@ -588,8 +591,8 @@ mod tests {
     /// `x/../y` lost the file name and `Intro.` its dot.
     #[test]
     fn only_the_file_before_open_parameters_is_made_absolute() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-open-parameters", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path();
         let (manual, notes) = (dir.join("manual.pdf"), dir.join("notes#2.pdf"));
         std::fs::write(&manual, b"%PDF-1.7").unwrap();
         std::fs::write(&notes, b"%PDF-1.7").unwrap();
@@ -600,7 +603,6 @@ mod tests {
         }
         // A file with `#` in its name is made absolute whole, as before.
         assert_eq!(absolute(&[notes.to_string_lossy().into_owned()]), vec![made(&notes)]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -677,16 +679,16 @@ mod tests {
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-    fn socket(test: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir.join(socket_name(None, None))
+    fn socket() -> (tempfile::TempDir, std::path::PathBuf) {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("run").join(socket_name(None, None));
+        (scratch, path)
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn a_second_launch_hands_its_files_to_the_first() {
-        let path = socket("hand-off");
+        let (_scratch, path) = socket();
         let Claim::Primary(first) = claim_at(&path, &[], true, false) else { panic!("the first launch listens") };
         let mut poll = first.connect(&egui::Context::default(), false);
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::HandedOff));
@@ -703,7 +705,7 @@ mod tests {
     #[test]
     fn launches_started_together_share_one_window() {
         // Several files selected in Explorer or a file manager and opened at once: one process per file.
-        let path = socket("together");
+        let (_scratch, path) = socket();
         let barrier = Arc::new(std::sync::Barrier::new(8));
         let launches: Vec<_> = (0..8)
             .map(|i| {
@@ -723,7 +725,7 @@ mod tests {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn a_socket_left_by_a_crashed_instance_is_replaced() {
-        let path = socket("stale");
+        let (_scratch, path) = socket();
         // Bind and drop: the file stays, nobody listens.
         drop(UnixListener::bind({
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -770,19 +772,19 @@ mod tests {
         assert!(!is_stale_socket_error(std::io::ErrorKind::Interrupted));
         assert!(!is_stale_socket_error(std::io::ErrorKind::PermissionDenied));
 
-        assert_eq!(unix_dir_problem(true, 0o40700), None);
-        assert_eq!(unix_dir_problem(true, 0o700), None);
-        assert!(unix_dir_problem(false, 0o700).is_some());
-        assert!(unix_dir_problem(true, 0o750).is_some());
-        assert!(unix_dir_problem(true, 0o705).is_some());
+        assert_eq!(unix_dir_problem(7, 7, 0o40700), None);
+        assert_eq!(unix_dir_problem(7, 7, 0o700), None);
+        assert!(unix_dir_problem(8, 7, 0o700).is_some());
+        assert!(unix_dir_problem(7, 7, 0o500).is_some());
+        assert!(unix_dir_problem(7, 7, 0o750).is_some());
+        assert!(unix_dir_problem(7, 7, 0o705).is_some());
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn unsafe_directory_non_regular_lock_and_non_stale_connect_fail_closed() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-guard", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_file(&dir);
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("guard");
         // A regular file where the socket directory should be fails ensure_private_dir.
         std::fs::write(&dir, b"not a dir").unwrap();
         assert!(matches!(claim_at(&dir.join("instance.sock"), &["a.pdf".into()], true, false), Claim::Alone));
@@ -797,13 +799,12 @@ mod tests {
         // An overlong socket path fails `connect` with a non-stale error (InvalidInput) and returns Alone.
         let long_sock = dir.join(format!("{}.sock", "a".repeat(200)));
         assert!(matches!(claim_at(&long_sock, &["a.pdf".into()], true, false), Claim::Alone));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn the_election_lock_is_exclusive_and_a_leftover_lock_file_is_taken_again() {
-        let path = socket("election");
+        let (_scratch, path) = socket();
         ensure_private_dir(path.parent().unwrap()).unwrap();
         let held = election(&path).expect("the first launch takes the lock");
         let other = std::fs::File::open(path.with_extension("lock")).unwrap();
@@ -812,14 +813,13 @@ mod tests {
         // The file stays behind, as after a crash.
         assert!(path.with_extension("lock").is_file());
         assert!(election(&path).is_some());
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// `%LOCALAPPDATA%\PdfCraft` moved to another drive behind a junction still holds the socket.
     #[cfg(windows)]
     #[test]
     fn a_junction_to_the_socket_folder_is_followed() {
-        let path = socket("junction");
+        let (_scratch, path) = socket();
         let dir = path.parent().unwrap();
         let moved = dir.with_extension("moved");
         std::fs::create_dir_all(&moved).unwrap();
@@ -827,16 +827,15 @@ mod tests {
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
         assert!(matches!(claim_at(&path, &[], true, false), Claim::Primary(_)));
         let _ = std::fs::remove_dir(dir);
-        let _ = std::fs::remove_dir_all(&moved);
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn unix_socket_validation_rejects_shared_runtime_dir_and_non_socket_file() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("pdfcraft-instance-{}-unix-sec", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("runtime");
+        std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(validated_unix_socket_path(Some(dir.clone()), "instance.sock"), None);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -876,14 +875,13 @@ mod tests {
         let _datagram = std::os::unix::net::UnixDatagram::bind(&busy).unwrap();
         assert!(matches!(claim_at(&busy, &["a.pdf".into()], true, false), Claim::Alone));
         assert!(std::fs::symlink_metadata(&busy).is_ok(), "only a dead socket is cleared");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn receive_refuses_when_queue_is_full_without_confirming() {
         use std::io::Write as _;
-        let path = socket("queue-full");
+        let (_scratch, path) = socket();
         ensure_private_dir(path.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let server = Server::new();
@@ -893,14 +891,13 @@ mod tests {
         client.write_all(request(&["extra.pdf".into()], false).as_bytes()).unwrap();
         let err = receive(&peer, &server).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
     fn bounded_deadline_reader_rejects_oversized_invalid_utf8_and_slow_drip() {
         use std::io::Write as _;
-        let path = socket("read-deadline");
+        let (_scratch, path) = socket();
         ensure_private_dir(path.parent().unwrap()).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let pair = || {
@@ -949,7 +946,6 @@ mod tests {
         assert!(matches!(err.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock), "{err:?}");
         drop(server);
         let _ = drip.join();
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]

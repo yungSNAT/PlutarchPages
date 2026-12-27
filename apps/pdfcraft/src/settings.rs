@@ -29,18 +29,29 @@ pub fn directory(
     }
     create_private_directory(&preferred)?;
     if let Some(source) = legacy.map(|p| p.join("app.ron")) {
-        // Links are followed, as dotfile managers make them. The type is checked before opening,
-        // since opening a FIFO waits for a writer, and `migrate` checks the opened file again.
+        // Follow dotfile links. Reject special files here and check the opened handle again in case the path changes.
         match std::fs::metadata(&source) {
             Ok(meta) if !meta.is_file() => {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "legacy settings is not a regular file"));
             }
-            Ok(_) => migrate(&mut std::fs::File::open(&source)?, &preferred, &target)?,
+            Ok(_) => migrate(&mut open_legacy(&source)?, &preferred, &target)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
     Ok(Some(preferred))
+}
+
+// A FIFO swapped in after the metadata check must not block startup waiting for a writer.
+#[cfg(unix)]
+fn open_legacy(source: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    Ok(open(source, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK, Mode::empty())?.into())
+}
+
+#[cfg(not(unix))]
+fn open_legacy(source: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(source)
 }
 
 /// Create private configuration directories without changing existing directory permissions.
@@ -192,7 +203,10 @@ mod tests {
         assert!(!target.exists());
         assert_eq!(std::fs::read_dir(&config).unwrap().count(), 0);
 
-        migrate_bounded(&mut std::fs::File::open(&exact).unwrap(), &config, &target, 16).unwrap();
+        let mut opened = open_legacy(&exact).unwrap();
+        #[cfg(unix)]
+        assert!(rustix::fs::fcntl_getfl(&opened).unwrap().contains(rustix::fs::OFlags::NONBLOCK));
+        migrate_bounded(&mut opened, &config, &target, 16).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"0123456789abcdef");
 
         // A non-regular legacy entry is refused.

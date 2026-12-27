@@ -6,8 +6,8 @@ fn startup_migrates_legacy_storage_only_when_current_storage_is_absent() {
     use std::os::unix::fs::DirBuilderExt;
 
     // Cargo's per-target scratch folder, so no other user can plant the path.
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pdfcraft-migration-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = scratch.path().join("home");
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     for (label, current_exists) in [("fresh", false), ("existing", true)] {
         let home = root.join(label);
@@ -43,7 +43,6 @@ fn startup_migrates_legacy_storage_only_when_current_storage_is_absent() {
             assert_eq!(fs::read(current.join("prefs.fixture")).unwrap(), b"legacy");
         }
     }
-    fs::remove_dir_all(root).unwrap();
 }
 
 /// A launch with no display whose folders, settings and sockets are all in `root`.
@@ -68,8 +67,8 @@ fn missing_control_value_exits_with_an_error_in_the_log() {
     use std::fs;
     use std::os::unix::fs::DirBuilderExt as _;
 
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pdfcraft-control-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = scratch.path().join("home");
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     let legacy = root.join("data/printcraft");
     fs::create_dir_all(&legacy).unwrap();
@@ -93,7 +92,6 @@ fn missing_control_value_exits_with_an_error_in_the_log() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{:?} {stderr}", out.status);
     assert!(stderr.contains("--control requires a file path") && stderr.contains("no log file"), "{stderr}");
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -104,8 +102,8 @@ fn handed_off_launch_exits_without_rotating_primary_logs() {
     use std::os::unix::net::UnixListener;
 
     // Short path under temp_dir so the Unix socket path stays well below Linux's 108-byte sun_path limit.
-    let root = std::env::temp_dir().join(format!("pc-ho-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("home");
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     let logs = root.join("data/pdfcraft/logs");
     let runtime = root.join("run");
@@ -147,5 +145,4 @@ fn handed_off_launch_exits_without_rotating_primary_logs() {
     // Without XDG_RUNTIME_DIR, claim returns Alone and proceeds normally (fails here with no display).
     let alone = run_with(launch(&root, &[]).env_remove("XDG_RUNTIME_DIR"), Stdio::null());
     assert_eq!(alone.status.code(), Some(1), "{}", String::from_utf8_lossy(&alone.stderr));
-    fs::remove_dir_all(root).unwrap();
 }
