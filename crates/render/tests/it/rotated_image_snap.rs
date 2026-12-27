@@ -16,7 +16,7 @@ use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RenderedPage};
 use std::sync::Arc;
 
 /// A PDF of the given objects (object 1 the catalog), with a cross-reference table.
-fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+pub(super) fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
