@@ -150,11 +150,11 @@ fn migrate_legacy_folders() {
 
 /// Send log records to a fresh file in the data folder, first the ones logged until now. After
 /// [`migrate_legacy_folders`], which a fresh folder would block.
-fn attach_log_file(logger: Option<&logging::AppLogger>) {
+fn attach_log_file(logger: Option<&logging::AppLogger>, folder: &str) {
     if let (Some(logger), Some(dir)) =
         (logger, pdfcraft_ui_egui::portable::data_dir().map(std::path::Path::to_path_buf).or_else(|| eframe::storage_dir("PdfCraft")))
     {
-        match logger.attach_dir(&dir.join("logs")) {
+        match logger.attach_dir(&dir.join(folder)) {
             Ok(path) => log::info!("PlutarchPages {}, log file {}", pdfcraft_engine::build_info::version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
@@ -262,10 +262,10 @@ fn main() -> eframe::Result {
     }));
     let mut startup = startup::Arguments::parse(std::env::args().skip(1));
     if let Some(err) = startup.error {
-        // In the log file too: a release build on Windows has no console to show it.
+        // Windows release builds have no console. Keep the running instance's logs intact.
         log::error!("{err}");
         migrate_legacy_folders();
-        attach_log_file(logger);
+        attach_log_file(logger, "logs/argument-errors");
         std::process::exit(2);
     }
     if startup.version {
@@ -296,7 +296,7 @@ fn main() -> eframe::Result {
     // The log file stays in the data folder; opened after the arguments (so `--version` leaves
     // no file behind) and after single-instance hand-off (so a hand-off never rotates the live
     // primary's log).
-    attach_log_file(logger);
+    attach_log_file(logger, "logs");
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
     let launch = Launch { launched, files, options, control_file, create_images, combine, integrated, window_controls, two_paged };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one

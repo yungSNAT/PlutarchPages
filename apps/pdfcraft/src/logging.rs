@@ -3,9 +3,9 @@
 //! Without a logger every `log::warn!`/`log::error!` in the workspace (a failed autosave, a page
 //! that would not render, a render worker that could not start, the panic hook's report) vanished.
 //! A launch from a desktop menu has no terminal, so the file is what a bug report can attach:
-//! `<data dir>/logs/pdfcraft.log` (the PdfCraft eframe storage directory, or portable data). Each
-//! start moves the previous log to `pdfcraft.1.log` (and that one to `.2`), so the log of a run
-//! that crashed survives the next launch.
+//! `<data dir>/logs/pdfcraft.log` (the PdfCraft eframe storage directory, or portable data).
+//! A new instance moves the previous log to `pdfcraft.1.log` (and that one to `.2`), so crash
+//! records survive the next launch. Argument errors rotate separately in `logs/argument-errors`.
 //!
 //! Levels: `info` for PdfCraft's own crates, `warn` for everything else (wgpu and naga are
 //! chatty). `RUST_LOG` replaces that with env_logger-style directives: `debug`,

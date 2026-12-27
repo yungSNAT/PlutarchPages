@@ -71,22 +71,27 @@ fn missing_control_value_exits_with_an_error_in_the_log() {
     let root = scratch.path().join("home");
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
     let legacy = root.join("data/printcraft");
-    fs::create_dir_all(&legacy).unwrap();
+    fs::create_dir_all(legacy.join("logs")).unwrap();
     fs::write(legacy.join("prefs.fixture"), b"legacy").unwrap();
+    fs::write(legacy.join("logs/pdfcraft.log"), b"primary log").unwrap();
+    fs::write(legacy.join("logs/pdfcraft.1.log"), b"previous log").unwrap();
 
     let out = run_with(&mut launch(&root, &["--control"]), Stdio::null());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{:?} {stderr}", out.status);
     assert!(stderr.contains("--control requires a file path"), "{stderr}");
-    // A release build on Windows has no console, so the log file says it too.
     let logs = root.join("data/pdfcraft/logs");
-    let log = fs::read_to_string(logs.join("pdfcraft.log")).unwrap();
+    assert_eq!(fs::read(logs.join("pdfcraft.log")).unwrap(), b"primary log");
+    assert_eq!(fs::read(logs.join("pdfcraft.1.log")).unwrap(), b"previous log");
+    assert!(!logs.join("pdfcraft.2.log").exists());
+    // Windows release builds have no console. The argument error has its own log.
+    let log = fs::read_to_string(logs.join("argument-errors/pdfcraft.log")).unwrap();
     assert!(log.contains("--control requires a file path"), "{log}");
     // The new folder didn't get in the way of the former name's settings.
     assert_eq!(fs::read(root.join("data/pdfcraft/prefs.fixture")).unwrap(), b"legacy");
 
     // Without a log file, standard error still says both.
-    fs::remove_dir_all(&logs).unwrap();
+    fs::rename(&logs, root.join("saved-logs")).unwrap();
     fs::write(&logs, b"not a folder").unwrap();
     let out = run_with(&mut launch(&root, &["--control"]), Stdio::null());
     let stderr = String::from_utf8_lossy(&out.stderr);
