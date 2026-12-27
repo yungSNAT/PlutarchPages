@@ -12,7 +12,7 @@ on:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
-# The token is only used to check out the code: no job writes to the repository.
+# Only the cache cleanup job can delete Actions caches.
 permissions:
   contents: read
 
@@ -245,6 +245,22 @@ jobs:
           name: coverage-rust
           path: coverage-rust.lcov
           retention-days: 1
+
+  # Rust caches save in post-job steps. Wait for both writers. Keep the newest
+  # entry per job, OS and architecture, and older entries still being restored.
+  # FreeBSD caches use a separate key format and stay outside this cleanup.
+  prune-rust-caches:
+    needs: [gate, coverage]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - uses: storytold/craft-common-actions/actions/cache-prune@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # Same revision as gate.
+        continue-on-error: true
+        with:
+          ref: refs/heads/main
 
   # The upload runs apart from the tests so the OIDC token is never available while test code
   # runs. A Codecov outage must not block merges. `changes` is skipped on pull requests, and a
