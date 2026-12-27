@@ -10,17 +10,14 @@ permissions:
 
 jobs:
   stages:
-    name: ${{ matrix.mode }} ${{ matrix.n }}
+    name: uninstall only ${{ matrix.n }}
     runs-on: windows-latest
     timeout-minutes: 5
-    env:
-      INSTALL_PROBE_MODE: ${{ matrix.mode }}
     strategy:
       max-parallel: 4
       fail-fast: false
       matrix:
         n: [1, 2, 3, 4, 5, 6, 7, 8]
-        mode: [standard, disabled]
     defaults:
       run:
         shell: pwsh

@@ -57,9 +57,6 @@ $upgradeCode = $view.Fetch().StringData(1)
 [void] [Runtime.InteropServices.Marshal]::FinalReleaseComObject($database)
 
 function Invoke-Msi([string[]] $Arguments) {
-  if ($env:INSTALL_PROBE_MODE -eq 'disabled') {
-    $Arguments += 'MSIRESTARTMANAGERCONTROL=Disable'
-  }
   $msiLog = Join-Path ([System.IO.Path]::GetTempPath()) ("pdfcraft-msi-$([guid]::NewGuid().ToString('N')).log")
   $fullArgs = $Arguments + @('/l*v', "`"$msiLog`"")
   $process = Start-Process msiexec.exe -ArgumentList $fullArgs -PassThru
@@ -120,8 +117,23 @@ function Get-InstallState {
 
 function Assert-CliVersion([string] $Version) {
   $cli = Join-Path $folder 'pdfcraft-cli.exe'
-  $reported = (& $cli --version) -join "`n"
-  if ($LASTEXITCODE -ne 0) { throw "pdfcraft-cli --version exited with $LASTEXITCODE" }
+  $info = [Diagnostics.ProcessStartInfo]::new($cli, '--version')
+  $info.UseShellExecute = $false
+  $info.RedirectStandardOutput = $true
+  $info.CreateNoWindow = $true
+  $process = [Diagnostics.Process]::Start($info)
+  try {
+    $output = $process.StandardOutput.ReadToEndAsync()
+    if (-not $process.WaitForExit(15000)) {
+      $process.Kill($true)
+      throw 'pdfcraft-cli --version timed out after 15s'
+    }
+    if ($process.ExitCode -ne 0) { throw "pdfcraft-cli --version exited with $($process.ExitCode)" }
+    if (-not $output.Wait(1000)) { throw 'pdfcraft-cli --version left its output open' }
+    $reported = $output.Result.TrimEnd()
+  } finally {
+    $process.Dispose()
+  }
   if ($reported -notmatch [regex]::Escape($Version)) { throw "pdfcraft-cli reported '$reported', expected $Version" }
 }
 
@@ -156,7 +168,9 @@ function Test-App {
 }
 
 function Uninstall-AndCheck {
-  Invoke-Msi @('/x', "`"$msi`"", '/qn', '/norestart')
+  # On disposable runners, Restart Manager can interrupt the test during removal.
+  # Leave fresh installs and upgrades on their normal settings.
+  Invoke-Msi @('/x', "`"$msi`"", '/qn', '/norestart', 'MSIRESTARTMANAGERCONTROL=Disable')
   foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "$path survived the uninstall" }
   }
