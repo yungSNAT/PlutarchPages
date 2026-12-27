@@ -3,6 +3,7 @@
 //! brainpoolP512r1. Every vector signs the message "hello" with a throw-away key (see
 //! tests/data/README.md for the commands). The CMS files are detached, `openssl cms -sign -binary`.
 
+use super::crypto::add_be;
 use pdfcraft_sign::cms::SignedData;
 use pdfcraft_sign::keys::{DigestAlg, PssParams, Scheme};
 
@@ -104,18 +105,6 @@ fn ecdsa_on_brainpool_p512r1() {
     let spki = cert.public_key.spki();
     let back = pdfcraft_sign::PublicKey::from_spki(&pdfcraft_sign::der::Tlv::parse_all(&spki).unwrap()).unwrap();
     assert_eq!(back, cert.public_key, "re-encodes the SubjectPublicKeyInfo");
-}
-
-/// `a + b` for big-endian numbers of equal width, or `None` if it does not fit.
-fn add_be(a: &[u8], b: &[u8]) -> Option<Vec<u8>> {
-    let mut out = vec![0u8; a.len()];
-    let mut carry = 0u16;
-    for i in (0..a.len()).rev() {
-        let sum = u16::from(a[i]) + u16::from(b[i]) + carry;
-        out[i] = sum as u8;
-        carry = sum >> 8;
-    }
-    (carry == 0).then_some(out)
 }
 
 #[test]
