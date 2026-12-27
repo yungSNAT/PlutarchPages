@@ -304,6 +304,21 @@ mod tests {
     }
 
     #[test]
+    fn shared_state_map_visits_its_direct_states_once_across_pages() {
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState 5 0 R >> >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState 5 0 R >> >>",
+            "<< /A << /HTP [1 1] >> /B << /TR /Identity >> >>",
+        ]);
+        let mut visited = 0;
+        let found = super::check_with(&doc, |_| visited += 1);
+        assert_eq!(found, Findings { transfer: true, phase: true, ..Findings::default() });
+        assert_eq!(visited, 2);
+    }
+
+    #[test]
     fn type5_halftone_transfer_function_is_not_treated_as_colorant() {
         let doc = build(&[
             "<< /Type /Catalog /Pages 2 0 R >>",

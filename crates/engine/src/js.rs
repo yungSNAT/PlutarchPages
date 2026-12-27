@@ -2263,6 +2263,8 @@ mod snapshot_review_tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn expired_callbacks_leave_values_alone_and_skip_format_retries() {
+        use std::time::{Duration, Instant};
+
         let mut session = Session::new();
         let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
         let id = session.open("limit.pdf", None, bytes, None).unwrap();
@@ -2271,18 +2273,38 @@ mod snapshot_review_tests {
         let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
         let fields = pdfcraft_forms::fields(cos);
         let script = "event.value = 'changed'";
-        for retry_first in [false, true] {
+        for (retry_first, wait_for_runtime) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut runner = JsRunner::new(cos, "limit.pdf", false);
-            runner.callback_started = Some(std::time::Instant::now() - std::time::Duration::from_secs(11));
+            let worker = if wait_for_runtime {
+                let runtime = runner.runtime.clone();
+                let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                let worker = std::thread::spawn(move || {
+                    let _guard = runtime.lock().unwrap();
+                    // The lock outlasts the last 200 ms of the shared budget.
+                    tx.send(Instant::now() - Duration::from_millis(9800)).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                });
+                runner.callback_started = Some(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+                Some(worker)
+            } else {
+                runner.callback_started = Some(Instant::now() - Duration::from_secs(11));
+                None
+            };
             let retry = |r: &mut JsRunner| r.rerun_with_english_dates(FieldEvent::Format, script, &fields[0], "old", &fields, cos);
             if retry_first {
                 assert!(retry(&mut runner).is_none());
                 assert!(runner.stopped());
             }
             let out = runner.run(FieldEvent::Calculate, script, &fields[0], "old", &fields, cos);
+            if let Some(worker) = worker {
+                worker.join().unwrap();
+            }
+            // Only the second deadline check runs after preparing the calculation plan.
+            assert_eq!(runner.calculations.is_some(), wait_for_runtime);
             assert!(out.rc && !out.value_set && out.changes.is_empty());
             assert_eq!(out.value, "old");
             assert!(runner.stopped());
+            assert_eq!(runner.refused.as_deref(), Some("form script callbacks exceeded their shared execution budget"));
             assert!(retry(&mut runner).is_none());
             assert!(!runner.callbacks_touched_realm);
         }

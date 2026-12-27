@@ -984,29 +984,38 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn synchronous_prompt_waits_share_one_deadline() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
-        let (tx, rx) = mpsc::channel();
-        let round_trips = Arc::new(AtomicUsize::new(0));
-        let producer_trips = Arc::clone(&round_trips);
-        let producer = std::thread::spawn(move || {
-            for _ in 0..3 {
-                std::thread::sleep(Duration::from_millis(50));
-                let (answer, reply) = mpsc::channel();
-                let ok = tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_ok()
-                    && reply.recv_timeout(Duration::from_secs(1)).is_ok();
-                if !ok {
-                    return;
+
+        let prompt = |tx: &mpsc::Sender<InteractiveEvent>| {
+            let (answer, reply) = mpsc::channel();
+            let _ = tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer));
+            reply
+        };
+        for (gap_ms, budget_ms, finishes) in [(0, 2000, true), (50, 80, false)] {
+            let (tx, rx) = mpsc::channel();
+            // Queue the first prompt before starting the clock. Only the gaps between prompts need to cost time.
+            let first = prompt(&tx);
+            let producer = std::thread::spawn(move || {
+                let mut reply = first;
+                for done in 0..3 {
+                    if reply.recv_timeout(Duration::from_secs(2)).is_err() {
+                        return done;
+                    }
+                    if done < 2 {
+                        std::thread::sleep(Duration::from_millis(gap_ms));
+                        reply = prompt(&tx);
+                    }
                 }
-                producer_trips.fetch_add(1, Ordering::SeqCst);
-            }
-            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
-        });
-        assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
-        drop(rx);
-        producer.join().unwrap();
-        let completed = round_trips.load(Ordering::SeqCst);
-        assert!((1..3).contains(&completed), "expected at least one prompt round trip before timeout, got {completed}");
+                let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
+                3
+            });
+            let outcome = ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(budget_ms));
+            drop(rx);
+            let completed = producer.join().unwrap();
+            assert_eq!(outcome.is_some(), finishes);
+            assert!(completed > 0);
+            assert_eq!(completed == 3, finishes);
+        }
     }
     /// A timed-out invocation cannot seed globals/custom Field properties in its replacement realm.
     #[cfg(not(target_arch = "wasm32"))]
