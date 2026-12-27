@@ -272,7 +272,6 @@ fn search_tools(args: &Value) -> Result<Value, String> {
     if !(args.is_object() || args.is_null()) {
         return Err(format!("{TOOL_SEARCH} takes an object with optional query, category and name"));
     }
-    check_keys(TOOL_SEARCH, args, &["query", "category", "name"])?;
     let text = |key: &str| match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.trim())),
@@ -308,7 +307,6 @@ fn search_tools(args: &Value) -> Result<Value, String> {
 /// `tool_call`: the tool name and its arguments from the meta tool's own arguments.
 fn unwrap_tool_call(args: &Value) -> Result<(String, Value), String> {
     let Some(obj) = args.as_object() else { return Err(format!("{TOOL_CALL} needs an object with name and arguments")) };
-    check_keys(TOOL_CALL, args, &["name", "arguments"])?;
     let name = obj
         .get("name")
         .and_then(Value::as_str)

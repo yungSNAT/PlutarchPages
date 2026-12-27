@@ -122,18 +122,10 @@ fn content_pieces(doc: &Document, page: &pdfcraft_model::Page, index: usize) -> 
     Ok(Pieces::join(&pieces))
 }
 
-fn page_xobjects(doc: &Document, page: &Dict) -> Dict {
+fn page_resource(doc: &Document, page: &Dict, key: &[u8]) -> Dict {
     page.get(b"Resources")
         .map(|r| doc.resolve(r))
-        .and_then(|r| r.as_dict().and_then(|r| r.get(b"XObject").map(|x| doc.resolve(x))))
-        .and_then(|x| x.as_dict().cloned())
-        .unwrap_or_default()
-}
-
-fn page_fonts(doc: &Document, page: &Dict) -> Dict {
-    page.get(b"Resources")
-        .map(|r| doc.resolve(r))
-        .and_then(|r| r.as_dict().and_then(|r| r.get(b"Font").map(|x| doc.resolve(x))))
+        .and_then(|r| r.as_dict().and_then(|r| r.get(key).map(|x| doc.resolve(x))))
         .and_then(|x| x.as_dict().cloned())
         .unwrap_or_default()
 }
@@ -249,7 +241,7 @@ fn plan_page(
     if totals.0 > MAX_TOTAL_BYTES || totals.1 > MAX_TOTAL_OPERATORS {
         return Err(unsupported(index, "the document has too much content to auto-tag in one edit"));
     }
-    let xobjects = page_xobjects(doc, &page.dict);
+    let xobjects = page_resource(doc, &page.dict, b"XObject");
     let (mut start, mut has_text, mut spans, mut artifacts) = (None, false, Vec::new(), HashMap::new());
     // Marked-content boundaries must enclose the whole path, not just its paint operator.
     let mut path = None;
@@ -294,7 +286,7 @@ fn plan_page(
     if path.is_some() {
         return Err(unsupported(index, "unterminated path object"));
     }
-    let resources = page_fonts(doc, &page.dict);
+    let resources = page_resource(doc, &page.dict, b"Font");
     let evidence = autotag_roles::evidence(doc, fonts, &resources, &parsed.ops, &spans);
     let frame = Frame { rotation: page.rotation(doc), crop: page.crop(doc) };
     Ok(Plan { page: page.obj, ops: parsed.ops, spans, evidence, artifacts, frame })

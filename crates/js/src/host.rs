@@ -345,10 +345,6 @@ pub(crate) fn value_for(kind: FieldType, vals: Vec<String>) -> Vec<String> {
     }
 }
 
-pub(crate) fn set_value(f: &mut FieldState, vals: Vec<String>) {
-    f.value = value_for(f.kind, vals);
-}
-
 #[cfg(test)]
 mod string_budget_review_tests {
     use super::*;
