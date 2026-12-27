@@ -28,7 +28,18 @@ VOLUME = "PlutarchPages"
 WIDTH, HEIGHT = 660, 400  # window content, pt; the background's 1x size
 TITLE_BAR = 32
 ICON_SIZE = 128
-PALETTE = 16  # colours in background.tiff
+# The only colours in background.tiff, all from the project palette. Edges step through the greys and
+# dark gold, so no pixel holds a blend.
+PALETTE = {
+    "black": 0x000000,
+    "onyx": 0x2A2727,
+    "slate": 0x5B5B63,
+    "silver": 0xA8A8B4,
+    "platinum": 0xE5E4E2,
+    "dark gold": 0x9B7735,
+    "bright gold": 0xFFD32A,
+    "Tyrian purple": 0x66023C,
+}
 ICONS = {"PlutarchPages.app": (326, 205), "Applications": (574, 205)}
 # A fixed date for the alias and the colour profile. Finder never matches it against the image
 # (each build is a new volume): it finds the background by volume name and path.
@@ -48,7 +59,9 @@ def render(svg, width, out):
 
 def quantize(im):
     # No dithering: dither noise compresses badly and the artwork has flat fills.
-    return im.quantize(PALETTE, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    palette = Image.new("P", (1, 1))
+    palette.putpalette(b"".join(c.to_bytes(3, "big") for c in PALETTE.values()))
+    return im.quantize(palette=palette, dither=Image.Dither.NONE)
 
 
 def srgb_profile():
@@ -68,8 +81,8 @@ def write_tiff(svg, out):
             quantize(render(svg, WIDTH * s, os.path.join(tmp, f"{s}x.png"))) for s in (1, 2)
         )
     two.encoderinfo = {"dpi": (144, 144)}  # the rest as the first page
-    # Opaque 16-colour palette, Deflate: the artwork is three inks plus antialiasing, and a palette
-    # keeps the file small (RGB was ~230 KB; repository assets must stay small). As PhotoCraft's.
+    # Opaque indexed picture, Deflate: the palette holds every colour exactly and keeps the file
+    # small (RGB was ~230 KB; repository assets must stay small).
     one.save(
         out,
         "TIFF",

@@ -343,8 +343,9 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
-    // Nodes to add, per existing element they go into.
+    // Nodes to add, per existing element they go into (indexed in O(1) whilst preserving order).
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
+    let mut added_index: HashMap<crate::xml::NodeId, usize> = HashMap::new();
     let mut budget = NewNodes::new();
     for w in wants {
         let (escaped, dropped) = escape(&w.text);
@@ -442,13 +443,11 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if let Some(first) = rest.first_mut() {
                 first.1 = first.1.saturating_sub(have);
             }
-            let pos = match added.iter().position(|(id, _)| *id == node.id()) {
-                Some(p) => p,
-                None => {
-                    added.push((node.id(), Build::default()));
-                    added.len() - 1
-                }
-            };
+            let pos = *added_index.entry(node.id()).or_insert_with(|| {
+                let p = added.len();
+                added.push((node.id(), Build::default()));
+                p
+            });
             let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
             match built {
                 Some(b) => b.text = w.text.clone(),

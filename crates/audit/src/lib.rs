@@ -51,7 +51,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, Object};
@@ -332,9 +332,8 @@ enum Overlap {
     Inclusive,
 }
 
-/// Axis-aligned boxes sorted by `y0` with a prefix maximum of `y1`, so interval queries find
-/// every overlapping box in `O(log n + k)` time. Stored as `Option<BoxIndex>` so any non-finite
-/// coordinate disables filtering and fails closed to a linear scan.
+/// Boxes sorted by `y0` with a prefix maximum of `y1`. A tall box can keep the whole prefix
+/// in range, so queries count rejected entries too. Non-finite coordinates disable the index.
 struct BoxIndex {
     /// `(original_index, [x0, y0, x1, y1])`, sorted ascending by `y0`.
     entries: Vec<(usize, [f64; 4])>,
@@ -503,36 +502,37 @@ impl Budget {
             self.spend(self.page_cost.saturating_mul(areas.len()))?;
             return Ok(self.page_cost);
         };
-        let limit = self.limits.comparisons;
-        let comparisons = &mut self.comparisons;
-        let mut hit_charged = 0_usize;
+        // Each quad can add the same line. Keep one ordered entry per line, without
+        // sorting the entire accumulated list for each quad. Single areas reuse `out`.
+        let mut unique = BTreeSet::new();
+        let mut hit_cost = 0_usize;
+        let mut misses = 0_usize;
+        let start = self.comparisons;
+        let full_scan = self.page_cost.saturating_mul(areas.len());
         for area in areas {
-            let before = out.len();
+            out.clear();
             let rejected = index.query_into(area, Overlap::PositiveArea, out);
-            let hit_cost =
-                out.get(before..).unwrap_or_default().iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1)));
-            hit_charged = hit_charged.saturating_add(hit_cost);
-            let empty_cost = usize::from(out.len() == before && rejected == 0);
-            *comparisons = comparisons.saturating_add(hit_cost.saturating_add(rejected).saturating_add(empty_cost));
-            if *comparisons > limit {
+            misses = misses.saturating_add(rejected.max(usize::from(out.is_empty())));
+            for &i in out.iter() {
+                if areas.len() == 1 || unique.insert(i) {
+                    hit_cost = hit_cost.saturating_add(self.line_costs.get(i).copied().unwrap_or(1));
+                }
+            }
+            // Follow-on checks compare every hit with every quad. Reserve that cost as
+            // soon as we see the line, without exceeding the original full scan.
+            let cost = hit_cost.saturating_mul(areas.len()).saturating_add(misses).min(full_scan);
+            self.comparisons = start.saturating_add(cost);
+            if self.comparisons > self.limits.comparisons {
                 return Err(AuditError::TooManyComparisons);
             }
-            if out.len() > lines.len() {
-                out.sort_unstable();
-                out.dedup();
-            }
         }
-        if out.len() > 1 {
+        if areas.len() == 1 {
             out.sort_unstable();
-            out.dedup();
+        } else {
+            out.clear();
+            out.extend(unique);
         }
-        let unique_hit_cost = out.iter().fold(0_usize, |n, &i| n.saturating_add(self.line_costs.get(i).copied().unwrap_or(1)));
-        // When a multi-area cover (such as a `/Highlight`) hits a line via any quad, `covered_words`
-        // and the overlap filter scan every quad against that line; charge any uncharged remainder.
-        if areas.len() > 1 {
-            self.spend(unique_hit_cost.saturating_mul(areas.len()).saturating_sub(hit_charged))?;
-        }
-        Ok(unique_hit_cost)
+        Ok(hit_cost)
     }
 
     /// The text `areas` hide among `candidates` that `hides` ([`covered_words`]), joined with
@@ -733,9 +733,7 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
             };
             let hit_cost = budget.candidate_lines(&lines, areas, &mut line_candidates)?;
             // Each candidate line is also compared with each of those rectangles.
-            if !own.is_empty() && !line_candidates.is_empty() {
-                budget.spend(hit_cost.saturating_mul(own.len()))?;
-            }
+            budget.spend(hit_cost.saturating_mul(own.len()))?;
             if let Some(covered) = budget.hidden_text_in(&lines, &line_candidates, copying, areas, |p| match annot {
                 AnnotationCover::Redact(rect) => p.layer != a.layer && covers(rect, &p.line),
                 AnnotationCover::Square { rect, rgb, opaque } => {

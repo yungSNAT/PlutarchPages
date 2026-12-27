@@ -124,9 +124,8 @@ fn assert_reference_glyph_is_not_notdef(glyph_name: &[u8], raster: &[u8]) {
     assert_ne!(raster, notdef.as_slice(), "{glyph_name:?} resolved to .notdef");
 }
 
-#[test]
-fn nonsymbolic_truetype_with_differences_renders_czech_and_slovak_carons() {
-    let encoding = Object::Dictionary(dictionary! {
+fn caron_encoding() -> Object {
+    Object::Dictionary(dictionary! {
         "Type" => "Encoding",
         "BaseEncoding" => Object::Name(b"WinAnsiEncoding".to_vec()),
         "Differences" => vec![
@@ -139,7 +138,12 @@ fn nonsymbolic_truetype_with_differences_renders_czech_and_slovak_carons() {
             Object::Integer(248),
             Object::Name(b"rcaron".to_vec()),
         ],
-    });
+    })
+}
+
+#[test]
+fn nonsymbolic_truetype_with_differences_renders_czech_and_slovak_carons() {
+    let encoding = caron_encoding();
     for (code, name) in [(190u8, &b"lcaron"[..]), (232u8, &b"ccaron"[..]), (236u8, &b"ecaron"[..]), (248u8, &b"rcaron"[..])] {
         let expected = reference_glyph_rgba(name);
         assert_reference_glyph_is_not_notdef(name, &expected);
@@ -153,20 +157,7 @@ fn macos_unicode_platform_cmap_renders_slovak_carons() {
     // A synthetic (0, 3) cmap with post v3.0 and no Windows subtable exercises the
     // name-derived Unicode fallback. The actual font from #2159 is unavailable.
     let macos_ttf = make_macos_unicode_cmap_subset(INTER_TTF);
-    let encoding = Object::Dictionary(dictionary! {
-        "Type" => "Encoding",
-        "BaseEncoding" => Object::Name(b"WinAnsiEncoding".to_vec()),
-        "Differences" => vec![
-            Object::Integer(190),
-            Object::Name(b"lcaron".to_vec()),
-            Object::Integer(232),
-            Object::Name(b"ccaron".to_vec()),
-            Object::Integer(236),
-            Object::Name(b"ecaron".to_vec()),
-            Object::Integer(248),
-            Object::Name(b"rcaron".to_vec()),
-        ],
-    });
+    let encoding = caron_encoding();
     for (code, name) in [(190u8, &b"lcaron"[..]), (232u8, &b"ccaron"[..]), (236u8, &b"ecaron"[..]), (248u8, &b"rcaron"[..])] {
         let expected = reference_glyph_rgba(name);
         assert_reference_glyph_is_not_notdef(name, &expected);

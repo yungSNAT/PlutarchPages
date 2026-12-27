@@ -1,14 +1,18 @@
 //! The non-text content under the regions: images, paths and shadings, and the placement of the
 //! glyphs still shown, checked independently of the interpreter.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_content::{Matrix, contains, overlaps, parse};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use super::extract::{appearance_matrix, bbox_of, matrix_of, page_content, res_dict};
 use super::util::{Ctx, image_codec};
-use crate::verify::limits::{MAX_CLIP_SUBPATHS, MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS};
+use crate::interp::held::has_area;
+use crate::interp::names;
+use crate::interp::outline::{EVERYWHERE, Outline, View, common, reaches};
+use crate::interp::shading::{self, Shades, read_once};
+use crate::verify::limits::{MAX_DEPTH, MAX_GS_STACK, MAX_HOLES, MAX_PIXELS};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Finding {
@@ -17,6 +21,9 @@ pub(super) enum Finding {
     Image,
     Path,
     Shading,
+    /// Points of something that paints nothing there itself: a clip's outline, a path never
+    /// painted, or the data of a mesh or sampled shading.
+    Points,
     Missing,
     Unverifiable(&'static str),
 }
@@ -26,18 +33,41 @@ pub(super) struct Gs {
     pub(super) ctm: Matrix,
     /// Device-space boxes cut out of the clip (even-odd clips with a hole).
     pub(super) holes: Vec<[f64; 4]>,
+    /// A box around the clip: paths and form boxes narrow it.
+    pub(super) clip: [f64; 4],
+    /// Where the clip lets an outline show.
+    view: View,
+    /// Current text rendering mode (`Tr`).
+    render_mode: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum ResScope {
+    Page,
+    Obj(ObjRef),
+    Direct(usize),
 }
 
 pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
+    /// The page box, outside which nothing shows.
+    page_view: View,
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
     reported: HashSet<(usize, Finding)>,
     /// Pattern, soft-mask and Type3 resources already searched for images.
     pub(super) searched: HashSet<ObjRef>,
+    /// Soft-mask groups already checked, with placement matrix and active resource scope.
+    pub(super) masks: HashSet<(ObjRef, [u64; 6], ResScope)>,
+    /// Counter for direct resource dictionaries lacking an `ObjRef`.
+    next_scope: usize,
+    /// The shadings read for the data they carry.
+    shades: Shades,
+    /// The resources of the content around the current form.
+    callers: Vec<Dict>,
 }
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
@@ -46,9 +76,22 @@ pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], 
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let page_view = View::new(pdfcraft_model::Page { obj: ObjRef::new(0, 0), dict: page.clone() }.crop(doc));
+    let mut geo = Geo {
+        doc,
+        ctx,
+        regions,
+        page_view: page_view.clone(),
+        found: Vec::new(),
+        reported: HashSet::new(),
+        searched: HashSet::new(),
+        masks: HashSet::new(),
+        next_scope: 0,
+        shades: HashMap::new(),
+        callers: Vec::new(),
+    };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
-    geo.run(&data, &res, Matrix::IDENTITY, Vec::new(), 0);
+    geo.run(&data, &res, ResScope::Page, Gs { ctm: Matrix::IDENTITY, holes: Vec::new(), clip: EVERYWHERE, view: page_view, render_mode: 0 }, 0);
     geo.appearances(page, &res);
     geo.found
 }
@@ -110,7 +153,20 @@ impl Geo<'_> {
                         continue;
                     };
                     let own = st.dict.get(b"Resources").and_then(|x| doc.resolve(x).as_dict().cloned());
-                    self.run(&data, own.as_ref().unwrap_or(res), ctm, Vec::new(), 1);
+                    let scope = if own.is_some() {
+                        let id = self.next_scope;
+                        self.next_scope += 1;
+                        ResScope::Direct(id)
+                    } else {
+                        ResScope::Page
+                    };
+                    self.run(
+                        &data,
+                        own.as_ref().unwrap_or(res),
+                        scope,
+                        Gs { ctm, holes: Vec::new(), clip: EVERYWHERE, view: self.page_view.clone(), render_mode: 0 },
+                        1,
+                    );
                 }
             }
         }
@@ -128,7 +184,7 @@ impl Geo<'_> {
         !gs.holes.iter().any(|h| contains(*h, reach, 0.01))
     }
 
-    fn run(&mut self, data: &[u8], res: &Dict, ctm: Matrix, holes: Vec<[f64; 4]>, depth: usize) {
+    fn run(&mut self, data: &[u8], res: &Dict, res_scope: ResScope, mut gs: Gs, depth: usize) {
         if depth > MAX_DEPTH {
             for i in 0..self.regions.len() {
                 self.report(i, Finding::Unverifiable("forms are nested too deep to check"));
@@ -136,26 +192,49 @@ impl Geo<'_> {
             return;
         }
         let xobjects = res_dict(self.doc, res, b"XObject");
+        let ext_gstates = res_dict(self.doc, res, b"ExtGState");
+        let shadings = res_dict(self.doc, res, b"Shading");
         self.hidden_images(res, depth);
-        let mut gs = Gs { ctm, holes };
         let mut stack: Vec<Gs> = Vec::new();
         // The current path in device space: its subpaths, and the clip operator it carries.
         let mut sub: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut clip: Option<bool> = None;
-        for op in parse(data).ops {
+        let mut outline = Outline::default();
+        // Clips that cross a region when judged in part, with the paint count when each was set.
+        let mut paint_count = 0_usize;
+        let mut clips: Vec<(usize, Outline, View, usize)> = Vec::new();
+        let ops = parse(data).ops;
+        if names::borrows(self.doc, &ops, res, &self.callers) {
+            self.unverifiable(names::BORROWED);
+        }
+        for op in ops {
             let o = op.op.as_slice();
             if matches!(o, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*") {
                 extend_path(&op, &gs.ctm, &mut sub, &mut clip);
+                outline.push(&op, &gs.ctm);
                 continue;
             }
             if matches!(o, b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n") {
+                let ended = std::mem::take(&mut outline);
+                // One of lines with no current point draws nothing either.
+                if o == b"n" || clip.is_some() || sub.is_empty() {
+                    self.outline_points(&ended, &gs);
+                }
+                if o != b"n" && !sub.is_empty() && ended.bounds().is_some() {
+                    paint_count += 1;
+                }
+                if clip.is_some() {
+                    if !ended.shown_in(self.regions, &gs.view.in_part()).is_empty() {
+                        clips.push((stack.len(), ended.clone(), gs.view.clone(), paint_count));
+                    }
+                    gs.view = gs.view.clipped(&ended);
+                }
                 self.paint_path(o, &mut gs, &sub, clip);
                 sub.clear();
                 clip = None;
                 continue;
             }
-            sub.clear();
-            clip = None;
+            // Any other operator leaves the path open: a colour set inside it is the paint's.
             match o {
                 b"q" => {
                     // The saved state carries the holes with it, so an unbounded stack of them
@@ -168,6 +247,17 @@ impl Geo<'_> {
                 b"Q" => {
                     if let Some(g) = stack.pop() {
                         gs = g;
+                        self.drain_unpainted_clips(&mut clips, Some(stack.len()), paint_count);
+                    }
+                }
+                b"Tr" => {
+                    if let Some([m]) = op.nums::<1>() {
+                        gs.render_mode = m as i64;
+                    }
+                }
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    if !matches!(gs.render_mode, 3 | 7) {
+                        paint_count += 1;
                     }
                 }
                 b"cm" => {
@@ -176,18 +266,18 @@ impl Geo<'_> {
                     }
                 }
                 b"sh" => {
-                    for i in 0..self.regions.len() {
-                        if self.unclipped(i, [f64::MIN, f64::MIN, f64::MAX, f64::MAX], &gs) {
-                            self.report(i, Finding::Shading);
-                        }
-                    }
+                    paint_count += 1;
+                    self.check_sh(&op, &shadings, &gs);
                 }
+                b"gs" => self.check_gs(&op, &ext_gstates, &gs, res, res_scope, depth),
                 b"BI" => {
+                    paint_count += 1;
                     for i in self.touching(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
                         self.report(i, Finding::Image);
                     }
                 }
                 b"Do" => {
+                    paint_count += 1;
                     let Some(entry) = op.last_name().and_then(|n| xobjects.get(n)) else { continue };
                     let obj = self.doc.resolve(entry);
                     let Object::Stream(s) = &*obj else { continue };
@@ -202,63 +292,135 @@ impl Geo<'_> {
                                 }
                             }
                         }
-                        Some(b"Form") => self.form(s, &gs, res, depth),
+                        Some(b"Form") => self.form(entry.as_ref(), s, &gs, res, res_scope, depth),
                         _ => {}
                     }
                 }
                 _ => {}
             }
         }
+        // Left open at the end: never painted.
+        self.outline_points(&outline, &gs);
+        self.drain_unpainted_clips(&mut clips, None, paint_count);
+    }
+
+    fn drain_unpainted_clips(&mut self, clips: &mut Vec<(usize, Outline, View, usize)>, above: Option<usize>, paint_count: usize) {
+        while let Some((_, outline, view, at)) = clips.pop_if(|(depth, ..)| above.is_none_or(|d| *depth > d)) {
+            if paint_count == at {
+                for i in outline.shown_in(self.regions, &view.in_part()) {
+                    self.report(i, Finding::Points);
+                }
+            }
+        }
+    }
+
+    /// Report the regions an outline that paints nothing itself still has points in.
+    fn outline_points(&mut self, outline: &Outline, gs: &Gs) {
+        for i in outline.shown_in(self.regions, &gs.view) {
+            self.report(i, Finding::Points);
+        }
     }
 
     /// A path-painting operator `o` ends the current path: report what it paints over a region,
     /// and let an even-odd clip add its holes to `gs`.
     fn paint_path(&mut self, o: &[u8], gs: &mut Gs, sub: &[Vec<(f64, f64)>], clip: Option<bool>) {
-        let pts: Vec<(f64, f64)> = sub.iter().flatten().copied().collect();
-        let bbox = pts.iter().fold(None, |b: Option<[f64; 4]>, &(u, v)| {
-            Some(match b {
-                None => [u, v, u, v],
-                Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
-            })
-        });
         if o != b"n"
-            && let Some(b) = bbox
+            && let Some(b) = bounds(sub)
         {
-            for i in self.touching(b) {
+            for i in (0..self.regions.len()).filter(|&i| self.regions.get(i).is_some_and(|r| reaches(*r, b))) {
                 if self.unclipped(i, b, gs) {
                     self.report(i, Finding::Path);
                 }
             }
         }
-        // An even-odd clip whose subpaths are all axis-aligned rectangles lets through what an
-        // odd number of the inner rectangles covers. Where a region lies under the outer box
-        // and an odd number of inner ones, it is cut out of the clip; under an even number it
-        // is painted and must be reported. Anything that is not a stock of disjoint rectangles
-        // (a triangle, a rotated box, overlapping inners, too many of them) cannot be told
-        // cheaply, so no hole is cut: what the clip lets through is then reported as paint
-        // (fail closed). This is how redaction itself clips regions out of what it leaves.
-        if clip != Some(true) {
-            return;
+        if clip.is_some()
+            && let Some(b) = bounds(sub)
+        {
+            gs.clip = common(gs.clip, b);
         }
+        // A clip whose subpaths are all axis-aligned rectangles hides a region that none of them
+        // reaches, and under the even-odd rule one that an even number of them hold whole.
+        // Anything else (a triangle, a rotated box, a rectangle ending inside the region) cannot
+        // be told cheaply, so no hole is cut: what the clip lets through is then reported as paint
+        // (fail closed). The first is how redaction itself clips regions out of what it leaves.
+        let Some(even_odd) = clip else { return };
         let Some(rects) = sub.iter().map(|s| axis_aligned_rect(s)).collect::<Option<Vec<[f64; 4]>>>() else { return };
-        if rects.len() < 2 || rects.len() > MAX_CLIP_SUBPATHS {
+        // The box above tells all there is to one rectangle.
+        if rects.len() < 2 {
             return;
         }
-        let (outer, inners) = (rects[0], &rects[1..]);
-        // Inner rectangles must be disjoint, or their overlaps would change the parity the
-        // reader draws with.
-        let disjoint = inners.iter().enumerate().all(|(x, a)| inners.iter().skip(x + 1).all(|b| !overlaps(*a, *b, 0.0)));
-        let regions: Vec<[f64; 4]> = self.regions.to_vec();
-        let mut cut = Vec::new();
-        for r in regions {
-            if contains(outer, r, 0.0) && disjoint && inners.iter().filter(|b| contains(**b, r, 0.0)).count() % 2 == 1 {
-                cut.push(r);
-            }
-        }
+        let hidden = |r: &[f64; 4]| {
+            let over: Vec<&[f64; 4]> = rects.iter().filter(|b| overlaps(**b, *r, 0.0)).collect();
+            over.is_empty() || (even_odd && over.len().is_multiple_of(2) && over.iter().all(|b| contains(**b, *r, 0.0)))
+        };
+        let cut: Vec<[f64; 4]> = self.regions.iter().filter(|r| hidden(r)).copied().collect();
         if gs.holes.len() + cut.len() > MAX_HOLES {
             return self.unverifiable("the content cuts clips with too many pieces to check");
         }
         gs.holes.extend(cut);
+    }
+
+    fn check_sh(&mut self, op: &pdfcraft_content::Op, shadings: &Dict, gs: &Gs) {
+        let unseen = !has_area(gs.clip);
+        let near: Vec<usize> = (0..self.regions.len()).filter(|&i| self.regions.get(i).is_some_and(|r| reaches(*r, gs.clip))).collect();
+        if !unseen && near.is_empty() {
+            return;
+        }
+        for &i in &near {
+            if self.unclipped(i, gs.clip, gs) {
+                self.report(i, Finding::Shading);
+            }
+        }
+        let entry = op.last_name().and_then(|n| shadings.get(n));
+        let decode = |s: &Stream| self.ctx.decode(self.doc, s).map_err(|()| "can't be read");
+        match entry.map(|s| read_once(self.doc, &mut self.shades, s, decode)) {
+            Some(Err(_)) => self.unverifiable("a mesh or sampled shading can't be read"),
+            Some(Ok(Some(shade))) => {
+                let held = if unseen { shade.holds_under(&gs.ctm, self.regions) } else { shade.under(&gs.ctm, self.regions, &gs.view) };
+                if held {
+                    let targets: Vec<usize> = if near.is_empty() { (0..self.regions.len()).collect() } else { near };
+                    for i in targets {
+                        self.report(i, Finding::Points);
+                    }
+                }
+            }
+            Some(Ok(None)) | None => {}
+        }
+    }
+
+    fn check_gs(&mut self, op: &pdfcraft_content::Op, ext_gstates: &Dict, gs: &Gs, res: &Dict, res_scope: ResScope, depth: usize) {
+        let state = op.last_name().and_then(|n| ext_gstates.get(n)).map(|s| self.doc.resolve(s));
+        let mask = state.as_deref().and_then(Object::as_dict).and_then(|d| d.get(b"SMask")).map(|m| self.doc.resolve(m));
+        if let Some(mask_dict) = mask.as_deref().and_then(Object::as_dict) {
+            let mut decode = |s: &Stream| self.ctx.decode(self.doc, s).map_err(|()| "can't be read");
+            match shading::soft_mask_tr_draws(self.doc, mask_dict, &mut decode) {
+                Ok(false) => {}
+                Ok(true) => {
+                    for i in 0..self.regions.len() {
+                        self.report(i, Finding::Points);
+                    }
+                }
+                Err(_) => self.unverifiable("a soft mask transfer function can't be read"),
+            }
+        }
+        let group = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G"));
+        if let Some(r) = group.and_then(Object::as_ref)
+            && let Object::Stream(s) = &*self.doc.get(r)
+        {
+            let has_own_res = s.dict.get(b"Resources").is_some_and(|v| self.doc.resolve(v).as_dict().is_some());
+            let scope = if has_own_res { ResScope::Obj(r) } else { res_scope };
+            if self.masks.insert((r, gs.ctm.0.map(f64::to_bits), scope)) {
+                // The page's clip does not reach into the group.
+                self.form(
+                    Some(r),
+                    s,
+                    &Gs { ctm: gs.ctm, holes: Vec::new(), clip: EVERYWHERE, view: self.page_view.clone(), render_mode: 0 },
+                    res,
+                    res_scope,
+                    depth,
+                );
+            }
+        }
     }
 
     fn unverifiable(&mut self, why: &'static str) {
@@ -267,7 +429,7 @@ impl Geo<'_> {
         }
     }
 
-    fn form(&mut self, s: &Stream, gs: &Gs, parent: &Dict, depth: usize) {
+    fn form(&mut self, form_ref: Option<ObjRef>, s: &Stream, gs: &Gs, parent: &Dict, parent_scope: ResScope, depth: usize) {
         let (Ok(m), Ok(bbox)) = (matrix_of(self.doc, &s.dict), bbox_of(self.doc, &s.dict)) else {
             self.unverifiable("a form under the region has a malformed /Matrix or /BBox");
             return;
@@ -283,7 +445,30 @@ impl Geo<'_> {
             return;
         };
         let own = s.dict.get(b"Resources").and_then(|r| self.doc.resolve(r).as_dict().cloned());
-        self.run(&data, own.as_ref().unwrap_or(parent), fctm, gs.holes.clone(), depth + 1);
+        let child_scope = if own.is_some() {
+            form_ref.map_or_else(
+                || {
+                    let id = self.next_scope;
+                    self.next_scope += 1;
+                    ResScope::Direct(id)
+                },
+                ResScope::Obj,
+            )
+        } else {
+            parent_scope
+        };
+        let clip = bbox.map_or(gs.clip, |b| common(gs.clip, fctm.bbox(b)));
+        let view = bbox.map_or_else(|| gs.view.clone(), |b| gs.view.framed(b, &fctm));
+        let calls = self.callers.len();
+        self.callers.extend(own.is_some().then(|| parent.clone()));
+        self.run(
+            &data,
+            own.as_ref().unwrap_or(parent),
+            child_scope,
+            Gs { ctm: fctm, holes: gs.holes.clone(), clip, view, render_mode: gs.render_mode },
+            depth + 1,
+        );
+        self.callers.truncate(calls);
     }
 
     /// Images drawn from tiling patterns, soft-mask groups and Type3 glyph procedures can't be
@@ -368,6 +553,16 @@ impl Geo<'_> {
     }
 }
 
+/// The box around the points of a path.
+fn bounds(sub: &[Vec<(f64, f64)>]) -> Option<[f64; 4]> {
+    sub.iter().flatten().fold(None, |b: Option<[f64; 4]>, &(u, v)| {
+        Some(match b {
+            None => [u, v, u, v],
+            Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
+        })
+    })
+}
+
 /// Extend the current path (`sub`: its subpaths in device space; `clip`: the clip operator it
 /// carries) by one construction operator.
 fn extend_path(op: &pdfcraft_content::Op, ctm: &Matrix, sub: &mut Vec<Vec<(f64, f64)>>, clip: &mut Option<bool>) {
@@ -404,7 +599,9 @@ fn extend_path(op: &pdfcraft_content::Op, ctm: &Matrix, sub: &mut Vec<Vec<(f64, 
 }
 
 /// The axis-aligned rectangle a four-corner subpath draws, in device space: `None` for anything
-/// else (open paths, more or fewer corners, skewed or rotated boxes, non-finite coordinates).
+/// else (open paths, more or fewer corners, skewed or rotated boxes, non-finite coordinates). A
+/// box written in a turned user space comes back out by a rounding error, far less than a clip
+/// keeps clear of a region.
 fn axis_aligned_rect(pts: &[(f64, f64)]) -> Option<[f64; 4]> {
     // `re` leaves its rectangle open: the four corners are the whole subpath. A rectangle drawn
     // by hand closes by repeating the first point at the end. Both spell the same four corners.
@@ -419,8 +616,9 @@ fn axis_aligned_rect(pts: &[(f64, f64)]) -> Option<[f64; 4]> {
     }
     // The edges alternate between horizontal and vertical, whichever corner they start from and
     // whichever way the rectangle is wound.
-    let flat = |a: &(f64, f64), b: &(f64, f64)| a.1 == b.1 && a.0 != b.0;
-    let steep = |a: &(f64, f64), b: &(f64, f64)| a.0 == b.0 && a.1 != b.1;
+    let same = |a: f64, b: f64| (a - b).abs() < 1e-4;
+    let flat = |a: &(f64, f64), b: &(f64, f64)| same(a.1, b.1) && !same(a.0, b.0);
+    let steep = |a: &(f64, f64), b: &(f64, f64)| same(a.0, b.0) && !same(a.1, b.1);
     let even = flat(p0, p1) && steep(p1, p2) && flat(p2, p3) && steep(p3, p0);
     let odd = steep(p0, p1) && flat(p1, p2) && steep(p2, p3) && flat(p3, p0);
     if !even && !odd {
@@ -509,6 +707,7 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests_verify::{open, pdf_bytes, stream};
 
     #[test]
     fn axis_aligned_rect_and_image_cleared_variants() {
@@ -607,6 +806,50 @@ mod tests {
         assert_eq!(check(b"0 0 10 10 re W* n 0 0 m 5 5 l 7 0 l h S"), vec![(0, Finding::Path)]);
     }
 
+    /// A side may be out by a rounding error, and no more.
+    #[test]
+    fn a_rectangle_is_one_but_for_a_rounding_error() {
+        let with = |by: f64| axis_aligned_rect(&[(0.0, 0.0), (1.0, by), (1.0, 1.0), (0.0, 1.0)]);
+        assert_eq!((with(0.0), with(1e-4)), (Some([0.0, 0.0, 1.0, 1.0]), None));
+        assert!(with(-1e-5).is_some());
+        // One slanted side makes it none, whichever way it lies.
+        let slanted = [(0.0, 0.0), (1.0, 0.0), (0.5, 1.0), (0.0, 1.0)];
+        assert_eq!(axis_aligned_rect(&slanted), None);
+        assert_eq!(axis_aligned_rect(&slanted.map(|(x, y)| (y, x))), None);
+    }
+
+    /// A clip of rectangles hides a region when no more of it shows than redaction leaves.
+    #[test]
+    fn a_clip_of_rectangles_hides_what_none_of_them_reaches() {
+        let mut doc = Document::new_empty();
+        let mut check = |clip: &str| {
+            let data = format!("q {clip} n 0 0 10 10 re f Q").into_bytes();
+            let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), data)));
+            let page = Dict::from_iter([(b"Contents".to_vec(), Object::Ref(content))]);
+            check_geometry(&doc, &page, &[[1.0, 1.0, 4.0, 4.0]], &Ctx::new(HashSet::new())).contains(&(0, Finding::Path))
+        };
+        for hides in [
+            "0 0 1 10 re 4 0 6 10 re W",
+            "0 0 1 10 re 4 0 6 10 re W*",
+            "0 0 10 10 re 1 1 3 3 re W*",
+            "0 0 10 10 re 1 1 3 3 re 5 5 1 1 re W*",
+            "0 0 m 1 0 l 1 10 l 0.00001 10 l h 4 0 6 10 re W",
+        ] {
+            assert!(!check(hides), "{hides}");
+        }
+        for shows in [
+            "0 0 2 10 re 4 0 6 10 re W",
+            "0 0 10 10 re 1 1 3 3 re W",
+            "0 0 10 10 re 1 1 2 3 re W*",
+            "0 0 10 10 re 0 0 9 9 re 1 1 3 3 re W*",
+            "0 0 10 10 re W*",
+            "0 0 m 1 0 l 1 10 l 0 11 l h 4 0 6 10 re W",
+            "300 300 l W",
+        ] {
+            assert!(check(shows), "{shows}");
+        }
+    }
+
     #[test]
     fn hidden_images_are_checked_through_shared_forms_masks_and_glyphs() {
         use crate::tests_verify::{open, pdf_bytes, stream};
@@ -645,6 +888,49 @@ mod tests {
         }
     }
 
+    /// A page of `content` with objects from 4 on, under a mark.
+    fn found(resources: &str, objects: &[Vec<u8>]) -> Vec<Finding> {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R /Resources << {resources} >> >>").into_bytes();
+        let mut all = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(), page];
+        all.extend_from_slice(objects);
+        let doc = open(pdf_bytes(all, ""));
+        let page = pdfcraft_model::pages(&doc).swap_remove(0);
+        check_geometry(&doc, &page.dict, &[[1.0, 1.0, 4.0, 4.0]], &Ctx::new(HashSet::new())).into_iter().map(|(_, finding)| finding).collect()
+    }
+
+    #[test]
+    fn a_form_that_borrows_a_name_is_not_verifiable() {
+        let form = |own: &str, data: &[u8]| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] {own}"), data);
+        let page = "/XObject << /A 5 0 R /B 6 0 R >>";
+        let borrowed = [Finding::Unverifiable(names::BORROWED)];
+        let has_name = "/Resources << /XObject << /B 6 0 R /Name 6 0 R >> >>";
+        assert_eq!(found(page, &[stream("", b"/A Do"), form("/Resources << >>", b"/B Do"), form("/Resources << >>", b"")]), borrowed);
+        assert!(found(page, &[stream("", b"/A Do"), form("", b"/B Do"), form("/Resources << >>", b"")]).is_empty());
+        // Past a form that has not got the name either; not once the form that had it ended.
+        let between = "/Resources << /XObject << /C 6 0 R >> >>";
+        assert_eq!(found(page, &[stream("", b"/A Do"), form(between, b"/C Do"), form("/Resources << >>", b"/A Do")]), borrowed);
+        assert_eq!(found(page, &[stream("", b"/A Do"), form(has_name, b"/B Do"), form("/Resources << >>", b"/Name Do")]), borrowed);
+        let ended = "/XObject << /A 5 0 R /B 7 0 R >>";
+        let objects = [stream("", b"/A Do /B Do"), form(has_name, b"/B Do"), form("/Resources << >>", b""), form("/Resources << >>", b"/Name Do")];
+        assert!(found(ended, &objects).is_empty());
+    }
+
+    #[test]
+    fn a_shading_that_can_not_be_read_is_not_verifiable() {
+        let mesh = |bits: u32| {
+            let dict = format!(
+                "/ShadingType 5 /ColorSpace /DeviceGray /VerticesPerRow 2 /BitsPerCoordinate {bits} /BitsPerComponent 8 /Decode [0 255 0 255 0 1]"
+            );
+            stream(&dict, &[2, 2, 0])
+        };
+        let draw = stream("", b"/S sh /S sh");
+        assert_eq!(
+            found("/Shading << /S 5 0 R >>", &[draw.clone(), mesh(99)]),
+            [Finding::Shading, Finding::Unverifiable("a mesh or sampled shading can't be read")]
+        );
+        assert_eq!(found("/Shading << /S 5 0 R >>", &[draw, mesh(8)]), [Finding::Shading, Finding::Points]);
+    }
+
     #[test]
     fn check_geometry_covers_inline_image_clip_and_ap_substates() {
         let mut doc = Document::new_empty();
@@ -669,5 +955,22 @@ mod tests {
         let findings = check_geometry(&doc, &page, &[[0.0, 0.0, 5.0, 5.0]], &Ctx::new(HashSet::new()));
         assert!(findings.iter().any(|(_, f)| matches!(f, Finding::Image)));
         assert!(findings.iter().any(|(_, f)| matches!(f, Finding::Unverifiable(_))));
+    }
+
+    #[test]
+    fn check_geometry_assigns_direct_scope_to_inline_form_with_resources() {
+        let mut doc = Document::new_empty();
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/Fm0 Do".to_vec())));
+        let form_dict = Dict::from_iter([
+            (b"Type".to_vec(), Object::name("XObject")),
+            (b"Subtype".to_vec(), Object::name("Form")),
+            (b"BBox".to_vec(), Object::Array([0, 0, 20, 20].map(Object::Int).to_vec())),
+            (b"Resources".to_vec(), Object::Dict(Dict::new())),
+        ]);
+        let direct_form = Stream::from_raw(form_dict, b"0 0 10 10 re f".to_vec());
+        let resources = Dict::from_iter([(b"XObject".to_vec(), Object::Dict(Dict::from_iter([(b"Fm0".to_vec(), Object::Stream(direct_form))])))]);
+        let page = Dict::from_iter([(b"Contents".to_vec(), Object::Ref(content)), (b"Resources".to_vec(), Object::Dict(resources))]);
+        let findings = check_geometry(&doc, &page, &[[0.0, 0.0, 5.0, 5.0]], &Ctx::new(HashSet::new()));
+        assert!(findings.iter().any(|(_, f)| matches!(f, Finding::Path)));
     }
 }

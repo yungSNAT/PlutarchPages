@@ -108,7 +108,8 @@ impl Findings {
         fn walk_containers<'a>(el: &'a El, parent: &NsScope<'a>, out: &mut Vec<(&'a El, NsScope<'a>)>) {
             let scope = parent.child(el);
             if scope.is(el, EXTENSION, "schemas") {
-                out.push((el, scope.clone()));
+                out.push((el, scope));
+                return;
             }
             for child in el.elements() {
                 walk_containers(child, &scope, out);
@@ -118,9 +119,13 @@ impl Findings {
         walk_containers(doc, &NsScope::root(), &mut containers);
         for (container, cscope) in containers {
             self.prefixes_in(object, container, &cscope);
-            let children: Vec<(&El, NsScope<'_>)> = container.elements().map(|c| (c, cscope.child(c))).collect();
-            if !matches!(children.as_slice(), [(bag, bscope)] if is(bag, bscope, RDF, "Bag")) && self.room() {
-                let found = children.iter().take(MAX_SHOWN_CHARS).map(|(c, _)| c.name.as_str()).collect::<Vec<_>>().join(", ");
+            let mut kids = container.elements();
+            let is_single_bag = match (kids.next(), kids.next()) {
+                (Some(bag), None) => is(bag, &cscope.child(bag), RDF, "Bag"),
+                _ => false,
+            };
+            if !is_single_bag && self.room() {
+                let found = container.elements().take(MAX_SHOWN_CHARS).map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
                 self.not_bag.push(NotBag { object, found: shown(&found) });
             }
             for (n, (schema, sscope)) in items(container, &cscope).into_iter().enumerate() {
@@ -323,5 +328,40 @@ mod tests {
         e.children.push(craft_xml::Node::Comment(" note ".into()));
         e.children.push(craft_xml::Node::Pi { target: "x".into(), data: String::new() });
         assert!(is_empty(&e, &NsScope::root()));
+    }
+
+    #[test]
+    fn nested_extension_schemas_containers_are_visited_once_from_outer_container() {
+        let mut xml = String::from(
+            "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' \
+             xmlns:pdfaExtension='http://www.aiim.org/pdfa/ns/extension/' \
+             xmlns:bad='http://www.aiim.org/pdfa/ns/schema#'>",
+        );
+        for _ in 0..100 {
+            xml.push_str("<pdfaExtension:schemas>");
+        }
+        xml.push_str("<bad:schema/>");
+        for _ in 0..100 {
+            xml.push_str("</pdfaExtension:schemas>");
+        }
+        xml.push_str("</rdf:RDF>");
+        let doc = crate::xmp::parse(&xml).unwrap();
+        let mut findings = Findings::default();
+        findings.add(ObjRef::new(1, 0), &doc);
+        assert_eq!(findings.not_bag.len(), 1);
+        assert_eq!(findings.prefixes.len(), 1);
+        assert_eq!(findings.prefixes[0].written, "bad");
+
+        // Two rdf:Bag children inside pdfaExtension:schemas is still not a single Bag.
+        let two_bags = crate::xmp::parse(
+            "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' \
+             xmlns:pdfaExtension='http://www.aiim.org/pdfa/ns/extension/'>\
+             <pdfaExtension:schemas><rdf:Bag/><rdf:Bag/></pdfaExtension:schemas></rdf:RDF>",
+        )
+        .unwrap();
+        let mut f2 = Findings::default();
+        f2.add(ObjRef::new(2, 0), &two_bags);
+        assert_eq!(f2.not_bag.len(), 1);
+        assert_eq!(f2.not_bag[0].found, "rdf:Bag, rdf:Bag");
     }
 }

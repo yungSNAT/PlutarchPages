@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: yungSNAT.PlutarchPages
+PackageVersion: 0.24.4
+InstallerLocale: en-US
+InstallerType: wix
+UpgradeBehavior: install
+FileExtensions:
+- pdf
+ReleaseDate: 2026-12-26
+InstallerSwitches:
+  InstallLocation: INSTALLFOLDER="<INSTALLPATH>"
+Installers:
+- Architecture: x64
+  Scope: user
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-x64.msi
+  InstallerSha256: D013CFD7244B479020DE02893C7524A64A0AB7E62171A58380BC7661C5A8B5DC
+  ProductCode: '{62D2BC67-ABF0-41F0-8F06-CA643E6A6E73}'
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{62D2BC67-ABF0-41F0-8F06-CA643E6A6E73}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+- Architecture: x64
+  Scope: machine
+  ElevationRequirement: elevationRequired
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-x64.msi
+  InstallerSha256: D013CFD7244B479020DE02893C7524A64A0AB7E62171A58380BC7661C5A8B5DC
+  ProductCode: '{62D2BC67-ABF0-41F0-8F06-CA643E6A6E73}'
+  InstallerSwitches:
+    Custom: ALLUSERS=1
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{62D2BC67-ABF0-41F0-8F06-CA643E6A6E73}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+- Architecture: arm64
+  Scope: user
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-arm64.msi
+  InstallerSha256: 3FE698915A145F95E9C3139443601B2C2BFC5119C088E87ABD742E1ED66CA424
+  ProductCode: '{B797BFF1-A794-47DC-8FDD-264A72103D09}'
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{B797BFF1-A794-47DC-8FDD-264A72103D09}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+- Architecture: arm64
+  Scope: machine
+  ElevationRequirement: elevationRequired
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-arm64.msi
+  InstallerSha256: 3FE698915A145F95E9C3139443601B2C2BFC5119C088E87ABD742E1ED66CA424
+  ProductCode: '{B797BFF1-A794-47DC-8FDD-264A72103D09}'
+  InstallerSwitches:
+    Custom: ALLUSERS=1
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{B797BFF1-A794-47DC-8FDD-264A72103D09}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+- Architecture: x86
+  Scope: user
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-x86.msi
+  InstallerSha256: 6BD27486F262D64530F2B1EEF1BBF3E7F6274931262EBC02970DCCB82DAA3381
+  ProductCode: '{CB23E943-2206-49D2-BB35-2B7C55C80193}'
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{CB23E943-2206-49D2-BB35-2B7C55C80193}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+- Architecture: x86
+  Scope: machine
+  ElevationRequirement: elevationRequired
+  InstallerUrl: https://github.com/yungSNAT/PlutarchPages/releases/download/v0.24.4/pdfcraft-0.24.4-windows-x86.msi
+  InstallerSha256: 6BD27486F262D64530F2B1EEF1BBF3E7F6274931262EBC02970DCCB82DAA3381
+  ProductCode: '{CB23E943-2206-49D2-BB35-2B7C55C80193}'
+  InstallerSwitches:
+    Custom: ALLUSERS=1
+  AppsAndFeaturesEntries:
+  - DisplayName: PlutarchPages
+    Publisher: PlutarchPages contributors
+    ProductCode: '{CB23E943-2206-49D2-BB35-2B7C55C80193}'
+    UpgradeCode: '{9752B036-9C6C-4784-871E-5682F0380848}'
+ManifestType: installer
+ManifestVersion: 1.10.0

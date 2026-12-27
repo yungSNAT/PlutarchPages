@@ -36,11 +36,11 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
-/// Whether the edit, or any edit inside a batch, deletes pages.
-fn deletes_pages(edit: &Edit) -> bool {
+/// Whether the edit, or any edit inside a batch, must rewrite an unsigned file in full.
+fn requires_full_save_if_unsigned(edit: &Edit) -> bool {
     match edit {
-        Edit::DeletePages { .. } => true,
-        Edit::Batch { edits, .. } => edits.iter().any(deletes_pages),
+        Edit::DeletePages { .. } | Edit::ConvertPdfA { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(requires_full_save_if_unsigned),
         _ => false,
     }
 }
@@ -320,9 +320,10 @@ impl Session {
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
         // So does any edit to a file rebuilt from object headers: it has no chain to append to.
-        // Deleted pages remain in earlier incremental revisions (#3407), so rewrite
-        // unsigned files in full. Signed files must retain their signed bytes.
-        if !signed && deletes_pages(&edit) {
+        // Deleted pages (#3407) and content removed during PDF/A conversion (forbidden actions,
+        // multimedia annotations, unreadable objects) remain in earlier incremental revisions, so
+        // rewrite unsigned files in full. Signed files must retain their signed bytes.
+        if !signed && requires_full_save_if_unsigned(&edit) {
             next.require_full_save();
         }
         let rewrites = |c: &pdfcraft_cos::Document| c.full_save_required() || c.encryption_changed();

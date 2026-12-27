@@ -247,7 +247,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(220.0);
-            egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+            t.note_frame(6).show(ui, |ui| {
                 ui.set_width(208.0);
                 ui.set_min_height(260.0);
                 for a in &actions {
@@ -322,7 +322,7 @@ fn edit_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
     ui.add_space(6.0);
     ui.label(egui::RichText::new(tl!("Steps")).font(theme::semibold(13.0)));
     let mut remove = None;
-    egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+    t.note_frame(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if a.steps.is_empty() {
             ui.label(egui::RichText::new(tl!("Add the steps this action runs, in order.")).color(t.text_muted));

@@ -1,3 +1,5 @@
+mod merge;
+
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
 use super::order::{
     NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
@@ -20,7 +22,7 @@ pub(super) struct Flow {
 pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
-    let (order, line_of, space_before) = arrange(&framed);
+    let ReadingOrder { order, line_of, space_before } = arrange(&framed);
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
     Flow { top, quarter, ids, line_of, space_before }
 }
@@ -193,15 +195,22 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    several lines does so only after a one-line block narrower than [`SAME_LINE_GAP`] heights (a
 ///    label): beside a wider one, or the last line of a column, it is the next column.
 pub fn layout(glyphs: Vec<TextGlyph>) -> PageText {
-    let (order, line_of, space_before) = arrange(&glyphs);
+    let ReadingOrder { order, line_of, space_before } = arrange(&glyphs);
     let mut slots: Vec<Option<TextGlyph>> = glyphs.into_iter().map(Some).collect();
     // Each glyph is emitted exactly once.
     let glyphs = order.iter().filter_map(|i| slots.get_mut(*i).and_then(Option::take)).collect();
     PageText { glyphs, line_of, space_before, truncated: false }
 }
 
+#[derive(Default)]
+struct ReadingOrder {
+    order: Vec<usize>,
+    line_of: Vec<u32>,
+    space_before: Vec<bool>,
+}
+
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
+fn arrange(glyphs: &[TextGlyph]) -> ReadingOrder {
     // Drop "fake bold" duplicates: the same character redrawn at (almost) the same place. A redraw
     // also overlaps most of its own width: a narrow letter in condensed text (80 Tz and below) sits
     // closer than a fifth of its height to its double, as the second "l" of "Alle" (#1467), and
@@ -321,55 +330,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     mark_barcode_rows(&mut segs);
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for a in 0..segs.len() {
-            for b in 0..segs.len() {
-                if a == b {
-                    continue;
-                }
-                let (sa, sb) = (&segs[a], &segs[b]);
-                let h = sa.h.min(sb.h);
-                let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if !merged {
-            let mut b = 0;
-            while b < segs.len() {
-                let sb = &segs[b];
-                let best_host = (0..segs.len())
-                    .filter(|&a| {
-                        if a == b {
-                            return false;
-                        }
-                        let sa = &segs[a];
-                        let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                        sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
-                            && gap < sa.h * 1.2
-                            && sa.barcode == sb.barcode
-                            && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
-                    })
-                    .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
-                if let Some(a) = best_host {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                } else {
-                    b += 1;
-                }
-            }
-        }
-    }
+    segs = merge::merge_segments(segs);
 
     // 2. Blocks.
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
@@ -552,7 +513,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             last = Some((si, has_rtl, blocks[b].0.len() == 1));
         }
     }
-    (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+    ReadingOrder { order: order.into_iter().map(|i| kept[i]).collect(), line_of, space_before }
 }
 
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line
@@ -599,6 +560,17 @@ mod cov_tests {
     fn g(text: &str, rect: [f32; 4]) -> TextGlyph {
         let quad = [[rect[0], rect[3]], [rect[2], rect[3]], [rect[2], rect[1]], [rect[0], rect[1]]];
         TextGlyph { text: text.into(), rect, quad, direction: [1.0, 0.0] }
+    }
+
+    #[test]
+    fn reading_order_keeps_each_line_and_gap_with_its_glyph() {
+        // A and B establish the normal spacing on the first line before the word gap.
+        let glyphs =
+            [g("D", [0.0, 30.0, 10.0, 40.0]), g("A", [0.0, 0.0, 10.0, 10.0]), g("B", [10.0, 0.0, 20.0, 10.0]), g("C", [26.0, 0.0, 36.0, 10.0])];
+        let result = arrange(&glyphs);
+        assert_eq!(result.order, [1, 2, 3, 0]);
+        assert_eq!(result.line_of, [0, 0, 0, 1]);
+        assert_eq!(result.space_before, [false, false, true, false]);
     }
 
     #[test]

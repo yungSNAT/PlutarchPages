@@ -942,8 +942,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
         assert!(budget.comparisons >= budget.page_cost, "{inside:?}");
     }
 
-    // Multi-area: both outside spends 2; one outside + one inside spends 1 (miss) + `page_cost * 2`
-    // (hit plus remainder for scanning both areas on the candidate line).
+    // Two misses cost 2. Once all lines are candidates, the full scan already pays for both areas.
     let out_a = [0.0, 0.0, 10.0, 10.0];
     let out_b = [200.0, 200.0, 210.0, 210.0];
     let hit = [100.0, 700.0, 140.0, 712.0];
@@ -952,7 +951,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
     assert_eq!(budget.comparisons, 2);
     budget.comparisons = 0;
     assert!(budget.hidden_text(&lines, true, &[out_a, hit], |_| true).unwrap().is_some());
-    assert_eq!(budget.comparisons, 1 + budget.page_cost * 2);
+    assert_eq!(budget.comparisons, budget.page_cost * 2);
 
     // Non-finite cover coordinate fails closed even when another coordinate would otherwise appear outside.
     for non_finite in
@@ -1126,6 +1125,23 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     assert_eq!(unique_cost, 1);
     assert_eq!(budget.comparisons, 10, "5 areas * (1 hit on First + 1 X-rejection on Side)");
 
+    // A full first quad and repeated partial hits share one comparison allowance.
+    let all = [60.0, 670.0, 380.0, 740.0];
+    let repeated = [all, hit_first, hit_first, span, hit_first];
+    let previous = budget.comparisons;
+    let full_cost = budget.page_cost * repeated.len();
+    budget.limits.comparisons = previous + full_cost;
+    assert_eq!(budget.candidate_lines(&lines, &repeated, &mut cands).unwrap(), 3);
+    assert_eq!(cands, [0, 1, 2]);
+    assert_eq!(budget.comparisons, previous + full_cost);
+
+    // Charge every follow-on check as soon as the first quad finds all the lines.
+    budget.comparisons = 0;
+    budget.limits.comparisons = full_cost - 1;
+    assert!(matches!(budget.candidate_lines(&lines, &repeated, &mut cands), Err(crate::AuditError::TooManyComparisons)));
+    assert_eq!(budget.comparisons, full_cost);
+    budget.limits.comparisons = 200;
+
     // Non-finite line coordinate disables `line_index` and falls back to linear scan of all lines,
     // returning the unique candidate cost (not multiplied by `areas.len()`) while charging per area.
     let mut bad_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
@@ -1162,6 +1178,16 @@ fn spatial_index_preserves_order_dedup_and_charges_per_area_and_gaps() {
     assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([f64::NAN, 99.0, 121.0, 101.0]), &mut cands).unwrap());
     assert!(crate::covers_any_gap(&mut budget, &gaps, None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
     assert!(!crate::covers_any_gap(&mut budget, &[], None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
+
+    // Thin rules can sit just above or below the gap. Both paths require a later paint.
+    for index in [Some(&gap_index), None] {
+        for y in [99.96, 100.04] {
+            let mut rule = rect([100.0, y, 120.0, y + 0.005]);
+            assert!(crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
+            rule.pos = gaps[0].paint_pos.clone();
+            assert!(!crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
+        }
+    }
 }
 
 /// A mixed hit/miss `/Highlight` (1 grazing quad over a multi-word line plus many non-overlapping
@@ -1178,7 +1204,7 @@ fn mixed_hit_miss_highlight_quads_respect_comparison_bound() {
     b.add_stream(content.as_bytes());
     b.add(FONT);
     // 1 grazing quad over the 10-word line + 19 non-overlapping quads between rows (y=640..645).
-    // Hit line costs 10; remainder charges 10 * 20 - 10 = 190; total = 19 misses + 10 + 190 = 219.
+    // The hit costs 10 * 20 comparisons across the quads. The 19 misses bring the total to 219.
     let mut quads = String::from("73 701 74 701 73 700 74 700 ");
     quads.push_str(&"80 645 90 645 80 640 90 640 ".repeat(19));
     b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 640 90 701] /C [0 0 0] /QuadPoints [{quads}] >>"));

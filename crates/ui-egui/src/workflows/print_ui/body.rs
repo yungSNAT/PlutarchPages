@@ -39,7 +39,7 @@ fn driver_options_header(ui: &mut egui::Ui, show: &mut bool, can_reset: bool) ->
 /// Only choices away from the printer's defaults are kept, and sent with the job.
 fn driver_options_panel(ui: &mut egui::Ui, d: &mut PrintDraft, t: &Tokens) {
     let PrintDraft { driver_options: Some((_, options)), driver_choices: choices, show_driver_options: show, .. } = d else { return };
-    egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+    t.note_frame(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let (_, reset) = driver_options_header(ui, show, !choices.is_empty());
         if reset.clicked() {
@@ -661,7 +661,7 @@ pub(crate) fn body(
         ui.vertical(|ui| {
             ui.set_width(PREVIEW_W);
             let (area, _) = ui.allocate_exact_size(vec2(PREVIEW_W, PREVIEW_H), egui::Sense::hover());
-            ui.painter().rect_filled(area, 6.0, t.hover);
+            ui.painter().rect_filled(area, 6.0, t.pasteboard);
             match (&settings, sheets.get(d.sheet)) {
                 (Err(e), _) => {
                     ui.put(area.shrink(16.0), egui::Label::new(egui::RichText::new(tl!(e)).color(t.text_muted)).wrap());
@@ -703,8 +703,8 @@ pub(crate) fn body(
                             None => {
                                 painter.add(egui::Shape::convex_polygon(
                                     corners.to_vec(),
-                                    Color32::from_gray(245),
-                                    Stroke::new(0.5, Color32::from_gray(180)),
+                                    Color32::WHITE,
+                                    Stroke::new(0.5, crate::theme::SILVER),
                                 ));
                                 let c = corners.iter().fold(vec2(0.0, 0.0), |a, p| a + p.to_vec2()) / 4.0;
                                 painter.text(
@@ -712,7 +712,7 @@ pub(crate) fn body(
                                     egui::Align2::CENTER_CENTER,
                                     (pl.page + 1).to_string(),
                                     theme::regular(11.0),
-                                    Color32::from_gray(120),
+                                    crate::theme::SLATE,
                                 );
                             }
                         }

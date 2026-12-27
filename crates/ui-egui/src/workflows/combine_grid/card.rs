@@ -64,7 +64,7 @@ impl Card {
 
         // Selected and hovered cards.
         if self.selected || resp.hovered() {
-            painter.rect_filled(c.shrink(6.0), CornerRadius::same(8), if self.selected { t.accent_soft } else { t.hover });
+            painter.rect_filled(c.shrink(6.0), CornerRadius::same(8), if self.selected { t.selected_card() } else { t.hover });
         }
         if self.selected {
             painter.rect_stroke(c.shrink(6.0), CornerRadius::same(8), Stroke::new(1.5, t.accent_text), egui::StrokeKind::Inside);
@@ -96,7 +96,7 @@ impl Card {
         // What goes on the paper: the thumbnail, or why there isn't one.
         let why = self.paper_content(ui, &painter, f, thumbs, page, Paper { rect: paper, size, size_pt, known: known.is_some() });
         if let Some((icon, colour, _)) = &why {
-            icons::paint(ui, Rect::from_center_size(paper.center(), Vec2::splat(28.0)), icon, 28.0, *colour);
+            icons::paint_status(ui, Rect::from_center_size(paper.center(), Vec2::splat(28.0)), icon, 28.0, *colour);
         }
         // For screen readers: the pages, and why no page is shown (otherwise only in the tooltip).
         let description = match &why {

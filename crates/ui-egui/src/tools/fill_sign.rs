@@ -428,7 +428,7 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, if on || response.hovered() { t.accent } else { t.border }),
+                Stroke::new(1.0, if on || response.hovered() { t.mark } else { t.border }),
                 egui::StrokeKind::Inside,
             );
             paint_saved(ui, rect.shrink(8.0), saved, &mut app.saved_signature_previews[i], &format!("saved-{what}"));
@@ -443,7 +443,9 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
             }
         });
         if on {
-            ui.painter().set(wash, egui::Shape::rect_filled(row.response.rect.expand(3.0), CornerRadius::same(6), t.accent_soft));
+            let press = crate::theme::Press { hover: 0.0, down: 0.0, focus: false };
+            let shapes = press.wash_shapes(t, row.response.rect.expand(3.0), 6, true, ui.style().right_to_left);
+            ui.painter().set(wash, egui::Shape::Vec(shapes));
         }
         ui.add_space(4.0);
     }

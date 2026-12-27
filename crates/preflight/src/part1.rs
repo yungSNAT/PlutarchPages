@@ -9,21 +9,22 @@
 //! all, only widgets need appearances, and page additional actions are not a rule.
 //!
 //! Checked: 6.1.2 the header; 6.1.3 a file identifier and no encryption; 6.1.7 no external
-//! streams; 6.1.10 no LZW streams; 6.1.11 no embedded files; 6.1.12 the integer, real, string, name
-//! and CID limits of PDF 1.4; 6.1.13 no optional content; 6.2.2 the output intent profiles;
-//! 6.2.3.3 device colour against the output intent; 6.2.4 images (inline included) and form OPI;
-//! 6.2.5 to 6.2.7 PostScript, reference and PostScript XObjects; 6.2.8 and 6.2.9 graphics states and
-//! rendering intents; 6.3.4 fonts embedded; 6.4 transparency; 6.5.2 and 6.5.3 annotations; 6.6.1
-//! and 6.6.2 actions; 6.7.2 metadata; 6.7.3 the title; 6.7.8 and 6.7.9 XMP extension schemas and
-//! value types (with the part 2 schema lists); 6.7.11 identification; 6.9 forms.
+//! streams; 6.1.10 no LZW streams or inline images; 6.1.11 no embedded files; 6.1.12 the integer,
+//! real, string, name, CID and q/Q nesting limits (across pages and form XObjects) of PDF 1.4;
+//! 6.1.13 no optional content; 6.2.2 the output intent profiles; 6.2.3.3 device colour against
+//! the output intent; 6.2.4 images (inline included) and form OPI; 6.2.5 to 6.2.7 PostScript,
+//! reference and PostScript XObjects; 6.2.8 and 6.2.9 graphics states and rendering intents;
+//! 6.3.4 fonts embedded (direct resource fonts included); 6.4 transparency; 6.5.2 and 6.5.3
+//! annotations; 6.6.1 and 6.6.2 actions; 6.7.2 metadata; 6.7.3 document information text; 6.7.5
+//! XMP packet header (`bytes` and `encoding` attributes across metadata streams); 6.7.8 and 6.7.9
+//! XMP extension schemas and value types (with the part 2 schema lists); 6.7.11 identification;
+//! 6.9 forms.
 //!
 //! Not checked yet: the file's lexical structure (6.1.3 data after the end, 6.1.4, 6.1.6, 6.1.7
-//! stream lengths, 6.1.8), content stream operators and nesting (6.1.10 inline images, 6.1.12 q
-//! depth, 6.2.10), ICCBased colour spaces (6.2.3.2), font dictionaries and programs (6.3.2, 6.3.3,
-//! 6.3.5 to 6.3.7), the other information dictionary entries (6.7.3) and the XMP packet header
-//! (6.7.5), fonts written straight into a resource dictionary rather than as objects of their own
-//! (6.3.4), and XMP packets in UTF-16 (6.7.11 reads them as UTF-8). Like parts 2 and 3, the object
-//! walk reads every object in the file, including ones no page reaches.
+//! stream lengths, 6.1.8), content stream operators (6.2.10), ICCBased colour spaces (6.2.3.2),
+//! font dictionaries and programs (6.3.2, 6.3.3, 6.3.5 to 6.3.7), creation and modification dates
+//! (6.7.3) and XMP packet header `begin`/`id`/`end` attributes (6.7.5). Like parts 2 and 3, the
+//! object walk reads every object in the file, including ones no page reaches.
 
 use std::collections::{HashMap, HashSet};
 
@@ -84,11 +85,21 @@ pub(super) fn check(doc: &Document, issue: &mut IssueSink<'_>, located_issue: &L
     check_metadata(doc, &mut part1_issue);
     check_structure(doc, &mut part1_issue);
     check_catalog(doc, &mut part1_issue);
-    let objs = super::objects(doc);
+    let (objs, unreadable) = super::read_objects(doc).unwrap_or_default();
+    if !unreadable.is_empty() {
+        part1_issue("6.1.8", "Some objects could not be read", None, None);
+    }
     let pages = pdfcraft_model::pages(doc);
     check_colour(doc, &objs, &pages, &mut part1_issue);
     check_limits(doc, &objs, &mut part1_issue);
     super::check_xmp_packets(&objs, ("6.7.9", "6.7.8"), &located_issue);
+    let mut bad_xpacket = false;
+    super::xmp_types::for_each_packet_text(&objs, |_, text| {
+        bad_xpacket |= super::xmp::packet_header_has_forbidden_attr(text);
+    });
+    if bad_xpacket {
+        part1_issue("6.7.5", "The XMP packet header uses a forbidden bytes or encoding attribute", None, None);
+    }
     let rgb_intent = super::pdfa_intent_profile(doc) == Some(Some(3));
     let drawing = super::drawing_fonts(doc, &objs);
     // Each annotation's page: the first page that lists it.
@@ -103,8 +114,9 @@ pub(super) fn check(doc: &Document, issue: &mut IssueSink<'_>, located_issue: &L
         }
     }
     let mut checked = HashSet::new();
+    let mut chains = super::ChainCache::new(forbidden_action);
     let mut object = |d: &Dict, o: &Object, draws: bool, page: Option<usize>| {
-        check_object(doc, (d, o), Seen { draws, page, rgb_intent }, &mut checked, &mut part1_issue);
+        check_object(doc, (d, o), Seen { draws, page, rgb_intent }, &mut checked, &mut chains, &mut part1_issue);
     };
     for (r, o) in &objs {
         if let Some(d) = super::dict_of(o) {
@@ -136,6 +148,9 @@ fn check_metadata(doc: &Document, part1_issue: &mut impl FnMut(&'static str, &'s
     }
     if id.title_differs {
         part1_issue("6.7.3", "The title in the metadata and the document information differ", None, None);
+    }
+    if let Some(key) = id.different_entry {
+        part1_issue("6.7.3", "The metadata doesn't match the document information entry /{}", Some(key.to_owned()), None);
     }
     let metadata = super::catalog(doc).get(b"Metadata").map(|m| doc.resolve(m));
     if let Some(m) = metadata
@@ -188,10 +203,40 @@ fn check_catalog(doc: &Document, part1_issue: &mut impl FnMut(&'static str, &'st
         }
     }
     if let Some(af) = cat.get(b"AcroForm").map(|a| doc.resolve(a))
-        && af.as_dict().is_some_and(|a| a.get(b"NeedAppearances").map(|v| doc.resolve(v)).is_some_and(|v| matches!(*v, Object::Bool(true))))
+        && let Some(form) = af.as_dict()
     {
-        part1_issue("6.9", "The form asks viewers to make appearances (NeedAppearances)", None, None);
+        if form.get(b"NeedAppearances").map(|v| doc.resolve(v)).is_some_and(|v| matches!(*v, Object::Bool(true))) {
+            part1_issue("6.9", "The form asks viewers to make appearances (NeedAppearances)", None, None);
+        }
+        if form.get(b"Fields").is_some_and(|fields| parent_field_actions(doc, fields)) {
+            part1_issue("6.6.2", "A form field has additional actions", None, None);
+        }
     }
+}
+
+/// A parent field need not have its own /FT. Check only branches reached from the form,
+/// since a page tree also uses /Kids. check_object covers indirect fields with /FT.
+fn parent_field_actions(doc: &Document, fields: &Object) -> bool {
+    let mut pending = vec![doc.resolve(fields)];
+    let (mut branches, mut lists) = (HashSet::new(), HashSet::new());
+    while let Some(list) = pending.pop() {
+        let Some(entries) = list.as_array() else { continue };
+        for entry in entries {
+            if entry.as_ref().is_some_and(|r| !branches.insert(super::font_object(doc, r))) {
+                continue;
+            }
+            let field = doc.resolve(entry);
+            let Some(d) = field.as_dict() else { continue };
+            let Some(kids) = d.get(b"Kids") else { continue };
+            if d.contains(b"AA") && (entry.as_ref().is_none() || !d.contains(b"FT")) {
+                return true;
+            }
+            if kids.as_ref().is_none_or(|r| lists.insert(super::font_object(doc, r))) {
+                pending.push(doc.resolve(kids));
+            }
+        }
+    }
+    false
 }
 
 /// 6.2.2, 6.2.3.3, 6.2.8 and 6.2.9: the output intents, device colour and graphics states.
@@ -208,6 +253,9 @@ fn check_colour(
     }
     if inline.bits {
         part1_issue("6.2.4", "An inline image has a BitsPerComponent other than 1, 2, 4 or 8 (1 for a mask)", None, None);
+    }
+    if inline.lzw {
+        part1_issue("6.1.10", "A stream uses LZW compression", None, None);
     }
     let intent = super::pdfa_intent_profile(doc);
     // Painting in a fresh graphics state's colour uses DeviceGray too; it matters only when no
@@ -303,6 +351,9 @@ fn check_limits(
     if over.name {
         part1_issue("6.1.12", "A name is longer than 127 bytes", None, None);
     }
+    if over.q_depth {
+        part1_issue("6.1.12", "Content nests graphics state (q/Q) deeper than 28 levels", None, None);
+    }
     if limits::cid_over_limit(doc, objs) {
         part1_issue("6.1.12", "A CMap maps a character code to a CID above 65535", None, None);
     }
@@ -327,6 +378,7 @@ fn check_object(
     (d, o): (&Dict, &Object),
     seen: Seen,
     checked: &mut HashSet<(&'static str, ObjRef)>,
+    chains: &mut super::ChainCache,
     part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
 ) {
     let ty = d.name(b"Type");
@@ -338,7 +390,7 @@ fn check_object(
     let additional = additional.as_deref().and_then(Object::as_dict).into_iter().flat_map(|aa| aa.iter().map(|(_, a)| a));
     for action in [b"A".as_slice(), b"OpenAction"].into_iter().filter_map(|key| d.get(key)).chain(additional) {
         if let Some(action) = doc.resolve(action).as_dict()
-            && let Some(name) = super::chain_forbidden_by(doc, action, forbidden_action)
+            && let Some(name) = super::chain_forbidden_cached(doc, action, chains)
         {
             part1_issue("6.6.1", "A {} action isn't allowed", Some(name), None);
         }
@@ -350,15 +402,8 @@ fn check_object(
         part1_issue("6.6.2", "A form field has additional actions", None, None);
     }
     // 6.3.4: a font a page draws with is embedded (Type 3 fonts are their own programs).
-    if seen.draws
-        && subtype != Some(b"Type3")
-        && (ty == Some(b"Font") || d.get(b"BaseFont").is_some() && subtype.is_some())
-        && !super::font_embedded(doc, d)
-    {
-        match d.name(b"BaseFont") {
-            Some(n) => part1_issue("6.3.4", "The font {} isn't embedded", Some(String::from_utf8_lossy(n).into_owned()), None),
-            None => part1_issue("6.3.4", "A font isn't embedded", None, None),
-        }
+    if seen.draws {
+        check_font_embedded(doc, d, part1_issue);
     }
     if let Object::Stream(s) = o {
         check_stream(doc, s, subtype, part1_issue);
@@ -372,24 +417,71 @@ fn check_object(
         check_graphics_state(doc, d, part1_issue);
     }
     // An indirect holder is checked once in each of its roles, however many objects name it.
-    let mut first = |role: &'static str, o: &Object| o.as_ref().is_none_or(|r| checked.insert((role, r)));
-    if let Some(resources) = d.get(b"Resources").filter(|r| first("Resources", r))
-        && let Some(states) = doc.resolve(resources).as_dict().and_then(|r| r.get(b"ExtGState").cloned())
-        && first("ExtGState", &states)
+    if let Some(resources) = d.get(b"Resources") {
+        check_resources(doc, resources, checked, 8, part1_issue);
+    }
+    if let Some(group) = d.get(b"Group").map(|g| doc.resolve(g))
+        && group.as_dict().is_some_and(|g| g.name(b"S") == Some(b"Transparency"))
     {
-        let states = doc.resolve(&states);
+        part1_issue("6.4", "A transparency group is used", None, None);
+    }
+}
+
+/// Checks `/ExtGState` and direct `/Font` dictionaries (including nested `/Resources` on direct
+/// Type 3 fonts) in `resources`, visiting each indirect holder at most once per role.
+fn check_resources(
+    doc: &Document,
+    resources: &Object,
+    checked: &mut HashSet<(&'static str, ObjRef)>,
+    depth_left: u8,
+    part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>),
+) {
+    if depth_left == 0 {
+        return;
+    }
+    if !resources.as_ref().is_none_or(|r| checked.insert(("Resources", super::font_object(doc, r)))) {
+        return;
+    }
+    let res = doc.resolve(resources);
+    let Some(res_dict) = res.as_dict() else { return };
+    if let Some(states) = res_dict.get(b"ExtGState")
+        && states.as_ref().is_none_or(|r| checked.insert(("ExtGState", super::font_object(doc, r))))
+    {
+        let states = doc.resolve(states);
         for (_, gs) in states.as_dict().map(Dict::iter).into_iter().flatten() {
-            if first("state", gs)
+            if gs.as_ref().is_none_or(|r| checked.insert(("state", super::font_object(doc, r))))
                 && let Some(gs) = doc.resolve(gs).as_dict()
             {
                 check_graphics_state(doc, gs, part1_issue);
             }
         }
     }
-    if let Some(group) = d.get(b"Group").map(|g| doc.resolve(g))
-        && group.as_dict().is_some_and(|g| g.name(b"S") == Some(b"Transparency"))
+    if let Some(fonts) = res_dict.get(b"Font")
+        && fonts.as_ref().is_none_or(|r| checked.insert(("Font", super::font_object(doc, r))))
     {
-        part1_issue("6.4", "A transparency group is used", None, None);
+        let fonts = doc.resolve(fonts);
+        for (_, font) in fonts.as_dict().map(Dict::iter).into_iter().flatten() {
+            if let Object::Dict(font_dict) = font {
+                check_font_embedded(doc, font_dict, part1_issue);
+                if font_dict.name(b"Subtype") == Some(b"Type3")
+                    && let Some(nested) = font_dict.get(b"Resources")
+                {
+                    check_resources(doc, nested, checked, depth_left - 1, part1_issue);
+                }
+            }
+        }
+    }
+}
+
+/// 6.3.4: a drawn font dictionary is embedded (Type 3 fonts are their own programs).
+fn check_font_embedded(doc: &Document, d: &Dict, part1_issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>)) {
+    let ty = d.name(b"Type");
+    let subtype = d.name(b"Subtype");
+    if subtype != Some(b"Type3") && (ty == Some(b"Font") || d.get(b"BaseFont").is_some() && subtype.is_some()) && !super::font_embedded(doc, d) {
+        match d.name(b"BaseFont") {
+            Some(n) => part1_issue("6.3.4", "The font {} isn't embedded", Some(String::from_utf8_lossy(n).into_owned()), None),
+            None => part1_issue("6.3.4", "A font isn't embedded", None, None),
+        }
     }
 }
 

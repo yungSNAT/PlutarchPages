@@ -107,6 +107,38 @@ pub struct SignatureInfo {
 }
 
 impl SignatureInfo {
+    /// Blank record with unknown status and no modification, before validation fills it in.
+    pub(crate) fn blank(field: String, signed: bool) -> Self {
+        Self {
+            field,
+            signed,
+            page: None,
+            rect: None,
+            visible: false,
+            signer: None,
+            certificate: None,
+            chain: Vec::new(),
+            date: None,
+            signing_time: None,
+            reason: None,
+            location: None,
+            contact: None,
+            sub_filter: None,
+            doc_timestamp: false,
+            certify: None,
+            revision: 0,
+            signed_len: 0,
+            digest: None,
+            algorithm: None,
+            timestamp: false,
+            timestamp_time: None,
+            status: Status::Unknown,
+            modification: Modification::None,
+            verdict_shown: false,
+            details: Vec::new(),
+        }
+    }
+
     /// The one-line summary under the signature in the Signatures panel, in English and listed in
     /// [`WORDINGS`] for an interface to say in its own language.
     pub fn summary(&self) -> &'static str {

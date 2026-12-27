@@ -179,15 +179,7 @@ fn palette(color: Color32) -> Palette {
         Color32::from_rgb(c(color.r()), c(color.g()), c(color.b()))
     };
     let title = mix(0.8);
-    Palette {
-        edge: color,
-        title,
-        title_ink: theme::ink_on(title),
-        body: mix(0.35),
-        panel_edge: mix(0.7),
-        ink: Color32::from_gray(20),
-        faint: Color32::from_gray(80),
-    }
+    Palette { edge: color, title, title_ink: theme::ink_on(title), body: mix(0.35), panel_edge: mix(0.7), ink: Color32::BLACK, faint: theme::ONYX }
 }
 
 /// What a pop-up window's parts share as they draw.
@@ -248,7 +240,7 @@ fn footer(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = egui::RichText::new(tl!("Reply")).font(theme::regular(11.0)).color(parts.pal.ink);
                 let button = egui::Button::new(label)
-                    .fill(theme::PLATINUM.gamma_multiply(0.6))
+                    .fill(theme::PLATINUM)
                     .stroke(egui::Stroke::new(1.0, parts.pal.panel_edge))
                     .min_size(egui::vec2(0.0, 16.0));
                 if ui.add(button).clicked() {

@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 # Existing shared ASN.1 codec; PDF signature policy remains local.
-craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "bc4aae37bb219049596327fca971046dab0b78be" }
+craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "2490dbdafbea442ce0e31def0090ad2327abc2d2" }
 pdfcraft-cos = { workspace = true }
 pdfcraft-annot = { workspace = true }
 pdfcraft-content = { workspace = true }
@@ -21,21 +21,11 @@ pdfcraft-fonts = { workspace = true }
 pdfcraft-model = { workspace = true }
 thiserror.workspace = true
 zeroize.workspace = true
-# ASN.1 UTCTime/GeneralizedTime conversion goes through chrono (no hand-rolled calendar code).
-chrono = { workspace = true }
 base64 = "0.23"
 sha1 = "0.11"
 sha2 = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
-# Verification only: P-521 and the Brainpool curves German qualified-signature cards use.
-p521 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
-bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
-bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa", "std"] }
-ecdsa = { version = "0.17", default-features = false, features = ["algorithm", "der"] }
-# Verification only on native targets (RSA private-key operations use aws-lc-rs, ADR-0009).
-crypto-bigint = { version = "0.7", default-features = false, features = ["alloc"] }
-rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "hazmat"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 hmac = "0.13"
 memchr = "2"
@@ -45,7 +35,6 @@ des = "0.9"
 rc2 = "0.9"
 sha3 = "0.12.0"
 ripemd = "0.2.0"
-ed25519-dalek = "3.0.0"
 
 [dev-dependencies]
 pdfcraft-testkit = { workspace = true }

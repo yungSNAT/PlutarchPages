@@ -9,13 +9,14 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
-//!   paints inside the regions;
+//! - vectors: paths intersecting a region are removed whole, and a clip outline that shows what
+//!   lay there is cut at it ([`outline`]); shadings are clipped so nothing paints inside the
+//!   regions, removed when they paint nowhere else, or refused ([`shading`]);
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
-//! In verify mode nothing changes; glyphs and inline images that still overlap a region are
-//! counted.
+//! In verify mode nothing changes; glyphs, inline images, paths, clip outlines and shading data
+//! that still lie under a region are counted.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -27,15 +28,20 @@ use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ImageBudget, MAX_PAGE
 use crate::{RedactError, Report, image, page_streams, tags};
 use pdfcraft_fonts::pdf::Metrics;
 
+pub(crate) mod held;
 mod layers;
+pub(crate) mod names;
+pub(crate) mod outline;
 mod prune;
+pub(crate) mod shading;
 
+use held::{Ledger, Paint, add_ink, shows_visible_clip_glyph};
 use layers::strip_hidden_layers;
-use prune::{clip_out, extgstate_font, prune_form_resources};
+use prune::{clip_out, extgstate_font, extgstate_type3_inherits, prune_form_resources, type3_without_resources};
 pub(crate) use prune::{
-    expand_accepted_refs, prune, prune_extgstates, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns,
-    unlink_undrawn,
+    expand_accepted_refs, prune, prune_named, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn,
 };
+use shading::{Picked, loses_patterns, uses_patterns};
 
 /// How deep this pass follows form XObjects. A form past it is removed rather than walked, which
 /// is the fail-safe choice for a redaction -- marked content inside a form we cannot read would
@@ -89,6 +95,10 @@ pub(crate) struct Removed {
 #[derive(Clone)]
 struct Gs {
     ctm: Matrix,
+    /// A box around the clip in page space: path clips and form boxes narrow it, text clips don't.
+    clip_box: [f64; 4],
+    /// The same for the content as it is written, within the page box: where clip outlines show.
+    view: outline::View,
     font: Rc<Metrics>,
     /// The current font writes vertically (a Type0 font with an `-V` encoding or a CMap whose
     /// `/WMode` is 1). Glyph layout here is horizontal, so such text cannot be placed under a
@@ -107,13 +117,15 @@ struct Gs {
     line_join: i64,
     /// `J` / ExtGState `/LC`: a projecting square cap (2) reaches past the endpoint's corner.
     line_cap: i64,
+    /// The dash pattern in force, by its place in the [`Ledger`].
+    dash: Option<usize>,
     /// The tiling or shading pattern selected as the fill colour (`/Name scn`), and as the stroke
     /// colour (`/Name SCN`). Part of the graphics state, so `q`/`Q` save and restore them with
     /// everything else. A pattern's cell is a content stream of its own and this pass does not
     /// enter it, so a pattern whose only painting was removed has to leave the page's resources
     /// or its drawing stays in the file (#3647).
-    fill_pattern: Option<Vec<u8>>,
-    stroke_pattern: Option<Vec<u8>>,
+    fill_pattern: Option<Rc<Picked>>,
+    stroke_pattern: Option<Rc<Picked>>,
     /// The current font is a Type 3 font without `/Resources`: its glyph descriptions look their
     /// names up in this scope's resources (ISO 32000-2 §9.6.4), so a shown glyph may paint with
     /// any of this scope's patterns.
@@ -139,6 +151,8 @@ pub(crate) struct Output {
     /// ExtGState resource names replaced by a rewritten copy so unreferenced originals can be
     /// pruned from `/Resources /ExtGState`.
     pub replaced_ext_gstates: Vec<Vec<u8>>,
+    /// Shading resource names whose `sh` this scope removed, pruned likewise.
+    pub replaced_shadings: Vec<Vec<u8>>,
     /// Resource names whose `Do` this scope dropped or pointed at a cleaned copy, so the caller
     /// can unlink the original from the resource dictionary (a full save keeps whatever is still
     /// referenced, which would otherwise retain the removed image or form bytes).
@@ -159,6 +173,18 @@ pub(crate) struct Output {
     /// saved file (#3647).
     pub patterns_seen: Vec<Vec<u8>>,
     pub patterns_painted: Vec<Vec<u8>>,
+    /// Patterns painted with, keeping the base matrix from the scope that selected each.
+    patterns_used: Vec<Rc<Picked>>,
+    /// Those that forms without /Resources of their own paint with, in a place of their own.
+    pub patterns_in_forms: Vec<Vec<u8>>,
+    /// The patterns of paint that went with a mark, and where each painted.
+    patterns_lost: Vec<(Rc<Picked>, Vec<[f64; 4]>)>,
+    /// What this scope and its forms painted, and whether the last form drawn was read.
+    paints: Vec<Paint>,
+    walked: bool,
+    /// Patterns pruned from the resources of the forms this scope rewrote, and how many entries.
+    pub pruned_patterns: Vec<ObjRef>,
+    pub patterns_pruned: usize,
     /// A Type 3 glyph without resources of its own was shown in this scope or a nested form,
     /// through a font set by `Tf` or an ExtGState: which of the page's patterns it paints with is
     /// not tracked, so the page keeps them all.
@@ -213,6 +239,8 @@ pub(crate) struct Shared {
     pub unmapped: HashSet<ObjRef>,
     /// The first pass: record form draws, change nothing.
     pub collect: bool,
+    /// The tiling patterns that painted under a mark.
+    pub tiles: shading::Tiles,
 }
 
 /// A form XObject's draw over the marks: the page, its form-to-page matrix and that page's marks.
@@ -229,8 +257,9 @@ pub(crate) struct SharedImage {
 pub(crate) struct Scope<'a> {
     pub rects: Cow<'a, [[f64; 4]]>,
     pub shared: Shared,
-    /// The page being processed (0-based).
+    /// The page being processed (0-based), and the box outside which nothing on it shows.
     pub page: usize,
+    pub page_box: [f64; 4],
     pub mode: Mode,
     pub report: &'a mut Report,
     /// What the images it clears may spend, shared by all the pages of a run.
@@ -271,7 +300,14 @@ pub(crate) struct Scope<'a> {
     pub removed: Option<Vec<Removed>>,
     /// How many text operators have been shown, for [`Removed::op`].
     shown: usize,
+    /// The boxes of the glyphs shown last.
+    ink: held::Ink,
     fonts: HashMap<Vec<u8>, Rc<Metrics>>,
+    /// The shadings read for the data they carry.
+    shades: shading::Shades,
+    /// The resources of the content around the current form, where some viewers look up a name
+    /// the form's own don't have.
+    callers: Vec<Dict>,
     used_names: Vec<Vec<u8>>,
     depth: usize,
     /// Graphics states currently saved across this page and active nested forms.
@@ -290,6 +326,7 @@ impl<'a> Scope<'a> {
             rects: Cow::Borrowed(rects),
             shared: Shared::default(),
             page: 0,
+            page_box: outline::EVERYWHERE,
             mode,
             report,
             images,
@@ -307,7 +344,10 @@ impl<'a> Scope<'a> {
             run_end: None,
             removed: None,
             shown: 0,
+            ink: Vec::new(),
             fonts: HashMap::new(),
+            shades: HashMap::new(),
+            callers: Vec::new(),
             used_names: Vec::new(),
             depth: 0,
             saved_states: 0,
@@ -371,6 +411,11 @@ impl<'a> Scope<'a> {
 
     fn hits(&self, b: [f64; 4]) -> bool {
         self.rects.iter().any(|r| overlaps(*r, b, 0.0))
+    }
+
+    /// [`Scope::hits`] for a box that may have no width or height, such as a straight line's.
+    fn reaches(&self, b: [f64; 4]) -> bool {
+        self.rects.iter().any(|r| outline::reaches(*r, b))
     }
 
     fn covered(&self, b: [f64; 4]) -> bool {
@@ -449,26 +494,12 @@ struct Glyph {
     rects: Vec<usize>,
 }
 
-/// Record the patterns an operator paints with, so [`prune_patterns`] keeps them. Only path
-/// painting knows exactly what it draws and whether the paint survived; text, images and forms
-/// are recorded as they are met, which can keep a pattern whose paint was in fact all redacted,
-/// and with it the pattern's cell. A cell that carries text or images is then refused by
-/// `pattern_guard`; a vector-only cell stays in the file though nothing shows it
-/// (`a_pattern_painted_only_by_redacted_text_keeps_its_vector_cell`). Dropping a pattern something
-/// still draws with would lose paint from the page instead.
-fn uses_patterns(out: &mut Output, gs: &Gs, fills: bool, strokes: bool) {
-    if fills && let Some(n) = &gs.fill_pattern {
-        out.patterns_painted.push(n.clone());
-    }
-    if strokes && let Some(n) = &gs.stroke_pattern {
-        out.patterns_painted.push(n.clone());
-    }
-}
-
 /// Process a scope's content streams (state flows from one stream to the next).
 pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, ctm: Matrix) -> Output {
     let gs = Gs {
         ctm,
+        clip_box: outline::EVERYWHERE,
+        view: outline::View::page(scope.page_box),
         font: Rc::new(Metrics::fallback()),
         vertical: false,
         size: 0.0,
@@ -482,6 +513,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
         miter_limit: 10.0,
         line_join: 0,
         line_cap: 0,
+        dash: None,
         fill_pattern: None,
         stroke_pattern: None,
         type3_inherits: false,
@@ -507,6 +539,13 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     // Layer removal also changes enclosing replacement spans, so remember the operators before
     // any cleanup, not just the survivors of the layer pass.
     let original = parsed.ops.clone();
+    if !scope.rects.is_empty() && names::borrows(doc, &parsed.ops, resources, &scope.callers) {
+        if scope.mode == Mode::Apply {
+            walk.out.error = Some(RedactError::Refused(names::BORROWED.into()));
+            return walk.out;
+        }
+        walk.out.residue += 1;
+    }
     let mut forced_change = false;
     if scope.layers_enabled {
         let props = res_dict(doc, resources, b"Properties");
@@ -523,6 +562,9 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
     if walk.aborted {
         return walk.out;
     }
+    shading::check_patterns(doc, scope, resources, &walk.initial, &mut walk.out);
+    walk.out.patterns_painted.append(&mut walk.out.patterns_in_forms);
+    walk.settle_clips(scope, &mut processed);
     settle_images(scope, &mut walk.out, &walk.xobjects, &mut processed);
     if scope.mode == Mode::Apply {
         clean_replacements(doc, resources, &original, &walk.clipped, &mut processed, scope.report);
@@ -663,6 +705,8 @@ struct Piece {
 /// The interpreter state carried across the operators of a scope.
 struct Walk {
     gs: Gs,
+    /// The matrix the scope starts with, which places its patterns.
+    initial: Matrix,
     /// With each saved state, the text and text line matrices: inside a text object `q`/`Q`
     /// save and restore them too (ISO 32000-2 §9.4.1 as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
@@ -672,8 +716,9 @@ struct Walk {
     fonts_res: Dict,
     ext_gstates: Dict,
     xobjects: Dict,
-    /// This scope's pattern names, which a Type 3 glyph without resources may paint with.
-    patterns: Vec<Vec<u8>>,
+    shadings: Dict,
+    /// This scope's patterns, which a Type 3 glyph without resources may paint with.
+    patterns: Dict,
     fallback: Rc<Metrics>,
     /// The current path: its operators, its bounding box in user space, and whether it clips.
     path: Vec<Op>,
@@ -691,12 +736,14 @@ struct Walk {
     /// Whether this scope hit a fail-closed limit (such as saved graphics-state depth) and must
     /// stop interpreting further operators.
     aborted: bool,
+    ledger: Ledger,
     out: Output,
 }
 
 impl Walk {
     fn new(doc: &Document, resources: &Dict, gs: Gs) -> Self {
         Self {
+            initial: gs.ctm,
             gs,
             stack: Vec::new(),
             tm: Matrix::IDENTITY,
@@ -704,7 +751,8 @@ impl Walk {
             fonts_res: res_dict(doc, resources, b"Font"),
             ext_gstates: res_dict(doc, resources, b"ExtGState"),
             xobjects: res_dict(doc, resources, b"XObject"),
-            patterns: res_dict(doc, resources, b"Pattern").iter().map(|(n, _)| n.to_vec()).collect(),
+            shadings: res_dict(doc, resources, b"Shading"),
+            patterns: res_dict(doc, resources, b"Pattern"),
             fallback: Rc::new(Metrics::fallback()),
             path: Vec::new(),
             path_box: None,
@@ -714,6 +762,7 @@ impl Walk {
             clip_removed: false,
             clip_kept: false,
             aborted: false,
+            ledger: Ledger::default(),
             out: Output::default(),
         }
     }
@@ -729,6 +778,7 @@ impl Walk {
         let mut processed = Vec::new();
         let last = pieces.len().saturating_sub(1);
         for (index, (piece, changed)) in pieces.into_iter().zip(rewrite).enumerate() {
+            self.ledger.piece = index;
             // A page's streams form one sequence. The piece receiving an open path must be
             // rewritten too, whether the path survives its paint or is removed.
             let mut done = Piece { ops: Vec::with_capacity(piece.len()), changed: changed || !self.path.is_empty() };
@@ -739,6 +789,16 @@ impl Walk {
                 }
             }
             if index == last {
+                // Never painted, so nothing shows it.
+                if !outline::Outline::read(&self.path, &self.gs.ctm).shown_in(&scope.rects, &self.gs.view).is_empty() {
+                    if scope.mode == Mode::Apply {
+                        self.path.clear();
+                        scope.report.paths_removed += 1;
+                        done.changed = true;
+                    } else {
+                        self.out.residue += 1;
+                    }
+                }
                 done.ops.append(&mut self.path);
                 done.ops.append(&mut self.pending);
             } else if !self.path.is_empty() {
@@ -762,7 +822,8 @@ impl Walk {
         }
         if !self.path.is_empty() && matches!(o, b"w" | b"M" | b"j" | b"J" | b"d" | b"gs") {
             self.graphics_state(doc, scope, &op);
-            self.pending.push(op);
+            let kept = if op.is("gs") { self.soft_mask(doc, scope, resources, op, piece) } else { Some(op) };
+            self.pending.extend(kept);
             return;
         }
         if self.colour_state(&op) {
@@ -796,11 +857,11 @@ impl Walk {
             }
             b"gs" => {
                 self.graphics_state(doc, scope, &op);
-                if !scope.everywhere() || !scope.hidden_layers.is_empty() {
-                    self.redact_soft_mask(doc, scope, resources, op, piece)
-                } else {
-                    Some(op)
-                }
+                self.soft_mask(doc, scope, resources, op, piece)
+            }
+            b"d" => {
+                self.set_dash(&op, piece);
+                Some(op)
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
@@ -810,14 +871,18 @@ impl Walk {
                 // An empty text show does not intersect the clip; preserve the empty mask
                 // for the remainder of the original graphics-state scope.
                 let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                if self.clip_removed || self.clip_kept {
+                    self.gs.view = self.gs.view.in_part();
+                }
                 self.clip_removed = false;
                 self.clip_kept = false;
                 if needs_empty_clip {
                     piece.ops.push(op);
                     // A move-only subpath has no segments to scan-convert. A closed
                     // zero-area rectangle can retain the pixel at the transformed origin.
-                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
-                    piece.ops.push(Op::new("W", vec![]));
+                    let empty = [Op::new("m", vec![num(0.0); 2]), Op::new("W", vec![])];
+                    self.narrow_view(&empty);
+                    piece.ops.extend(empty);
                     piece.ops.push(Op::new("n", vec![]));
                     piece.changed = true;
                     return;
@@ -825,8 +890,8 @@ impl Walk {
                 Some(op)
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
-            b"BI" => Self::inline_image(&self.gs, scope, &mut self.out, op, piece),
-            b"sh" if scope.mode == Mode::Apply => Self::shading(&self.gs, scope, &mut self.clipped, op, piece),
+            b"BI" => self.inline_image(scope, op, piece),
+            b"sh" => self.shading(doc, scope, op, piece),
             b"Do" => self.draw_xobject(doc, scope, resources, op, piece),
             _ => Some(op),
         };
@@ -839,10 +904,10 @@ impl Walk {
         match o {
             b"scn" | b"SCN" => {
                 let fill = o == b"scn";
-                let picked = op.operands.last().and_then(Object::as_name).map(<[u8]>::to_vec);
-                if let Some(name) = &picked {
-                    self.out.patterns_seen.push(name.clone());
-                }
+                let picked = op.operands.last().and_then(Object::as_name).map(|name| {
+                    self.out.patterns_seen.push(name.to_vec());
+                    Rc::new(Picked { name: name.to_vec(), value: self.patterns.get(name).cloned(), base: self.initial })
+                });
                 if fill {
                     self.gs.fill_pattern = picked;
                 } else {
@@ -871,29 +936,6 @@ impl Walk {
         true
     }
 
-    /// Path construction: collects the operator and grows the path's bounding box.
-    fn construct_path(&mut self, op: Op) {
-        let o = op.op.as_slice();
-        let pts: Vec<(f64, f64)> = match o {
-            b"re" => op.nums::<4>().map(|[x, y, w, h]| vec![(x, y), (x + w, y), (x, y + h), (x + w, y + h)]).unwrap_or_default(),
-            // Each takes its points from the end, as the renderer reads them: a surplus before
-            // them is ignored, not read as a point.
-            b"m" | b"l" => op.nums::<2>().map(|[x, y]| vec![(x, y)]).unwrap_or_default(),
-            b"c" => op.nums::<6>().map(|[x1, y1, x2, y2, x3, y3]| vec![(x1, y1), (x2, y2), (x3, y3)]).unwrap_or_default(),
-            b"v" | b"y" => op.nums::<4>().map(|[x1, y1, x2, y2]| vec![(x1, y1), (x2, y2)]).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        for (x, y) in pts {
-            let (u, v) = self.gs.ctm.apply(x, y);
-            self.path_box = Some(match self.path_box {
-                None => [u, v, u, v],
-                Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
-            });
-        }
-        self.clip |= matches!(o, b"W" | b"W*");
-        self.path.push(op);
-    }
-
     /// The box a stroke of the current path can paint, grown from its construction box `b` by
     /// what the pen adds: half the line width (a width of 0 is one device pixel, taken as one
     /// unit) scaled by the CTM's largest stretch, and never less than half a unit of page space
@@ -903,55 +945,18 @@ impl Walk {
     /// a hit test on it is conservative, and a horizontal or vertical line no longer has a
     /// zero-area box.
     fn stroke_box(&self, b: [f64; 4]) -> [f64; 4] {
-        let m = self.gs.ctm.0;
-        let scale = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3]).sqrt();
         let joins = self.path.iter().filter(|op| matches!(op.op.as_slice(), b"l" | b"c" | b"v" | b"y" | b"h" | b"re")).count() >= 2
             || self.path.iter().any(|op| op.op.as_slice() == b"re");
         let miter = if joins && self.gs.line_join == 0 { self.gs.miter_limit.max(1.0) } else { 1.0 };
         let reach = if self.gs.line_cap == 2 { miter.max(std::f64::consts::SQRT_2) } else { miter };
-        let pad = (self.gs.line_width.max(1.0) / 2.0 * scale).max(0.5) * reach;
-        [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]
+        outline::grown(b, self.pen() * reach)
     }
 
-    /// A painting operator ends the path; one under a region is removed (or kept as a clip).
-    fn paint_path(&mut self, scope: &mut Scope<'_>, op: Op, piece: &mut Piece) {
-        let strokes = matches!(op.op.as_slice(), b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-        // A `W`/`W*` makes the path as constructed the clip; the stroke expansion only describes
-        // what the painting itself covers.
-        let path_box = self.path_box.take();
-        let bbox = path_box.map(|b| if strokes { self.stroke_box(b) } else { b });
-        let body = std::mem::take(&mut self.path);
-        let clips = std::mem::replace(&mut self.clip, false);
-        let pending = std::mem::take(&mut self.pending);
-        let hit = scope.mode == Mode::Apply && op.op.as_slice() != b"n" && bbox.is_some_and(|b| scope.hits(b));
-        if !hit {
-            // The paint survives, so the pattern it draws with is still in use. `n` paints
-            // nothing, so it uses none. A hit path is removed whole (F-008), pattern and all.
-            let o = op.op.as_slice();
-            let strokes = matches!(o, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
-            let fills = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
-            uses_patterns(&mut self.out, &self.gs, fills, strokes);
-            piece.ops.extend(body);
-            piece.ops.extend(pending);
-            piece.ops.push(op);
-            return;
-        }
-        let b = bbox.unwrap_or_default();
-        piece.changed = true;
-        scope.report.paths_removed += 1;
-        if scope.covered(path_box.unwrap_or(b)) && clips {
-            // Everything this clip lets through is under a mark, so an empty clip hides the same
-            // content. The original outline is confidential and must not stay in the stream.
-            piece.ops.extend(pending);
-            for o in ["re", "W", "n"] {
-                let operands = if o == "re" { vec![num(0.0); 4] } else { vec![] };
-                piece.ops.push(Op::new(o, operands));
-            }
-        } else {
-            piece.ops.extend(pending);
-        }
-        // Partial vector redaction must not retain underlying drawing commands
-        // behind clipping (F-008). Refuse partial clip retention and remove the path.
+    /// How far the pen reaches to either side of a line, in page space.
+    fn pen(&self) -> f64 {
+        let m = self.gs.ctm.0;
+        let scale = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2] + m[3] * m[3]).sqrt();
+        (self.gs.line_width.max(1.0) / 2.0 * scale).max(0.5)
     }
 
     fn push_graphics_state(&mut self, scope: &mut Scope<'_>) {
@@ -976,6 +981,7 @@ impl Walk {
         if let Some((g, m, lm)) = self.stack.pop() {
             scope.saved_states = scope.saved_states.saturating_sub(1);
             (self.gs, self.tm, self.tlm) = (g, m, lm);
+            self.ledger.close(self.stack.len() + 1, self.out.paints.len());
         }
     }
 
@@ -1003,6 +1009,9 @@ impl Walk {
                 }
                 if let Some(state) = op.name(0).and_then(|n| self.ext_gstates.get(n)).and_then(|s| doc.resolve(s).as_dict().cloned()) {
                     let num = |key: &[u8]| state.get(key).and_then(|v| doc.resolve(v).as_f64());
+                    if state.contains(b"D") {
+                        self.gs.dash = None;
+                    }
                     self.gs.line_width = num(b"LW").unwrap_or(self.gs.line_width);
                     self.gs.miter_limit = num(b"ML").unwrap_or(self.gs.miter_limit);
                     self.gs.line_join = num(b"LJ").map_or(self.gs.line_join, |j| j as i64);
@@ -1073,14 +1082,11 @@ impl Walk {
 
     /// `Tj`, `TJ`, `'` and `"`: glyphs under a region are cut out (or counted, when verifying).
     fn show_text(&mut self, scope: &mut Scope<'_>, op: Op, piece: &mut Piece) -> Option<Op> {
-        // Text paints with the fill pattern, and with the stroke pattern in the stroking render
-        // modes. Mode 3 paints nothing and mode 7 only clips.
         let mode = self.gs.render_mode;
-        uses_patterns(&mut self.out, &self.gs, matches!(mode, 0 | 2 | 4 | 6), matches!(mode, 1 | 2 | 5 | 6));
         // A Type 3 glyph without resources of its own paints through this scope's: keep every
         // pattern it could select, as with a form that has no /Resources.
         if self.gs.type3_inherits {
-            self.out.patterns_painted.extend(self.patterns.iter().cloned());
+            self.out.patterns_painted.extend(self.patterns.iter().map(|(n, _)| n.to_vec()));
             self.out.keeps_all_patterns = true;
         }
         let o = op.op.as_slice();
@@ -1122,6 +1128,13 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        // The glyphs left paint with the fill pattern, and with the stroke pattern in the stroking
+        // render modes. Mode 3 paints nothing and mode 7 only clips.
+        let (fills, strokes) = (matches!(mode, 0 | 2 | 4 | 6), matches!(mode, 1 | 2 | 5 | 6));
+        self.text_paints(scope, &new_items, (fills, strokes));
+        if new_items.iter().any(|item| matches!(item, Object::String(_))) {
+            uses_patterns(&mut self.out, &self.gs, fills, strokes);
+        }
         if (4..=7).contains(&mode) {
             self.clip_removed |= removed > 0 && !self.gs.font.type3;
             self.clip_kept |= shows_visible_clip_glyph(&self.gs.font, &new_items);
@@ -1148,43 +1161,16 @@ impl Walk {
         None
     }
 
-    /// An inline image under a region is removed (or counted, when verifying).
-    fn inline_image(gs: &Gs, scope: &mut Scope<'_>, out: &mut Output, op: Op, piece: &mut Piece) -> Option<Op> {
-        // An image mask paints with the fill colour, pattern included.
-        uses_patterns(out, gs, true, false);
-        if !scope.hits(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+    /// The soft mask a `gs` operator sets, whether or not a path is open.
+    fn soft_mask(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, op: Op, piece: &mut Piece) -> Option<Op> {
+        if scope.everywhere() && scope.hidden_layers.is_empty() {
             return Some(op);
         }
-        if scope.mode == Mode::Verify {
-            out.residue += 1;
-            return Some(op);
-        }
-        scope.report.images_removed += 1;
-        piece.changed = true;
-        None
-    }
-
-    /// A shading fills the current clip: the regions are clipped out. Removing hidden content has
-    /// no regions, so the shading and its name stay as they are.
-    fn shading(gs: &Gs, scope: &Scope<'_>, clipped: &mut HashSet<usize>, op: Op, piece: &mut Piece) -> Option<Op> {
-        let Some(c) = clip_out(&scope.rects, &gs.ctm, [-1e6, -1e6, 1e6, 1e6]).filter(|c| !c.is_empty()) else { return Some(op) };
-        piece.changed = true;
-        clipped.insert(op.span.start);
-        piece.ops.push(Op::new("q", vec![]));
-        piece.ops.extend(c);
-        piece.ops.push(op);
-        piece.ops.push(Op::new("Q", vec![]));
-        None
-    }
-
-    fn draw_xobject(&mut self, doc: &mut Document, scope: &mut Scope<'_>, resources: &Dict, op: Op, piece: &mut Piece) -> Option<Op> {
-        // An image mask paints with the fill colour, and a form's content is interpreted with a
-        // graphics state of its own, so a pattern it inherits from here is never recorded inside it.
-        uses_patterns(&mut self.out, &self.gs, true, true);
-        let Some(new) = xobject(doc, scope, &op, &self.gs, resources, &mut self.xobjects, &mut self.out) else { return Some(op) };
-        piece.changed = true;
-        piece.ops.extend(new);
-        None
+        // What a mask's group paints shows through no clip of this scope.
+        let painted = self.out.paints.len();
+        let kept = self.redact_soft_mask(doc, scope, resources, op, piece);
+        self.out.paints.truncate(painted);
+        kept
     }
 
     /// An ExtGState's `/SMask /G` transparency group is evaluated in the coordinate space active
@@ -1210,7 +1196,12 @@ impl Walk {
         let Some(r) = mask_dict.get(b"G").and_then(Object::as_ref) else {
             return self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op);
         };
-        match redact_form_stream(doc, scope, r, &self.gs, resources, &mut self.out) {
+        if shading::check_soft_mask_tr(doc, scope, &mask_dict, &mut self.out) {
+            return Some(op);
+        }
+        // The clip in force does not reach into the group.
+        let gs = Gs { clip_box: outline::EVERYWHERE, view: outline::View::page(scope.page_box), ..self.gs.clone() };
+        match redact_form_stream(doc, scope, r, &gs, resources, &mut self.out) {
             FormAction::Keep => Some(op),
             FormAction::NotAForm => self.drop_malformed_soft_mask(doc, scope, piece, gs_dict, name, op),
             FormAction::Rewritten(nr) => {
@@ -1270,21 +1261,6 @@ impl Walk {
         piece.changed = true;
         Some(Op::new("gs", vec![Object::Name(fresh)]))
     }
-}
-
-/// Whether `items` keeps at least one non-whitespace outline glyph that contributes to the text
-/// clipping path. Type 3 glyphs have no outline clip, and space or whitespace glyphs draw no
-/// contours, so keeping only whitespace after redacting a clipping text run must still emit an
-/// empty clip at `ET`.
-fn shows_visible_clip_glyph(font: &Metrics, items: &[Object]) -> bool {
-    !font.type3
-        && items.iter().any(|item| match item {
-            Object::String(s) => font.codes(&s.bytes).into_iter().any(|(code, len)| match font.text_of(code) {
-                Some(text) => !text.trim().is_empty(),
-                None => !font.is_space(code, len),
-            }),
-            _ => false,
-        })
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
@@ -1377,7 +1353,7 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                     let w0 = f.width(code);
                     let spacing = gs.char_spacing + if f.is_space(code, len) { gs.word_spacing } else { 0.0 };
                     let trm = Matrix([size * gs.scale, 0.0, 0.0, size, 0.0, gs.rise]).then(tm).then(&gs.ctm);
-                    let b = trm.bbox([0.0, f.descent, w0, f.ascent]);
+                    let [b, ink] = f.glyph_boxes(code).map(|b| trm.bbox(b));
                     let origin = trm.apply(0.0, 0.0);
                     let advance = w0 * size + spacing;
                     let mut rects = Vec::new();
@@ -1385,10 +1361,14 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                         // Invisible (Tr 3) and clip-only (Tr 7) text, or text wholly off the page.
                         Some(page) => {
                             let degenerate = b[2] - b[0] < 0.01 && b[3] - b[1] < 0.01;
-                            matches!(gs.render_mode, 3 | 7) || !(overlaps(page, b, 0.0) || degenerate)
+                            matches!(gs.render_mode, 3 | 7) || !(overlaps(page, b, 0.0) || overlaps(page, ink, 0.0) || degenerate)
                         }
                         None => {
+                            // Each by its own size, so that a wide box can't pass a small glyph for a touch.
                             rects = scope.glyph_rects(b, origin);
+                            rects.extend(scope.glyph_rects(ink, origin));
+                            rects.sort_unstable();
+                            rects.dedup();
                             !rects.is_empty()
                         }
                     };
@@ -1412,6 +1392,7 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (V
                             scope.flush();
                         }
                     }
+                    add_ink(&mut scope.ink, !hit, b, &trm);
                     glyphs.push(Glyph { bytes: pos..pos + len, advance, hit, rects });
                     *tm = Matrix::translate(advance * gs.scale, 0.0).then(tm);
                     pos += len;
@@ -1634,11 +1615,12 @@ fn prune_form_after_rewrite(
     doc: &Document,
     budget: &mut DecodeBudget,
     cleaned_res: &mut Dict,
-    replaced_ext_gstates: &[Vec<u8>],
+    replaced: (&[Vec<u8>], &[Vec<u8>]),
     content: &[Vec<u8>],
     retired_properties: &mut Vec<Object>,
 ) -> Result<(), RedactError> {
-    prune_extgstates(doc, budget, cleaned_res, replaced_ext_gstates, content)?;
+    prune_named(doc, budget, cleaned_res, (b"ExtGState", "gs"), replaced.0, content)?;
+    prune_named(doc, budget, cleaned_res, (b"Shading", "sh"), replaced.1, content)?;
     retired_properties.extend(prune_properties(doc, budget, cleaned_res, content)?);
     prune_form_resources(doc, budget, cleaned_res, content)?;
     // No page: annotation appearances draw through a page's resources, never through a
@@ -1650,7 +1632,7 @@ fn prune_form_after_rewrite(
 fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: &Gs, resources: &Dict, out: &mut Output) -> FormAction {
     // Read `/Matrix`, `/BBox`, stream bytes and `/Resources` while borrowing `doc.get(r)` so a
     // form with a huge invalid `/Matrix` or an unchanged form never clones its dictionary.
-    let (fctm, data, own, mut dict) = {
+    let (fctm, clip_box, view, data, own, mut dict) = {
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else {
             return FormAction::NotAForm;
@@ -1692,6 +1674,8 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
             && !scope.everywhere()
             && !scope.hits(fctm.bbox(bb))
         {
+            // Without resources of its own it may paint with any of the caller's patterns.
+            out.keeps_all_patterns |= !s.dict.get(b"Resources").is_some_and(|r| doc.resolve(r).as_dict().is_some());
             return FormAction::Keep;
         }
         record_form_draw(scope, r, fctm);
@@ -1718,7 +1702,9 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
             Err(_) => return FormAction::Keep,
         };
         let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
-        (fctm, data, own, s.dict.clone())
+        let clip_box = bbox.map_or(gs.clip_box, |b| outline::common(gs.clip_box, fctm.bbox(b)));
+        let view = bbox.map_or_else(|| gs.view.clone(), |b| gs.view.framed(b, &fctm));
+        (fctm, clip_box, view, data, own, s.dict.clone())
     };
     let res = own.clone().unwrap_or_else(|| resources.clone());
     // Every draw of this form over the marks, on any page, redacts the same content: the
@@ -1730,13 +1716,18 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
         std::mem::replace(&mut scope.rects, Cow::Owned(all))
     });
     let saved_fonts = std::mem::take(&mut scope.fonts);
+    let calls = scope.callers.len();
+    scope.callers.extend(own.is_some().then(|| resources.clone()));
     scope.depth += 1;
-    let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
+    let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, clip_box, view, dash: None, ..gs.clone() });
     scope.depth -= 1;
+    scope.callers.truncate(calls);
     scope.fonts = saved_fonts;
     if let Some(rects) = saved_rects {
         scope.rects = rects;
     }
+    out.walked = true;
+    out.paints.extend(inner.paints);
     out.residue += inner.residue;
     out.vertical |= inner.vertical;
     out.dropped_codes |= inner.dropped_codes;
@@ -1755,8 +1746,17 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
     // still paints keeps the caller's entry. Only the painted side is passed up: a name
     // the form selected but no longer paints with is left for the caller to keep.
     if own.is_none() {
-        out.patterns_painted.extend(inner.patterns_painted);
+        out.patterns_in_forms.extend_from_slice(&inner.patterns_painted);
+        for p in inner.patterns_used {
+            let key = (p.name.as_slice(), p.base.0.map(f64::to_bits));
+            if !out.patterns_used.iter().any(|e| (e.name.as_slice(), e.base.0.map(f64::to_bits)) == key) {
+                out.patterns_used.push(p);
+            }
+        }
+        out.replaced_shadings.extend_from_slice(&inner.replaced_shadings);
     }
+    out.pruned_patterns.extend(inner.pruned_patterns);
+    out.patterns_pruned += inner.patterns_pruned;
     if scope.mode == Mode::Verify {
         return FormAction::Keep;
     }
@@ -1769,6 +1769,7 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
     dict.remove(b"PCAdded");
     // Drop any XMP metadata stream attached to the original Form XObject.
     dict.remove(b"Metadata");
+    dict.remove(b"OPI");
     let mut cleaned_res = res.clone();
     // Install rewritten nested forms before finding live property names: a new form may
     // still inherit its caller's resources, and its new Do name must resolve here.
@@ -1793,12 +1794,20 @@ fn redact_form_stream(doc: &mut Document, scope: &mut Scope<'_>, r: ObjRef, gs: 
         doc,
         &mut scope.budget,
         &mut cleaned_res,
-        &inner.replaced_ext_gstates,
+        (&inner.replaced_ext_gstates, &inner.replaced_shadings),
         std::slice::from_ref(&new_data),
         &mut out.retired_properties,
     ) {
         out.error = Some(error);
         return FormAction::Keep;
+    }
+    // As on a page, a shading pattern whose only paint went with the marks leaves with it. A
+    // tiling pattern stays for `pattern_guard`, which refuses a cell that may hold content.
+    if own.is_some() && !inner.keeps_all_patterns {
+        let patterns = res_dict(doc, &cleaned_res, b"Pattern");
+        let shading = |n: &Vec<u8>| patterns.get(n).is_some_and(|p| doc.resolve(p).as_dict().is_some_and(|d| d.contains(b"Shading")));
+        let seen: Vec<Vec<u8>> = inner.patterns_seen.iter().filter(|n| shading(n)).cloned().collect();
+        out.patterns_pruned += prune_patterns(doc, &mut cleaned_res, &seen, &inner.patterns_painted, &mut out.pruned_patterns);
     }
     if cleaned_res != res {
         dict.set(b"Resources".to_vec(), Object::Dict(cleaned_res));
@@ -1842,7 +1851,11 @@ fn xobject(
         Some(b"Image") => {
             let b = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
             if !scope.hits(b) || scope.mode == Mode::Verify {
+                out.residue += usize::from(scope.mode == Mode::Verify && scope.covered(b));
                 return None;
+            }
+            if !shading::has_own_colours(doc, &Object::Ref(r)) {
+                loses_patterns(out, gs, true, false, b);
             }
             redact_image(doc, scope, r, s, gs, xobjects, out)
         }
@@ -1894,21 +1907,6 @@ fn xobject(
             Some(None)
         }
     }
-}
-
-/// Whether the ExtGState `name` sets a Type 3 font that has no `/Resources` of its own.
-fn extgstate_type3_inherits(doc: &Document, ext_gstates: &Dict, name: &[u8]) -> bool {
-    let Some(state) = ext_gstates.get(name).map(|s| doc.resolve(s)) else { return false };
-    let Some(font) = state.as_dict().and_then(|d| d.get(b"Font")).map(|f| doc.resolve(f)) else { return false };
-    let Some(reference) = font.as_array().and_then(|a| a.first()) else { return false };
-    let dict = doc.resolve(reference);
-    dict.as_dict().is_some_and(|d| type3_without_resources(doc, d))
-}
-
-/// A Type 3 font whose glyph descriptions use the resources of whatever shows them: no
-/// `/Resources`, or `/Resources null`, which is the same thing.
-fn type3_without_resources(doc: &Document, font: &Dict) -> bool {
-    font.name(b"Subtype") == Some(b"Type3") && font.get(b"Resources").is_none_or(|r| matches!(&*doc.resolve(r), Object::Null))
 }
 
 #[cfg(test)]

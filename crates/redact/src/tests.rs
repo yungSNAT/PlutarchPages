@@ -52,15 +52,19 @@ fn content(doc: &Document, page: usize) -> String {
     data.iter().map(|d| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>().join("\n")
 }
 
-/// Glyphs (and inline images) of page `page` under `rects` (the verifier's count).
+/// What the verifier counts on page `page` under `rects`, leaving out the boxes redaction draws
+/// over the marks, as `apply` does.
 fn under(doc: &mut Document, page: usize, rects: &[[f64; 4]]) -> usize {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let mut budget = pdfcraft_cos::DecodeBudget::page();
-    let (_, data) = page_streams_within(doc, &p.dict, page, &mut budget).unwrap();
+    let (list, data) = page_streams_within(doc, &p.dict, page, &mut budget).unwrap();
+    let boxes = |o: &Object| doc.resolve(o).as_dict().is_some_and(|d| d.name(b"PCMark") == Some(b"Redaction"));
+    let data: Vec<Vec<u8>> = list.iter().zip(data).filter(|(o, _)| !boxes(o)).map(|(_, d)| d).collect();
     let res = p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     let mut rep = Report::default();
     let mut images = pdfcraft_cos::ImageBudget::with_work(0);
     let mut scope = Scope::new(rects, Mode::Verify, &mut rep, budget, &mut images);
+    scope.page_box = p.crop(doc);
     process(doc, &mut scope, &data, &res, pdfcraft_content::Matrix::IDENTITY).residue
 }
 
@@ -6402,6 +6406,7 @@ fn unused_descriptions_in_shared_or_inherited_resources_are_retired() {
 }
 
 mod annotation_geometry;
+mod clip_mask_and_mesh;
 mod descriptions;
 mod elsewhere;
 mod form_matrix;

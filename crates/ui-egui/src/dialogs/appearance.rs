@@ -43,7 +43,7 @@ fn preview(ui: &mut egui::Ui, kind: ThemeKind, width: f32) {
     let tools = Rect::from_min_size(pos2(rect.left(), title.bottom()), vec2(rect.width(), 12.0));
     painter.rect_filled(tools, 0.0, p.panel);
     for i in 0..8 {
-        let c = if i == 0 { p.accent } else { p.icon };
+        let c = if i == 0 { p.mark } else { p.icon };
         painter.rect_filled(Rect::from_min_size(tools.min + vec2(8.0 + i as f32 * 9.0, 3.5), vec2(5.0, 5.0)), 1.0, c);
     }
     let body = Rect::from_min_max(pos2(rect.left(), tools.bottom() + 1.0), rect.max);
@@ -73,8 +73,8 @@ fn preview(ui: &mut egui::Ui, kind: ThemeKind, width: f32) {
     let page = Rect::from_center_size(paste.center(), vec2(page_h * 0.77, page_h));
     painter.rect_filled(page.translate(vec2(1.0, 1.0)), 1.0, p.page_shadow);
     painter.rect_filled(page, 1.0, egui::Color32::WHITE);
-    let ink = egui::Color32::from_gray(0x60);
-    painter.rect_filled(Rect::from_min_size(page.min + vec2(6.0, 7.0), vec2(page.width() * 0.5, 3.0)), 1.0, egui::Color32::from_gray(0x30));
+    let ink = crate::theme::SLATE;
+    painter.rect_filled(Rect::from_min_size(page.min + vec2(6.0, 7.0), vec2(page.width() * 0.5, 3.0)), 1.0, crate::theme::ONYX);
     for i in 0..8 {
         let w = if i % 4 == 3 { 0.45 } else { 0.8 };
         painter.rect_filled(Rect::from_min_size(page.min + vec2(6.0, 15.0 + i as f32 * 6.0), vec2(page.width() * w - 6.0, 1.5)), 0.5, ink);
@@ -85,7 +85,7 @@ fn preview(ui: &mut egui::Ui, kind: ThemeKind, width: f32) {
 /// Returns whether the card was clicked and the control's Response.
 fn card(ui: &mut egui::Ui, t: &Tokens, title: &str, active: bool, themes: &[(ThemeKind, &str)], query: &str) -> (bool, egui::Response) {
     let mut card_clicked = false;
-    let frame_stroke = if active { Stroke::new(1.5, t.accent) } else { Stroke::new(1.0, t.border) };
+    let frame_stroke = if active { Stroke::new(1.5, t.mark) } else { Stroke::new(1.0, t.border) };
     let scope_res = ui.scope_builder(egui::UiBuilder::new().id_salt(title).sense(egui::Sense::click()), |ui| {
         egui::Frame::new().fill(t.card).stroke(frame_stroke).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(
             ui,
@@ -97,7 +97,7 @@ fn card(ui: &mut egui::Ui, t: &Tokens, title: &str, active: bool, themes: &[(The
                     let galley = if ranges.is_empty() {
                         crate::bidi::layout_ui(ui, title.to_owned(), font, t.text)
                     } else {
-                        let (job, _) = crate::dialogs::preferences::create_highlight_job(title, &ranges, font, t.text);
+                        let (job, _) = crate::dialogs::preferences::create_highlight_job(title, &ranges, font, t.text, t.dark());
                         ui.painter().layout_job(job)
                     };
                     let (title_rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());

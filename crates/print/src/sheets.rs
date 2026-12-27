@@ -247,6 +247,12 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
     if !(paper.0 >= 72.0 && paper.1 >= 72.0 && paper.0.is_finite() && paper.1.is_finite()) {
         return Err(PrintError::Invalid("invalid paper size".into()));
     }
+    if pages.iter().any(|&p| {
+        let d = sizes[p];
+        !(d.0.is_finite() && d.1.is_finite() && d.0 > 0.0 && d.1 > 0.0)
+    }) {
+        return Err(PrintError::Invalid("invalid page size".into()));
+    }
     let area = selected_area(sizes, &pages, settings)?;
     let mut sheets = Vec::new();
     match settings.layout {
@@ -321,10 +327,7 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                     let x0 = MARGIN + col as f64 * (cw + gap);
                     let y1 = size.1 - MARGIN - row as f64 * (ch + gap);
                     let cell = [x0, y1 - ch, x0 + cw, y1];
-                    let d = sizes.get(p).copied().ok_or_else(|| PrintError::Invalid("page size is missing".into()))?;
-                    if !(d.0.is_finite() && d.1.is_finite() && d.0 > 0.0 && d.1 > 0.0) {
-                        return Err(PrintError::Invalid("invalid page size".into()));
-                    }
+                    let d = sizes[p];
                     let rotate = auto_rotate && (d.0 > d.1) != (cw > ch) && (d.0 - d.1).abs() > 1.0;
                     let s = fit_scale(if rotate { (d.1, d.0) } else { d }, (cw, ch));
                     if !s.is_finite() || s <= 0.0 {
@@ -423,6 +426,9 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
             }
         }
     }
+    if sheets.iter().flat_map(|s| &s.placed).any(|p| !p.matrix.0.iter().all(|v| v.is_finite()) || !p.clip.iter().all(|v| v.is_finite())) {
+        return Err(PrintError::Invalid("page size or scale overflows".into()));
+    }
     Ok(sheets)
 }
 
@@ -435,6 +441,7 @@ fn layout_labels(sizes: &[(f64, f64)], pages: &[usize], paper: (f64, f64), orien
             let d = sizes[p];
             let crop = settings.crops.get(p).copied().flatten();
             let rect = crop
+                .filter(|c| c.rect.iter().all(|v| v.is_finite()))
                 .map(|c| [c.rect[0].max(0.0), c.rect[1].max(0.0), c.rect[2].min(d.0), c.rect[3].min(d.1)])
                 .filter(|r| r[2] - r[0] > 1.0 && r[3] - r[1] > 1.0)
                 .unwrap_or([0.0, 0.0, d.0, d.1]);
@@ -466,5 +473,59 @@ mod tests {
     fn place_crop_half_turn() {
         let placed = place_crop(0, [0.0, 0.0, 100.0, 200.0], [0.0, 0.0, 100.0, 200.0], 1.0, 2);
         assert_eq!(placed.matrix.0, [-1.0, 0.0, 0.0, -1.0, 100.0, 200.0]);
+    }
+
+    #[test]
+    fn non_finite_or_overflowing_page_geometry_is_rejected() {
+        let base = |layout_mode| Settings {
+            pages: vec![0],
+            paper: (612.0, 792.0),
+            orientation: Orientation::Auto,
+            layout: layout_mode,
+            ..Settings::default()
+        };
+        let layouts = [
+            Layout::Size(SizeMode::Fit),
+            Layout::Label { flip: false },
+            Layout::Multiple { cols: 2, rows: 2, per_sheet: 4, order: PageOrder::Horizontal, border: false, auto_rotate: false, custom: false },
+            Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0 },
+            Layout::Poster { scale: 100.0, overlap: 0.0, cut_marks: false },
+        ];
+        for bad in [(0.0, 300.0), (200.0, 0.0), (-10.0, 300.0), (f64::NAN, 300.0), (200.0, f64::NAN), (f64::INFINITY, 300.0), (200.0, f64::INFINITY)]
+        {
+            for mode in &layouts {
+                let mut multi = base(*mode);
+                multi.pages = vec![0, 1];
+                assert!(matches!(layout(&[(200.0, 300.0), bad], &multi), Err(PrintError::Invalid(_))), "bad={bad:?} mode={mode:?}");
+            }
+        }
+        // Matrix overflow from huge custom scale or subnormal page size.
+        assert!(matches!(layout(&[(612.0, 792.0)], &base(Layout::Size(SizeMode::Custom(1e308)))), Err(PrintError::Invalid(_))));
+        let sub = (f64::from_bits(1), f64::from_bits(1));
+        for mode in [
+            Layout::Size(SizeMode::Fit),
+            Layout::Label { flip: false },
+            Layout::Booklet { subset: BookletSubset::BothSides, binding: Binding::Left, creep: 0.0 },
+        ] {
+            assert!(matches!(layout(&[sub], &base(mode)), Err(PrintError::Invalid(_))), "mode={mode:?}");
+        }
+        // Clip overflow in Poster while matrix stays finite.
+        assert!(matches!(
+            layout(&[(1e308, 100.0)], &base(Layout::Poster { scale: 1e-304, overlap: 0.0, cut_marks: false })),
+            Err(PrintError::Invalid(_))
+        ));
+        // Non-finite label crops fall back to the full page instead of clamping NaN.
+        let mut s = base(Layout::Label { flip: false });
+        s.crops = vec![Some(super::super::settings::Crop { rect: [f64::NAN, 0.0, 100.0, 100.0], text_up: false })];
+        let sheets = layout(&[(200.0, 300.0)], &s).unwrap();
+        assert_eq!(sheets[0].placed[0].clip, [0.0, 0.0, 200.0, 300.0]);
+        // Multiple layout places cell (0, 0) in the top-left quadrant of the sheet.
+        let mut grid =
+            base(Layout::Multiple { cols: 2, rows: 2, per_sheet: 4, order: PageOrder::Horizontal, border: false, auto_rotate: false, custom: false });
+        grid.orientation = Orientation::Portrait;
+        let placed = &layout(&[(200.0, 300.0)], &grid).unwrap()[0].placed[0];
+        let b = placed.matrix.bbox(placed.clip);
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        assert!(cx > 18.0 && cx < 306.0 && cy > 450.0 && cy < 774.0, "bbox={b:?}");
     }
 }

@@ -76,7 +76,7 @@ const SRGB_COLORANTS: [[f64; 3]; 3] = [[0.4361, 0.2225, 0.0139], [0.3851, 0.7169
 
 /// A linear RGB profile whose red, green and blue take the sRGB colorants `primaries` names:
 /// with `[1, 2, 0]` red is drawn as sRGB green, green as blue and blue as red.
-fn rgb_profile(primaries: [usize; 3]) -> Vec<u8> {
+pub(super) fn rgb_profile(primaries: [usize; 3]) -> Vec<u8> {
     let mut tags = Vec::new();
     for (signature, primary) in [*b"rXYZ", *b"gXYZ", *b"bXYZ"].into_iter().zip(primaries) {
         tags.push((signature, xyz(SRGB_COLORANTS[primary])));
@@ -142,7 +142,7 @@ fn colours(content: &str, resources: &str, objects: &[(String, Vec<u8>)], points
 }
 
 #[track_caller]
-fn assert_near(got: [u8; 3], want: [u8; 3], what: &str) {
+pub(super) fn assert_near(got: [u8; 3], want: [u8; 3], what: &str) {
     assert!(got.iter().zip(want).all(|(got, want)| got.abs_diff(want) <= 6), "{what}: got {got:?}, expected about {want:?}");
 }
 
