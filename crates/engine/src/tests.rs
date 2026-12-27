@@ -174,7 +174,7 @@ fn displayed_rect(info: &pdfcraft_render::PageInfo, vx: f64, vy: f64, w: f64, h:
     ]
 }
 
-fn render_page(session: &Session, id: DocId) -> pdfcraft_render::RenderedPage {
+pub(crate) fn render_page(session: &Session, id: DocId) -> pdfcraft_render::RenderedPage {
     let doc = session.get(id).unwrap();
     let mut renderer = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), doc.config.clone());
     let rendered = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() });

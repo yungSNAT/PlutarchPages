@@ -739,12 +739,6 @@ impl Automation {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let mut ex = pdfcraft_engine::export::Exporter::new(doc);
         if tool == "doc_export_text" {
-            // Exporting text is a copy/extract; the document's security may forbid it (#568).
-            if !doc.allows_copying() {
-                return Err(failed(
-                    "this document's security settings don't allow copying or extracting text; open it with the owner password to export text",
-                ));
-            }
             let path = self.resolve(a.str("path")?, true)?;
             let text = ex.text_of(&pages).map_err(failed)?;
             write_atomic(&path, text.as_bytes())?;

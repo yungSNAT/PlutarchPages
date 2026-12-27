@@ -222,12 +222,8 @@ pub fn tag_content(doc: &Document, object: ObjRef) -> Result<Vec<TagContentItem>
             let page = page.and_then(|p| page_index.get(&p).copied());
             let text = page
                 .and_then(|i| {
-                    let page_texts = match texts.entry(i) {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => {
-                            e.insert(pages.get(i).map(|p| crate::headings::mcid_texts(doc, &p.dict)).unwrap_or_default())
-                        }
-                    };
+                    let page_texts =
+                        texts.entry(i).or_insert_with(|| pages.get(i).map(|p| crate::headings::mcid_texts(doc, &p.dict)).unwrap_or_default());
                     page_texts.get(&mcid).cloned()
                 })
                 .unwrap_or_default();

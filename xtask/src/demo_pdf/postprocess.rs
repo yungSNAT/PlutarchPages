@@ -6,6 +6,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use super::annots::{Annotator, Kind, Rect, embedded_file};
 use super::form::{self, FormInputs};
 use super::pdf::{Content, Font, Fonts, Stamp, colors, name, text};
+use super::viewers;
 
 /// Links to this prefix in showcase.html mark where annotations go.
 const MARKER_PREFIX: &str = "https://mark.pdfcraft.invalid/";
@@ -40,6 +41,7 @@ pub fn enhance(doc: &mut Document, now: Stamp) -> Result<Summary> {
             pages.len()
         );
     }
+    viewers::normalise(doc)?;
     let fonts = Fonts::add_to(doc);
     let mut annotator = Annotator::new(fonts.clone(), now.clone());
     let mut annotation_count = 0;
@@ -726,7 +728,9 @@ mod tests {
     #[test]
     fn markers_become_annotations_with_appearances_and_the_form_page_is_appended() {
         let (mut doc, pages) = chrome_like(FULL);
+        let (masked, visible) = viewers::tests::add_masked_artwork(&mut doc);
         let summary = enhance(&mut doc, now()).unwrap();
+        assert_eq!(content_of(&doc, masked), visible, "viewers::normalise runs");
         assert_eq!(doc.version, "1.7");
         assert_eq!(summary.pages, CHROME_PAGES + 1);
         // 15 markers, the note's popup, reply and review state, the page-4 note and its popup,

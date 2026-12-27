@@ -93,6 +93,21 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Refuse encrypted files whose permissions cannot be established or forbid copying before handing
+/// bytes to the renderer (fail closed, #568, #603, #1645).
+fn check_copy_permission(command: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>, deny_msg: &str) -> Result<(), CliError> {
+    match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
+        Ok(doc) if doc.permissions().is_some_and(|p| !p.copy()) => Err(deny_msg.into()),
+        Ok(_) => Ok(()),
+        Err(pdfcraft_cos::CosError::NeedsPassword) => Err(format!("{command}: this document needs a password; pass --password <password>").into()),
+        Err(pdfcraft_cos::CosError::WrongPassword) => Err(format!("{command}: the password is wrong").into()),
+        Err(e) if matches!(e, pdfcraft_cos::CosError::Security(_)) || bytes.windows(8).any(|w| w == b"/Encrypt") => {
+            Err(format!("{command}: can't check this encrypted document's permissions ({e})").into())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
     validate_options("text", args, TEXT_OPTIONS)?;
     let path = *positional(args, TEXT_OPTIONS).first().ok_or("text: missing file")?;
@@ -114,16 +129,12 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
     }
     let password = flag(args, "--password");
     let mut bytes = read(path)?;
-    // An encrypted file whose permissions can't be established is refused rather than handed to
-    // the renderer, which authenticates on its own (fail closed, #568, #603).
-    match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
-        Err(pdfcraft_cos::CosError::NeedsPassword) => return Err("text: this document needs a password; pass --password <password>".into()),
-        Err(pdfcraft_cos::CosError::WrongPassword) => return Err("text: the password is wrong".into()),
-        Err(e) if matches!(e, pdfcraft_cos::CosError::Security(_)) || bytes.windows(8).any(|w| w == b"/Encrypt") => {
-            return Err(format!("text: can't check this encrypted document's permissions ({e})").into());
-        }
-        _ => {}
-    }
+    check_copy_permission(
+        "text",
+        &bytes,
+        password,
+        "text: the document's permissions don't allow copying its text; pass the owner password with --password to extract it",
+    )?;
     // The renderer takes only the user password of R2–R4 files; `Session::open` takes either.
     // Worked out from the file as read: `bytes` may become the session's display copy below.
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
@@ -413,6 +424,12 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
     // (and with independent viewers), while keeping the file it reads intact.
     let bytes = read(path)?;
     let password = flag(args, "--password");
+    check_copy_permission(
+        "render",
+        &bytes,
+        password,
+        "render: the document's permissions don't allow copying its pages as images; pass the owner password with --password to render it",
+    )?;
     // The renderer takes only the user password of R2–R4 files; `Session::open` and the display
     // copy take either.
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
@@ -476,4 +493,62 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_permission_tests {
+    use super::check_copy_permission;
+    use std::sync::Arc;
+
+    #[test]
+    fn check_copy_permission_fails_closed_across_encryption_and_permission_states() {
+        let deny = "render: copying denied";
+        let plain = pdfcraft_engine::Session::new().create_from_text("t", "hi").unwrap();
+        assert!(check_copy_permission("render", &plain, None, deny).is_ok());
+
+        // Plain non-encrypted malformed bytes pass through to the downstream parser/renderer error.
+        assert!(check_copy_permission("render", &Arc::new(b"not a pdf".to_vec()), None, deny).is_ok());
+
+        // Malformed file containing raw /Encrypt fails closed via the /Encrypt marker check.
+        let raw_encrypt = Arc::new(b"%PDF-1.4\n/Encrypt".to_vec());
+        let err = check_copy_permission("render", &raw_encrypt, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: can't check this encrypted document's permissions"), "{err}");
+        let err = check_copy_permission("text", &raw_encrypt, None, "text: copying denied").unwrap_err();
+        assert!(err.to_string().contains("text: can't check this encrypted document's permissions"), "{err}");
+
+        // Valid trailer using hex-escaped /#45ncrypt triggers CosError::Security without literal "/Encrypt".
+        let hex_encrypt = Arc::new(
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+              2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+              3 0 obj\n<< /Filter /UnknownHandler /V 9 >>\nendobj\n\
+              trailer\n<< /Root 1 0 R /#45ncrypt 3 0 R >>\n%%EOF\n"
+                .to_vec(),
+        );
+        let err = check_copy_permission("render", &hex_encrypt, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: can't check this encrypted document's permissions"), "{err}");
+
+        // Encrypted copy-restricted PDF: missing password, wrong password, user password and owner password.
+        let mut doc = pdfcraft_cos::Document::open(plain).unwrap();
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "openme",
+            owner_password: "boss",
+            permissions: 0,
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        let protected = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+
+        let err = check_copy_permission("render", &protected, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: this document needs a password"), "{err}");
+
+        let err = check_copy_permission("render", &protected, Some("wrong"), deny).unwrap_err();
+        assert!(err.to_string().contains("render: the password is wrong"), "{err}");
+
+        let err = check_copy_permission("render", &protected, Some("openme"), deny).unwrap_err();
+        assert_eq!(err.to_string(), deny);
+
+        assert!(check_copy_permission("render", &protected, Some("boss"), deny).is_ok());
+    }
 }

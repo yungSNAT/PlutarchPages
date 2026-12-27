@@ -548,19 +548,22 @@ pub(super) fn uncovered_device_colour(doc: &Document, objs: &[(ObjRef, std::sync
     (out, inline)
 }
 
-/// What the inline images of content break of 6.2.4.
+/// What the inline images of content break of 6.1.10 and 6.2.4.
 #[derive(Default)]
 pub(super) struct Inline {
     /// One asks to be interpolated.
     pub(super) interpolate: bool,
     /// One has a BitsPerComponent other than 1, 2, 4 or 8, or a mask one other than 1.
     pub(super) bits: bool,
+    /// One uses LZW compression (`/F` or `/Filter` names `LZW` or `LZWDecode`).
+    pub(super) lzw: bool,
 }
 
 /// Notes in `inline` what the inline images of the content `data` break, and returns whether the
 /// content draws an XObject or a shading (`Do` or `sh`).
 fn inline_images(data: &[u8], inline: &mut Inline) -> bool {
     let mut draws = false;
+    let is_lzw = |o: &Object| matches!(o.as_name(), Some(b"LZW" | b"LZWDecode"));
     for op in pdfcraft_content::ops(data) {
         match op.op.as_slice() {
             b"Do" | b"sh" => draws = true,
@@ -572,6 +575,10 @@ fn inline_images(data: &[u8], inline: &mut Inline) -> bool {
                 inline.bits |= get(b"BPC", b"BitsPerComponent")
                     .filter(|v| !matches!(v, Object::Null))
                     .is_some_and(|v| !matches!(*v, Object::Int(b) if if mask { b == 1 } else { matches!(b, 1 | 2 | 4 | 8) }));
+                inline.lzw |= [b"F".as_slice(), b"Filter"].into_iter().filter_map(|k| image.get(k)).any(|f| match f {
+                    Object::Array(a) => a.iter().any(is_lzw),
+                    other => is_lzw(other),
+                });
             }
             _ => {}
         }

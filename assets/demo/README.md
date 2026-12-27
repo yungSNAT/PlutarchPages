@@ -29,6 +29,12 @@ environment variable if you set one.
    patterns, links, named destinations and bookmarks built from the headings.
 3. **Post-processing with `lopdf`** (`xtask/src/demo_pdf/`) adds what a
    browser cannot emit:
+   - **Fewer differences between viewers.** Some viewers do not draw text in a
+     Type 3 font when a gradient fills it or a soft mask holds it. Some ignore
+     an inverted alpha mask. The tool fills the glyph outlines as paths and
+     keeps the text, fully transparent, for selection and search. It also
+     removes the draws that such a mask hides. It stops with an error if it
+     finds either kind of content and cannot rewrite it.
    - **Annotations.** The HTML contains marker links to
      `https://mark.pdfcraft.invalid/<kind>/<id>`. Chrome turns each one into
      a Link annotation whose `/Rect` follows the layout. The xtask replaces

@@ -1,7 +1,5 @@
 use super::{DataError, Dict, Document, Object};
 
-// ── names ───────────────────────────────────────────────────────────────────────────────────
-
 /// Form data files are attacker-supplied. Refuse a DTD and bound the node count, exactly as the
 /// XFA template parser does (`crates/xfa/src/parse.rs`), and bound how deep a nested field tree
 /// may go: the walk below recurses once per nesting level.
@@ -14,12 +12,8 @@ pub(crate) const MAX_XFDF_TEXT: usize = 64 << 20;
 
 /// The deepest element nesting accepted before the text reaches the XML parser.
 ///
-/// roxmltree parses by recursive descent, so its stack use grows with the nesting depth: ten
-/// thousand levels overflow the main thread's stack and abort the process. A stack overflow is
-/// `abort()`, so `catch_unwind` cannot intercept it and the whole application dies - which is why
-/// the bound has to be applied before parsing, not while walking the result. Around three thousand
-/// levels still parse on the default stack, so this stays clear of the cliff while leaving far more
-/// room than the walks below, which cut off at 64.
+/// Check nesting before parsing because a stack overflow can abort the process.
+/// The same bound also applies to the craft_xml parser.
 pub(crate) const MAX_XML_DEPTH: usize = 1_024;
 
 /// Element nesting depth of `text`, skipping comments, CDATA, processing instructions, the DOCTYPE

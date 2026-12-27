@@ -1,8 +1,8 @@
 use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text};
 use super::{
-    CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendant_instances, instances, reset_names, resolve_som,
+    CALLS_TOO_DEEP, Flow, Func, HashMap, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, MAX_SOM_VISITS, Message, MessageButtons, MessageIcon, R,
+    RAN_TOO_LONG, Rc, TOO_DEEP, XfaEffect, child_named, clip, instances, reset_names, resolve_som, resolve_som_within,
 };
 
 impl Interp<'_> {
@@ -40,11 +40,7 @@ impl Interp<'_> {
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
-                let mut out = Vec::new();
-                let mut seen = HashSet::new();
-                for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
-                }
+                let out = self.descend(self.nodes_list(&b), name)?;
                 match out.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),
@@ -338,8 +334,7 @@ impl Interp<'_> {
             Val::Xfa => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
-                    let found = resolve_som(self.h, self.h.current, &s);
-                    Ok(self.set_val(found, m == "resolvenodes"))
+                    self.resolve(self.h.current, &s, m == "resolvenodes")
                 }
                 "recalculate" => {
                     self.h.push(XfaEffect::Recalculate);
@@ -354,8 +349,7 @@ impl Interp<'_> {
             Val::Node(i) => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
-                    let found = resolve_som(self.h, i, &s);
-                    Ok(self.set_val(found, m == "resolvenodes"))
+                    self.resolve(i, &s, m == "resolvenodes")
                 }
                 "recalculate" => {
                     self.h.push(XfaEffect::Recalculate);
@@ -395,6 +389,17 @@ impl Interp<'_> {
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),
         }
+    }
+
+    /// `resolveNodes` (`all`) or `resolveNode` from `from`. Like [`Self::descend`], a search that
+    /// needs more visits than [`MAX_SOM_VISITS`] is an error, never a short list.
+    fn resolve(&self, from: usize, expr: &str, all: bool) -> R<Val> {
+        let mut remaining = MAX_SOM_VISITS + 1;
+        let found = resolve_som_within(self.h, from, expr, &mut remaining);
+        if remaining == 0 {
+            return Err(RAN_TOO_LONG.into());
+        }
+        Ok(self.set_val(found, all))
     }
 
     fn set_val(&self, found: Vec<usize>, many: bool) -> Val {

@@ -292,3 +292,96 @@ fn descendant_lookup_skips_a_removed_nameless_row() {
         assert_eq!(left, expected, "row {removed} removed");
     }
 }
+
+#[test]
+fn som_descendant_search_enforces_total_visit_budget() {
+    let mut h = XHost::new(Arc::new(XfaNode::default()), false, "", &XfaDoc::default());
+    let proto = h.nodes[0].clone();
+    h.nodes.clear();
+    let count = 10_000usize;
+    let children: Arc<[usize]> = (1..=count).collect();
+    h.nodes.push(HNode { name: "form".into(), parent: None, children, ..proto.clone() });
+    for _ in 1..count {
+        h.nodes.push(HNode { name: "pad".into(), parent: Some(0), children: Arc::from([]), ..proto.clone() });
+    }
+    h.nodes.push(HNode { name: "keep".into(), parent: Some(0), children: Arc::from([]), ..proto });
+
+    // Exact per-call budget boundary: 0 visits finds nothing; `count - 1` stops before `keep`;
+    // `count` visits `keep` and leaves budget 0.
+    let mut budget = 0;
+    assert!(descendant_instances_within(&h, 0, "keep", 0, &mut budget).is_empty());
+    assert_eq!(budget, 0);
+    let mut budget = count - 1;
+    assert!(descendant_instances_within(&h, 0, "keep", 0, &mut budget).is_empty());
+    assert_eq!(budget, 0);
+    let mut budget = count;
+    assert_eq!(descendant_instances_within(&h, 0, "keep", 0, &mut budget), vec![count]);
+    assert_eq!(budget, 0);
+
+    // Chained `..` steps in `resolve_som` share one MAX_SOM_VISITS budget:
+    // 20 steps * 10,000 children == MAX_SOM_VISITS (200,000) succeeds; 21 steps exhausts it.
+    let exact_steps = MAX_SOM_VISITS / count;
+    let within = format!("{}..keep", "..keep.parent".repeat(exact_steps - 1));
+    assert_eq!(resolve_som(&h, 0, &within), vec![count]);
+    let over = format!("{}..keep", "..keep.parent".repeat(exact_steps));
+    assert!(resolve_som(&h, 0, &over).is_empty());
+}
+
+#[test]
+fn resolve_into_props_shares_descendant_visit_budget() {
+    let build = |pad_rows: usize| {
+        let mut h = XHost::new(Arc::new(XfaNode::default()), false, "", &XfaDoc::default());
+        let proto = h.nodes[0].clone();
+        h.nodes.clear();
+        let pad_count = 10_000usize;
+        // Node 0: form; node 1: row0 (field with real border property);
+        // nodes 2..2+pad_rows: pad rows; node 2+pad_rows: tail row with border->edge;
+        // then pad_rows border nodes, 1 tail border node, 1 tail edge node, pad_count pad nodes.
+        let total_rows = pad_rows + 2;
+        let row_ids: Arc<[usize]> = (1..=total_rows).collect();
+        h.nodes.push(HNode { name: "form".into(), kind: XfaKind::Form, parent: None, children: row_ids, ..proto.clone() });
+        h.nodes.push(HNode { name: "row".into(), kind: XfaKind::Field, parent: Some(0), children: Arc::from([]), ..proto.clone() });
+        let first_border = 1 + total_rows;
+        for i in 0..pad_rows {
+            h.nodes.push(HNode {
+                name: "row".into(),
+                kind: XfaKind::Field,
+                parent: Some(0),
+                children: Arc::from([first_border + i]),
+                ..proto.clone()
+            });
+        }
+        let tail_border = first_border + pad_rows;
+        h.nodes.push(HNode { name: "row".into(), kind: XfaKind::Field, parent: Some(0), children: Arc::from([tail_border]), ..proto.clone() });
+        let tail_edge = tail_border + 1;
+        let first_pad = tail_edge + 1;
+        let pads: Arc<[usize]> = (first_pad..first_pad + pad_count).collect();
+        for i in 0..pad_rows {
+            h.nodes.push(HNode { name: "border".into(), kind: XfaKind::Subform, parent: Some(2 + i), children: Arc::clone(&pads), ..proto.clone() });
+        }
+        h.nodes.push(HNode {
+            name: "border".into(),
+            kind: XfaKind::Subform,
+            parent: Some(total_rows),
+            children: Arc::from([tail_edge]),
+            ..proto.clone()
+        });
+        h.nodes.push(HNode { name: "edge".into(), kind: XfaKind::Field, parent: Some(tail_border), children: Arc::from([]), ..proto.clone() });
+        for _ in 0..pad_count {
+            h.nodes.push(HNode { name: "pad".into(), kind: XfaKind::Field, parent: None, children: Arc::from([]), ..proto.clone() });
+        }
+        (h, tail_edge)
+    };
+
+    // 19 pad rows (190,000 visits) leave room to find the tail row's shadowing `edge` node.
+    let (h_ok, tail_edge_ok) = build(19);
+    let found_ok = props::resolve_into_props(&h_ok, 0, "row[*].border..edge");
+    assert!(found_ok.iter().any(|&(n, ref p)| n == 1 && !p.is_empty()), "{found_ok:?}");
+    assert!(found_ok.iter().any(|&(n, ref p)| n == tail_edge_ok && p.is_empty()), "{found_ok:?}");
+
+    // 20 pad rows (200,000 visits) exhaust the shared MAX_SOM_VISITS budget before the tail row.
+    let (h_over, tail_edge_over) = build(20);
+    let found_over = props::resolve_into_props(&h_over, 0, "row[*].border..edge");
+    assert!(found_over.iter().any(|&(n, ref p)| n == 1 && !p.is_empty()), "{found_over:?}");
+    assert!(!found_over.iter().any(|&(n, _)| n == tail_edge_over), "{found_over:?}");
+}

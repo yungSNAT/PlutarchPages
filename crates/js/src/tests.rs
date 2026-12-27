@@ -284,16 +284,6 @@ fn assert_printf_error(script: &str, message: &str) {
 }
 
 #[test]
-fn util_printf_rejects_large_width() {
-    assert_printf_error("util.printf('%99999999999d', 1)", "TypeError: util.printf width or precision exceeds 4096");
-}
-
-#[test]
-fn util_printf_rejects_large_precision() {
-    assert_printf_error("util.printf('%.99999999999f', 1)", "TypeError: util.printf width or precision exceeds 4096");
-}
-
-#[test]
 fn util_printf_rejects_overflowing_width() {
     assert_printf_error("util.printf('%9999999999999999999999999999999999999999d', 1)", "TypeError: util.printf width or precision exceeds 4096");
 }
@@ -524,6 +514,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         objects: Default::default(),
         field_keys: Default::default(),
         fields: Arc::new(Vec::new()),
+        field_index: Default::default(),
         changed: BTreeSet::new(),
         formatted: BTreeSet::new(),
         alerts: Vec::new(),

@@ -652,7 +652,7 @@ fn f1(a: &BTreeMap<String, usize>, b: &BTreeMap<String, usize>) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{PrivateDir, f1, order_score, root, word_sequence, words};
 
     mod fork_tests;
@@ -710,7 +710,7 @@ mod tests {
 
     /// An executable shell script in `dir`.
     #[cfg(unix)]
-    fn script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    pub(crate) fn script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();

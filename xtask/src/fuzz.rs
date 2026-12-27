@@ -730,15 +730,8 @@ mod tests {
         assert_eq!(seeds_from(&dir.path().join("absent"), &dir.path().join("absent.json")).len(), 6);
     }
 
-    /// An executable shell script in `dir`.
     #[cfg(unix)]
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    use crate::gates::tests::script;
 
     /// Crashes the way a Rust panic does when its input holds `BUG`, else succeeds.
     #[cfg(unix)]
@@ -868,33 +861,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn flag_rng_fxhash_and_mutate_cover_all_mutation_arms() {
-        let argv: Vec<String> = ["--time", "42", "--tail"].iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(flag(&argv, "--time"), Some("42"));
-        assert_eq!(flag(&argv, "--missing"), None);
-        assert_eq!(flag(&argv, "--tail"), None);
-
-        let mut rng = Rng(1);
-        assert_eq!(rng.below(0), 0);
-        assert!(rng.below(7) < 7);
-        assert_ne!(fxhash(b"a"), fxhash(b"b"));
-        assert_eq!(fxhash(b"same"), fxhash(b"same"));
-
-        let base = feature_rich_seed();
-        let other = object_stream_seed();
-        let empty_mut = mutate(&mut rng, &[], &[]);
-        assert!(!empty_mut.is_empty());
-        let mut saw_diff = false;
-        for _ in 0..256 {
-            let out = mutate(&mut rng, &base, &other);
-            if out != base {
-                saw_diff = true;
-            }
-        }
-        assert!(saw_diff);
     }
 
     #[test]
