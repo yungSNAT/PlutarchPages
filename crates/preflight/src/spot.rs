@@ -235,7 +235,7 @@ impl Compare<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
@@ -244,7 +244,7 @@ mod tests {
     use super::{Findings, check, same_number};
     use crate::{Level, objects, verify};
 
-    fn build(objs: &[&str]) -> Document {
+    pub(crate) fn build(objs: &[&str]) -> Document {
         let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {

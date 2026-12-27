@@ -9,11 +9,11 @@
 
 use super::render_first_page;
 
-fn be16(out: &mut Vec<u8>, n: u16) {
+pub(super) fn be16(out: &mut Vec<u8>, n: u16) {
     out.extend_from_slice(&n.to_be_bytes());
 }
 
-fn be32(out: &mut Vec<u8>, n: u32) {
+pub(super) fn be32(out: &mut Vec<u8>, n: u32) {
     out.extend_from_slice(&n.to_be_bytes());
 }
 
@@ -91,6 +91,10 @@ fn disagreeing_font() -> Vec<u8> {
     cmap.extend(win);
 
     let tables = [(*b"cmap", cmap), (*b"glyf", glyf), (*b"head", head), (*b"hhea", hhea), (*b"hmtx", hmtx), (*b"loca", loca), (*b"maxp", maxp)];
+    sfnt(&tables)
+}
+
+pub(super) fn sfnt(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut out = vec![0, 1, 0, 0];
     be16(&mut out, tables.len() as u16);
     for n in [64u16, 2, 48] {
@@ -99,7 +103,7 @@ fn disagreeing_font() -> Vec<u8> {
     let mut payload = Vec::new();
     let mut offset = 12 + 16 * tables.len();
     for (tag, bytes) in tables {
-        out.extend(tag);
+        out.extend_from_slice(tag);
         let mut padded = bytes.clone();
         padded.resize(bytes.len().div_ceil(4) * 4, 0);
         let sum = padded.as_chunks::<4>().0.iter().fold(0u32, |s, b| s.wrapping_add(u32::from_be_bytes(*b)));

@@ -2103,8 +2103,6 @@ mod encoding_tests {
         Object::Dict(enc)
     }
 
-    /// The glyph list specification's hex forms: `uni` and groups of exactly four uppercase
-    /// digits, `u` and four to six.
     /// An indirect Type 0 subtype still selects the descendant's CID widths and two-byte codes.
     #[test]
     fn indirect_type0_subtype_keeps_cid_metrics() {
