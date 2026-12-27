@@ -377,14 +377,29 @@ pub fn device_pixels(pt: f32, scale: f32) -> u32 {
     if px.is_finite() { px.ceil().max(1.0) as u32 } else { 1 }
 }
 
+#[derive(Default)]
+struct ModeCaches<'a> {
+    pixels: std::cell::Cell<Option<(u8, RenderCache<'a>)>>,
+    text: InterpreterCache<'a>,
+}
+
+impl<'a> ModeCaches<'a> {
+    // Hayro keeps a private glyph outline map. Drop it after 64 raster requests.
+    fn raster(&self) -> RenderCache<'a> {
+        let (remaining, cache) = self.pixels.take().unwrap_or_else(|| (64, RenderCache::new()));
+        if remaining > 1 {
+            self.pixels.set(Some((remaining - 1, cache.clone())));
+        }
+        cache
+    }
+}
+
 /// Per-document caches bound to one parsed [`Pdf`], isolating print-preview settings from
 /// screen renders and text extraction.
 #[derive(Default)]
 struct PageCaches<'a> {
-    screen: RenderCache<'a>,
-    screen_text: InterpreterCache<'a>,
-    print: std::cell::OnceCell<RenderCache<'a>>,
-    print_text: std::cell::OnceCell<InterpreterCache<'a>>,
+    screen: ModeCaches<'a>,
+    print: std::cell::OnceCell<(craft_pdf::interpret::FontResolverFn, ModeCaches<'a>)>,
 }
 
 impl PageCaches<'_> {
@@ -405,7 +420,8 @@ fn render_page<'a>(
     config: &RenderConfig,
     req: RenderRequest,
 ) -> Result<Output, (String, bool)> {
-    let caches = PageCaches { screen: cache.clone(), ..PageCaches::default() };
+    let caches = PageCaches::new();
+    caches.screen.pixels.set(Some((1, cache.clone())));
     render_page_with_caches(pdf, &caches, settings, config, req)
 }
 
@@ -428,21 +444,22 @@ fn render_page_with_caches<'a>(
     let print = req.tag & PRINT_TAG != 0;
     let print_layers = config.print_layers.as_ref().filter(|_| print);
     let live = !settings.annotation_overrides.is_empty() || !settings.appearance_overrides.is_empty();
-    let (settings, cache, text_cache) = if print && (config.system_fonts || print_layers.is_some() || live) {
+    let (settings, mode) = if print && (config.system_fonts || print_layers.is_some() || live) {
+        let (font_resolver, mode) = caches.print.get_or_init(|| (RenderConfig::default().settings().font_resolver, ModeCaches::default()));
         print_settings = InterpreterSettings {
-            font_resolver: RenderConfig { system_fonts: false, ..config.clone() }.settings().font_resolver,
+            font_resolver: font_resolver.clone(),
             ocg_overrides: print_layers.cloned().unwrap_or_else(|| settings.ocg_overrides.clone()),
             annotation_overrides: Arc::default(),
             appearance_overrides: Arc::default(),
             ..settings.clone()
         };
-        (&print_settings, caches.print.get_or_init(RenderCache::new), caches.print_text.get_or_init(InterpreterCache::new))
+        (&print_settings, mode)
     } else {
-        (settings, &caches.screen, &caches.screen_text)
+        (settings, &caches.screen)
     };
     let reading = request_reading(config, &req);
     if req.kind == RequestKind::Text {
-        return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_cached(pdf, text_cache, req.page, settings))) {
+        return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_cached(pdf, &mode.text, req.page, settings))) {
             Ok(Some(t)) => Ok((0, 0, Pixels::default(), Some(Arc::new(t)))),
             Ok(None) => Err((format!("page {} does not exist", req.page.saturating_add(1)), false)),
             Err(panic) => Err((format!("text extraction crashed on page {}: {}", req.page.saturating_add(1), panic_message(&panic)), true)),
@@ -519,7 +536,7 @@ fn render_page_with_caches<'a>(
         preview_settings.preview = req.preview;
         // A print preview shows what prints, and printing is not the View event.
         preview_settings.view_auto_state &= req.tag & PRINT_TAG == 0;
-        shared_raster::render_into(page, cache, &preview_settings, &options, pixels.bytes_mut()).map_err(|error| match error {
+        shared_raster::render_into(page, &mode.raster(), &preview_settings, &options, pixels.bytes_mut()).map_err(|error| match error {
             shared_raster::Error::BackendPanic => (format!("renderer crashed on page {}", req.page.saturating_add(1)), true),
             other => (other.to_string(), false),
         })?;
@@ -678,7 +695,7 @@ fn handle_session_cmd<'a>(
         }
         SessionCmd::FilteredText { page, filter, reply } => {
             let (res, panicked) = match catch_unwind(AssertUnwindSafe(|| {
-                crate::text::extract_page_filtered_cached(pdf, &caches.screen_text, page, settings, filter)
+                crate::text::extract_page_filtered_cached(pdf, &caches.screen.text, page, settings, filter)
             })) {
                 Ok(r) => (r, false),
                 Err(e) => (Err(format!("text extraction failed: {}", panic_message(&e))), true),
@@ -688,7 +705,7 @@ fn handle_session_cmd<'a>(
         SessionCmd::TextWithHidden { page, reply } => {
             let number = page.saturating_add(1);
             let (res, panicked) =
-                match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_hidden_cached(pdf, &caches.screen_text, page, settings))) {
+                match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_hidden_cached(pdf, &caches.screen.text, page, settings))) {
                     Ok(Some(text)) => (Ok(text), false),
                     Ok(None) => (Err(format!("page {number} does not exist")), false),
                     Err(panic) => (Err(format!("text extraction crashed on page {number}: {}", panic_message(&panic))), true),
@@ -782,7 +799,7 @@ impl PageRenderer {
             let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
             #[cfg(test)]
             let worker_exited = exited.clone();
-            if let Ok(handle) = std::thread::Builder::new().name("pdfcraft-render-session".into()).spawn(move || {
+            if let Ok(handle) = std::thread::Builder::new().name("pdfcraft-render-session".into()).stack_size(8 * 1024 * 1024).spawn(move || {
                 session_worker(
                     worker_bytes,
                     worker_config,

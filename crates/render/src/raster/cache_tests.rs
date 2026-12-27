@@ -34,11 +34,28 @@ fn layered_pdf() -> Vec<u8> {
         .build()
 }
 
-#[test]
-fn cached_text_extraction_resolves_shared_font_once_across_pages() {
-    let bytes = Arc::new(multi_page_shared_resources_pdf());
-    let pdf = parse(&bytes, None).expect("parses");
-    let cache = InterpreterCache::new();
+// Give each page a distinct font dictionary and an Indexed lookup stream.
+// Replay page zero at capacity, then again after one more resource forces eviction.
+fn distinct_resources(count: usize) -> Vec<u8> {
+    let kids: String = (0..count).map(|i| format!("{} 0 R ", 4 + 2 * i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj(format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"))
+        .stream("", b"/P cs 0 scn 0 0 1 1 re f BT /F1 12 Tf 5 20 Td (Example) Tj ET");
+    for i in 0..count {
+        let table = 5 + 2 * i;
+        pdf = pdf
+            .obj(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] /Contents 3 0 R \
+                 /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Name /F{i} >> >> \
+                 /ColorSpace << /P [/Indexed /DeviceRGB 1 {table} 0 R] >> >> >>"
+            ))
+            .stream("", [0, 0, 0, 255, 255, 255]);
+    }
+    pdf.build()
+}
+
+fn counted_fonts() -> (InterpreterSettings, Arc<std::sync::atomic::AtomicUsize>) {
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let base = InterpreterSettings::default().font_resolver;
     let counted = calls.clone();
@@ -49,6 +66,56 @@ fn cached_text_extraction_resolves_shared_font_once_across_pages() {
         }),
         ..InterpreterSettings::default()
     };
+    (settings, calls)
+}
+
+#[test]
+fn font_and_colour_caches_reuse_hits_at_capacity_then_release_old_resources() {
+    const LIMIT: usize = 128;
+    let bytes = Arc::new(distinct_resources(LIMIT + 1));
+    let pdf = parse(&bytes, None).expect("parses");
+    let cache = InterpreterCache::new();
+    let (settings, calls) = counted_fonts();
+    let read = |page| {
+        let text = crate::text::extract_page_cached(&pdf, &cache, page, &settings).expect("page text");
+        assert_eq!(text, crate::text::extract_page(&pdf, page, &InterpreterSettings::default()).expect("fresh text"));
+    };
+    for page in 0..LIMIT {
+        read(page);
+    }
+    for (page, expected) in [(0, LIMIT), (LIMIT, LIMIT + 1), (LIMIT, LIMIT + 1), (0, LIMIT + 2)] {
+        read(page);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), expected, "font on page {page}");
+        assert_eq!(cache.indexed_lookup_reads(), expected, "colour on page {page}");
+    }
+}
+
+#[test]
+fn raster_cache_rotates_without_changing_pixels() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let pdf = parse(&bytes, None).expect("parses");
+    let (settings, calls) = counted_fonts();
+    let config = RenderConfig::default();
+    let caches = super::PageCaches::new();
+    let render = |page| {
+        let request = RenderRequest { page, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false };
+        super::render_page_with_caches(&pdf, &caches, &settings, &config, request).expect("pixels").2
+    };
+    let first = render(0);
+    for i in 1..64 {
+        assert_eq!(&*render(i % 4), &*first);
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(&*render(0), &*first);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn cached_text_extraction_resolves_shared_font_once_across_pages() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let pdf = parse(&bytes, None).expect("parses");
+    let cache = InterpreterCache::new();
+    let (settings, calls) = counted_fonts();
     for page in 0..4 {
         let text = crate::text::extract_page_cached(&pdf, &cache, page, &settings).expect("page text");
         assert_eq!(text, crate::text::extract_page(&pdf, page, &InterpreterSettings::default()).expect("fresh text"));
@@ -280,7 +347,6 @@ fn print_preview_live_overrides_isolate_each_condition_independently() {
     let out = super::render_page_with_caches(&pdf, &caches, &plain_cfg.settings(), &plain_cfg, print_req);
     assert!(out.is_ok());
     assert!(caches.print.get().is_none());
-    assert!(caches.print_text.get().is_none());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
