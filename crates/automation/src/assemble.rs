@@ -11,8 +11,8 @@ const MAX_SOURCE: u64 = 256 << 20;
 /// Maximum images or files accepted in a single `doc_create` (`from: "images"`) or `doc_combine`.
 const MAX_IMAGE_INPUTS: usize = 10_000;
 const MAX_COMBINE_PATHS: usize = 10_000;
-/// Cumulative raw byte limit across all image inputs in one `doc_create` (`from: "images"`), 1 GiB.
-const MAX_IMAGES_TOTAL_BYTES: u64 = 1_073_741_824;
+/// Cumulative input limit for one image creation or combine job, 1 GiB.
+const MAX_TOTAL_INPUT_BYTES: u64 = 1_073_741_824;
 
 /// Read `path`, refusing it once it passes [`MAX_SOURCE`] bytes (never reading more than that).
 fn read_source(path: &Path) -> Result<Vec<u8>> {
@@ -38,7 +38,7 @@ impl Automation {
             "images" => {
                 let resolution = a.opt_num("dpi")?.map_or(pdfcraft_engine::ImageResolution::Embedded, pdfcraft_engine::ImageResolution::Dpi);
                 let paths = a.strs("paths")?;
-                let images = self.read_image_inputs(&paths, MAX_IMAGE_INPUTS, MAX_IMAGES_TOTAL_BYTES)?;
+                let images = self.read_image_inputs(&paths, MAX_IMAGE_INPUTS, MAX_TOTAL_INPUT_BYTES)?;
                 let name = if images.len() == 1 {
                     format!("{}.pdf", images[0].0.rsplit_once('.').map_or(images[0].0.as_str(), |(s, _)| s))
                 } else {
@@ -442,6 +442,10 @@ impl Automation {
     }
 
     pub(crate) fn doc_combine(&mut self, a: &Args) -> Result<Value> {
+        self.combine_with_budget(a, MAX_TOTAL_INPUT_BYTES)
+    }
+
+    fn combine_with_budget(&mut self, a: &Args, mut remaining: u64) -> Result<Value> {
         let paths = a.strs("paths")?;
         if paths.len() < 2 || paths.len() > MAX_COMBINE_PATHS {
             return Err(ToolError::InvalidArgs(format!("combine needs between 2 and {MAX_COMBINE_PATHS} files")));
@@ -497,10 +501,17 @@ impl Automation {
                     if let Some(g) = group {
                         firsts.insert(g, (path.clone(), sources.len()));
                     }
-                    let bytes = Arc::new(read_input(&path)?);
+                    let bytes = read_input_bytes_within(&path, remaining.min(MAX_INPUT), "input exceeds 512 MiB, or the combined files exceed 1 GiB")
+                        .map_err(|e| failed(format!("{}: {e}", path.display())))?;
                     // Images and text files are made into PDFs first (#569), as in the Combine files tab.
                     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.session.as_pdf(&file_name, &bytes).map_err(failed)?
+                    let input_len = bytes.len();
+                    let pdf = self.session.as_pdf(&file_name, &Arc::new(bytes)).map_err(failed)?;
+                    // Charge the larger representation once. Other parts of this group share the PDF.
+                    remaining = remaining
+                        .checked_sub(input_len.max(pdf.len()) as u64)
+                        .ok_or_else(|| failed("combined files exceed 1 GiB after conversion"))?;
+                    pdf
                 }
             };
             let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

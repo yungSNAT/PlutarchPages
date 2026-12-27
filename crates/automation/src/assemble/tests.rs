@@ -68,6 +68,35 @@ fn assemble_validation_and_split_branches() {
     assert!(matches!(a.doc_combine(&Args(&json!({ "paths": most }))), Err(ToolError::Failed(ref m)) if m.contains("missing.pdf")));
 }
 
+#[test]
+fn combine_charges_each_independent_input_and_reuses_grouped_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("two.pdf");
+    let pdf = blank_pages(2);
+    std::fs::write(&path, &pdf).unwrap();
+    let size = pdf.len() as u64;
+    let mut a = Automation::new();
+    let mut args = json!({ "paths": [&path, &path], "pages": ["1", "2"], "open": true });
+    let over = a.combine_with_budget(&Args(&args), 2 * size - 1).unwrap_err();
+    assert!(over.to_string().contains("combined files exceed"), "{over}");
+    a.combine_with_budget(&Args(&args), 2 * size).unwrap();
+    args["groups"] = json!([4, 4]);
+    a.combine_with_budget(&Args(&args), size).unwrap();
+    assert!(a.combine_with_budget(&Args(&args), size - 1).is_err());
+}
+
+#[test]
+fn combine_counts_the_converted_pdf_before_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = dir.path().join("short.txt");
+    let out = dir.path().join("out.pdf");
+    std::fs::write(&text, "a").unwrap();
+    let args = json!({ "paths": [&text, &text], "out": &out });
+    let error = Automation::new().combine_with_budget(&Args(&args), 2).unwrap_err();
+    assert!(error.to_string().contains("exceed 1 GiB after conversion"), "{error}");
+    assert!(!out.exists());
+}
+
 /// `names` as text files in `dir`, converted by one mode "separate" job into `dir/out`: the
 /// entries of its report.
 fn create_separate_from(dir: &std::path::Path, names: &[&str]) -> Vec<serde_json::Value> {

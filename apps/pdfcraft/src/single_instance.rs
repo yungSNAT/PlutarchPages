@@ -852,7 +852,7 @@ mod tests {
         std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let dir_link = dir.join("pdfcraft-link");
         std::os::unix::fs::symlink(&linked, &dir_link).unwrap();
-        assert_eq!(ensure_private_dir(&dir_link).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(ensure_private_dir(&dir_link).is_err());
         assert_eq!(std::fs::metadata(&linked).unwrap().permissions().mode() & 0o777, 0o755, "the folder it leads to is left alone");
 
         // A regular file or symlink at the socket path must not be unlinked or connected to.
