@@ -1183,13 +1183,17 @@ fn gap_index_matches_linear_scan_at_tolerance_and_paint_boundaries() {
     assert!(crate::covers_any_gap(&mut budget, &gaps, None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
     assert!(!crate::covers_any_gap(&mut budget, &[], None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
 
-    // Thin rules can sit just above or below the gap. Both paths require a later paint.
-    for index in [Some(&gap_index), None] {
-        for y in [99.96, 100.04] {
-            let mut rule = rect([100.0, y, 120.0, y + 0.005]);
-            assert!(crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
-            rule.pos = gaps[0].paint_pos.clone();
-            assert!(!crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
+    // A thin rule beside rotated text needs the same tolerance on both axes.
+    for (vertical, to) in [(false, (120.0, 100.0)), (true, (100.0, 120.0))] {
+        let gaps = [pdfcraft_edit::text::GlyphAdvanceGap { from: (100.0, 100.0), to, paint_pos: vec![0, 0] }];
+        let gap_index = crate::build_gap_index(&gaps).unwrap();
+        for index in [Some(&gap_index), None] {
+            for (lo, hi, hit) in [(99.94, 99.95, true), (100.05, 100.06, true), (99.93, 99.94, false), (100.06, 100.07, false)] {
+                let mut rule = rect(if vertical { [lo, 100.0, hi, 120.0] } else { [100.0, lo, 120.0, hi] });
+                assert_eq!(crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap(), hit);
+                rule.pos = gaps[0].paint_pos.clone();
+                assert!(!crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
+            }
         }
     }
 }
