@@ -4,12 +4,9 @@
 use pdfcraft_engine::print::colour::{self, Intent, ManagedColour, PrinterProfile};
 use serde_json::{Value, json};
 
-use crate::{Args, Automation, Result, ToolError, failed};
+use crate::{Args, Automation, Result, failed};
 
-/// An invalid-arguments error saying `m`.
-fn bad(m: impl Into<String>) -> ToolError {
-    ToolError::InvalidArgs(m.into())
-}
+use crate::printing::bad;
 
 impl Automation {
     /// `doc_print`'s colour handling: `None` for `printer` (the default), else the profile, intent

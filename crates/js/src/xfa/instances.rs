@@ -53,9 +53,6 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
             None => Ok(JsValue::null()),
         }
     }
-    fn insert_instance(this: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
-        add_instance(this, args, key, ctx)
-    }
     fn remove_instance(_: &JsValue, args: &[JsValue], key: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
         let (p, n) = target_of(key, ctx)?;
         let i = arg(args, 0).to_number(ctx)?;
@@ -100,7 +97,7 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     let count_g = function(ctx, NativeFunction::from_copy_closure_with_captures(count_get, key.clone()));
     let count_s = function(ctx, NativeFunction::from_copy_closure_with_captures(count_set, key.clone()));
     let add = function(ctx, NativeFunction::from_copy_closure_with_captures(add_instance, key.clone()));
-    let insert = function(ctx, NativeFunction::from_copy_closure_with_captures(insert_instance, key.clone()));
+    let insert = function(ctx, NativeFunction::from_copy_closure_with_captures(add_instance, key.clone()));
     let remove = function(ctx, NativeFunction::from_copy_closure_with_captures(remove_instance, key.clone()));
     let set = function(ctx, NativeFunction::from_copy_closure_with_captures(set_instances, key.clone()));
     let mv = function(ctx, NativeFunction::from_copy_closure_with_captures(move_instance, key));

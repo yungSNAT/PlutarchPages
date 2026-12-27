@@ -429,29 +429,11 @@ fn blends(doc: &Document, b: &Object) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use pdfcraft_cos::Document;
 
     use super::{Shared, page_names_blending_space, page_painting};
     use crate::{Level, verify};
 
-    fn build(objs: &[&str]) -> Document {
-        let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        let id = "/ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]";
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {id} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        Document::open(Arc::new(out)).unwrap()
-    }
+    use crate::spot::tests::build;
 
     #[test]
     fn walks_soft_mask_transparency_group_for_unknown_blend_modes() {

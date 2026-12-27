@@ -443,10 +443,6 @@ fn decode_page_streams(doc: &Document, page: &Dict) -> Option<Vec<DecodedStream>
     Some(streams)
 }
 
-fn marked_id(doc: &Document, props: &Dict, op: &pdfcraft_content::Op, ids: &HashSet<i64>) -> Option<i64> {
-    (op.op == b"BDC").then(|| bdc_mcid(doc, props, op)).flatten().filter(|n| ids.contains(n))
-}
-
 /// What [`artifact_marked_content`] did.
 #[derive(Debug, PartialEq)]
 enum Marked {
@@ -478,7 +474,8 @@ fn artifact_marked_content(
     let mut found = HashSet::new();
     let mut edits = Vec::new();
     for op in pieces.parse().ops {
-        if let Some(id) = marked_id(doc, &props, &op, ids) {
+        let marked = (op.op == b"BDC").then(|| bdc_mcid(doc, &props, &op)).flatten().filter(|n| ids.contains(n));
+        if let Some(id) = marked {
             // What follows the damage is unknown: a string or comment the damage left open runs
             // on into the next stream, so what reads as an operator after it may not be one. An
             // operator whose operands start before a stream not read whole and whose keyword comes

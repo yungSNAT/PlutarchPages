@@ -603,15 +603,6 @@ pub(crate) fn scand(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResul
     Ok(date.into())
 }
 
-// ── stack safety ────────────────────────────────────────────────────────────────────────────
-//
-// boa's parser and compiler recurse once per nesting level and have no limit of their own: about
-// a hundred nested parentheses overflow a 2 MiB stack, which aborts the whole app. Scripts come
-// from documents, so `run` refuses nesting no real form needs and runs the engine on a thread
-// with a large stack (address space, committed only as it is used). Together these bound the
-// stack a script can use: brackets and prefix operators by the limits below, and every other
-// construct (a few KiB per level, several bytes of source each) by the length limit.
-
 /// Bytes `util.printd` has scanned for runs of a format character, for tests that bound its work.
 #[cfg(test)]
 pub(crate) static PRINTD_SCANNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
