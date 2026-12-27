@@ -165,14 +165,19 @@ pub fn tag_form_fields(doc: &mut Document) -> Result<usize, String> {
     })
     .map_err(|e| e.to_string())?;
     doc.update_dict(parent_tree, |d| d.set(b"Nums".to_vec(), Object::Array(parent_nums))).map_err(|e| e.to_string())?;
-    doc.update_dict(struct_root, |d| {
-        if new_tree {
+    if new_tree {
+        doc.update_dict(struct_root, |d| {
             d.set(b"K".to_vec(), Object::Ref(document_ref));
             d.set(b"ParentTree".to_vec(), Object::Ref(parent_tree));
-        }
-        d.set(b"ParentTreeNextKey".to_vec(), Object::Int(next_key));
-    })
-    .map_err(|e| e.to_string())?;
+            d.set(b"ParentTreeNextKey".to_vec(), Object::Int(next_key));
+        })
+        .map_err(|e| e.to_string())?;
+    } else {
+        doc.update_dict(struct_root, |d| {
+            d.set(b"ParentTreeNextKey".to_vec(), Object::Int(next_key));
+        })
+        .map_err(|e| e.to_string())?;
+    }
     let mut mark_info = mark_info;
     mark_info.set(b"Marked".to_vec(), Object::Bool(true));
     doc.update_dict(root, |d| {
