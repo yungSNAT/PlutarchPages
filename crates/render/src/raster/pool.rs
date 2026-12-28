@@ -1,10 +1,12 @@
 use super::{
-    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageCaches, PageRenderer, Pdf, Pixels, RenderConfig,
-    RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page_with_caches, take_warnings, warning_settings,
+    Arc, AtomicRenderStats, JoinHandle, Mutex, PageRenderer, Pixels, RenderConfig, RenderRequest, RenderStats, RenderedPage, RequestFailureKey,
+    ResultReceiver, SyncSender, WorkQueue,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::{AtomicBool, Receiver, sync_channel};
+use super::{
+    AssertUnwindSafe, AtomicBool, InterpreterSettings, Ordering, PageCaches, Pdf, Receiver, RequestKind, Stopwatch, catch_unwind, finish,
+    panic_message, parse, render_page_with_caches, sync_channel, take_warnings, warning_settings,
+};
 
 /// How long one page may render before the pool gives up on it (the watchdog).
 pub const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
@@ -629,7 +631,7 @@ pub(super) fn worker(
                         }) {
                             Some(pdf) => {
                                 let shared_generation = pdf.is_some();
-                                (pdf, PageCaches::new(), shared_generation)
+                                (pdf, PageCaches::default(), shared_generation)
                             }
                             None => {
                                 let pdf = if !request_cancelled.load(Ordering::Acquire)
@@ -640,7 +642,7 @@ pub(super) fn worker(
                                 } else {
                                     None
                                 };
-                                (pdf, PageCaches::new(), false)
+                                (pdf, PageCaches::default(), false)
                             }
                         }
                     };

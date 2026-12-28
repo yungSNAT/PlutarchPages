@@ -96,7 +96,7 @@ fn raster_cache_rotates_without_changing_pixels() {
     let pdf = parse(&bytes, None).expect("parses");
     let (settings, calls) = counted_fonts();
     let config = RenderConfig::default();
-    let caches = super::PageCaches::new();
+    let caches = super::PageCaches::default();
     let render = |page| {
         let request = RenderRequest { page, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false };
         super::render_page_with_caches(&pdf, &caches, &settings, &config, request).expect("pixels").2
@@ -343,7 +343,7 @@ fn print_preview_live_overrides_isolate_each_condition_independently() {
 
     // Neither override (nor system_fonts nor print_layers): print caches stay unallocated.
     let plain_cfg = RenderConfig::default();
-    let caches = super::PageCaches::new();
+    let caches = super::PageCaches::default();
     let out = super::render_page_with_caches(&pdf, &caches, &plain_cfg.settings(), &plain_cfg, print_req);
     assert!(out.is_ok());
     assert!(caches.print.get().is_none());
@@ -386,7 +386,7 @@ fn page_renderer_accumulates_render_stats_across_pages() {
 fn handle_session_cmd_recovers_from_panics_and_emits_rebuild_reply() {
     let bytes = Arc::new(multi_page_shared_resources_pdf());
     let pdf = parse(&bytes, None).expect("parses");
-    let caches = super::PageCaches::new();
+    let caches = super::PageCaches::default();
     let config = RenderConfig::default();
     let panicking = InterpreterSettings { font_resolver: Arc::new(|_| panic!("injected font panic")), ..InterpreterSettings::default() };
 

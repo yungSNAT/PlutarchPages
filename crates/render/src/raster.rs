@@ -402,12 +402,6 @@ struct PageCaches<'a> {
     print: std::cell::OnceCell<(craft_pdf::interpret::FontResolverFn, ModeCaches<'a>)>,
 }
 
-impl PageCaches<'_> {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-}
-
 /// Render one page with a caller-owned parser and caches. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
 type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
@@ -420,7 +414,7 @@ fn render_page<'a>(
     config: &RenderConfig,
     req: RenderRequest,
 ) -> Result<Output, (String, bool)> {
-    let caches = PageCaches::new();
+    let caches = PageCaches::default();
     caches.screen.pixels.set(Some((1, cache.clone())));
     render_page_with_caches(pdf, &caches, settings, config, req)
 }
