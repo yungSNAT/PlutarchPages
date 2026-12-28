@@ -578,16 +578,13 @@ impl ScriptSession {
             };
         }
         let started = std::time::Instant::now();
-        let rx = match self.start_job(request) {
-            Ok(rx) => rx,
-            Err(e) => return Outcome { execution_refused: true, realm_untouched: true, error: Some(e), ..Default::default() },
-        };
-        match Self::receive(&rx, answers, started, limit) {
-            Some(out) => {
+        match Self::receive(|| self.start_job(request), answers, || started.elapsed(), limit) {
+            Err(e) => Outcome { execution_refused: true, realm_untouched: true, error: Some(e), ..Default::default() },
+            Ok(Some(out)) => {
                 self.acknowledge_completion();
                 out
             }
-            None => {
+            Ok(None) => {
                 // The old worker has no route into this replacement realm. Its reservation
                 // remains charged until cooperative execution finishes and the thread exits.
                 self.retire_timed_out_worker();
@@ -595,25 +592,26 @@ impl ScriptSession {
             }
         }
     }
-    /// Prompt replies consume the original deadline instead of restarting it.
+    /// Worker startup and prompt replies both consume the original deadline.
     fn receive(
-        rx: &mpsc::Receiver<InteractiveEvent>,
+        start: impl FnOnce() -> Result<mpsc::Receiver<InteractiveEvent>, String>,
         answers: &[Option<String>],
-        started: std::time::Instant,
+        mut elapsed: impl FnMut() -> std::time::Duration,
         limit: std::time::Duration,
-    ) -> Option<Outcome> {
+    ) -> Result<Option<Outcome>, String> {
+        let rx = start()?;
         let mut answers = answers.iter();
         loop {
-            let remaining = limit.saturating_sub(started.elapsed());
+            let remaining = limit.saturating_sub(elapsed());
             if remaining.is_zero() {
-                return None;
+                return Ok(None);
             }
             match rx.recv_timeout(remaining) {
-                Ok(InteractiveEvent::Complete(out)) => return Some(out),
+                Ok(InteractiveEvent::Complete(out)) => return Ok(Some(out)),
                 Ok(InteractiveEvent::Prompt(_, reply)) => {
                     let _ = reply.send(answers.next().cloned().flatten());
                 }
-                Err(_) => return None,
+                Err(_) => return Ok(None),
             }
         }
     }
@@ -984,37 +982,36 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn synchronous_prompt_waits_share_one_deadline() {
-        use std::time::{Duration, Instant};
+        use std::cell::Cell;
+        use std::time::Duration;
 
-        let prompt = |tx: &mpsc::Sender<InteractiveEvent>| {
-            let (answer, reply) = mpsc::channel();
-            let _ = tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer));
-            reply
-        };
-        for (gap_ms, budget_ms, finishes) in [(0, 2000, true), (50, 80, false)] {
+        for (startup_ms, budget_ms, answered, finishes) in
+            [(20, 10, 0, false), (0, 99, 2, false), (0, 100, 2, false), (0, 150, 3, false), (0, 151, 3, true)]
+        {
             let (tx, rx) = mpsc::channel();
-            // Queue the first prompt before starting the clock. Only the gaps between prompts need to cost time.
-            let first = prompt(&tx);
-            let producer = std::thread::spawn(move || {
-                let mut reply = first;
-                for done in 0..3 {
-                    if reply.recv_timeout(Duration::from_secs(2)).is_err() {
-                        return done;
-                    }
-                    if done < 2 {
-                        std::thread::sleep(Duration::from_millis(gap_ms));
-                        reply = prompt(&tx);
-                    }
-                }
-                let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
-                3
+            let replies: [_; 3] = std::array::from_fn(|_| {
+                let (answer, reply) = mpsc::channel();
+                tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).unwrap();
+                reply
             });
-            let outcome = ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(budget_ms));
-            drop(rx);
-            let completed = producer.join().unwrap();
+            tx.send(InteractiveEvent::Complete(Outcome::default())).unwrap();
+
+            // Charge 50 ms per prompt. The deadline can expire after the last reply but before completion.
+            let clock = Cell::new(0);
+            let start = || {
+                clock.set(startup_ms);
+                Ok(rx)
+            };
+            let elapsed = || {
+                let ms = clock.get();
+                clock.set(ms + 50);
+                Duration::from_millis(ms)
+            };
+            let outcome = ScriptSession::receive(start, &[], elapsed, Duration::from_millis(budget_ms)).unwrap();
             assert_eq!(outcome.is_some(), finishes);
-            assert!(completed > 0);
-            assert_eq!(completed == 3, finishes);
+            for (i, reply) in replies.iter().enumerate() {
+                assert_eq!(reply.try_recv(), if i < answered { Ok(None) } else { Err(mpsc::TryRecvError::Disconnected) });
+            }
         }
     }
     /// A timed-out invocation cannot seed globals/custom Field properties in its replacement realm.
