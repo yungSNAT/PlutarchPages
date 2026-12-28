@@ -978,6 +978,17 @@ mod tests {
         session.acknowledge_completion();
         assert_eq!(session.run(job("buffer"), &[]).result.as_deref(), Some("pending"));
     }
+    /// A worker can disconnect before the deadline without ever sending a result.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disconnected_worker_leaves_the_job_incomplete() {
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let outcome = ScriptSession::receive(|| Ok(rx), &[], || Duration::ZERO, Duration::from_secs(1)).unwrap();
+        assert!(outcome.is_none());
+    }
     /// Multiple prompt round trips share one wall-clock budget.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
