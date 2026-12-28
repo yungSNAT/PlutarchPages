@@ -21,7 +21,7 @@ const HELP: &str = "\
 Build, sign and (optionally) notarize the macOS release artifacts:
   $DIST/pdfcraft-<version>-macos-<arch>.dmg
   $DIST/pdfcraft-cli-<version>-macos-<arch>.zip
-Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]";
+Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--build-only | --skip-build]";
 
 pub fn targets_for_arch(arch: &str) -> AppResult<&'static [&'static str]> {
     match arch {
@@ -32,9 +32,16 @@ pub fn targets_for_arch(arch: &str) -> AppResult<&'static [&'static str]> {
     }
 }
 
-pub fn parse_macos_args(args: &[String]) -> AppResult<Option<(String, bool)>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacosMode {
+    Full,
+    BuildOnly,
+    PackageOnly,
+}
+
+pub fn parse_macos_args(args: &[String]) -> AppResult<Option<(String, MacosMode)>> {
     let mut arch = String::from("universal");
-    let mut skip_build = false;
+    let mut mode = MacosMode::Full;
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -45,8 +52,12 @@ pub fn parse_macos_args(args: &[String]) -> AppResult<Option<(String, bool)>> {
                 arch.clone_from(v);
                 idx += 2;
             }
-            "--skip-build" => {
-                skip_build = true;
+            "--build-only" | "--skip-build" => {
+                let requested = if args[idx] == "--build-only" { MacosMode::BuildOnly } else { MacosMode::PackageOnly };
+                if mode != MacosMode::Full && mode != requested {
+                    return Err(AppError::usage("--build-only and --skip-build cannot be combined"));
+                }
+                mode = requested;
                 idx += 1;
             }
             "-h" | "--help" => return Ok(None),
@@ -54,7 +65,7 @@ pub fn parse_macos_args(args: &[String]) -> AppResult<Option<(String, bool)>> {
         }
     }
     let _ = targets_for_arch(&arch)?;
-    Ok(Some((arch, skip_build)))
+    Ok(Some((arch, mode)))
 }
 
 fn read_json_string(s: &str) -> Option<(String, &str)> {
@@ -215,11 +226,24 @@ fn hdiutil_retry(env: &EnvCtx, what: &str, build_cmd: impl Fn() -> Command) -> A
 }
 
 pub fn run(env: &EnvCtx, args: &[String]) -> AppResult {
-    let Some((arch, skip_build)) = parse_macos_args(args)? else {
+    let Some((arch, mode)) = parse_macos_args(args)? else {
         println!("{HELP}");
         return Ok(());
     };
     let targets = targets_for_arch(&arch)?;
+    if mode != MacosMode::PackageOnly {
+        let mut cmd = Command::new("cargo");
+        cmd.args(["build", "--release", "--locked", "-p", "pdfcraft", "-p", "pdfcraft-cli"]);
+        for t in targets {
+            cmd.arg("--target").arg(t);
+        }
+        cmd.current_dir(&env.root).env("CARGO_TARGET_DIR", &env.target_dir).env("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET);
+        run_status(&mut cmd, "cargo build macos")?;
+    }
+    if mode == MacosMode::BuildOnly {
+        return Ok(());
+    }
+
     let sign_ctx = SignCtx::from_env(env);
     let short_version = env.version.split('-').next().unwrap_or(&env.version);
     let work = env.target_dir.join("macos-package");
@@ -233,16 +257,6 @@ pub fn run(env: &EnvCtx, args: &[String]) -> AppResult {
         sign_ctx.identity,
         u8::from(sign_ctx.apple_creds.is_some())
     );
-    if !skip_build {
-        let mut cmd = Command::new("cargo");
-        cmd.args(["build", "--release", "--locked", "-p", "pdfcraft", "-p", "pdfcraft-cli"]);
-        for t in targets {
-            cmd.arg("--target").arg(t);
-        }
-        cmd.current_dir(&env.root).env("CARGO_TARGET_DIR", &env.target_dir).env("MACOSX_DEPLOYMENT_TARGET", DEPLOYMENT_TARGET);
-        run_status(&mut cmd, "cargo build macos")?;
-    }
-
     reset_real_dir(&work)?;
     lipo_binaries(env, targets, &work.join("bin"))?;
     assemble_and_sign_app(env, &sign_ctx, &work, &app, short_version)?;
@@ -265,6 +279,9 @@ fn lipo_binaries(env: &EnvCtx, targets: &[&str], out_bin_dir: &Path) -> AppResul
         }
         run_status(&mut cmd, "lipo -create")?;
         run_status(Command::new("lipo").arg("-info").arg(&out_bin), "lipo -info")?;
+        if targets.len() == 2 {
+            run_status(Command::new("lipo").arg(&out_bin).args(["-verify_arch", "arm64", "x86_64"]), "lipo -verify_arch")?;
+        }
     }
     Ok(())
 }
