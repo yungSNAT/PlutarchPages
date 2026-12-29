@@ -125,10 +125,10 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         (FieldEvent::Validate, &f.actions.scripts.validate, "The value entered is not valid for the field"),
     ] {
         let Some(js) = script else { continue };
-        let all = fields(doc);
+        let mut all = fields(doc);
         let r = scripts.run(event, js, f, &v, &all, doc);
         refresh_field |= r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
-        apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+        apply_changes_with_fields(doc, &r.changes, &f.name, Some(f.obj), scripts, &mut all)?;
         if !r.rc {
             return Err(FormError::Invalid(r.message.unwrap_or_else(|| format!("{default} [ {} ]", f.name))));
         }
@@ -250,6 +250,49 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// An in-place field mutation that keeps a caller's `Vec<Field>` snapshot valid without re-reading the AcroForm tree.
+enum FieldUpdate {
+    Value(usize, String),
+    Flags(usize, u32),
+}
+
+fn collect_mk_owners(doc: &Document, all: &[Field], changes: &[FieldChange]) -> std::collections::HashMap<ObjRef, Vec<ObjRef>> {
+    let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
+    if changes.iter().any(|c| c.fill_color.is_some() || c.stroke_color.is_some()) {
+        for field in all {
+            for widget in &field.widgets {
+                for reference in widget_mk_refs(doc, widget.obj) {
+                    mk_owners.entry(reference).or_default().push(widget.obj);
+                }
+            }
+        }
+    }
+    mk_owners
+}
+
+fn apply_field_updates(all: &mut [Field], updates: Vec<FieldUpdate>) {
+    for update in updates {
+        match update {
+            FieldUpdate::Value(idx, t) => {
+                if let Some(field) = all.get_mut(idx) {
+                    field.value = crate::read::scalar_values(Some(t));
+                }
+            }
+            FieldUpdate::Flags(idx, ff) => {
+                if let Some(field) = all.get_mut(idx) {
+                    field.flags = ff;
+                    let ro = ff & flags::READ_ONLY != 0;
+                    for w in &mut field.widgets {
+                        if ro || w.obj == field.obj {
+                            w.read_only = ro;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -263,30 +306,41 @@ pub(crate) fn apply_changes(
     if changes.is_empty() {
         return Ok(());
     }
+    apply_changes_with_fields(doc, changes, except, except_object, scripts, &mut fields(doc))?;
+    Ok(())
+}
+
+/// Like [`apply_changes`], reusing `all` and updating it in place for text value and flag changes.
+/// Returns `true` when another mutation modified the form so the caller should re-read `fields(doc)`.
+pub(crate) fn apply_changes_with_fields(
+    doc: &mut Document,
+    changes: &[FieldChange],
+    except: &str,
+    except_object: Option<ObjRef>,
+    scripts: &mut dyn Scripts,
+    all: &mut [Field],
+) -> Result<bool, FormError> {
+    if changes.is_empty() {
+        return Ok(false);
+    }
     // Validate every colour before applying any part of the script's changes.
     for c in changes {
         for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
             js_color(color)?;
         }
     }
-    let all = fields(doc);
-    let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
-    if changes.iter().any(|c| c.fill_color.is_some() || c.stroke_color.is_some()) {
-        for field in &all {
-            for widget in &field.widgets {
-                for reference in widget_mk_refs(doc, widget.obj) {
-                    mk_owners.entry(reference).or_default().push(widget.obj);
-                }
-            }
-        }
-    }
+    let mk_owners = collect_mk_owners(doc, all, changes);
 
+    let mut stale = false;
+    let mut updates = Vec::new();
     for c in changes {
-        let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        let Some((idx, f)) = all.iter().enumerate().find(|(_, f)| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        stale |= crate::read::has_field_children(doc, f.obj);
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {
             Some(options) => {
+                stale = true;
                 write_options(doc, f, options)?;
                 reread = fields(doc).into_iter().find(|x| x.obj == f.obj).unwrap_or_else(|| f.clone());
                 &reread
@@ -294,6 +348,7 @@ pub(crate) fn apply_changes(
             None => f,
         };
         for (trigger, script) in &c.actions {
+            stale = true;
             set_action(doc, f, trigger, script)?;
         }
         if let Some(v) = &c.value
@@ -315,6 +370,10 @@ pub(crate) fn apply_changes(
                 if c.formatted {
                     crate::redraw_calculated_value(doc, f, v, scripts)?;
                 }
+                match value {
+                    FieldValue::Text(t) => updates.push(FieldUpdate::Value(idx, t)),
+                    _ => stale = true,
+                }
             }
         }
         let mut ff = f.flags;
@@ -327,8 +386,15 @@ pub(crate) fn apply_changes(
         }
         if ff != f.flags {
             doc.update_dict(f.obj, |d| d.set(b"Ff".to_vec(), Object::Int(ff as i64)))?;
+            // Clearing the parent's bit can expose a widget's own read-only flag.
+            if f.read_only() && ff & flags::READ_ONLY == 0 && f.widgets.iter().any(|w| w.obj != f.obj) {
+                stale = true;
+            } else {
+                updates.push(FieldUpdate::Flags(idx, ff));
+            }
         }
         if let Some(display) = c.display {
+            stale = true;
             for w in &f.widgets {
                 let old = doc.get(w.obj).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
                 // Hidden 2, Print 4, NoView 32 (Table 167).
@@ -365,6 +431,7 @@ pub(crate) fn apply_changes(
             ..Default::default()
         };
         if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+            stale = true;
             crate::author::set_props_object(
                 doc,
                 &c.name,
@@ -378,6 +445,7 @@ pub(crate) fn apply_changes(
             )?;
         }
         if let Some(rect) = c.rect {
+            stale = true;
             if !rect.iter().all(|v| v.is_finite() && v.abs() <= 1e7) || rect[2] < rect[0] || rect[3] < rect[1] {
                 return Err(FormError::Invalid("invalid script rectangle".into()));
             }
@@ -386,6 +454,7 @@ pub(crate) fn apply_changes(
             crate::author::redraw_field_object(doc, &c.name, f.obj)?;
         }
         if let Some(icon) = c.icon {
+            stale = true;
             if f.kind != FieldKind::PushButton {
                 return Err(FormError::Invalid("icons require a push button".into()));
             }
@@ -421,13 +490,17 @@ pub(crate) fn apply_changes(
             crate::author::redraw_field_object(doc, &c.name, f.obj)?;
         }
         if let Some(caption) = &c.caption {
+            stale = true;
             if f.kind != FieldKind::PushButton {
                 return Err(FormError::Invalid(format!("{} is not a push button", f.name)));
             }
             crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
         }
     }
-    Ok(())
+    if !stale {
+        apply_field_updates(all, updates);
+    }
+    Ok(stale)
 }
 
 /// An Acrobat colour array as the RGB the look model stores, `None` for transparent (`["T"]`).
@@ -1031,5 +1104,125 @@ mod cov_gap_tests {
         ];
         apply_script_changes(&mut doc, &changes, &mut NoScripts).unwrap();
         assert!(doc.get(wb).as_dict().and_then(|d| d.get(b"MK")).and_then(Object::as_dict).is_some());
+    }
+
+    #[test]
+    fn apply_changes_with_fields_targets_exact_object_and_tracks_staleness() {
+        use super::apply_changes_with_fields;
+        use crate::flags;
+
+        let mut doc = Document::new_empty();
+        let page = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Page")),
+            (b"MediaBox".to_vec(), Object::Array([0, 0, 200, 200].into_iter().map(Object::Int).collect())),
+        ])));
+        let pages = doc.add(Object::Dict(Dict::from_iter([
+            (b"Type".to_vec(), Object::name("Pages")),
+            (b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)])),
+            (b"Count".to_vec(), Object::Int(1)),
+        ])));
+        doc.update_dict(page, |d| d.set(b"Parent".to_vec(), Object::Ref(pages))).unwrap();
+        let catalog = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("Catalog")), (b"Pages".to_vec(), Object::Ref(pages))])));
+        doc.trailer_mut().set(b"Root".to_vec(), Object::Ref(catalog));
+
+        add_field(&mut doc, 0, [10.0, 10.0, 80.0, 30.0], &NewField::Text { multiline: false }, Some("dup")).unwrap();
+        let mut second = Dict::new();
+        second.set(b"FT".to_vec(), Object::name("Tx"));
+        second.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("dup"));
+        second.set(b"Subtype".to_vec(), Object::name("Widget"));
+        second.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 40.into(), 80.into(), 60.into()]));
+        let second_ref = doc.add(Object::Dict(second));
+        let root = doc.root().unwrap();
+        let af_ref = doc.get(root).as_dict().and_then(|d| d.reference(b"AcroForm")).unwrap();
+        doc.update_dict(af_ref, |d| {
+            let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.push(Object::Ref(second_ref));
+            d.set(b"Fields".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+
+        let mut all = fields(&doc);
+        assert_eq!(all.len(), 2);
+        let changes = [
+            FieldChange {
+                name: "dup".into(),
+                object: Some(second_ref),
+                value: Some(vec!["second".into()]),
+                required: Some(true),
+                ..Default::default()
+            },
+            FieldChange { name: "wrong".into(), object: Some(second_ref), value: Some(vec!["ignored".into()]), ..Default::default() },
+        ];
+        assert!(!apply_changes_with_fields(&mut doc, &changes, "", None, &mut NoScripts, &mut all).unwrap());
+        assert!(all[0].value.is_empty());
+        assert_eq!(all[1].value, vec!["second"]);
+        assert!(all[1].has(flags::REQUIRED));
+        assert!(!all[0].has(flags::REQUIRED));
+
+        let stale = apply_changes_with_fields(
+            &mut doc,
+            &[FieldChange { name: "dup".into(), display: Some(1), ..Default::default() }],
+            "",
+            None,
+            &mut NoScripts,
+            &mut all,
+        )
+        .unwrap();
+        assert!(stale);
+
+        // Push buttons ignore script value assignments.
+        add_field(&mut doc, 0, [10.0, 70.0, 80.0, 90.0], &NewField::Button { caption: "Go".into() }, Some("btn")).unwrap();
+        let mut all = fields(&doc);
+        assert!(
+            !apply_changes_with_fields(
+                &mut doc,
+                &[FieldChange { name: "btn".into(), value: Some(vec!["x".into()]), ..Default::default() }],
+                "",
+                None,
+                &mut NoScripts,
+                &mut all,
+            )
+            .unwrap()
+        );
+
+        // Defensive out-of-bounds update indices are ignored cleanly without panicking.
+        super::apply_field_updates(&mut all, vec![super::FieldUpdate::Value(usize::MAX, "x".into()), super::FieldUpdate::Flags(usize::MAX, 0)]);
+
+        // `read_only` propagates to merged widgets in place; clearing it with a separate child widget marks stale.
+        let mut all = fields(&doc);
+        let dup_ro = [FieldChange { name: "dup".into(), object: Some(second_ref), read_only: Some(true), ..Default::default() }];
+        assert!(!apply_changes_with_fields(&mut doc, &dup_ro, "", None, &mut NoScripts, &mut all).unwrap());
+        assert!(all[1].widgets[0].read_only);
+        let dup_rw = [FieldChange { name: "dup".into(), object: Some(second_ref), read_only: Some(false), ..Default::default() }];
+        assert!(!apply_changes_with_fields(&mut doc, &dup_rw, "", None, &mut NoScripts, &mut all).unwrap());
+        assert!(!all[1].widgets[0].read_only);
+
+        let parent_ref = doc.add(Object::Null);
+        let mut child = Dict::new();
+        child.set(b"Subtype".to_vec(), Object::name("Widget"));
+        child.set(b"Rect".to_vec(), Object::Array(vec![10.into(), 100.into(), 80.into(), 120.into()]));
+        child.set(b"Parent".to_vec(), Object::Ref(parent_ref));
+        child.set(b"Ff".to_vec(), Object::Int(flags::READ_ONLY as i64));
+        let child_ref = doc.add(Object::Dict(child));
+        let mut parent = Dict::new();
+        parent.set(b"FT".to_vec(), Object::name("Tx"));
+        parent.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("split_ro"));
+        parent.set(b"Ff".to_vec(), Object::Int(flags::READ_ONLY as i64));
+        parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(child_ref)]));
+        doc.set(parent_ref, Object::Dict(parent));
+        doc.update_dict(af_ref, |d| {
+            let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+            list.push(Object::Ref(parent_ref));
+            d.set(b"Fields".to_vec(), Object::Array(list));
+        })
+        .unwrap();
+        let mut all = fields(&doc);
+        let clear_split = [FieldChange { name: "split_ro".into(), read_only: Some(false), ..Default::default() }];
+        assert!(apply_changes_with_fields(&mut doc, &clear_split, "", None, &mut NoScripts, &mut all).unwrap());
+        // Updating a non-READ_ONLY flag on a parent with a separate child widget keeps the child's own `read_only`.
+        let mut all = fields(&doc);
+        let req_split = [FieldChange { name: "split_ro".into(), required: Some(true), ..Default::default() }];
+        assert!(!apply_changes_with_fields(&mut doc, &req_split, "", None, &mut NoScripts, &mut all).unwrap());
+        assert!(all.iter().find(|f| f.name == "split_ro").unwrap().widgets[0].read_only);
     }
 }
