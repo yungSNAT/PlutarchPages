@@ -3190,11 +3190,20 @@ mod javascript_links_tests {
         let mut walk = annotations::FieldWalk::default();
         let mut out = Vec::new();
         inspector.field(&p1, None, &mut out, &mut walk, 32);
-        inspector.field(&p2, None, &mut out, &mut walk, 32);
         assert!(out.is_empty());
+        // A second visit at the depth cap skips re-reading shared `/Kids` via `seen_kids_at_cap`,
+        // matching the existing shared-`/Kids` contract for shallower fields.
+        inspector.field(&p2, None, &mut out, &mut walk, 32);
+        assert_eq!(out.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["p2"]);
         inspector.field(&p0, None, &mut out, &mut walk, 0);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].name, "leaf");
+        assert_eq!(out.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["p2", "leaf"]);
+        // Conversely, once a shallower visit records `/Kids` in `seen_kids`, a visit at the depth
+        // cap must not re-read it.
+        let mut walk2 = annotations::FieldWalk::default();
+        let mut out2 = Vec::new();
+        inspector.field(&p0, None, &mut out2, &mut walk2, 0);
+        inspector.field(&p1, None, &mut out2, &mut walk2, 32);
+        assert_eq!(out2.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["leaf", "p1"]);
     }
 }
 
