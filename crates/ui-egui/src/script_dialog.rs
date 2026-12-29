@@ -13,7 +13,8 @@ pub(crate) struct Pending {
     text: String,
     focus: bool,
     started: Instant,
-    zoom: f32,
+    /// The view the script was started from (`DocView::view_key`) and the page it showed.
+    view: u64,
     page: usize,
     serial: u32,
 }
@@ -21,6 +22,10 @@ impl Pending {
     /// Whether this invocation is waiting for an explicit user reply rather than worker execution.
     pub(crate) fn has_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+    /// Whether this is a question asked from the view with key `view`, waiting for its answer.
+    pub(crate) fn asks_from(&self, view: u64) -> bool {
+        self.has_prompt() && self.view == view
     }
 }
 
@@ -85,13 +90,13 @@ impl PdfCraftApp {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom, view.current, view.highlight_fields);
+        let Some(view) = self.asking_tab(id).and_then(|i| self.views.get(i)) else { return };
+        let (key, zoom, page, highlight) = (view.view_key(), view.zoom, view.current, view.highlight_fields);
         self.session.set_javascript_view(id, zoom as f64 * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
                 self.script_pending =
-                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), zoom, page, serial: 0 })
+                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), view: key, page, serial: 0 })
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -106,7 +111,13 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom == pending.zoom && v.current == pending.page);
+            // Not the zoom, which a fit mode changes when the window is resized. A script that reads
+            // `this.zoom` sees the value from when it started.
+            && self.tab_with_key(pending.view).is_some_and(|i| {
+                // On screen too: the old file's tab of a comparison shows that file alone, and a
+                // split pane can show another tab.
+                self.views.get(i).is_some_and(|v| v.current == pending.page) && self.views_on_screen().contains(&i)
+            });
         if !current {
             self.session.discard_javascript(&pending.run);
             return;
@@ -131,16 +142,19 @@ impl PdfCraftApp {
                     pending.prompt = Some((prompt, reply));
                 }
                 Ok(InteractiveEvent::Complete(out)) => {
-                    let id = pending.run.id;
+                    let (id, view) = (pending.run.id, self.tab_with_key(pending.view));
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(&info);
+                            if let Some(doc) = self.session.get(id) {
+                                // Every view of it: `sync_views` leaves out the active one, which need
+                                // not be the one the script was started from.
+                                for v in self.views.iter_mut().filter(|v| v.id == id) {
+                                    v.document_changed(&doc.info);
+                                }
                             }
-                            self.handle_js(
+                            self.handle_js_in(
                                 id,
+                                view,
                                 JsOutput {
                                     alerts: Vec::new(),
                                     console: out.console,
@@ -340,7 +354,7 @@ mod review13_ui_tests {
             if timeout {
                 app.script_pending.as_mut().unwrap().started = Instant::now() - Duration::from_secs(if prompt { 301 } else { 11 });
             } else {
-                app.views.iter_mut().find(|v| v.id == id).unwrap().zoom += 1.0;
+                app.views.iter_mut().find(|v| v.id == id).unwrap().current = 1;
             }
             app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());

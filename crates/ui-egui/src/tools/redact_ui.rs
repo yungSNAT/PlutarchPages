@@ -465,6 +465,8 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
     // Two columns, so three colour grids fit a short window: the redacted result and its
     // overlay text on the left, the mark's own look (Acrobat's third group) on
     // the right.
+    // A window too narrow for the left column's contents gets fewer codes to a row.
+    let narrow = !widgets::dialog_fits(ui.ctx(), 480.0);
     crate::widgets::dialog_columns(ui, 780.0, |ui| {
         ui.vertical(|ui| {
             ui.set_width(380.0);
@@ -512,7 +514,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                         .labelled_by(label.id);
                 });
                 ui.end_row();
-                for row in d.code_set.codes.chunks(4) {
+                for row in d.code_set.codes.chunks(if narrow { 3 } else { 4 }) {
                     ui.label("");
                     ui.add_enabled_ui(codes_on, |ui| {
                         ui.horizontal(|ui| {
@@ -545,7 +547,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                 ui.end_row();
                 let name = ui.label(tl!("Font size:"));
                 ui.add_enabled_ui(on, |ui| {
-                    ui.horizontal(|ui| {
+                    widgets::dialog_row(ui, 480.0, |ui| {
                         let mut auto = look.size <= 0.0;
                         if ui.add(widgets::checkbox(&mut auto, tl!("Auto-size text to fit redaction region"))).changed() {
                             look.size = if auto { 0.0 } else { 10.0 };

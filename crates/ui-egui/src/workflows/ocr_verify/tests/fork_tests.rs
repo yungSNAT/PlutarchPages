@@ -329,3 +329,44 @@ fn recoverable_error_message_uses_the_danger_colour() {
     });
     assert!(painted_danger, "recoverable OCR errors paint with Tokens::danger");
 }
+
+/// The inspector's enlarged crop shows the selected word with its margin, up to the page's edge, at
+/// the size its limits (90 points high, 3 times the preview) give it, above the word's facts.
+#[test]
+fn the_word_crop_shows_the_selected_word_enlarged() {
+    use egui::{Rect, pos2, vec2};
+    let mut corner = word("corner", Some(50.0));
+    (corner.origin, corner.up) = ([4.0, 780.0], [0.0, 8.0]);
+    let (mut app, _) = app_review(vec![vec![word("middle", Some(50.0)), corner]]);
+    app.ocr_verify.select((0, 0));
+    let mut h = review_screen(app);
+    // The preview is drawn once the app knows its context.
+    h.state_mut().ctx = Some(h.ctx.clone());
+    // What of the 612 x 792 page each crop shows, in points from its top left corner.
+    for (key, part, size) in [
+        ((0, 0), Rect::from_min_max(pos2(52.0, 72.8), pos2(132.0, 99.2)), vec2(272.7, 90.0)),
+        ((0, 1), Rect::from_min_max(pos2(0.0, 0.0), pos2(64.0, 16.8)), vec2(282.4, 74.1)),
+    ] {
+        h.state_mut().ocr_verify.select(key);
+        h.run_steps(3);
+        let preview = h.state().ocr_verify.preview.as_ref().and_then(|p| p.texture.as_ref()).expect("the page is rendered").id();
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // An image is a mesh of its 4 corners, the first top left and the last bottom right.
+        let crops: Vec<(Rect, Rect)> = (h.output().shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) if m.texture_id == preview => {
+                    let (a, b) = (m.vertices.first()?, m.vertices.last()?);
+                    Some((Rect::from_min_max(a.pos, b.pos).intersect(s.clip_rect), Rect::from_min_max(a.uv, b.uv)))
+                }
+                _ => None,
+            })
+            .filter(|(_, uv)| *uv != whole)
+            .collect();
+        let [(at, uv)] = crops[..] else { panic!("one crop of the page is drawn: {crops:?}") };
+        let shown = Rect::from_min_max(pos2(uv.left() * 612.0, uv.top() * 792.0), pos2(uv.right() * 612.0, uv.bottom() * 792.0));
+        assert!((shown.min - part.min).length() < 0.2 && (shown.max - part.max).length() < 0.2, "{key:?}: {shown:?} of the page");
+        assert!((at.size() - size).length() < 0.5, "{key:?}: drawn {:?}", at.size());
+        let facts = h.get_by_label_contains(" · ocrs · ").rect();
+        assert!((at.left() - facts.left()).abs() < 1.0 && (0.0..20.0).contains(&(facts.top() - at.bottom())), "{key:?}: {at:?} above {facts:?}");
+    }
+}

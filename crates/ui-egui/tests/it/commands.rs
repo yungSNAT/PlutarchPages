@@ -788,11 +788,52 @@ fn the_palette_fits_the_smallest_window() {
     assert!(palette.left() >= 0.0 && palette.right() <= window.x, "{palette:?}");
 }
 
+/// How much of the open dialog's width only shows after scrolling sideways.
+pub(crate) fn hidden_width(h: &Harness<'static, PdfCraftApp>) -> f32 {
+    let id = egui::Id::unique("dialog");
+    // `widgets::dialog_scroll` keeps the last frame, the size of the contents and the size shown.
+    let (_, contents, shown) = h.ctx.data(|d| d.get_temp::<(u64, egui::Vec2, egui::Vec2)>(id.with("dialog-scroll"))).expect("a dialog is open");
+    contents.x - shown.x
+}
+
+/// The tabs and choices of a dialog that a command does not open it on fit the smallest window too.
+#[test]
+fn other_states_of_crowded_dialogs_fit_the_smallest_window() {
+    type Set = fn(&mut PdfCraftApp);
+    let open: [(&str, &str, Set); 8] = [
+        ("Draw", "sign.fill.signature", |app| app.signature_draft.drawing = true),
+        ("Image", "sign.fill.signature", |app| app.signature_draft.image_mode = true),
+        ("Scan", "sign.fill.signature", |app| app.signature_draft.scan_mode = true),
+        ("no printer", "print.dialog", |app| (app.print_draft.printers, app.print_draft.printers_loading) = (Vec::new(), false)),
+        ("a chosen font size", "redact.properties", |app| (app.redact_prefs.use_overlay, app.redact_prefs.look.size) = (true, 12.0)),
+        ("a long heading", "bookmark.from_text_styles", |app| {
+            app.text_style_draft.styles[0].sample = "A long heading ".repeat(4);
+            app.text_style_draft.levels[0] = Some(0);
+        }),
+        ("a long date", "app.preferences", |app| app.session.set_date_format("dddd, d mmmm yyyy, dddd").unwrap()),
+        ("a date it can't write", "app.preferences", |app| {
+            app.session.set_date_format("dddd, d mmmm yyyy").unwrap();
+            app.session.set_date_language(Some("ru")).unwrap();
+        }),
+    ];
+    for (state, command, set) in open {
+        let mut h = harness();
+        h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+        assert!(h.state_mut().execute(command));
+        set(h.state_mut());
+        h.run_steps(6);
+        let hidden = hidden_width(&h);
+        assert!(hidden <= 0.5, "{command} with {state} scrolls sideways by {hidden}");
+    }
+}
+
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
-/// laptop screen. What does not fit scrolls.
+/// laptop screen. What does not fit scrolls, but only up and down: a row that runs past the edge is
+/// hard to read.
 #[test]
 fn every_dialog_stays_inside_a_small_window() {
     let mut dialogs = 0;
+    let mut sideways = Vec::new();
     for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
         for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
             let mut h = Harness::builder().with_size(size).with_max_steps(30).build_eframe(|_cc| {
@@ -815,8 +856,13 @@ fn every_dialog_stays_inside_a_small_window() {
             h.run_steps(3);
             let later = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("dialog").with("card")));
             assert_eq!(later, Some(card), "{} at {size:?}: the dialog had settled", spec.id);
+            let hidden = hidden_width(&h);
+            if hidden > 0.5 {
+                sideways.push(format!("{} at {size:?} by {hidden}", spec.id));
+            }
         }
     }
+    assert!(sideways.is_empty(), "these dialogs scroll sideways:\n{}", sideways.join("\n"));
     assert!(dialogs > 60, "only {dialogs} dialogs opened");
 }
 
