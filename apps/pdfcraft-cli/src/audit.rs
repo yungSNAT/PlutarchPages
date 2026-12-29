@@ -138,7 +138,7 @@ fn check_forbidden(
     let page_texts = extract_all_pages_text(bytes, password, permissions)?;
     let mut hits = Vec::new();
     let mut matched_patterns = 0usize;
-    let mut unsearched = report.document_findings.iter().any(|f| f.kind == "earlier-revisions");
+    let mut unsearched = report.document_findings.iter().any(|f| matches!(f.kind, "earlier-revisions" | "image-pages-without-text"));
     for (idx, pat) in patterns.iter().enumerate() {
         let pages: Vec<usize> = page_texts.iter().enumerate().filter_map(|(p, t)| t.contains(pat).then_some(p + 1)).collect();
         let covered = report.page_findings.iter().filter(|f| f.covered_text.contains(pat)).count();
@@ -233,7 +233,7 @@ fn build_legacy_report(
 }
 
 /// Print redaction audit findings as JSON. Fail on covered text, unapplied marks, text in unreferenced
-/// streams, forbidden substrings, or audit errors.
+/// streams, forbidden substrings, unchecked image pages or audit errors.
 pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     let protected = has_protected_audit_option(args);
     validate_options("audit", args, AUDIT_OPTIONS).map_err(|e| redact_err(protected, e.to_string(), "audit: unknown or invalid option"))?;
@@ -257,11 +257,21 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
         if forbid_patterns.is_empty() { None } else { Some(check_forbidden(&doc, bytes.clone(), password, &report, &forbid_patterns)?) };
     let forbid_count = forbid_result.as_ref().map_or(0, |f| f.matched_patterns);
     let forbid_unsearched = forbid_result.as_ref().is_some_and(|f| f.unsearched);
-    let line = if content_free {
+    let unchecked = report.document_findings.iter().find(|f| f.kind == "image-pages-without-text").map_or(0, |f| f.count);
+    let mut line = if content_free {
         build_content_free_report(&sha256, &report, failures, before.as_ref(), forbid_result.as_ref())?
     } else {
         build_legacy_report(path, bytes, password, report, failures, before.as_ref())?
     };
+    // "clean" includes document warnings such as metadata. Report the text check separately.
+    line["text_check"] = if failures > 0 || forbid_count > 0 {
+        "potential_leak"
+    } else if unchecked > 0 || forbid_unsearched {
+        "not_checked"
+    } else {
+        "no_leak_found"
+    }
+    .into();
     let write_res = stdout_line(format_args!("{line}"));
     if let Some(b) = before {
         let _ = writeln!(std::io::stderr().lock(), "leaks: {} before -> {failures} after", b.leaks);
@@ -271,6 +281,9 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     }
     if forbid_count > 0 {
         return Err(format!("audit: {forbid_count} forbidden text pattern(s) matched").into());
+    }
+    if unchecked > 0 {
+        return Err(format!("audit: {unchecked} image page(s) without extractable text could not be checked").into());
     }
     if forbid_unsearched {
         return Err("audit: document could not be searched in full for forbidden text".into());
