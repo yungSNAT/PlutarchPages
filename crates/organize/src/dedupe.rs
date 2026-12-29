@@ -273,10 +273,7 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
         all.into_iter().filter(|(r, o)| is_resource(o) || (listed.contains(r) && !matches!(**o, Object::Null))).collect();
 
     // Raw stream bytes never mutate during the fixpoint loop: hash them once up front.
-    let raw_hashes: Vec<u64> = universe
-        .iter()
-        .map(|(_, o)| if let Object::Stream(s) = &**o { hash_raw(&s.raw) } else { 0 })
-        .collect();
+    let raw_hashes: Vec<u64> = universe.iter().map(|(_, o)| if let Object::Stream(s) = &**o { hash_raw(&s.raw) } else { 0 }).collect();
     let mut map: HashMap<ObjRef, ObjRef> = HashMap::new();
     // A fixpoint: each round can make referring objects equal. Depth is small in practice.
     for _round in 0..16 {
@@ -293,10 +290,7 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
                 hash_obj(o, doc, &map, &mut h);
             }
             let bucket = buckets.entry(h.finish()).or_default();
-            let target = bucket
-                .iter()
-                .copied()
-                .find_map(|&j| universe.get(j).filter(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t));
+            let target = bucket.iter().copied().find_map(|&j| universe.get(j).filter(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t));
             match target {
                 Some(t) if cand.contains(r) => {
                     map.insert(*r, t);
