@@ -213,7 +213,11 @@ pub fn audit_document(doc: &Document) -> Result<AuditReport, AuditError> {
         None => {}
         Some(_) => document_findings.push(DocumentFinding { kind: "malformed-xmp-metadata", count: 1 }),
     }
-    Ok(AuditReport { page_findings: audit_pages(doc, Limits::DEFAULT, true)?, document_findings })
+    let (page_findings, unchecked) = audit_pages(doc, Limits::DEFAULT, true)?;
+    if unchecked > 0 {
+        document_findings.push(DocumentFinding { kind: "image-pages-without-text", count: unchecked });
+    }
+    Ok(AuditReport { page_findings, document_findings })
 }
 
 /// The `/Type` and `/Subtype` values of the streams that are never content: images, the font
@@ -614,7 +618,7 @@ impl Budget {
 }
 
 fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError> {
-    audit_pages(doc, limits, false)
+    audit_pages(doc, limits, false).map(|(findings, _)| findings)
 }
 
 fn covers_any_gap(
@@ -640,10 +644,11 @@ fn covers_any_gap(
     Ok(gaps.iter().any(|gap| gap.paint_pos < r.pos && covers_gap(&r.rect, gap)))
 }
 
-fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<Vec<AuditFinding>, AuditError> {
+fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<(Vec<AuditFinding>, usize), AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
     let mut budget = Budget::new(limits);
     let mut out = Vec::new();
+    let mut unchecked = 0;
     let mut line_candidates = Vec::new();
     let mut gap_candidates = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
@@ -654,8 +659,13 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
         // The text walk holds a stream's operators all at once, and reads each appearance with a
         // budget of its own: run first, a stream of tiny operators or an appearance listed many
         // times would cost it far more than the bounds allow.
-        let (rects, shaped, unread) = cover::filled_rects(doc, &page.dict, page.crop(doc), n, &appearances)?;
+        let (rects, shaped, unread, page_images) = cover::filled_rects(doc, &page.dict, page.crop(doc), n, &appearances)?;
         let (mut lines, mut gaps) = painted_text(doc, page, n, 0, None, report_advances)?;
+        // Annotation text cannot stand in for a scan's missing text layer, and substantial raster
+        // content marks a mixed scan page unchecked even when native header/footer text exists.
+        if matches!(page_images, cover::PageImages::Substantial) || (matches!(page_images, cover::PageImages::Minor) && lines.is_empty()) {
+            unchecked += 1;
+        }
         // Each read has a text budget of its own; the page's lines in all are held to one.
         let mut text_bytes = text_len(&lines);
         for a in &appearances {
@@ -754,7 +764,7 @@ fn audit_pages(doc: &Document, limits: Limits, report_advances: bool) -> Result<
             }
         }
     }
-    Ok(out)
+    Ok((out, unchecked))
 }
 
 /// Text bytes a page's lines may hold in all, its appearances' included: the text reader's bound

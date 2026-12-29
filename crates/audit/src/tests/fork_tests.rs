@@ -373,6 +373,154 @@ fn page_with(page_extra: &str, content: &str, objects: &[String]) -> Document {
     open(b.build())
 }
 
+#[test]
+fn annotation_text_is_not_a_scans_text_layer() {
+    let image = "q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let text = "BT /F1 12 Tf 10 20 Td (Note) Tj ET";
+    let annot = "<< /Type /Annot /Subtype /FreeText /Rect [100 600 500 700] /AP << /N 6 0 R >> >>";
+    for (body, note, expected) in [(image, text, 1), (text, image, 0), ("", image, 0)] {
+        let doc = page_with(&format!("{F1} /Annots [7 0 R]"), body, &[appearance("0 0 200 50", note), annot.to_string()]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected);
+        assert!(report.page_findings.is_empty());
+    }
+}
+
+#[test]
+fn mixed_scan_and_tiled_images_are_unchecked_whilst_small_logos_pass() {
+    let text = "BT /F1 12 Tf 10 20 Td (Page 1 of 1) Tj ET";
+    // Crop box is 612 x 792 = 484,704 pt^2 (25% = 121,176 pt^2).
+    let small_logo = "q 150 0 0 150 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // ~4.6%
+    // Three partially overlapping logos: sum = 41.8% (> 25%), union = 20.0% (< 25%).
+    let overlapping_logos = [
+        "q 260 0 0 260 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+        "q 260 0 0 260 30 30 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+        "q 260 0 0 260 60 60 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+    ]
+    .join(" ");
+    let exact_quarter = "q 306 0 0 396 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // exactly 25%
+    let under_quarter = "q 305 0 0 396 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // 24.92%
+    let big_scan = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // ~50.5%
+    let off_page = "q 612 0 0 792 1000 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let spoofed_inline = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /IM true /CS /G /BPC 8 ID \0 EI Q";
+    let chained_cm_overflow = "q 1e200 1e200 -1e200 1e200 0 0 cm 1e200 -1e200 1e200 1e200 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let raw_bbox_overflow = "q 1e308 0 0 1e308 1e308 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let contradictory_inline = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /ColorSpace null /CS /G /IM true /BPC 1 ID \0 EI Q";
+    let contradictory_im = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /ImageMask true /IM false /BPC 1 ID \0 EI Q";
+    let clip_poison_cm = "q 1e200 1e200 -1e200 1e200 0 0 cm 1e200 -1e200 1e200 1e200 0 0 cm 0 0 1 1 re W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let clip_poison_re = "q 1e308 0 0 1e308 1e308 0 cm 0 0 1 1 re W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let clip_poison_m = "q 1e200 0 0 1e200 0 0 cm 1e200 1e200 m W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let tiled_scan = [0, 100, 200, 300]
+        .into_iter()
+        .map(|y| format!("q 612 0 0 80 0 {y} cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q")) // 4 * 10.1% = 40.4%
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stencil = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /IM true /BPC 1 ID \0 EI Q";
+    let tiny = |n: usize| {
+        (0..n)
+            .map(|i| format!("q 1 0 0 1 {} {} cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q", (i % 100) * 2, (i / 100) * 2))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let exactly_256 = tiny(256);
+    let over_256 = tiny(257);
+
+    let cases = [
+        (small_logo, 0),
+        (&overlapping_logos, 0),
+        (exact_quarter, 1),
+        (under_quarter, 0),
+        (big_scan, 1),
+        (off_page, 0),
+        (spoofed_inline, 1),
+        (chained_cm_overflow, 1),
+        (raw_bbox_overflow, 1),
+        (contradictory_inline, 1),
+        (contradictory_im, 1),
+        (clip_poison_cm, 1),
+        (clip_poison_re, 1),
+        (clip_poison_m, 1),
+        (&tiled_scan, 1),
+        (stencil, 0),
+        (&exactly_256, 0),
+        (&over_256, 1),
+    ];
+    for (body, expected) in cases {
+        let doc = page_with(F1, &format!("{body}\n{text}"), &[]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected, "body={}", &body[..body.len().min(60)]);
+    }
+
+    // Masked full-page raster image, XObject `/IM true` spoof and layer-0 Form XObject image all
+    // mark the page unchecked.
+    let masked_img = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]";
+    let im_xobj = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /IM true";
+    let form_xobj = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+    let form_overflow = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Matrix [1e200 1e200 -1e200 1e200 0 0]";
+    let form_res = "/Resources << /Font << /F1 5 0 R >> >>";
+    for (obj, body) in [
+        (stream(masked_img, "\0"), format!("q 612 0 0 400 0 200 cm /Im1 Do Q\n{text}")),
+        (stream(im_xobj, "\0\0\0"), format!("q 612 0 0 400 0 200 cm /Im1 Do Q\n{text}")),
+        (stream(&format!("{form_xobj} {form_res}"), big_scan), format!("/Im1 Do\n{text}")),
+        (stream(&format!("{form_overflow} {form_res}"), big_scan), format!("q 1e200 -1e200 1e200 1e200 0 0 cm /Im1 Do Q\n{text}")),
+    ] {
+        let res = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>";
+        let doc = page_with(res, &body, &[obj]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, 1, "body={body}");
+    }
+
+    // Huge finite MediaBox must never overflow area calculation into NaN and fail open.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1e155 1e155] /Contents 4 0 R {F1} >>"));
+    b.add_stream(format!("q 1e155 0 0 1e155 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q\n{text}").as_bytes());
+    b.add(FONT);
+    let doc = open(b.build());
+    let report = crate::audit_document(&doc).unwrap();
+    let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+    assert_eq!(unchecked, 1, "huge MediaBox failed open");
+
+    // `/SMaskInData` 0 keeps a stencil clean; non-null non-integer values fail closed.
+    let smask_in_data_zero = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1 /SMaskInData 0";
+    let smask_in_data_real = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1 /SMaskInData 1.0";
+    for (obj, expected) in [(smask_in_data_zero, 0), (smask_in_data_real, 1)] {
+        let res = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>";
+        let doc = page_with(res, &format!("q 612 0 0 792 0 0 cm /Im1 Do Q\n{text}"), &[stream(obj, "\0")]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected, "obj={obj}");
+    }
+
+    // Non-stencil images inside unplaced streams (tiling pattern, Type 3 glyph, soft-mask group)
+    // must fail closed rather than clipping against the dummy `[0; 4]` unplaced clip.
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 612 792] /XStep 612 /YStep 792";
+    let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 612 792] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [612] >>";
+    let soft_mask = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency /CS /DeviceGray >>";
+    for (res, body, objects) in [
+        (
+            "/Resources << /Font << /F1 5 0 R >> /Pattern << /P1 6 0 R >> >>",
+            format!("/Pattern cs /P1 scn 0 0 612 792 re f\n{text}"),
+            vec![stream(tiling, big_scan)],
+        ),
+        ("/Resources << /Font << /F1 5 0 R /F3 7 0 R >> >>", format!("BT /F3 1 Tf (a) Tj ET\n{text}"), vec![stream("", big_scan), type3.to_string()]),
+        (
+            "/Resources << /Font << /F1 5 0 R >> /ExtGState << /G1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >> >>",
+            format!("q /G1 gs 0 0 612 792 re f Q\n{text}"),
+            vec![stream(soft_mask, big_scan)],
+        ),
+    ] {
+        let doc = page_with(res, &body, &objects);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, 1, "unplaced body={body}");
+    }
+}
+
 /// R2846: text an annotation's appearance draws is audited like the page's. The appearance's box,
 /// 200 by 50, is mapped onto the annotation's, 400 by 100 at (100, 600), and a cover it paints
 /// after the text hides the text.
@@ -1219,4 +1367,54 @@ fn mixed_hit_miss_highlight_quads_respect_comparison_bound() {
     let doc = open(b.build());
     assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 218, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
     assert!(crate::audit(&doc, crate::Limits { comparisons: 219, covered_text: usize::MAX }).unwrap().is_empty());
+}
+
+#[test]
+fn cover_image_overflow_clip_and_layer_guards() {
+    use crate::cover::{PageImages, filled_rects};
+    let text = "BT /F1 12 Tf 100 500 Td (Hello) Tj ET";
+    let tiny = "q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let inspect = |res: &str, body: &str, objs: &[String]| {
+        let doc = page_with(res, body, objs);
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        let (_, _, unread, images) = filled_rects(&doc, &page.dict, page.crop(&doc), 0, &[]).unwrap();
+        (unread, images)
+    };
+    let unchecked = |res: &str, body: &str, objs: &[String]| -> usize {
+        let doc = page_with(res, body, objs);
+        let report = crate::audit_document(&doc).unwrap();
+        report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum()
+    };
+
+    // Unmasked tiny image keeps `unread == false`; empty clip (`W n`) and normal clip stay Minor.
+    assert_eq!(inspect(F1, &format!("{tiny}\nW n\n0 0 100 100 re W n\n{text}"), &[]), (false, PageImages::Minor));
+
+    // >256 zero-width and >256 zero-height images must not overflow `page_image_rects`.
+    let im = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "\0");
+    let res_im = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> >>";
+    let zero_w = "q 0 0 0 100 0 0 cm /Im Do Q\n".repeat(260);
+    let zero_h = "q 100 0 0 0 0 0 cm /Im Do Q\n".repeat(260);
+    assert_eq!(inspect(res_im, &format!("{tiny}\n{zero_w}{zero_h}{text}"), &[im]), (false, PageImages::Minor));
+
+    // `cm` overflow fails closed on layer 0, but stays Minor when inside an annotation appearance (layer 1).
+    let cm_overflow = "q 1e200 0 0 1e200 0 0 cm 1e200 0 0 1e200 0 0 cm Q";
+    assert_eq!(inspect(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), (false, PageImages::Substantial));
+    assert_eq!(unchecked(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), 1);
+    let ap_cm = appearance("0 0 100 100", cm_overflow);
+    let annot = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>".to_string();
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_cm, annot.clone()]), 0);
+
+    // Normal Form XObject stays Minor; finite CTM * BBox overflowing to infinity fails closed on layer 0 only.
+    let ok_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50]", "");
+    let res_fm = "/Resources << /Font << /F1 5 0 R >> /XObject << /Fm 6 0 R >> >>";
+    assert_eq!(inspect(res_fm, &format!("{tiny}\nq /Fm Do Q\n{text}"), &[ok_form]), (false, PageImages::Minor));
+    let huge_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 1e200 1e200]", "");
+    assert_eq!(
+        inspect(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)),
+        (false, PageImages::Substantial)
+    );
+    assert_eq!(unchecked(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)), 1);
+    let ap_fm =
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm 8 0 R >> >>", "q 1e200 0 0 1e200 0 0 cm /Fm Do Q");
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_fm, annot, huge_form]), 0);
 }

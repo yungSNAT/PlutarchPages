@@ -769,4 +769,9 @@ fn start_up_and_the_panic_hook_never_use_eprintln() {
     );
 }
 
+#[test]
+fn attach_log_file_without_logger_is_a_no_op() {
+    super::attach_log_file(None, "logs");
+}
+
 mod fork_tests;

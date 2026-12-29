@@ -471,7 +471,9 @@ impl Automation {
                     return Err(failed(format!("out already exists ({}); choose a path that does not exist yet", target.to_string_lossy())));
                 }
                 let bytes = self.session.editable_ocr_bytes(id, &pages).map_err(failed)?;
-                write_atomic(&target, &bytes)?;
+                let dir = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+                std::fs::create_dir_all(dir).map_err(failed)?;
+                crate::bates::publish_new(&target, &bytes)?;
                 json!({ "out": target.to_string_lossy(), "review": handle, "words": pages.iter().map(|p| p.words.len()).sum::<usize>() })
             }
             _ => return Err(ToolError::InvalidArgs("output_mode must be searchable or editable".into())),
@@ -573,6 +575,9 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
     }
     groups.into_values().filter(|(count, _)| *count > 1).flat_map(|(_, spellings)| spellings).collect()
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod ocr_option_tests {
