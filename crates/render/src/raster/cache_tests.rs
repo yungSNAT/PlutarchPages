@@ -159,7 +159,7 @@ fn type3_proc_budget_tracks_live_fonts_across_font_cache_eviction() {
     );
     let parsed = HayroPdf::new(bytes).expect("parses");
     let cache = InterpreterCache::new();
-    let render_page = |idx| {
+    let render_page = |idx: usize| {
         let page = &parsed.pages()[idx];
         let initial = page.initial_transform(true).to_kurbo();
         let mut ctx = Context::new(initial, Rect::new(0.0, 0.0, 80.0, 40.0), &cache, page.xref(), InterpreterSettings::default());
