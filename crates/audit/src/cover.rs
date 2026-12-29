@@ -1214,22 +1214,15 @@ pub enum PageImages {
 }
 
 fn strip_union_height(ys: &mut [(f64, f64)], crop_h: f64) -> f64 {
-    if ys.is_empty() {
-        return 0.0;
-    }
     ys.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let (mut cur0, mut cur1) = ys[0];
-    let mut covered_y = 0.0;
-    for &(y0, y1) in &ys[1..] {
-        if y0 > cur1 {
-            covered_y += (cur1 - cur0) / crop_h;
-            cur0 = y0;
-            cur1 = y1;
-        } else if y1 > cur1 {
-            cur1 = y1;
-        }
+    let mut covered = 0.0;
+    let mut top = f64::NEG_INFINITY;
+    for &(y0, y1) in &*ys {
+        let start = y0.max(top);
+        covered += (y1 - start).max(0.0) / crop_h;
+        top = top.max(y1);
     }
-    covered_y + (cur1 - cur0) / crop_h
+    covered
 }
 
 /// Exact union area fraction of finite rectangles clipped to `crop`, normalized by crop width and
@@ -1251,14 +1244,12 @@ fn image_coverage_ratio(crop: [f64; 4], rects: &[[f64; 4]]) -> f64 {
             return 1.0;
         }
         let c = meet(crop, r);
-        if c[2] > c[0] && c[3] > c[1] {
-            xs.push(c[0]);
-            xs.push(c[2]);
-            clipped.push(c);
-        }
-    }
-    if clipped.is_empty() {
-        return 0.0;
+        let x0 = c[0].min(crop[2]);
+        let y0 = c[1].min(crop[3]);
+        let c = [x0, y0, c[2].max(x0), c[3].max(y0)];
+        xs.push(c[0]);
+        xs.push(c[2]);
+        clipped.push(c);
     }
     xs.sort_by(f64::total_cmp);
     xs.dedup();
@@ -1380,5 +1371,45 @@ mod coverage_ratio_tests {
         assert_eq!(image_coverage_ratio(crop, &[[0.0, 0.0, 50.0, 50.0]]), SUBSTANTIAL_IMAGE_RATIO);
         // Huge finite MediaBox must not overflow area to NaN.
         assert_eq!(image_coverage_ratio([0.0, 0.0, 1e155, 1e155], &[[0.0, 0.0, 1e155, 1e155]]), 1.0);
+        // Non-zero origin crop with unsorted disjoint vertical strips, nested overlap, partial
+        // extension after nesting and an outside rect.
+        let shifted = [10.0, 20.0, 110.0, 120.0];
+        let r = image_coverage_ratio(
+            shifted,
+            &[
+                [10.0, 50.0, 110.0, 70.0],
+                [10.0, 55.0, 110.0, 65.0],
+                [10.0, 68.0, 110.0, 75.0],
+                [10.0, 30.0, 110.0, 40.0],
+                [200.0, 200.0, 300.0, 300.0],
+            ],
+        );
+        assert!((r - 0.35).abs() < 1e-12, "shifted={r}");
+        // Two disjoint huge rects far outside a tiny crop must stay clamped and yield 0.0, not NaN.
+        assert_eq!(image_coverage_ratio([0.0, 0.0, 1e-120, 1.0], &[[1e200, 0.0, 1e201, 1.0], [2e200, 0.0, 2e201, 1.0]]), 0.0);
+        assert!((super::strip_union_height(&mut [(50.0, 70.0), (30.0, 40.0)], 100.0) - 0.30).abs() < 1e-12);
+    }
+
+    #[test]
+    fn extend_path_box_tracks_overflow_and_negative_rects() {
+        use pdfcraft_content::{Matrix, ops};
+
+        let run = |src: &[u8], ctm: Matrix| {
+            let mut path_box = None;
+            let mut overflow = false;
+            for op in ops(src) {
+                super::extend_path_box(&op, &ctm, &mut path_box, &mut overflow);
+            }
+            (path_box, overflow)
+        };
+        let id = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(run(b"10 20 m", id), (Some([10.0, 20.0, 10.0, 20.0]), false));
+        assert!(run(b"1e308 10 m", Matrix([10.0, 0.0, 0.0, 1.0, 0.0, 0.0])).1);
+        assert!(run(b"10 1e308 m", Matrix([1.0, 0.0, 0.0, 10.0, 0.0, 0.0])).1);
+        assert_eq!(run(b"10 20 -5 -8 re", id), (Some([5.0, 12.0, 10.0, 20.0]), false));
+        // `Matrix::bbox` uses f64::min/max, which can swallow NaN into finite bounds.
+        assert!(run(b"0 0 10 10 re", Matrix([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0])).1);
+        assert!(run(b"1e308 0 1e308 10 re", Matrix([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])).1);
+        assert!(run(b"0 0 1e200 10 re", Matrix([1e200, 0.0, 0.0, 1.0, 0.0, 0.0])).1);
     }
 }

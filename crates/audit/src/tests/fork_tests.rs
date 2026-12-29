@@ -1368,3 +1368,53 @@ fn mixed_hit_miss_highlight_quads_respect_comparison_bound() {
     assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 218, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
     assert!(crate::audit(&doc, crate::Limits { comparisons: 219, covered_text: usize::MAX }).unwrap().is_empty());
 }
+
+#[test]
+fn cover_image_overflow_clip_and_layer_guards() {
+    use crate::cover::{PageImages, filled_rects};
+    let text = "BT /F1 12 Tf 100 500 Td (Hello) Tj ET";
+    let tiny = "q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let inspect = |res: &str, body: &str, objs: &[String]| {
+        let doc = page_with(res, body, objs);
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        let (_, _, unread, images) = filled_rects(&doc, &page.dict, page.crop(&doc), 0, &[]).unwrap();
+        (unread, images)
+    };
+    let unchecked = |res: &str, body: &str, objs: &[String]| -> usize {
+        let doc = page_with(res, body, objs);
+        let report = crate::audit_document(&doc).unwrap();
+        report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum()
+    };
+
+    // Unmasked tiny image keeps `unread == false`; empty clip (`W n`) and normal clip stay Minor.
+    assert_eq!(inspect(F1, &format!("{tiny}\nW n\n0 0 100 100 re W n\n{text}"), &[]), (false, PageImages::Minor));
+
+    // >256 zero-width and >256 zero-height images must not overflow `page_image_rects`.
+    let im = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "\0");
+    let res_im = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> >>";
+    let zero_w = "q 0 0 0 100 0 0 cm /Im Do Q\n".repeat(260);
+    let zero_h = "q 100 0 0 0 0 0 cm /Im Do Q\n".repeat(260);
+    assert_eq!(inspect(res_im, &format!("{tiny}\n{zero_w}{zero_h}{text}"), &[im]), (false, PageImages::Minor));
+
+    // `cm` overflow fails closed on layer 0, but stays Minor when inside an annotation appearance (layer 1).
+    let cm_overflow = "q 1e200 0 0 1e200 0 0 cm 1e200 0 0 1e200 0 0 cm Q";
+    assert_eq!(inspect(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), (false, PageImages::Substantial));
+    assert_eq!(unchecked(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), 1);
+    let ap_cm = appearance("0 0 100 100", cm_overflow);
+    let annot = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>".to_string();
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_cm, annot.clone()]), 0);
+
+    // Normal Form XObject stays Minor; finite CTM * BBox overflowing to infinity fails closed on layer 0 only.
+    let ok_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50]", "");
+    let res_fm = "/Resources << /Font << /F1 5 0 R >> /XObject << /Fm 6 0 R >> >>";
+    assert_eq!(inspect(res_fm, &format!("{tiny}\nq /Fm Do Q\n{text}"), &[ok_form]), (false, PageImages::Minor));
+    let huge_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 1e200 1e200]", "");
+    assert_eq!(
+        inspect(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)),
+        (false, PageImages::Substantial)
+    );
+    assert_eq!(unchecked(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)), 1);
+    let ap_fm =
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm 8 0 R >> >>", "q 1e200 0 0 1e200 0 0 cm /Fm Do Q");
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_fm, annot, huge_form]), 0);
+}
