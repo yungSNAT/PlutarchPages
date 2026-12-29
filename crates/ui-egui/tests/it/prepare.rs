@@ -623,6 +623,9 @@ fn appearance_tab_restyles_the_field() {
     assert!(h.output().shapes.iter().all(|shape| no_grid_id_warning(&shape.shape)), "palette grids must not share an ID");
     let before = h.state().field_props.as_ref().unwrap().look.unwrap();
     assert_eq!(h.get_all_by_label("No color").count(), 2);
+    for row in ["Border Color:", "Fill Color:"] {
+        h.get_by_role_and_label(Role::Group, row);
+    }
     h.get_all_by_label("No color").next().unwrap().click();
     h.run_steps(2);
     let border = h.state().field_props.as_ref().unwrap().look.as_ref().unwrap().border;

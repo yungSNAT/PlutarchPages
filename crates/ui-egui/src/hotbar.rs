@@ -904,7 +904,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, area: Rect, page_left: Option<f32>, ui
                             .hint_text(tl!("Search all tools…"))
                             .frame(egui::Frame::NONE)
                             .desired_width(ui.available_width()),
-                    );
+                    )
+                    .accessible_name(tl!("Search all tools…"));
                 });
             });
 

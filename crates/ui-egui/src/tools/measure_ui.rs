@@ -576,7 +576,11 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             .accessible_name(tl!("Common scales"));
     });
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut state.drawing_points).range(0.000001..=1e9)).accessible_name(tl!("Distance on the page"));
+        ui.add(egui::DragValue::new(&mut state.drawing_points).range(0.000001..=1e9)).accessible_name(format!(
+            "{}: {}",
+            tl!("Page"),
+            tl!("Distance")
+        ));
         let page_unit = page_unit_of(state.page_unit, &state.unit, units);
         craft_ui::ComboBox::from_id_salt("measure-page-unit")
             .selected_text(page_unit.label())
@@ -589,9 +593,13 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 }
             })
             .response
-            .accessible_name(tl!("Unit on the page"));
+            .accessible_name(format!("{}: {}", tl!("Page"), tl!("Unit")));
         ui.label("=");
-        ui.add(egui::DragValue::new(&mut state.real_distance).range(0.000001..=1e12)).accessible_name(tl!("Distance"));
+        ui.add(egui::DragValue::new(&mut state.real_distance).range(0.000001..=1e12)).accessible_name(format!(
+            "{} ({})",
+            tl!("Distance"),
+            state.unit
+        ));
     });
     ui.horizontal(|ui| {
         let unit = ui.label(tl!("Unit"));

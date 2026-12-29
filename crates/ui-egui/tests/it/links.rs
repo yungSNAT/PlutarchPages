@@ -94,6 +94,11 @@ fn about_dialog_has_contributors_and_models_tabs() {
     settled(&mut h, "PRs");
     settled(&mut h, "Display name").click();
     settled(&mut h, "Brandon Thomas");
+    // The button that reverses the order says which one is in force.
+    let orders = ["Reverse the order: Ascending", "Reverse the order: Descending"];
+    let now = orders.iter().position(|name| h.query_by_label(name).is_some()).expect("the order in force");
+    settled(&mut h, orders[now]).click();
+    settled(&mut h, orders[1 - now]);
     settled(&mut h, "Models").click();
     h.run_steps(4);
     assert!(h.query_all_by_label("Anthropic").count() >= 1);

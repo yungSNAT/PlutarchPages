@@ -256,7 +256,8 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
             .response
             .labelled_by(name.id);
         let reverse = crate::i18n::t("Reverse the order");
-        if ui.button(if v.ascending { "▲" } else { "▼" }).accessible_name(reverse).on_hover_text(reverse).clicked() {
+        let order = crate::i18n::t(if v.ascending { "Ascending" } else { "Descending" });
+        if ui.button(if v.ascending { "▲" } else { "▼" }).accessible_name(format!("{reverse}: {order}")).on_hover_text(reverse).clicked() {
             v.ascending = !v.ascending;
         }
         ui.separator();

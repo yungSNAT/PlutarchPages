@@ -139,6 +139,18 @@ fn visiting_shared_property_tabs_without_changes_does_not_dirty_the_document() {
     assert!(doc(&h).can_undo().is_none());
 }
 
+/// Both colour rows offer 'No color' and the same swatches: the group around them says which is which.
+#[test]
+fn shared_colour_rows_say_which_colour_they_set() {
+    let mut h = harness();
+    select(&mut h, &["alpha", "beta"]);
+    h.get_by_label("Appearance").click();
+    h.run_steps(4);
+    for row in ["Border Color:", "Fill Color:"] {
+        h.get_by_role_and_label(egui::accesskit::Role::Group, row);
+    }
+}
+
 #[test]
 fn cancelling_shared_properties_discards_only_the_draft() {
     let mut h = harness();

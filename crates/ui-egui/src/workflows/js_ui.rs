@@ -464,6 +464,7 @@ pub(crate) fn console_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens)
             .hint_text(tl!("JavaScript, e.g. getField(\"total\").value"))
             .id_salt("js-console-input"),
     );
+    let input = input.accessible_name(tl!("JavaScript"));
     let run_key = input.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
     ui.add_space(8.0);
     match buttons(ui, "Run", &["Close", "Clear"]).as_deref() {

@@ -277,7 +277,8 @@ const BOX_NAMES: [&str; 6] =
 /// linear light.
 fn color_button(ui: &mut egui::Ui, c: &mut [f64; 3]) {
     let mut srgb = rgb32(*c);
-    if egui::color_picker::color_edit_button_srgba(ui, &mut srgb, egui::color_picker::Alpha::Opaque).changed() {
+    let button = egui::color_picker::color_edit_button_srgba(ui, &mut srgb, egui::color_picker::Alpha::Opaque);
+    if button.accessible_name(tl!("Color")).changed() {
         *c = [srgb.r(), srgb.g(), srgb.b()].map(|v| f64::from(v) / 255.0);
     }
 }
@@ -497,7 +498,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
             // In a narrow window the margins, and below the date, have rows of their own.
             let one_row = widgets::dialog_fits(ui.ctx(), 830.0);
             let mut margins = |ui: &mut egui::Ui| {
-                ui.label(format!("{} ({})", tl!("Margins"), units.label()));
+                let group = ui.label(format!("{} ({})", tl!("Margins"), units.label()));
                 let per = units.per_point();
                 for (label, k) in [(tl!("Top"), 0), (tl!("Bottom"), 1), (tl!("Left"), 2), (tl!("Right"), 3)] {
                     let label = ui.label(label);
@@ -506,6 +507,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                     let max = 720.0 * per;
                     if ui
                         .add(egui::DragValue::new(&mut v).range(0.0..=max).speed(units.speed()).max_decimals(units.decimals()))
+                        .labelled_by(group.id)
                         .labelled_by(label.id)
                         .changed()
                     {
@@ -586,7 +588,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                         }
                     })
                     .response
-                    .accessible_name(tl!("Page number format"));
+                    .accessible_name(format!("{}: {}", tl!("Page number"), tl!("Format")));
                 if ui.button(tl!("Insert Page Number")).clicked() {
                     insert = Some(PAGE_FORMATS[d.page_format]);
                 }

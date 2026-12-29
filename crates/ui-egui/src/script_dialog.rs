@@ -218,16 +218,14 @@ impl PdfCraftApp {
                         if *password {
                             ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
                         }
-                        if !title.is_empty() {
-                            ui.label(title);
-                        }
                         // The box is named by the nearest of these that has words.
-                        let asked = ui.label(question);
-                        let mut name = if question.trim().is_empty() { heading.id } else { asked.id };
-                        if !label.is_empty() {
-                            let label_id = ui.label(label).id;
-                            if !label.trim().is_empty() {
-                                name = label_id;
+                        let mut name = heading.id;
+                        for (text, always) in [(title, false), (question, true), (label, false)] {
+                            if always || !text.is_empty() {
+                                let shown = ui.label(text);
+                                if !text.trim().is_empty() {
+                                    name = shown.id;
+                                }
                             }
                         }
                         let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096)).labelled_by(name);

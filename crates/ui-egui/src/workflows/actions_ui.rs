@@ -358,7 +358,7 @@ fn edit_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
                 }
             })
             .response
-            .accessible_name(tl!("Step to add"));
+            .accessible_name(tl!("Add Step"));
         if ui.button(tl!("Add Step")).clicked() {
             a.steps.push(all[(*add).min(all.len() - 1)].clone());
         }

@@ -233,10 +233,12 @@ fn table_body(ui: &mut egui::Ui, context: TableBody<'_>) {
                             // The range field and how many pages it takes.
                             SortKey::Pages => {
                                 crate::widgets::begin_dialog(ui);
-                                let edit = ui.add_enabled(
-                                    f.problem.is_none(),
-                                    crate::widgets::line(&mut f.range).frame(egui::Frame::NONE).hint_text(tl!("All pages")).desired_width(88.0),
-                                );
+                                let edit = ui
+                                    .add_enabled(
+                                        f.problem.is_none(),
+                                        crate::widgets::line(&mut f.range).frame(egui::Frame::NONE).hint_text(tl!("All pages")).desired_width(88.0),
+                                    )
+                                    .accessible_name(format!("{}: {}", f.name, tl!("Pages")));
                                 // A visible field on plain and striped rows alike; red when the range is wrong.
                                 let border = if check.is_err() { Stroke::new(1.5, ERROR) } else { Stroke::new(1.0, t.border) };
                                 ui.painter().rect_stroke(edit.rect, CornerRadius::same(4), border, egui::StrokeKind::Inside);

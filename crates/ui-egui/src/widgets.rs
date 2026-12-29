@@ -140,6 +140,15 @@ pub fn show_modal_sized<R>(ctx: &egui::Context, id: &str, remeasure: bool, conte
     })
 }
 
+/// Say that the controls in `ui` belong to the label `label`, for controls whose own names repeat
+/// from row to row, such as swatches.
+pub fn group_labelled_by(ui: &egui::Ui, label: egui::Id) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::accesskit::Role::Group);
+        node.push_labelled_by(label.accesskit_id());
+    });
+}
+
 /// Outlined controls at a shared 30-point height, with a focus stroke and 4-point corners.
 ///
 /// Dialog fills match the theme's field colour, so combo boxes and number fields need the border
