@@ -13,7 +13,6 @@ pub(crate) struct Pending {
     text: String,
     focus: bool,
     started: Instant,
-    zoom: f32,
     page: usize,
     serial: u32,
 }
@@ -90,8 +89,7 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom as f64 * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending =
-                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), zoom, page, serial: 0 })
+                self.script_pending = Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), page, serial: 0 })
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -106,7 +104,9 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom == pending.zoom && v.current == pending.page);
+            // Not the zoom, which a fit mode changes when the window is resized. A script that reads
+            // `this.zoom` sees the value from when it started.
+            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.current == pending.page);
         if !current {
             self.session.discard_javascript(&pending.run);
             return;
@@ -342,7 +342,7 @@ mod review13_ui_tests {
             if timeout {
                 app.script_pending.as_mut().unwrap().started = Instant::now() - Duration::from_secs(if prompt { 301 } else { 11 });
             } else {
-                app.views.iter_mut().find(|v| v.id == id).unwrap().zoom += 1.0;
+                app.views.iter_mut().find(|v| v.id == id).unwrap().current = 1;
             }
             app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());

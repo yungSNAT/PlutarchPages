@@ -30,9 +30,14 @@ fn dialog_room(ctx: &egui::Context) -> egui::Vec2 {
     (ctx.content_rect().size() - dialog_pad(ctx).sum() - egui::Vec2::splat(2.0 * DIALOG_GAP)).max(egui::Vec2::ZERO)
 }
 
+/// `width`, or as much of it as the window has room for inside a dialog.
+pub fn dialog_width_within(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(dialog_room(ctx).x)
+}
+
 /// Make a dialog `width` wide, or as wide as the window has room for.
 pub fn dialog_width(ui: &mut egui::Ui, width: f32) {
-    ui.set_width(width.min(dialog_room(ui.ctx()).x));
+    ui.set_width(dialog_width_within(ui.ctx(), width));
 }
 
 fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
@@ -59,6 +64,12 @@ pub fn dialog_fits(ctx: &egui::Context, width: f32) -> bool {
 /// without room for them.
 pub fn dialog_columns<R>(ui: &mut egui::Ui, width: f32, columns: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     if dialog_fits(ui.ctx(), width) { ui.horizontal_top(columns) } else { ui.vertical(columns) }
+}
+
+/// Lay out a row of a dialog `width` wide, or, in a window without room for that dialog, put each
+/// widget of the row on a line of its own.
+pub fn dialog_row<R>(ui: &mut egui::Ui, width: f32, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if dialog_fits(ui.ctx(), width) { ui.horizontal(row) } else { ui.vertical(row) }
 }
 
 /// Show the contents of the modal `id`, scrolling what the window has no room for, so that every

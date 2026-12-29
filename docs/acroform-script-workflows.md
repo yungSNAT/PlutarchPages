@@ -69,8 +69,8 @@ document shortcuts and page input while a prompt is visible. Idle prompt polling
 one-second repaint interval; replying wakes the UI immediately and worker polling remains 16 ms. A reply resumes the same
 invocation, without replaying the script or its side effects.
 
-An explicit button captures document identity, generation and view geometry. Closing/switching
-the document, editing it, disabling scripts or changing the relevant view discards a stale
+An explicit button captures document identity, generation and page. Closing/switching
+the document, editing it, disabling scripts or changing the page discards a stale
 completion and invalidates the old runtime. A reply is checked against an enabled menu leaf
 and its enabled ancestors; invented/disabled return values fail with a script error. Prompts
 have at most 1,024 entries, 16 submenu levels, 4,096-byte strings and 32 calls per invocation.

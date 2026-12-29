@@ -201,13 +201,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                 ui.end_row();
             });
         });
-        ui.add_space(16.0);
+        // In a narrow window the preview gives up the room around its page.
+        let (gap, width) = if widgets::dialog_fits(ui.ctx(), 460.0) { (16.0, 200.0) } else { (8.0, 182.0) };
+        ui.add_space(gap);
         // Preview: the media box and the new box, to scale.
         if let Some(b) = boxes.get(current) {
             let m = b[0];
             let (w, h) = ((m[2] - m[0]).max(1.0), (m[3] - m[1]).max(1.0));
             let s = (180.0 / w.max(h)) as f32;
-            let (r, _) = ui.allocate_exact_size(vec2(200.0, 200.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(width, 200.0), egui::Sense::hover());
             let page = Rect::from_center_size(r.center(), vec2(w as f32 * s, h as f32 * s));
             ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::WHITE);
             ui.painter().rect_stroke(page, CornerRadius::ZERO, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);

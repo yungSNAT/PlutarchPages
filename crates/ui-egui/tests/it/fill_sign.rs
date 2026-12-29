@@ -1959,6 +1959,23 @@ fn assert_clean_signature(image: &pdfcraft_engine::SignatureImage) {
     assert!(rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 0).count() > rgba.len() / 8, "the paper is transparent");
 }
 
+/// The photo and the signature found in it fit the smallest window.
+#[test]
+fn a_scanned_signature_fits_the_smallest_window() {
+    let path = signature_photo("small-window");
+    let mut h = harness();
+    h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+    h.state_mut().execute("sign.fill.signature");
+    h.state_mut().signature_draft.scan_mode = true;
+    h.run_steps(4);
+    choose_photo(&mut h, &path);
+    std::fs::remove_file(path).ok();
+    assert!(h.state().signature_draft.image.is_some(), "the signature is found and shown");
+    h.run_steps(3);
+    let hidden = crate::commands::hidden_width(&h);
+    assert!(hidden <= 0.5, "the Scan tab scrolls sideways by {hidden}");
+}
+
 #[test]
 fn scanned_signatures_are_framed_cleaned_adjusted_placed_and_remembered() {
     let _gpu = gpu();
