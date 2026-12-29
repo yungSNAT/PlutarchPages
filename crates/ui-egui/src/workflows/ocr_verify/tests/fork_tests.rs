@@ -191,7 +191,8 @@ fn the_screen_rests_once_the_legend_is_measured() {
     }
 }
 
-/// A failed run's message is drawn in the danger colour, any other in the muted one.
+/// A failed run's message is drawn in the danger colour, any other in the muted one. The light
+/// theme draws both alike, so this looks at the dark one.
 #[test]
 fn only_an_error_message_is_drawn_as_one() {
     const MESSAGE: &str = "The page stays as it was";
@@ -205,7 +206,10 @@ fn only_an_error_message_is_drawn_as_one() {
             _ => None,
         })
     };
+    crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
+    h.run_steps(1);
     let t = Tokens::get(&h.ctx);
+    assert_ne!(t.text_muted, t.danger);
     assert_eq!(colour(&h), Some(t.text_muted));
     h.state_mut().ocr_verify.phase = Phase::RecoverableError;
     h.run_steps(1);
