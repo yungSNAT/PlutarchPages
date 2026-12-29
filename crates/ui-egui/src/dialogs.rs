@@ -1490,7 +1490,7 @@ fn dialog_signature(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending)
 
 /// `Dialog::Preferences` content. Returns `false` when it has its own buttons and no footer is wanted.
 fn dialog_preferences(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending) -> bool {
-    widgets::dialog_width(ui, 610.0);
+    widgets::dialog_width(ui, preferences::PREFERENCES_WIDTH);
     let t = Tokens::get(ui.ctx());
     preferences::preferences_header(ui, &t);
     ui.add_space(10.0);
@@ -1670,8 +1670,10 @@ fn dialog_shortcuts(ui: &mut egui::Ui) -> bool {
     ] {
         rows.push((k, v));
     }
+    // In a narrow window both columns wrap.
+    let column = if widgets::dialog_fits(ui.ctx(), 560.0) { f32::INFINITY } else { 200.0 };
     egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-        egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+        egui::Grid::new("keys").num_columns(2).max_col_width(column).spacing([24.0, 6.0]).show(ui, |ui| {
             for (k, v) in &rows {
                 ui.label(egui::RichText::new(k).font(egui::FontId::monospace(12.5)));
                 ui.label(v);

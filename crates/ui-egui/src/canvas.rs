@@ -2326,11 +2326,24 @@ fn draw_pages(
 }
 
 /// A zoom the fit mode changed keeps the page at the top of the view in place, or, just after a
-/// find step, the match in the middle of the view (`avail` is the view's size).
-fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old_zoom: f32) {
+/// find step, the match in the middle of the view (`avail` is the view's size). Whilst a script's
+/// question waits (`asking`), a new zoom or height keeps the current page current: the question
+/// goes away with its page, which a resize must not change.
+fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old: (f32, f32), asking: bool) {
     let avail_width = avail.x;
-    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (view.zoom - old_zoom).abs() > 1e-4 {
+    let (old_zoom, old_height) = old;
+    let zoomed = (view.zoom - old_zoom).abs() > 1e-4;
+    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (zoomed || asking && avail.y != old_height) {
         let prev_viewport = view.viewport_screen;
+        if asking && let Some((page, r)) = view.screen_rects.iter().find(|(p, _)| *p == view.current) {
+            // The page's point nearest the middle of the view goes to the middle, or the nearest to it
+            // that shows the page whole or fills the view with it: either keeps the page current,
+            // whatever shows above, below or beside it.
+            let f = (r.clamp(prev_viewport.center()) - r.min) / r.size().max(Vec2::splat(1.0));
+            let half = (avail.y / 2.0 / (r.height() * view.zoom / old_zoom)).min(0.5);
+            view.zoom_anchor = Some((*page, f.x, f.y.clamp(half, 1.0 - half), avail / 2.0));
+            return;
+        }
         let top_y = prev_viewport.min.y;
         let anchor = view
             .screen_rects
@@ -3355,11 +3368,15 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     }
 
     let avail = ui.available_rect_before_wrap();
+    let old = (view.zoom, view.viewport_h);
     view.viewport_w = avail.width();
     view.viewport_h = avail.height();
-    let old_zoom = view.zoom;
     view.fit_zoom(info);
-    anchor_zoom_change(view, avail.size(), old_zoom);
+    #[cfg(not(target_arch = "wasm32"))]
+    let asking = app.script_pending.as_ref().is_some_and(|p| p.asks_from(view.view_key()));
+    #[cfg(target_arch = "wasm32")]
+    let asking = false;
+    anchor_zoom_change(view, avail.size(), old, asking);
 
     // Pinch / ctrl+scroll zoom, anchored on the current page.
     let zoom_delta = crate::motion::zoom_delta(ui.ctx());

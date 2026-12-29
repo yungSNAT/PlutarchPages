@@ -72,7 +72,7 @@ fn wait(h: &mut Harness<'static, PdfCraftApp>, what: &str, ready: impl Fn(&PdfCr
 }
 
 /// A press and release at `at` (a click on the page area).
-fn click_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
+pub(crate) fn click_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
@@ -82,6 +82,11 @@ fn click_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2) {
 
 fn drag_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str, to: egui::Pos2) {
     let from = h.get_by_role_and_label(Role::Tab, name).rect().center();
+    drag(h, from, to);
+}
+
+/// A press at `from`, a move to `to` over several frames, and a release there.
+pub(crate) fn drag(h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2, to: egui::Pos2) {
     h.event(egui::Event::PointerMoved(from));
     h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
     h.run_steps(1);
