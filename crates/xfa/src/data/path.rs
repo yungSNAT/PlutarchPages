@@ -282,6 +282,16 @@ mod cov_tests {
         let deep = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH + 2), "</a>".repeat(MAX_XML_DEPTH + 2));
         assert!(parse_datasets(&deep).is_none());
         assert!(parse_datasets_packet(&deep).is_err());
+        let at_limit = format!("{}{}", "<a>".repeat(MAX_XML_DEPTH), "</a>".repeat(MAX_XML_DEPTH));
+        assert_eq!(parse_datasets_packet(&at_limit), Ok(None));
+        // Non-datasets elements in XFA_DATA_NS and non-XFA datasets decoys are skipped for the XFA datasets element.
+        let ns_mix = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+            <xfa:other><data><pin>wrong1</pin></data></xfa:other>
+            <datasets xmlns="urn:other"><data><pin>wrong2</pin></data></datasets>
+            <xfa:datasets><xfa:data><pin>right</pin></xfa:data></xfa:datasets>
+        </xdp:xdp>"#;
+        let parsed = parse_datasets_packet(ns_mix).unwrap().unwrap();
+        assert_eq!(parsed.value_at(&[("pin".into(), 0)]).as_deref(), Some("right"));
         assert!(parse_datasets_packet("<datasets><data>").is_err());
         assert_eq!(parse_datasets_packet("<template/>"), Ok(None));
         assert_eq!(parse_datasets_packet("<datasets/>"), Ok(None));

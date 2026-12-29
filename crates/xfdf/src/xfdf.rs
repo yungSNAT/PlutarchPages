@@ -1690,12 +1690,30 @@ mod cov_tests {
             import_xfdf_with(&mut doc, pop_xml, Some(0), None, Some([f64::MAX, 0.0]), super::super::appearance::MAX_IMPORT_APPEARANCE_BYTES, true)
                 .unwrap();
         assert_eq!(rep.comments, 1);
+        let shifted_xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+            <text page="0" name="ok-pop" rect="0,0,10,10"><popup rect="1,2,3,4" open="yes"/></text>
+        </annots></xfdf>"#;
+        assert_eq!(
+            import_xfdf_with(&mut doc, shifted_xml, Some(0), None, Some([10.0, 20.0]), super::super::appearance::MAX_IMPORT_APPEARANCE_BYTES, true)
+                .unwrap()
+                .comments,
+            1
+        );
         let page_obj = doc.get(page);
         let annots = page_obj.as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap();
-        assert!(
-            annots.iter().filter_map(Object::as_ref).all(|r| doc.get(r).as_dict().and_then(|d| d.name(b"Subtype")) != Some(b"Popup")),
-            "overflowed popup rect must not be written"
-        );
+        let popups: Vec<Vec<f64>> = annots
+            .iter()
+            .filter_map(Object::as_ref)
+            .filter_map(|r| {
+                let obj = doc.get(r);
+                let d = obj.as_dict()?;
+                if d.name(b"Subtype") != Some(b"Popup") {
+                    return None;
+                }
+                Some(d.get(b"Rect")?.as_array()?.iter().filter_map(Object::as_f64).collect())
+            })
+            .collect();
+        assert_eq!(popups, vec![vec![11.0, 22.0, 13.0, 24.0]], "only the finite shifted popup rect must be written");
         let ink = doc.get(find_by_name(&doc, "nan-ink").unwrap()).as_dict().unwrap().clone();
         let strokes = ink.get(b"InkList").and_then(Object::as_array).cloned().unwrap_or_default();
         assert_eq!(strokes.len(), 1);
