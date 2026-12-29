@@ -756,8 +756,11 @@ fn uses_device_colour(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
             && let Object::Stream(s) = &**o
             && (referenced.contains(r) || is_content(&s.dict))
         {
-            match budget.decode_within(s, MAX_STREAM_DECODED) {
-                Ok(data) => {
+            match budget.decode_with_damage(doc, s, MAX_STREAM_DECODED) {
+                Ok((data, damaged)) => {
+                    if damaged {
+                        used.incomplete = true;
+                    }
                     let _ = content_colour(&data, &mut used);
                 }
                 // Not read: it may draw in a device space nothing above saw.

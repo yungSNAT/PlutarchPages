@@ -753,12 +753,19 @@ impl<'a> Inspector<'a> {
         }
         // Non-terminal: has kids that are fields (they carry /T). Widgets-only kids are terminal.
         // An indirect `/Kids` array shared across fields is read once so it is not cloned repeatedly,
-        // and recorded only after the field fits the text budget so rejected fields cannot poison it.
+        // recorded only after the field fits the text budget and below the depth limit so rejected
+        // or depth-capped fields cannot poison a shallower reference to the same array.
         let mut kids: Vec<Object> = match d.get(b"Kids") {
-            Ok(kids_obj) if self.resolved_id(kids_obj).is_none_or(|id| walk.seen_kids.insert(id)) => match self.resolve(kids_obj) {
-                Object::Array(k) => k.clone(),
-                _ => Vec::new(),
-            },
+            Ok(kids_obj)
+                if self.resolved_id(kids_obj).is_none_or(|id| {
+                    if depth < 32 { walk.seen_kids.insert(id) } else { !walk.seen_kids.contains(&id) && walk.seen_kids_at_cap.insert(id) }
+                }) =>
+            {
+                match self.resolve(kids_obj) {
+                    Object::Array(k) => k.clone(),
+                    _ => Vec::new(),
+                }
+            }
             _ => Vec::new(),
         };
         let ft = self.name(d, b"FT").or(parent_ft);
@@ -1005,6 +1012,7 @@ pub(super) struct FieldWalk {
     pub(super) seen: HashSet<ObjectId>,
     pub(super) roots: HashSet<ObjectId>,
     seen_kids: HashSet<ObjectId>,
+    seen_kids_at_cap: HashSet<ObjectId>,
     qualified_names: HashMap<ObjectId, Option<std::rc::Rc<str>>>,
     path: Vec<ObjectId>,
 }

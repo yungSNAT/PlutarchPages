@@ -3174,6 +3174,28 @@ mod javascript_links_tests {
         assert!(inspector.name_tree(&node, &mut NameTreeSeen::default(), 33, &mut 10usize).is_empty());
         assert!(inspector.name_tree(&node, &mut NameTreeSeen::default(), 0, &mut 0usize).is_empty());
     }
+
+    #[test]
+    fn shared_kids_at_depth_cap_do_not_poison_shallower_field() {
+        let mut doc = Document::with_version("1.7");
+        let leaf = doc.add_object(dictionary! {
+            "T" => Object::string_literal("leaf"),
+            "FT" => "Tx",
+        });
+        let shared_kids = doc.add_object(Object::Array(vec![Object::Reference(leaf)]));
+        let p1 = Object::Reference(doc.add_object(dictionary! { "T" => Object::string_literal("p1"), "Kids" => Object::Reference(shared_kids) }));
+        let p2 = Object::Reference(doc.add_object(dictionary! { "T" => Object::string_literal("p2"), "Kids" => Object::Reference(shared_kids) }));
+        let p0 = Object::Reference(doc.add_object(dictionary! { "T" => Object::string_literal("p0"), "Kids" => Object::Reference(shared_kids) }));
+        let inspector = Inspector::new(&doc);
+        let mut walk = annotations::FieldWalk::default();
+        let mut out = Vec::new();
+        inspector.field(&p1, None, &mut out, &mut walk, 32);
+        inspector.field(&p2, None, &mut out, &mut walk, 32);
+        assert!(out.is_empty());
+        inspector.field(&p0, None, &mut out, &mut walk, 0);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "leaf");
+    }
 }
 
 mod fork_tests;

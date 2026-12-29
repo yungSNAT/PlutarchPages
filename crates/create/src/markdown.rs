@@ -185,6 +185,8 @@ fn blocks(text: &str) -> Vec<Block> {
                     let Some((_, row, cell)) = st.table.as_mut() else { continue };
                     if row.len() < MAX_COLUMNS {
                         row.push(std::mem::take(cell));
+                    } else {
+                        cell.clear();
                     }
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {

@@ -410,10 +410,13 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
         let mut joined = Vec::new();
         for r in streams {
             if let Object::Stream(s) = &*doc.get(*r) {
-                let Ok(data) = budget.decode_within(s, crate::MAX_STREAM_DECODED.saturating_sub(joined.len())) else {
+                let Ok((data, damaged)) = budget.decode_with_damage(doc, s, crate::MAX_STREAM_DECODED.saturating_sub(joined.len())) else {
                     incomplete = true;
                     return false;
                 };
+                if damaged {
+                    incomplete = true;
+                }
                 if joined.is_empty() {
                     joined = data;
                 } else {
@@ -438,7 +441,11 @@ pub(super) fn paints_initial_gray(doc: &Document, objs: &[(ObjRef, std::sync::Ar
 /// Decodes each content stream in `under`, collecting uncovered device colour, inline-image 6.2.4
 /// violations and the Defaults common to every content stream that draws and may fall back to a
 /// page's resources.
-fn scan_content(objs: &[(ObjRef, std::sync::Arc<Object>)], under: &HashMap<ObjRef, (Defaults, bool)>) -> (crate::DeviceColour, Inline, Defaults) {
+fn scan_content(
+    doc: &Document,
+    objs: &[(ObjRef, std::sync::Arc<Object>)],
+    under: &HashMap<ObjRef, (Defaults, bool)>,
+) -> (crate::DeviceColour, Inline, Defaults) {
     let mut out = crate::DeviceColour::default();
     let mut fallback = Defaults::ALL;
     let mut budget = pdfcraft_cos::DecodeBudget::new(crate::MAX_COLOUR_DECODED, usize::MAX);
@@ -448,8 +455,11 @@ fn scan_content(objs: &[(ObjRef, std::sync::Arc<Object>)], under: &HashMap<ObjRe
             && let Object::Stream(s) = &**o
         {
             let mut used = crate::DeviceColour::default();
-            let draws = match budget.decode_within(s, crate::MAX_STREAM_DECODED) {
-                Ok(data) => {
+            let draws = match budget.decode_with_damage(doc, s, crate::MAX_STREAM_DECODED) {
+                Ok((data, damaged)) => {
+                    if damaged {
+                        out.incomplete = true;
+                    }
                     let _ = crate::content_colour(&data, &mut used);
                     inline_images(&data, &mut inline) && falls_back
                 }
@@ -554,7 +564,7 @@ pub(super) fn uncovered_device_colour(doc: &Document, objs: &[(ObjRef, std::sync
     let (under, named, page_objs) = collect_content_defaults(doc, objs, pages);
     let (named, on_pages, page_resources) = named.finish(doc);
     let everywhere = under.values().map(|(d, _)| *d).reduce(Defaults::and).unwrap_or(Defaults::NONE);
-    let (mut out, inline, fallback) = scan_content(objs, &under);
+    let (mut out, inline, fallback) = scan_content(doc, objs, &under);
     let mut res_spaces = ResourceSpaces::default();
     for (r, o) in objs {
         let Some(d) = crate::dict_of(o) else { continue };
@@ -721,5 +731,21 @@ mod tests {
         assert_eq!(paints_initial_gray(&doc_large, &objs, &pdfcraft_model::pages(&doc_large)), None);
         let doc_over = make_page_doc(vec![spaces(crate::MAX_STREAM_DECODED + 1)]);
         assert!(crate::uses_device_colour(&doc_over, &crate::objects(&doc_over)).incomplete);
+
+        // A partially decoded (damaged Flate) stream marks colour inspection incomplete in every path.
+        let mut payload = b"0 0 m\n% ".to_vec();
+        payload.extend((0..20_000u32).map(|i| b'a' + (((i % 23) ^ (i / 257)) % 26) as u8));
+        let full = Stream::flate(Dict::new(), &payload);
+        let mut raw = full.raw.to_vec();
+        raw.truncate(raw.len() / 2);
+        let damaged = Stream::from_raw(full.dict, raw);
+        let doc_damaged = make_page_doc(vec![damaged.clone()]);
+        let mut probe = pdfcraft_cos::DecodeBudget::new(crate::MAX_COLOUR_DECODED, 0);
+        assert!(matches!(probe.decode_with_damage(&doc_damaged, &damaged, crate::MAX_STREAM_DECODED), Ok((_, true))));
+        let objs = crate::objects(&doc_damaged);
+        let pages = pdfcraft_model::pages(&doc_damaged);
+        assert_eq!(paints_initial_gray(&doc_damaged, &objs, &pages), None);
+        assert!(crate::uses_device_colour(&doc_damaged, &objs).incomplete);
+        assert!(uncovered_device_colour(&doc_damaged, &objs, &pages).0.incomplete);
     }
 }
