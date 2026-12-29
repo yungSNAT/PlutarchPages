@@ -415,7 +415,7 @@ pub(crate) fn border_colour_button(ui: &mut egui::Ui, current: Option<Rgb>, text
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Border colour")));
     let resp = resp.on_hover_text(tl!("Border colour"));
     let mut picked = None;
-    egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.label(egui::RichText::new(tl!("Border colour")).font(theme::semibold(12.0)));
         if ui.add(egui::Button::new(tl!("Same as text")).selected(current.is_none())).clicked() {
             picked = Some(None);

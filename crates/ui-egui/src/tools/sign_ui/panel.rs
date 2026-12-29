@@ -262,7 +262,7 @@ pub(crate) fn cert_viewer(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Cert
     ui.add_space(8.0);
     let mut action = None;
     v.selected = v.selected.min(v.chain.len().saturating_sub(1));
-    ui.horizontal_top(|ui| {
+    crate::widgets::dialog_columns(ui, 700.0, |ui| {
         // The chain, root at the top (as Acrobat shows it).
         ui.vertical(|ui| {
             ui.set_width(200.0);
@@ -278,7 +278,7 @@ pub(crate) fn cert_viewer(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Cert
         });
         ui.add_space(16.0);
         ui.vertical(|ui| {
-            ui.set_width(440.0);
+            crate::widgets::dialog_width(ui, 440.0);
             let Some(c) = v.chain.get(v.selected).cloned() else { return };
             ui.horizontal(|ui| {
                 for (tab, label) in [(CertTab::Summary, tl!("Summary")), (CertTab::Details, tl!("Details")), (CertTab::Trust, tl!("Trust"))] {

@@ -120,7 +120,7 @@ fn printer_picker(ui: &mut egui::Ui, d: &mut PrintDraft) -> egui::Response {
     let height = 420.0_f32.min(screen.height() * 0.6);
     let response = craft_ui::ComboBox::from_id_salt("printer")
         .selected_text(&shown)
-        .width(260.0)
+        .width(if widgets::dialog_fits(ui.ctx(), 470.0) { 260.0 } else { 220.0 })
         .truncate()
         .height(height)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -198,7 +198,7 @@ pub(crate) fn body(
     labels: &[String],
     thumb: &mut dyn FnMut(usize) -> Option<egui::TextureId>,
 ) -> (bool, bool) {
-    ui.set_width(820.0);
+    crate::widgets::dialog_width(ui, 820.0);
     ui.label(egui::RichText::new(tl!("Print")).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     let settings = d.settings(sizes.len(), labels);
@@ -221,10 +221,10 @@ pub(crate) fn body(
     // offers less, which would size this area by the dialog shown before. `auto_shrink` still
     // shrinks it to contents that fit.
     egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-    ui.horizontal_top(|ui| {
+    crate::widgets::dialog_columns(ui, 820.0, |ui| {
         // Settings.
         ui.vertical(|ui| {
-            ui.set_width(470.0);
+            crate::widgets::dialog_width(ui, 470.0);
             egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
@@ -314,10 +314,15 @@ pub(crate) fn body(
                 let before = d.paper;
                 let mut paper_clicked = false;
                 let detecting = d.papers_loading();
+                // Room for the buttons beside it in a narrow window, where the list itself says that
+                // the papers are still being read.
+                let wide = crate::widgets::dialog_fits(ui.ctx(), 470.0);
                 ui.horizontal(|ui| {
                     // A standard size's name is translated; a custom paper keeps the name it was given.
-                    let shown = if d.paper_is_custom() { d.paper_name().to_string() } else { tl!(&d.paper_name()).to_string() };
-                    craft_ui::ComboBox::from_id_salt("paper").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                    let shown = if detecting && !wide {
+                        tl!("Detecting…").to_string()
+                    } else if d.paper_is_custom() { d.paper_name().to_string() } else { tl!(&d.paper_name()).to_string() };
+                    craft_ui::ComboBox::from_id_salt("paper").selected_text(shown).width(if wide { 180.0 } else { 130.0 }).truncate().show_ui(ui, |ui| {
                         if detecting {
                             ui.add_enabled(false, egui::Label::new(tl!("Detecting paper…")));
                         }
@@ -338,7 +343,7 @@ pub(crate) fn body(
                     })
                     .response
                     .labelled_by(paper_label.id);
-                    if detecting {
+                    if detecting && wide {
                         ui.label(egui::RichText::new(tl!("Detecting…")).small().color(t.text_muted));
                     }
                     if ui.button(tl!("Custom…")).on_hover_text(tl!("Add a paper size of your own to the list")).clicked() {

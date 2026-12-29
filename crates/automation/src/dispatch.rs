@@ -733,9 +733,14 @@ impl Automation {
                 let text = a.str("text")?.to_owned();
                 let edit = self.keeping_font(&a, Edit::EditTextLine { page, line: line as usize - 1, text })?;
                 let mut out = self.apply(&a, edit)?;
-                let after = self.doc(&a)?.text_lines(page);
+                let doc = self.doc(&a)?;
+                let copy = doc.allows_copying();
+                let after = doc.text_lines(page);
                 if let Some(l) = after.get(line as usize - 1) {
-                    out["line"] = json!({ "text": l.text, "font": l.base_font });
+                    out["line"] = json!({ "font": l.base_font });
+                    if copy {
+                        out["line"]["text"] = json!(l.text);
+                    }
                 }
                 out
             }
@@ -1217,5 +1222,30 @@ mod cov_automation_tests {
         let dup_doc = a.session.open("dup_att.pdf", None, Arc::new(dup_pdf), None).unwrap();
         let err = a.call("attachment_edit", &json!({ "doc": dup_doc.0, "name": "dup.txt", "description": "desc" })).unwrap_err();
         assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("more than one document attachment")), "{err:?}");
+    }
+
+    #[test]
+    fn text_edit_gates_returned_text_on_copy_permission() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Automation::new();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [4 0 R] /Count 1 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>")
+            .stream("", "BT /F1 14 Tf 1 0 0 1 20 250 Tm (Line one) Tj ET")
+            .build();
+        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
+
+        let allowed_edit = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "line": 1, "text": "Edited" })).unwrap().remove(0);
+        assert!(matches!(allowed_edit, Content::Json(v) if v["line"]["text"] == "Edited" && v["line"]["font"].is_string()));
+        a.call("doc_protect", &json!({ "doc": doc.0, "permissions_password": "pw", "copy": false, "changes": "any-except-extract" })).unwrap();
+        let locked_path = dir.path().join("locked.pdf");
+        a.call("doc_save", &json!({ "doc": doc.0, "path": locked_path.to_string_lossy() })).unwrap();
+        let locked_bytes = std::fs::read(&locked_path).unwrap();
+        let locked_doc = a.session.open("locked.pdf", None, Arc::new(locked_bytes), None).unwrap();
+        assert!(!a.session.get(locked_doc).unwrap().allows_copying());
+        let locked_edit = a.call("text_edit", &json!({ "doc": locked_doc.0, "page": 1, "line": 1, "text": "Quiet" })).unwrap().remove(0);
+        assert!(matches!(locked_edit, Content::Json(v) if v["line"].get("text").is_none() && v["line"]["font"].is_string()));
     }
 }

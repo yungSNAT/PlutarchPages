@@ -65,7 +65,7 @@ mod ui;
 use audit::audit;
 use check::{check, check_one};
 use commands::{combine, edit, extract, info, render, split, text};
-use options::{OptionSpec, flag, validate_options};
+use options::{OptionSpec, flag_for, validate_options};
 #[cfg(feature = "mcp")]
 use run::mcp;
 use run::{automation, print_output, run, tools};

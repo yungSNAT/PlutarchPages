@@ -768,3 +768,49 @@ fn ctrl_tab_steps_through_the_tabs_in_order_and_wraps_around() {
         assert!(!doc.dirty, "switching tabs changes no document");
     }
 }
+
+/// The command palette is as wide as the smallest window allows: its list ends inside it.
+#[test]
+fn the_palette_fits_the_smallest_window() {
+    let mut h = harness();
+    let window = egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE);
+    h.set_size(window);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run_steps(4);
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("palette"));
+    let palette = h.ctx.memory(|m| m.area_rect(layer.id)).expect("the palette is open");
+    assert!(palette.left() >= 0.0 && palette.right() <= window.x, "{palette:?}");
+}
+
+/// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
+/// laptop screen. What does not fit scrolls.
+#[test]
+fn every_dialog_stays_inside_a_small_window() {
+    let mut dialogs = 0;
+    for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
+        for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
+            // Only the layout is checked here: some dialogs have controls without a name.
+            let mut h = Harness::builder().with_size(size).with_max_steps(30).with_accessibility_check(false).build_eframe(|_cc| {
+                let mut app = PdfCraftApp::new();
+                app.set_option("language", "en").unwrap();
+                app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
+                app
+            });
+            h.run_steps(2);
+            if !h.state_mut().execute(spec.id) || h.state().dialog.is_none() {
+                continue;
+            }
+            // Only as many frames as the dialog asks for: it must not wait for the pointer to move.
+            h.run_ok();
+            // A command that draws its own window records no card.
+            let Some(card) = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("dialog").with("card"))) else { continue };
+            dialogs += 1;
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            assert!(window.contains_rect(card), "{} at {size:?}: the dialog is at {card:?}", spec.id);
+            h.run_steps(3);
+            let later = h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("dialog").with("card")));
+            assert_eq!(later, Some(card), "{} at {size:?}: the dialog had settled", spec.id);
+        }
+    }
+    assert!(dialogs > 60, "only {dialogs} dialogs opened");
+}

@@ -162,8 +162,9 @@ fn review_settings_expose_their_names_and_apply_the_chosen_options() {
 }
 
 fn source_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) -> (Intents, egui::FullOutput) {
-    // The 612 by 792 page fits at half scale with a 50 point margin on each side.
-    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(406.0, 436.0)));
+    // The 612 by 792 page fits at half scale with a 50 point margin on each side, above the 54
+    // points kept for the legend and the message row.
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(406.0, 450.0)));
     let mut intent = Intents::default();
     let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
         source_pane(app, ui, &Tokens::get(ctx), &mut intent);
@@ -174,6 +175,45 @@ fn source_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Ev
 
 fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
     egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }
+}
+
+/// The room for the legend follows its height, which depends on the width: after a resize the
+/// screen draws until it knows the new height, and then rests.
+#[test]
+fn the_screen_rests_once_the_legend_is_measured() {
+    let (app, _) = app_review(vec![vec![word("one", None)]]);
+    let mut h = review_screen(app);
+    for width in [480.0, 1500.0] {
+        h.set_size(egui::vec2(width, 950.0));
+        h.run_steps(8);
+        let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(delay > std::time::Duration::ZERO, "{width} wide: the screen keeps asking for frames");
+    }
+}
+
+/// A failed run's message is drawn in the danger colour, any other in the muted one. The light
+/// theme draws both alike, so this looks at the dark one.
+#[test]
+fn only_an_error_message_is_drawn_as_one() {
+    const MESSAGE: &str = "The page stays as it was";
+    let (mut app, _) = app_review(vec![vec![word("one", None)]]);
+    app.ocr_verify.message = MESSAGE.into();
+    let mut h = review_screen(app);
+    let colour = |h: &Harness<'static, PdfCraftApp>| {
+        let mut shapes = h.output().shapes.iter();
+        shapes.find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == MESSAGE => Some(text.galley.job.sections[0].format.color),
+            _ => None,
+        })
+    };
+    crate::theme::apply(&h.ctx, crate::theme::ThemeKind::Dark);
+    h.run_steps(1);
+    let t = Tokens::get(&h.ctx);
+    assert_ne!(t.text_muted, t.danger);
+    assert_eq!(colour(&h), Some(t.text_muted));
+    h.state_mut().ocr_verify.phase = Phase::RecoverableError;
+    h.run_steps(1);
+    assert_eq!(colour(&h), Some(t.danger));
 }
 
 #[test]
