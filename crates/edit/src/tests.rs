@@ -800,7 +800,7 @@ fn flattening_keeps_a_widget_whose_value_is_past_the_parent_limit() {
     ];
     objs.extend((6..69).map(|n| format!("<< /Parent {} 0 R /Kids [{} 0 R] >>", n + 1, n - 1)));
     objs.push("<< /FT /Tx /T (deep) /V (Ada) /Kids [68 0 R] >>".into());
-    let mut doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut doc = build(&objs);
     flatten(&mut doc, &[0], false, true).unwrap();
     let doc = reopen(&doc);
     let annots = pdfcraft_model::pages(&doc)[0].dict.get(b"Annots").map(|a| doc.resolve(a).as_array().map_or(0, Vec::len));
@@ -5470,19 +5470,7 @@ fn nested_soft_mask_page(content: &str) -> Document {
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Length 20 >>\nstream\n0 g 0 0 100 50 re f\nendstream".into(),
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Length 20 >>\nstream\n0 g 0 0 50 100 re f\nendstream".into(),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 #[test]
@@ -5556,19 +5544,7 @@ fn soft_mask_with_alpha_page(content: &str) -> Document {
         "<< /Type /ExtGState /SMask /None >>".into(),
         "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Length 20 >>\nstream\n0 g 0 0 100 50 re f\nendstream".into(),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 #[test]
@@ -6370,19 +6346,7 @@ fn split_page(first: &str, second: &str) -> Document {
         format!("<< /Length {} >>\nstream\n{second}\nendstream", second.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 #[test]
@@ -6719,19 +6683,7 @@ fn two_stream_image_page(first: &str, second: &str) -> Document {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\0\0\0\0\0\0\0\0\nendstream".into(),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 #[test]
@@ -6835,19 +6787,7 @@ fn hebrew_page(content: &str) -> Document {
         ),
         format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 /// The report: Edit text showed "בדיוק" (exactly) reversed, because the line was read in the
@@ -7182,7 +7122,11 @@ fn fill_sign_flatten_bakes_marks_keeps_other_comments_and_does_not_reuse_pcfl0()
 }
 
 /// A one-page document from its objects (object 1 is the catalog).
-fn build(objs: &[&str]) -> Document {
+fn build(objs: &[impl std::fmt::Display]) -> Document {
+    Document::open(Arc::new(build_bytes(objs))).unwrap()
+}
+
+fn build_bytes(objs: &[impl std::fmt::Display]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -7195,7 +7139,7 @@ fn build(objs: &[&str]) -> Document {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    out
 }
 
 fn stream(dict: &str, data: &str) -> String {
@@ -7474,7 +7418,7 @@ fn page_with_forms(content: &str, forms: &[(String, String)]) -> Document {
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "A"),
     ];
     objs.extend(forms.iter().map(|(_, body)| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources {resources}"), body)));
-    build(&objs.iter().map(String::as_str).collect::<Vec<_>>())
+    build(&objs)
 }
 
 /// #3120: export reads text from forms as deep and as often as the renderer draws them, and says
@@ -8127,7 +8071,7 @@ fn revealed_text_moves_on_top_only_when_painted_over() {
             image,
             form,
         ];
-        on_top_of(build(&objs.iter().map(String::as_str).collect::<Vec<_>>()))
+        on_top_of(build(&objs))
     };
     assert!(in_form(&format!("{under} q 200 0 0 100 100 100 cm /Fm0 Do Q")), "a form holding the scan, over it");
     assert!(!in_form(&format!("{under} q 50 0 0 50 400 600 cm /Fm0 Do Q")), "a form holding an image elsewhere");
@@ -10384,19 +10328,7 @@ fn row_state_page(content: &str) -> Document {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 3 0 R >> /ExtGState << /GS0 4 0 R /GS1 << /Type /ExtGState /ca 0.3 /CA 0.3 /BM /Normal >> /GS2 << /Type /ExtGState /ca 1 /CA 1 >> >> /Properties << /L1 5 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    build(&objs)
 }
 
 /// Each shown string on page 0 with the state it is drawn in: inside a `/OC` marked-content
@@ -10720,19 +10652,7 @@ fn page_background_from_content(content: &str, resources: &str) -> Option<[f64; 
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [0 0 500 700] /Contents 4 0 R /Resources << {resources} >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (index, object) in objects.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
-    }
-    let xref_offset = bytes.len();
-    bytes.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
-    for offset in offsets {
-        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
-    page_background(&Document::open(Arc::new(bytes)).unwrap(), 0).unwrap()
+    page_background(&build(&objects), 0).unwrap()
 }
 
 fn assert_page_background_fill_cases(gs: &str) {
@@ -11430,21 +11350,6 @@ fn arrange_preserves_inherited_drawing_state_for_stencil_and_form() {
 /// Existing-row alignment is explicitly refused without mutating the paragraph.
 #[test]
 fn one_row_of_a_paragraph_takes_its_own_alignment_is_refused_without_changing_the_document() {
-    for align in [added::Align::Left, added::Align::Center, added::Align::Right, added::Align::Justify] {
-        let mut doc = text_page("BT /F1 10 Tf 12 TL 72 700 Td (First row) Tj T* (Second row) Tj ET");
-        let before = page_content_bytes(&doc, 0);
-        let blocks = text::text_blocks(&doc, 0).unwrap();
-        let style = text::BlockStyle { aligns: vec![None, Some(align)], ..Default::default() };
-        let error = text::rewrite_block(&mut doc, 0, 0, Some(&blocks[0].editor_text), &style).unwrap_err();
-        assert!(error.to_string().contains("selected-row alignment"));
-        assert_eq!(page_content_bytes(&doc, 0), before);
-        assert_eq!(page_content_bytes(&reopen(&doc), 0), before);
-    }
-}
-
-/// Refusal preserves all existing rows and their saved content stream.
-#[test]
-fn rows_without_their_own_alignment_keep_their_operators_is_refused_without_changing_the_document() {
     for align in [added::Align::Left, added::Align::Center, added::Align::Right, added::Align::Justify] {
         let mut doc = text_page("BT /F1 10 Tf 12 TL 72 700 Td (First row) Tj T* (Second row) Tj ET");
         let before = page_content_bytes(&doc, 0);
@@ -12326,55 +12231,7 @@ endstream",
             ),
             font,
         ];
-        let mut out = b"%PDF-1.7
-"
-        .to_vec();
-        let mut offs = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offs.push(out.len());
-            out.extend_from_slice(
-                format!(
-                    "{} 0 obj
-{o}
-endobj
-",
-                    i + 1
-                )
-                .as_bytes(),
-            );
-        }
-        let x = out.len();
-        out.extend_from_slice(
-            format!(
-                "xref
-0 {}
-0000000000 65535 f 
-",
-                objs.len() + 1
-            )
-            .as_bytes(),
-        );
-        for o in offs {
-            out.extend_from_slice(
-                format!(
-                    "{o:010} 00000 n 
-"
-                )
-                .as_bytes(),
-            );
-        }
-        out.extend_from_slice(
-            format!(
-                "trailer
-<< /Size {} /Root 1 0 R >>
-startxref
-{x}
-%%EOF
-",
-                objs.len() + 1
-            )
-            .as_bytes(),
-        );
+        let out = build_bytes(&objs);
         let mut doc = Document::open(Arc::new(out)).unwrap();
         assert_eq!(text::replace_block(&mut doc, 0, 0, "ab ba").unwrap().substituted, None, "{subtype}");
         // Every byte the text-showing operators draw (strings inside `TJ` arrays too) and every
@@ -14754,7 +14611,7 @@ fn grouped_text_with_a_surplus_resource_operand_renames_the_operand_drawn() {
             form(body),
             stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", "0 0 10 10 re f"),
         ];
-        let mut doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut doc = build(&objs);
         assert_eq!(text::forms::prepare(&mut doc, 0).unwrap().expanded, 1, "{body}");
         let page = &pdfcraft_model::pages(&doc)[0];
         let xobjects = page.dict.get(b"Resources").and_then(|r| doc.dict(r)).and_then(|r| r.get(b"XObject").and_then(|x| doc.dict(x))).unwrap();
@@ -14896,7 +14753,7 @@ fn a_placement_refusal_does_not_settle_the_form_for_later_passes() {
         form("/Group << /S /Transparency >>", "BT /F1 14 Tf 40 500 Td (shared) Tj ET"),
         form("", "/Shared Do"),
     ];
-    let mut doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut doc = build(&objs);
     let result = text::forms::prepare(&mut doc, 0).unwrap();
     assert_eq!(result.expanded, 2, "Parent, then the Shared it draws opaque: {:?}", result.refused);
     assert!(result.refused.iter().any(|r| r.starts_with("Shared: ") && r.contains("translucent")), "{:?}", result.refused);
@@ -14922,7 +14779,7 @@ fn a_group_refused_where_it_is_drawn_counts_once_against_the_placement_limit() {
         form("/Group << /S /Transparency >>", "BT /F1 14 Tf 40 500 Td (shared) Tj ET"),
         form("", "/Shared Do"),
     ];
-    let mut doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut doc = build(&objs);
     let result = text::forms::prepare(&mut doc, 0).unwrap_or_else(|e| panic!("each placement is read once ({e})"));
     assert_eq!(result.expanded, 2, "Parent, then the Shared it draws opaque: {:?}", result.refused);
     assert!(result.refused.iter().any(|r| r.starts_with("Shared: ") && r.contains("translucent")), "{:?}", result.refused);
@@ -14949,7 +14806,7 @@ fn a_group_refused_for_renaming_is_prepared_once_the_page_has_its_names() {
         // The child has no resources of its own: it looks names up in whatever draws it.
         stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", "0 0 10 10 re f"),
     ];
-    let mut doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut doc = build(&objs);
     let result = text::forms::prepare(&mut doc, 0).unwrap();
     assert_eq!(result.expanded, 2, "B, then A once the page names the child as A does: {:?}", result.refused);
     assert!(result.refused.is_empty(), "A was prepared after all: {:?}", result.refused);
@@ -15212,6 +15069,15 @@ fn a_font_of_the_face_unread_on_its_own_once_the_allowance_is_spent_still_refuse
     assert!(error.contains("THSarabunPSK") && error.contains("MiB of font data"), "{error}");
 }
 
+fn remove_cmap(program: &mut [u8]) {
+    let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
+    let records: Vec<_> = program[12..12 + count * 16].as_chunks::<16>().0.iter().filter(|r| &r[..4] != b"cmap").map(|r| r.to_vec()).collect();
+    program[4..6].copy_from_slice(&(records.len() as u16).to_be_bytes());
+    for (index, record) in records.iter().enumerate() {
+        program[12 + index * 16..28 + index * 16].copy_from_slice(record);
+    }
+}
+
 /// A THSarabunPSK-named subset that has OpenType Thai mark positioning is a modern face: it is
 /// shaped with its own layout like any source font, not by the legacy shaper (which would ask
 /// for Windows PUA alternates such a face doesn't need). The face is the bundled Thai one, whose
@@ -15220,12 +15086,7 @@ fn a_font_of_the_face_unread_on_its_own_once_the_allowance_is_spent_still_refuse
 fn a_thai_subset_with_mark_positioning_is_shaped_with_its_own_layout() {
     let Some(face) = pdfcraft_fonts::document_thai_font() else { return };
     let mut program = face.bytes.to_vec();
-    let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
-    let records: Vec<_> = program[12..12 + count * 16].as_chunks::<16>().0.iter().filter(|r| &r[..4] != b"cmap").map(|r| r.to_vec()).collect();
-    program[4..6].copy_from_slice(&(records.len() as u16).to_be_bytes());
-    for (index, record) in records.iter().enumerate() {
-        program[12 + index * 16..28 + index * 16].copy_from_slice(record);
-    }
+    remove_cmap(&mut program);
     // The ToUnicode names ก, the glyph the page shows, and each glyph the face's shaping of the
     // typed text chooses.
     let ko = crate::script_edit_tests::nominal(face.bytes, 'ก');
@@ -15255,12 +15116,7 @@ fn a_legacy_subset_is_completed_by_a_positioned_face_of_the_same_family() {
     let mut without_kho_khwai = legacy_thai_program();
     drop_sfnt_glyph(&mut without_kho_khwai, 217);
     let mut complete = include_bytes!("../../../assets/fonts/Inter-Regular.ttf").to_vec();
-    let count = u16::from_be_bytes(complete[4..6].try_into().unwrap()) as usize;
-    let records: Vec<_> = complete[12..12 + count * 16].as_chunks::<16>().0.iter().filter(|r| &r[..4] != b"cmap").map(|r| r.to_vec()).collect();
-    complete[4..6].copy_from_slice(&(records.len() as u16).to_be_bytes());
-    for (index, record) in records.iter().enumerate() {
-        complete[12 + index * 16..28 + index * 16].copy_from_slice(record);
-    }
+    remove_cmap(&mut complete);
     let mut doc = text_page("BT /F1 16 Tf 50 650 Td <00d6> Tj ET");
     let legacy = legacy_thai_font(&mut doc, "ABCDEF+THSarabunPSK", &without_kho_khwai, LEGACY_THAI_UNICODE);
     doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(legacy));
