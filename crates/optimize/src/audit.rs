@@ -640,6 +640,7 @@ mod tests {
             let r = doc.add(obj.clone());
             assert_eq!(size(&doc, r.num, &mut scratch), exact.len() as u64 + 40, "{obj:?}");
         }
-        assert_eq!(size(&doc, 999_999, &mut scratch), 0);
+        // Missing objects resolve to `null` (4 bytes) plus 40 bytes of framing/xref.
+        assert_eq!(size(&doc, 999_999, &mut scratch), 44);
     }
 }
