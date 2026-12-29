@@ -1,15 +1,28 @@
 #[cfg(feature = "mcp")]
 use super::options::MCP_OPTIONS;
-use super::options::{RUN_OPTIONS, flag, positional, validate_options};
+use super::options::{OptionSpec, RUN_OPTIONS, flag_for, positional, validate_options};
 #[cfg(feature = "mcp")]
 use super::{Arc, Path, Write, automation_args};
 use super::{CliError, stdout_line};
 
 // ---- automation --------------------------------------------------------------------------------
 
-pub(crate) fn automation(args: &[String]) -> Result<pdfcraft_automation::Automation, String> {
+/// Most bytes a `run --script` JSON file may hold.
+const MAX_SCRIPT_BYTES: u64 = 16 << 20;
+
+fn read_script(path: &str, max: u64) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut bytes)).map_err(|e| format!("{path}: {e}"))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max {
+        return Err(format!("{path}: the script is larger than {max} bytes"));
+    }
+    String::from_utf8(bytes).map_err(|e| format!("{path}: {e}"))
+}
+
+pub(crate) fn automation(args: &[String], specs: &[OptionSpec]) -> Result<pdfcraft_automation::Automation, String> {
     let a = pdfcraft_automation::Automation::new();
-    match flag(args, "--root") {
+    match flag_for(args, specs, "--root") {
         Some(root) => a.with_root(root).map_err(|e| format!("--root {root}: {e}")),
         None => Ok(a),
     }
@@ -111,12 +124,12 @@ fn run_script_report(auto: &mut pdfcraft_automation::Automation, steps: &[serde_
 pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
     validate_options("run", args, RUN_OPTIONS)?;
     let report = args.iter().any(|a| a == "--report");
-    if report && flag(args, "--script").is_none() {
+    if report && flag_for(args, RUN_OPTIONS, "--script").is_none() {
         return Err("run: --report needs --script".to_string().into());
     }
-    let mut auto = automation(args)?;
-    if let Some(script) = flag(args, "--script") {
-        let text = std::fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
+    let mut auto = automation(args, RUN_OPTIONS)?;
+    if let Some(script) = flag_for(args, RUN_OPTIONS, "--script") {
+        let text = read_script(script, MAX_SCRIPT_BYTES)?;
         let steps: Vec<serde_json::Value> = serde_json::from_str(&text).map_err(|e| format!("{script}: {e}"))?;
         if report {
             return run_script_report(&mut auto, &steps);
@@ -139,7 +152,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), CliError> {
         obj.insert(k.to_string(), value);
     }
     let content = auto.call(tool, &serde_json::Value::Object(obj)).map_err(|e| e.to_string())?;
-    print_output(&auto, content, flag(args, "--out"))
+    print_output(&auto, content, flag_for(args, RUN_OPTIONS, "--out"))
 }
 
 /// Take `--automation-read-root` / `--automation-write-root` (each `--flag DIR` or `--flag=DIR`,
@@ -166,7 +179,7 @@ pub(crate) fn mcp(args: &[String]) -> Result<(), CliError> {
     let args = args.as_slice();
     validate_options("mcp", args, MCP_OPTIONS)?;
     let compact = args.iter().any(|a| a == "--compact");
-    let mut auto = automation(args)?;
+    let mut auto = automation(args, MCP_OPTIONS)?;
     if let Some(roots) = roots {
         let show = |root: Option<&Path>| root.map_or_else(|| "none".to_string(), |r| r.display().to_string());
         let _ = writeln!(
@@ -203,5 +216,16 @@ mod tests {
         assert_eq!(values.len(), 1);
         assert_eq!((values[0]["width"].as_u64(), values[0]["height"].as_u64()), (Some(8), Some(6)));
         assert_eq!(std::fs::read(&out).unwrap(), vec![0x89, b'P', b'N', b'G']);
+
+        // read_script accepts up to the cap and refuses oversized or non-UTF-8 files.
+        let ok = dir.path().join("ok.json");
+        std::fs::write(&ok, "[]").unwrap();
+        assert_eq!(read_script(&ok.to_string_lossy(), 2).unwrap(), "[]");
+        let big = dir.path().join("big.json");
+        std::fs::write(&big, "123").unwrap();
+        assert!(read_script(&big.to_string_lossy(), 2).unwrap_err().contains("larger than 2 bytes"));
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, b"\xff").unwrap();
+        assert!(read_script(&bad.to_string_lossy(), 4).is_err());
     }
 }

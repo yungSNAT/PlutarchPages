@@ -39,7 +39,7 @@ permissions:
 jobs:
   windows-arm64:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
+    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@fe4810d8e74961e09a50bc9af3f962cdb8502035 # main, 15 December 2026
     with:
       app-name: pdfcraft
       app-dir: PlutarchPages

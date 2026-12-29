@@ -424,16 +424,19 @@ impl Session {
         passwords: &[Option<&str>],
         field_conflicts: pdfcraft_organize::FieldConflicts,
     ) -> Result<Combined, EditError> {
-        let (mut keys, mut docs, mut file): (Vec<Option<u64>>, Vec<pdfcraft_cos::Document>, Vec<usize>) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut seen, mut docs, mut file): (std::collections::HashMap<u64, usize>, Vec<pdfcraft_cos::Document>, Vec<usize>) =
+            (std::collections::HashMap::new(), Vec::new(), Vec::new());
         for (i, (name, bytes, _)) in sources.iter().enumerate() {
             let key = groups.get(i).copied();
-            let known = key.and_then(|k| keys.iter().position(|g| *g == Some(k)));
-            let at = match known {
+            let at = match key.and_then(|k| seen.get(&k).copied()) {
                 Some(at) => at,
                 None => {
+                    let at = docs.len();
                     docs.push(open_source_with(name, bytes, passwords.get(i).copied().flatten())?);
-                    keys.push(key);
-                    docs.len() - 1
+                    if let Some(k) = key {
+                        seen.insert(k, at);
+                    }
+                    at
                 }
             };
             file.push(at);
@@ -563,5 +566,21 @@ mod tests {
         assert_eq!(s.print_text_up(id, &[0]).len(), 1);
         s.doc_mut(id).unwrap().bytes = Arc::new(b"not a pdf".to_vec());
         assert!(s.print_text_up(id, &[0]).is_empty());
+
+        // combine_grouped reuses the first opened document for repeated group keys and treats
+        // ungrouped trailing sources as distinct files.
+        let p1 = s.create_blank(200.0, 200.0, 2).unwrap();
+        let p2 = s.create_blank(200.0, 200.0, 1).unwrap();
+        let sources = vec![
+            ("first.pdf".to_string(), p1, Some("1".to_string())),
+            ("second.pdf".to_string(), p2.clone(), None),
+            // Same group key 7 as first.pdf: invalid bytes prove the cached doc is reused.
+            ("first.pdf".to_string(), Arc::new(Vec::new()), Some("2".to_string())),
+            // No group key (index 3 >= groups.len()): opened as its own document.
+            ("third.pdf".to_string(), p2, None),
+        ];
+        let combined = s.combine_grouped(&sources, &[7, 8, 7], &[None, None, None, None]).unwrap();
+        let opened = pdfcraft_cos::Document::open(combined).unwrap();
+        assert_eq!(pdfcraft_organize::page_count(&opened).unwrap(), 4);
     }
 }
