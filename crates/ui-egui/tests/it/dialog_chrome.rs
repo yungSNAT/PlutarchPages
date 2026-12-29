@@ -309,3 +309,46 @@ fn each_kind_of_marks_dialog_keeps_its_own_height() {
     let after = show(&mut h, "background");
     assert!((after.height() - fresh.height()).abs() < 1.0, "Background {fresh:?}, after Header & Footer {after:?}");
 }
+
+/// Header and Footer is taller than the smallest window: its buttons start below the card and the
+/// wheel brings them up, where a click reaches them.
+#[test]
+fn buttons_below_a_small_window_scroll_into_reach() {
+    let mut h = Harness::builder().with_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("doc.pdf", None, fixture()).unwrap();
+        app
+    });
+    h.run_steps(3);
+    assert!(h.state_mut().execute("edit.header_footer"));
+    h.run_steps(4);
+    let card = card(&h, "dialog");
+    let cancel = h.get_by_label("Cancel").rect();
+    assert!(cancel.top() > card.bottom(), "the buttons start out of view: {cancel:?} in {card:?}");
+    assert!(cancel.right() <= card.right(), "nothing needs scrolling sideways: {cancel:?} in {card:?}");
+    h.event(egui::Event::PointerMoved(card.center()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+    let cancel = h.get_by_label("Cancel").rect();
+    assert!(card.contains_rect(cancel), "scrolled into view: {cancel:?} in {card:?}");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(h.state().dialog.is_none(), "the click reaches Cancel");
+
+    assert!(h.state_mut().execute("edit.header_footer"));
+    h.run_steps(4);
+    let title = h.get_by_label("Add Header and Footer").rect();
+    assert!(card.contains_rect(title), "it opens again at the top: {title:?} in {card:?}");
+    // Still too short for all of it, but taller: the dialog takes the new room.
+    h.set_size(egui::vec2(480.0, 620.0));
+    h.run_steps(4);
+    let grown = self::card(&h, "dialog");
+    assert!((grown.height() - card.height() - 100.0).abs() < 1.0, "from {card:?} to {grown:?}");
+}

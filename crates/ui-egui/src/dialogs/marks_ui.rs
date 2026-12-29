@@ -58,12 +58,9 @@ impl PageRange {
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui, count: usize) {
-        ui.horizontal(|ui| {
-            widgets::radio_value(ui, &mut self.all, true, tl!("All pages"));
-            widgets::radio_value(ui, &mut self.all, false, tl!("Pages from"));
-            ui.add_enabled(!self.all, egui::DragValue::new(&mut self.from).range(1..=count.max(1)));
-            ui.label(tl!("to"));
-            ui.add_enabled(!self.all, egui::DragValue::new(&mut self.to).range(1..=count.max(1)));
+        // In a narrow window the subset has a row of its own.
+        let one_row = widgets::dialog_fits(ui.ctx(), 500.0);
+        let mut subset = |ui: &mut egui::Ui| {
             ui.label(tl!("Subset"));
             let label = match self.subset {
                 Subset::All => tl!("All pages in range"),
@@ -75,7 +72,20 @@ impl PageRange {
                 ui.selectable_value(&mut self.subset, Subset::Even, tl!("Even pages only"));
                 ui.selectable_value(&mut self.subset, Subset::Odd, tl!("Odd pages only"));
             });
+        };
+        ui.horizontal(|ui| {
+            widgets::radio_value(ui, &mut self.all, true, tl!("All pages"));
+            widgets::radio_value(ui, &mut self.all, false, tl!("Pages from"));
+            ui.add_enabled(!self.all, egui::DragValue::new(&mut self.from).range(1..=count.max(1)));
+            ui.label(tl!("to"));
+            ui.add_enabled(!self.all, egui::DragValue::new(&mut self.to).range(1..=count.max(1)));
+            if one_row {
+                subset(ui);
+            }
         });
+        if !one_row {
+            ui.horizontal(subset);
+        }
     }
 }
 
@@ -480,6 +490,21 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
     ui.add_space(8.0);
     match kind {
         MarkKind::HeaderFooter => {
+            // In a narrow window the margins, and below the date, have rows of their own.
+            let one_row = widgets::dialog_fits(ui.ctx(), 830.0);
+            let mut margins = |ui: &mut egui::Ui| {
+                ui.label(format!("{} ({})", tl!("Margins"), units.label()));
+                let per = units.per_point();
+                for (label, k) in [(tl!("Top"), 0), (tl!("Bottom"), 1), (tl!("Left"), 2), (tl!("Right"), 3)] {
+                    ui.label(label);
+                    let mut v = d.hf.margins[k] * per;
+                    // Up to 10 inches, whatever the unit.
+                    let max = 720.0 * per;
+                    if ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(units.speed()).max_decimals(units.decimals())).changed() {
+                        d.hf.margins[k] = v / per;
+                    }
+                }
+            };
             ui.horizontal(|ui| {
                 // The standard faces a header can be drawn in (#3754).
                 ui.label(tl!("Font:"));
@@ -492,20 +517,20 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                 ui.add(egui::DragValue::new(&mut d.hf.font_size).range(4.0..=72.0).speed(0.5));
                 ui.add(widgets::checkbox(&mut d.hf.underline, tl!("Underline")));
                 color_button(ui, &mut d.hf.color);
-                ui.add_space(16.0);
-                ui.label(format!("{} ({})", tl!("Margins"), units.label()));
-                let per = units.per_point();
-                for (label, k) in [(tl!("Top"), 0), (tl!("Bottom"), 1), (tl!("Left"), 2), (tl!("Right"), 3)] {
-                    ui.label(label);
-                    let mut v = d.hf.margins[k] * per;
-                    // Up to 10 inches, whatever the unit.
-                    let max = 720.0 * per;
-                    if ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(units.speed()).max_decimals(units.decimals())).changed() {
-                        d.hf.margins[k] = v / per;
-                    }
+                if one_row {
+                    ui.add_space(16.0);
+                    margins(ui);
                 }
             });
+            if !one_row {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    margins(ui);
+                });
+            }
             ui.add_space(8.0);
+            // Narrower than usual where 3 of them would not fit.
+            let box_width = ((ui.available_width() - 20.0) / 3.0).min(220.0);
             egui::Grid::new("hf-boxes").num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {
                 for row in 0..2 {
                     for col in 0..3 {
@@ -514,7 +539,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                     ui.end_row();
                     for col in 0..3 {
                         let k = row * 3 + col;
-                        let r = ui.add_sized([220.0, 40.0], crate::widgets::block(&mut d.hf.text[k]).desired_rows(2).id_salt(("hf-box", k)));
+                        let r = ui.add_sized([box_width, 40.0], crate::widgets::block(&mut d.hf.text[k]).desired_rows(2).id_salt(("hf-box", k)));
                         if r.gained_focus() || r.has_focus() {
                             d.focused_box = k;
                         }
@@ -522,6 +547,22 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                     ui.end_row();
                 }
             });
+            let mut insert = None;
+            let mut date = |ui: &mut egui::Ui| {
+                craft_ui::ComboBox::from_id_salt("hf-date-format").selected_text(DATE_FORMATS[d.date_format].trim_matches(['<', '>'])).show_ui(
+                    ui,
+                    |ui| {
+                        for (k, f) in DATE_FORMATS.iter().enumerate() {
+                            ui.selectable_value(&mut d.date_format, k, f.trim_matches(['<', '>']));
+                        }
+                    },
+                );
+                let insert = ui.button(tl!("Insert Date")).clicked().then(|| DATE_FORMATS[d.date_format]);
+                ui.add_space(12.0);
+                ui.label(tl!("Start page number"));
+                ui.add(egui::DragValue::new(&mut d.hf.start_number).range(1..=999_999));
+                insert
+            };
             ui.horizontal(|ui| {
                 craft_ui::ComboBox::from_id_salt("hf-page-format").selected_text(PAGE_FORMATS[d.page_format].trim_matches(['<', '>'])).show_ui(
                     ui,
@@ -532,24 +573,19 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                     },
                 );
                 if ui.button(tl!("Insert Page Number")).clicked() {
-                    d.hf.text[d.focused_box].push_str(PAGE_FORMATS[d.page_format]);
+                    insert = Some(PAGE_FORMATS[d.page_format]);
                 }
-                ui.add_space(12.0);
-                craft_ui::ComboBox::from_id_salt("hf-date-format").selected_text(DATE_FORMATS[d.date_format].trim_matches(['<', '>'])).show_ui(
-                    ui,
-                    |ui| {
-                        for (k, f) in DATE_FORMATS.iter().enumerate() {
-                            ui.selectable_value(&mut d.date_format, k, f.trim_matches(['<', '>']));
-                        }
-                    },
-                );
-                if ui.button(tl!("Insert Date")).clicked() {
-                    d.hf.text[d.focused_box].push_str(DATE_FORMATS[d.date_format]);
+                if one_row {
+                    ui.add_space(12.0);
+                    insert = date(ui).or(insert);
                 }
-                ui.add_space(12.0);
-                ui.label(tl!("Start page number"));
-                ui.add(egui::DragValue::new(&mut d.hf.start_number).range(1..=999_999));
             });
+            if !one_row {
+                insert = ui.horizontal(date).inner.or(insert);
+            }
+            if let Some(code) = insert {
+                d.hf.text[d.focused_box].push_str(code);
+            }
             ui.add(widgets::checkbox(&mut d.hf.shrink, tl!("Shrink the page content to make room for the header and footer")));
         }
         MarkKind::Watermark => {
