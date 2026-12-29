@@ -185,3 +185,49 @@ fn check_fail_on_error_exits_nonzero_after_writing_json() {
     assert_eq!(fail_results.len(), 3);
     assert!(fail_results.iter().any(|r| r["status"].as_str().is_some_and(|s| s.starts_with("open-error"))), "{fail_results:?}");
 }
+
+/// `check --json` for `target`, run in `dir`.
+fn check_to(dir: &Workdir, target: &Path) -> std::process::Output {
+    let out = Command::new(BIN).arg("check").arg(dir.0.join("input/a.pdf")).arg("--json").arg(target).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+fn assert_one_ok(report: &[u8]) {
+    let results: Vec<serde_json::Value> = serde_json::from_slice(report).unwrap();
+    assert!(matches!(results.as_slice(), [one] if one["status"] == "ok"), "{results:?}");
+}
+
+/// A regular file at the report's name is replaced by a finished one, so another name for the old
+/// file keeps the old contents.
+#[test]
+fn a_report_replaces_a_regular_file_whole() {
+    let dir = Workdir::new("report-regular");
+    let (report, other) = (dir.0.join("report.json"), dir.0.join("other-name.json"));
+    std::fs::write(&report, "old").unwrap();
+    std::fs::hard_link(&report, &other).unwrap();
+    check_to(&dir, &report);
+    assert_one_ok(&std::fs::read(&report).unwrap());
+    assert_eq!(std::fs::read(&other).unwrap(), b"old");
+}
+
+/// A symbolic link is written through, not replaced by a file.
+#[cfg(unix)]
+#[test]
+fn a_report_is_written_through_a_symbolic_link() {
+    let dir = Workdir::new("report-link");
+    let (link, target) = (dir.0.join("link.json"), dir.0.join("target.json"));
+    std::fs::write(&target, "old").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    check_to(&dir, &link);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_one_ok(&std::fs::read(&target).unwrap());
+}
+
+/// `--json /dev/stdout` (which names this) reaches the pipe or terminal behind it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_can_go_to_standard_output() {
+    let dir = Workdir::new("report-stdout");
+    assert_one_ok(&check_to(&dir, Path::new("/proc/self/fd/1")).stdout);
+}

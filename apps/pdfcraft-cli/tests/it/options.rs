@@ -124,3 +124,30 @@ fn check_one_reports_an_unreadable_file_as_a_record() {
     assert_eq!(record["status"], "read-error");
     assert!(record["detail"].as_str().is_some_and(|d| d.contains("missing.pdf")), "{record}");
 }
+
+/// A password may be any text, so one that reads as another option is still the password: the
+/// option's own value is the one used, and no file is written under the option's name.
+#[test]
+fn a_password_that_reads_as_an_option_does_not_replace_that_option() {
+    for (args, written) in [
+        (&["extract", "in.pdf", "--password", "--out", "--out", "x.pdf", "--pages", "1"][..], "x.pdf"),
+        (&["extract", "in.pdf", "--password", "--pages", "--pages", "1", "--out", "x.pdf"], "x.pdf"),
+        (&["split", "in.pdf", "--password", "--every", "--every", "2", "--out-dir", "parts"], "parts/in-p1-2.pdf"),
+        (&["split", "in.pdf", "--password", "--every", "--before", "3", "--out-dir", "parts"], "parts/in-p1-2.pdf"),
+        (&["split", "in.pdf", "--password", "--before", "--every", "2", "--out-dir", "parts"], "parts/in-p1-2.pdf"),
+        (&["split", "in.pdf", "--password", "--out-dir", "--out-dir", "parts", "--every", "2"], "parts/in-p1-2.pdf"),
+        (&["render", "in.pdf", "--password", "--out", "--out", "x.png"], "x.png"),
+        (&["render", "in.pdf", "--password", "--page", "--page", "3", "--out", "x.png"], "x.png"),
+        (&["render", "in.pdf", "--password", "--dpi", "--dpi", "36", "--out", "x.png"], "x.png"),
+        // The same options with a password nothing could mistake.
+        (&["extract", "in.pdf", "--password", "secret", "--out", "x.pdf", "--pages", "1"], "x.pdf"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("in.pdf"), super::split::fixture(3)).unwrap();
+        let out = Command::new(BIN).current_dir(dir.path()).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(dir.path().join(written).is_file(), "{args:?}");
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(names.iter().all(|name| !name.starts_with("--")), "{args:?}: {names:?}");
+    }
+}
