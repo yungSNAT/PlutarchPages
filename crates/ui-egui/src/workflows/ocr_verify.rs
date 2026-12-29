@@ -1830,7 +1830,7 @@ fn source_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Int
         ui.label(egui::RichText::new(tl!("Click a word to inspect it; drag a rectangle to re-read part of the page")).small().color(t.text_faint));
     });
     let legend_height = legend(ui, t);
-    if (legend_height - last_legend).abs() > 0.5 {
+    if legend_height != last_legend {
         ui.data_mut(|d| d.insert_temp(legend_id, legend_height));
         ui.ctx().request_repaint();
     }
