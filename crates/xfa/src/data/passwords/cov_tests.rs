@@ -456,3 +456,75 @@ fn undecodable_template_and_nested_page_set_fail_closed() {
     w.walk(std::slice::from_ref(&node), "", super::MAX_DEPTH);
     assert!(w.overflow);
 }
+
+#[test]
+fn template_walk_bounds_and_repetition() {
+    use crate::data::DataNode;
+    use crate::model::{Area, Common, Field, Node, Occur, Subform, Template, Ui};
+
+    assert_eq!(super::TemplateWalk::child_som("", Some("f"), 0), "f[0]");
+    assert_eq!(super::TemplateWalk::child_som("p", Some("f"), 2), "p.f[2]");
+
+    let named = |n: &str| Common { name: Some(n.into()), ..Default::default() };
+    let data_item = |n: &str| DataNode { name: n.into(), ..Default::default() };
+    let flat_data = DataNode { children: vec![data_item("item"), data_item("item"), data_item("item")], ..Default::default() };
+    let empty_tpl = Template::default();
+
+    // Flat repeating subform (`occur.max = None`) counts outer + k>0 nodes (`1 + 2 = 3`).
+    let rep_empty =
+        Node::Subform(Box::new(Subform { common: named("item"), occur: Occur { max: None, ..Default::default() }, ..Default::default() }));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut w_rep = super::TemplateWalk { tpl: &empty_tpl, data: &flat_data, nodes: 0, overflow: false, seen: &mut seen, out: &mut out };
+    w_rep.walk(std::slice::from_ref(&rep_empty), "", 0);
+    assert_eq!(w_rep.nodes, 3);
+    assert!(!w_rep.overflow);
+
+    // Non-repeating subform (`occur.max = Some(1)`) ignores extra matching data items (`nodes = 1`).
+    let single =
+        Node::Subform(Box::new(Subform { common: named("item"), occur: Occur { max: Some(1), ..Default::default() }, ..Default::default() }));
+    seen.clear();
+    out.clear();
+    let mut w_one = super::TemplateWalk { tpl: &empty_tpl, data: &flat_data, nodes: 0, overflow: false, seen: &mut seen, out: &mut out };
+    w_one.walk(std::slice::from_ref(&single), "", 0);
+    assert_eq!(w_one.nodes, 1);
+
+    // Repeating subform emits distinct sibling-indexed SOM paths (`sib + k`, not `sib * k`).
+    let pw = Node::Field(Box::new(Field { common: named("pw"), ui: Ui::PasswordEdit, ..Default::default() }));
+    let rep_pw = Node::Subform(Box::new(Subform {
+        common: named("item"),
+        occur: Occur { max: None, ..Default::default() },
+        children: vec![pw],
+        ..Default::default()
+    }));
+    let root_sf =
+        Subform { common: named("form"), occur: Occur { max: Some(1), ..Default::default() }, children: vec![rep_pw], ..Default::default() };
+    let tpl = Template { root: root_sf.clone(), ..Default::default() };
+    let nested_data = DataNode {
+        children: vec![DataNode {
+            name: "form".into(),
+            children: vec![data_item("item"), data_item("item"), data_item("item")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let root_node = Node::Subform(Box::new(root_sf));
+    seen.clear();
+    out.clear();
+    let mut w_som = super::TemplateWalk { tpl: &tpl, data: &nested_data, nodes: 0, overflow: false, seen: &mut seen, out: &mut out };
+    w_som.walk(std::slice::from_ref(&root_node), "", 0);
+    let soms: Vec<&str> = out.iter().map(|(s, _, _)| s.as_str()).collect();
+    assert_eq!(soms, ["form[0].item[0].pw[0]", "form[0].item[1].pw[0]", "form[0].item[2].pw[0]"]);
+
+    // Subform children and Area children at MAX_DEPTH both advance depth and flag overflow.
+    for node in [
+        Node::Subform(Box::new(Subform { children: vec![Node::Subform(Box::default())], ..Default::default() })),
+        Node::Area(Box::new(Area { children: vec![Node::Subform(Box::default())], ..Default::default() })),
+    ] {
+        seen.clear();
+        out.clear();
+        let mut w_d = super::TemplateWalk { tpl: &empty_tpl, data: &flat_data, nodes: 0, overflow: false, seen: &mut seen, out: &mut out };
+        w_d.walk(std::slice::from_ref(&node), "", super::MAX_DEPTH);
+        assert!(w_d.overflow);
+    }
+}
