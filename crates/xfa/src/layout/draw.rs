@@ -479,14 +479,21 @@ impl Layouter<'_> {
         let base = clean_name(base);
         // The template's own name, while no other field has it.
         if !fallback && self.taken.insert(base.clone()) {
+            if let Some(undo) = self.name_undo.as_mut() {
+                undo.push((base.clone(), None));
+            }
             return base;
         }
+        let prev = self.names.get(&base).copied();
         loop {
             let n = self.names.entry(base.clone()).or_insert(0);
             *n = n.saturating_add(1);
             let candidate = if *n == 1 { base.clone() } else { format!("{base}_{n}") };
             let reserved = (fallback || *n > 1) && self.template_names.contains(&candidate);
             if !reserved && self.taken.insert(candidate.clone()) {
+                if let Some(undo) = self.name_undo.as_mut() {
+                    undo.push((candidate.clone(), Some((base, prev))));
+                }
                 return candidate;
             }
         }
@@ -540,6 +547,7 @@ mod draw_cov_tests {
             cur: None,
             names: HashMap::new(),
             taken: HashSet::new(),
+            name_undo: None,
             template_names: HashSet::new(),
             values: HashMap::new(),
             warnings: Vec::new(),

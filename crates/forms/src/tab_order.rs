@@ -33,29 +33,27 @@ impl TabOrder {
     }
 }
 
-/// A widget on a page for tab ordering: (page, field, widget, rect, annotation index).
-type TabItem = (usize, usize, usize, [f64; 4], usize);
+/// A widget on a page for tab ordering: (field, widget, rect, annotation index).
+type TabItem = (usize, usize, [f64; 4], usize);
 
 /// Every widget's place in the tab order.
 pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::collections::HashMap<ObjRef, usize>, out: &mut [Field]) {
-    let mut items: Vec<TabItem> = Vec::new();
+    let mut by_page: Vec<Vec<TabItem>> = vec![Vec::new(); pages.len()];
+    // Rows and columns run right to left in a document bound on the right: rank the mirrored
+    // rectangles there.
+    let rtl = right_to_left(doc);
     for (fi, f) in out.iter().enumerate() {
         for (wi, w) in f.widgets.iter().enumerate() {
-            if let Some(p) = w.page {
-                items.push((p, fi, wi, w.rect, annot_index.get(&w.obj).copied().unwrap_or(usize::MAX)));
+            if let Some(p) = w.page
+                && let Some(bucket) = by_page.get_mut(p)
+            {
+                let rect = if rtl { [-w.rect[2], w.rect[1], -w.rect[0], w.rect[3]] } else { w.rect };
+                bucket.push((fi, wi, rect, annot_index.get(&w.obj).copied().unwrap_or(usize::MAX)));
             }
         }
     }
-    // Rows and columns run right to left in a document bound on the right: rank the mirrored
-    // rectangles there.
-    if right_to_left(doc) {
-        for i in &mut items {
-            i.3 = [-i.3[2], i.3[1], -i.3[0], i.3[3]];
-        }
-    }
-    let mut ordered: Vec<(usize, usize)> = Vec::with_capacity(items.len());
-    for (pi, p) in pages.iter().enumerate() {
-        let mut on: Vec<_> = items.iter().filter(|i| i.0 == pi).collect();
+    let mut ordered: Vec<(usize, usize)> = Vec::with_capacity(by_page.iter().map(Vec::len).sum());
+    for (mut on, p) in by_page.into_iter().zip(pages) {
         if on.is_empty() {
             continue;
         }
@@ -64,15 +62,15 @@ pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::col
             TabOrder::Row | TabOrder::Column => {
                 let row = tabs == TabOrder::Row;
                 // Primary axis: rows by top edge (down the page), columns by left edge.
-                on.sort_by(|a, b| if row { b.3[3].total_cmp(&a.3[3]) } else { a.3[0].total_cmp(&b.3[0]) });
-                let mut groups: Vec<Vec<&TabItem>> = Vec::new();
+                on.sort_by(|a, b| if row { b.2[3].total_cmp(&a.2[3]) } else { a.2[0].total_cmp(&b.2[0]) });
+                let mut groups: Vec<Vec<TabItem>> = Vec::new();
                 for it in on {
                     let fits = groups.last().is_some_and(|g| {
                         let first = g[0];
                         if row {
-                            (first.3[3] - it.3[3]).abs() < ((first.3[3] - first.3[1]) / 2.0).max(2.0)
+                            (first.2[3] - it.2[3]).abs() < ((first.2[3] - first.2[1]) / 2.0).max(2.0)
                         } else {
-                            (it.3[0] - first.3[0]).abs() < ((first.3[2] - first.3[0]) / 2.0).max(2.0)
+                            (it.2[0] - first.2[0]).abs() < ((first.2[2] - first.2[0]) / 2.0).max(2.0)
                         }
                     });
                     if fits && let Some(g) = groups.last_mut() {
@@ -82,13 +80,13 @@ pub(crate) fn rank_tabs(doc: &Document, pages: &[ObjRef], annot_index: &std::col
                     }
                 }
                 for mut g in groups {
-                    g.sort_by(|a, b| if row { a.3[0].total_cmp(&b.3[0]) } else { b.3[3].total_cmp(&a.3[3]) });
-                    ordered.extend(g.iter().map(|i| (i.1, i.2)));
+                    g.sort_by(|a, b| if row { a.2[0].total_cmp(&b.2[0]) } else { b.2[3].total_cmp(&a.2[3]) });
+                    ordered.extend(g.iter().map(|i| (i.0, i.1)));
                 }
             }
             TabOrder::Structure | TabOrder::Annotations => {
-                on.sort_by_key(|i| i.4);
-                ordered.extend(on.iter().map(|i| (i.1, i.2)));
+                on.sort_by_key(|i| i.3);
+                ordered.extend(on.iter().map(|i| (i.0, i.1)));
             }
         }
     }
@@ -276,5 +274,46 @@ mod tests {
         move_in_tab_order(&mut doc, "note", false).unwrap();
         let updated = doc.get(annots_ref).as_array().cloned().unwrap();
         assert_eq!(updated, vec![Object::Ref(w2_ref), Object::Ref(w1_ref), Object::Ref(text_ref)]);
+
+        // Row and Column half-extent grouping boundaries (kills `<`/`<=`, `-`/`/`/`+`, `/`/`%`/`*`).
+        let mk_widget = |doc: &mut Document, name: &str, r: [i64; 4]| {
+            let mut d = Dict::new();
+            d.set(b"FT".to_vec(), Object::name("Tx"));
+            d.set(b"Subtype".to_vec(), Object::name("Widget"));
+            d.set(b"T".to_vec(), PdfString::text(name));
+            d.set(b"Rect".to_vec(), Object::Array(r.into_iter().map(Object::Int).collect()));
+            doc.add(Object::Dict(d))
+        };
+        // Row: r0 top=120 h=20 (half=10); r1 top=111 (diff=9 < 10, x=50 < 200 -> groups with r0 and sorts first);
+        // r2 top=110 (diff=10 == half, x=10 -> separate row, stays last).
+        let r0 = mk_widget(&mut doc, "r0", [200, 100, 220, 120]);
+        let r1 = mk_widget(&mut doc, "r1", [50, 91, 70, 111]);
+        let r2 = mk_widget(&mut doc, "r2", [10, 90, 30, 110]);
+        doc.update_dict(page_ref, |d| {
+            d.set(b"Tabs".to_vec(), Object::name("R"));
+            d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(r0), Object::Ref(r1), Object::Ref(r2)]));
+        })
+        .unwrap();
+        doc.update_dict(af_ref, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(r0), Object::Ref(r1), Object::Ref(r2)]))).unwrap();
+        let mut row_fields = crate::fields(&doc);
+        row_fields.sort_by_key(|f| f.widgets[0].tab);
+        let row_names: Vec<&str> = row_fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(row_names, vec!["r1", "r0", "r2"]);
+
+        // Column: c0 left=100 w=20 (half=10); c1 left=109 (diff=9 < 10, top=220 > 70 -> groups with c0 and sorts first);
+        // c2 left=110 (diff=10 == half, top=320 -> separate column, stays last).
+        let c0 = mk_widget(&mut doc, "c0", [100, 50, 120, 70]);
+        let c1 = mk_widget(&mut doc, "c1", [109, 200, 129, 220]);
+        let c2 = mk_widget(&mut doc, "c2", [110, 300, 130, 320]);
+        doc.update_dict(page_ref, |d| {
+            d.set(b"Tabs".to_vec(), Object::name("C"));
+            d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(c0), Object::Ref(c1), Object::Ref(c2)]));
+        })
+        .unwrap();
+        doc.update_dict(af_ref, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(c0), Object::Ref(c1), Object::Ref(c2)]))).unwrap();
+        let mut col_fields = crate::fields(&doc);
+        col_fields.sort_by_key(|f| f.widgets[0].tab);
+        let col_names: Vec<&str> = col_fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(col_names, vec!["c1", "c0", "c2"]);
     }
 }
