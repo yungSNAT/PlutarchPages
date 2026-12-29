@@ -356,12 +356,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
             ui.add_enabled_ui(e.restylable, |ui| {
                 egui::Grid::new("comment-props").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
                     if let Some(icon) = e.icon.as_mut() {
-                        ui.label(tl!("Icon"));
-                        craft_ui::ComboBox::from_id_salt("note-icon").selected_text(icon.name()).show_ui(ui, |ui| {
-                            for i in ICONS {
-                                ui.selectable_value(icon, i, i.name());
-                            }
-                        });
+                        let name = ui.label(tl!("Icon"));
+                        craft_ui::ComboBox::from_id_salt("note-icon")
+                            .selected_text(icon.name())
+                            .show_ui(ui, |ui| {
+                                for i in ICONS {
+                                    ui.selectable_value(icon, i, i.name());
+                                }
+                            })
+                            .response
+                            .labelled_by(name.id);
                         ui.end_row();
                     }
                     ui.label(tl!("Colour"));
@@ -402,8 +406,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                         ui.end_row();
                     }
                     if let Some(size) = e.font_size.as_mut() {
-                        ui.label(tl!("Font size"));
-                        ui.add(egui::DragValue::new(size).range(1.0..=400.0).speed(0.5).suffix(" pt"));
+                        let name = ui.label(tl!("Font size"));
+                        ui.add(egui::DragValue::new(size).range(1.0..=400.0).speed(0.5).suffix(" pt")).labelled_by(name.id);
                         ui.end_row();
                     }
                     // One opacity for the whole comment, or each part's of its own: a text box's
@@ -453,22 +457,25 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                     }
                     let min_width = if e.font_size.is_some() { 0.0 } else { 0.5 };
                     if let Some(w) = e.width.as_mut() {
-                        ui.label(tl!("Thickness"));
-                        ui.add(egui::Slider::new(w, min_width..=crate::comments::MAX_LINE_WIDTH).step_by(0.5).suffix(" pt"));
+                        let name = ui.label(tl!("Thickness"));
+                        ui.add(egui::Slider::new(w, min_width..=crate::comments::MAX_LINE_WIDTH).step_by(0.5).suffix(" pt")).labelled_by(name.id);
                         ui.end_row();
                     }
                     if let Some(ends) = e.endings.as_mut() {
                         ui.label(tl!("Line ending"));
                         ui.horizontal(|ui| {
                             for (i, ending) in ends.iter_mut().enumerate() {
-                                craft_ui::ComboBox::from_id_salt(("line-ending", i)).selected_text(ending_label(*ending)).width(188.0).show_ui(
-                                    ui,
-                                    |ui| {
+                                let name = if i == 0 { tl!("Line ending at the start") } else { tl!("Line ending at the end") };
+                                craft_ui::ComboBox::from_id_salt(("line-ending", i))
+                                    .selected_text(ending_label(*ending))
+                                    .width(188.0)
+                                    .show_ui(ui, |ui| {
                                         for style in LineEnding::ALL {
                                             ui.selectable_value(ending, style, ending_label(style));
                                         }
-                                    },
-                                );
+                                    })
+                                    .response
+                                    .accessible_name(name);
                             }
                         });
                         ui.end_row();

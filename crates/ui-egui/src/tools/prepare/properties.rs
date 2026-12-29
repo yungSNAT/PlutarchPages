@@ -3,20 +3,22 @@ use super::tabs::{actions_tab, calculate_tab, format_tab, validate_tab};
 use super::{BorderStyle, FieldFont, FormFieldKind, theme, widgets};
 
 /// A check box for a `/Ff` bit (`inverted`: checked when the bit is clear).
-fn flag_box(ui: &mut egui::Ui, flags: &mut u32, bit: u32, inverted: bool, label: &str) {
+fn flag_box(ui: &mut egui::Ui, flags: &mut u32, bit: u32, inverted: bool, label: &str) -> egui::Response {
     let mut on = (*flags & bit != 0) != inverted;
-    if ui.add(widgets::checkbox(&mut on, label)).changed() {
+    let response = ui.add(widgets::checkbox(&mut on, label));
+    if response.changed() {
         if on != inverted {
             *flags |= bit;
         } else {
             *flags &= !bit;
         }
     }
+    response
 }
 
 /// Shared PDF `/Q` picker for text and choice-field Options.
 fn alignment(ui: &mut egui::Ui, quadding: &mut i64) {
-    ui.label(tl!("Alignment:"));
+    let name = ui.label(tl!("Alignment:"));
     craft_ui::ComboBox::from_id_salt("quadding")
         .selected_text(tl!(match (*quadding).clamp(0, 2) {
             1 => "Center",
@@ -27,7 +29,9 @@ fn alignment(ui: &mut egui::Ui, quadding: &mut i64) {
             for (q, label) in [(0, tl!("Left")), (1, tl!("Center")), (2, tl!("Right"))] {
                 ui.selectable_value(quadding, q, label);
             }
-        });
+        })
+        .response
+        .labelled_by(name.id);
 }
 
 /// Draw Field Properties; returns (apply, cancel).
@@ -73,7 +77,7 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
             }
             FieldTab::Appearance => {
                 egui::Grid::new("field-appearance").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
-                    ui.label(tl!("Font Size:"));
+                    let name = ui.label(tl!("Font Size:"));
                     let mut auto = d.font_size == 0.0;
                     ui.horizontal(|ui| {
                         if ui.add(widgets::checkbox(&mut auto, tl!("Auto"))).changed() {
@@ -82,16 +86,21 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                         ui.add_enabled(
                             !auto,
                             egui::DragValue::new(&mut d.font_size).range(2.0..=100.0).clamp_existing_to_range(false).speed(0.25).suffix(" pt"),
-                        );
+                        )
+                        .labelled_by(name.id);
                     });
                     ui.end_row();
                     if let Some(l) = d.look.as_mut() {
-                        ui.label(tl!("Font:"));
-                        craft_ui::ComboBox::from_id_salt("field-font").selected_text(l.font.label()).show_ui(ui, |ui| {
-                            for f in FieldFont::ALL {
-                                ui.selectable_value(&mut l.font, f, f.label());
-                            }
-                        });
+                        let name = ui.label(tl!("Font:"));
+                        craft_ui::ComboBox::from_id_salt("field-font")
+                            .selected_text(l.font.label())
+                            .show_ui(ui, |ui| {
+                                for f in FieldFont::ALL {
+                                    ui.selectable_value(&mut l.font, f, f.label());
+                                }
+                            })
+                            .response
+                            .labelled_by(name.id);
                         ui.end_row();
                         ui.label(tl!("Text Color:"));
                         if let Some(c) = crate::comments::swatch_grid(ui, Some(l.text)) {
@@ -120,7 +129,7 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                             });
                             ui.end_row();
                         }
-                        ui.label(tl!("Line Thickness:"));
+                        let name = ui.label(tl!("Line Thickness:"));
                         let thick = |w: f64| {
                             if w <= 1.0 {
                                 tl!("Thin")
@@ -130,18 +139,26 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                                 tl!("Thick")
                             }
                         };
-                        craft_ui::ComboBox::from_id_salt("field-width").selected_text(thick(l.width)).show_ui(ui, |ui| {
-                            for (w, label) in [(1.0, tl!("Thin")), (2.0, tl!("Medium")), (3.0, tl!("Thick"))] {
-                                ui.selectable_value(&mut l.width, w, label);
-                            }
-                        });
+                        craft_ui::ComboBox::from_id_salt("field-width")
+                            .selected_text(thick(l.width))
+                            .show_ui(ui, |ui| {
+                                for (w, label) in [(1.0, tl!("Thin")), (2.0, tl!("Medium")), (3.0, tl!("Thick"))] {
+                                    ui.selectable_value(&mut l.width, w, label);
+                                }
+                            })
+                            .response
+                            .labelled_by(name.id);
                         ui.end_row();
-                        ui.label(tl!("Line Style:"));
-                        craft_ui::ComboBox::from_id_salt("field-style").selected_text(tl!(l.style.label())).show_ui(ui, |ui| {
-                            for s in BorderStyle::ALL {
-                                ui.selectable_value(&mut l.style, s, tl!(s.label()));
-                            }
-                        });
+                        let name = ui.label(tl!("Line Style:"));
+                        craft_ui::ComboBox::from_id_salt("field-style")
+                            .selected_text(tl!(l.style.label()))
+                            .show_ui(ui, |ui| {
+                                for s in BorderStyle::ALL {
+                                    ui.selectable_value(&mut l.style, s, tl!(s.label()));
+                                }
+                            })
+                            .response
+                            .labelled_by(name.id);
                         ui.end_row();
                     });
                 }
@@ -149,9 +166,9 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
             FieldTab::Position => {
                 egui::Grid::new("field-position").num_columns(4).spacing([12.0, 10.0]).show(ui, |ui| {
                     for (i, label) in [tl!("Left:"), tl!("Bottom:"), tl!("Width:"), tl!("Height:")].into_iter().enumerate() {
-                        ui.label(label);
+                        let name = ui.label(label);
                         let range = if i < 2 { -14_400.0..=14_400.0 } else { 4.0..=14_400.0 };
-                        ui.add(egui::DragValue::new(&mut d.position[i]).range(range).speed(0.5).suffix(" pt"));
+                        ui.add(egui::DragValue::new(&mut d.position[i]).range(range).speed(0.5).suffix(" pt")).labelled_by(name.id);
                         if i % 2 == 1 {
                             ui.end_row();
                         }
@@ -198,15 +215,16 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                     flag_box(ui, &mut d.flags, ff::DO_NOT_SCROLL, true, tl!("Scroll long text"));
                     flag_box(ui, &mut d.flags, ff::RICH_TEXT, false, tl!("Allow Rich Text Formatting"));
                     ui.horizontal(|ui| {
-                        ui.add(widgets::checkbox(&mut d.limit, tl!("Limit of")));
-                        ui.add_enabled(d.limit, egui::DragValue::new(&mut d.max_len).range(0..=10_000));
-                        ui.label(tl!("characters"));
+                        let limit = ui.add(widgets::checkbox(&mut d.limit, tl!("Limit of")));
+                        let length = ui.add_enabled(d.limit, egui::DragValue::new(&mut d.max_len).range(0..=10_000));
+                        let characters = ui.label(tl!("characters"));
+                        length.labelled_by(limit.id).labelled_by(characters.id);
                     });
                     flag_box(ui, &mut d.flags, ff::PASSWORD, false, tl!("Password"));
                     flag_box(ui, &mut d.flags, ff::FILE_SELECT, false, tl!("Field is used for file selection"));
                     flag_box(ui, &mut d.flags, ff::DO_NOT_SPELL_CHECK, true, tl!("Check spelling"));
                     ui.horizontal(|ui| {
-                        flag_box(ui, &mut d.flags, ff::COMB, false, tl!("Comb of"));
+                        let comb = flag_box(ui, &mut d.flags, ff::COMB, false, tl!("Comb of"));
                         if d.flags & ff::COMB != 0 {
                             d.limit = true;
                             d.multiline = false;
@@ -215,8 +233,9 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                                 d.max_len = 10;
                             }
                         }
-                        ui.add_enabled(d.flags & ff::COMB != 0, egui::DragValue::new(&mut d.max_len).range(1..=500));
-                        ui.label(tl!("characters"));
+                        let length = ui.add_enabled(d.flags & ff::COMB != 0, egui::DragValue::new(&mut d.max_len).range(1..=500));
+                        let characters = ui.label(tl!("characters"));
+                        length.labelled_by(comb.id).labelled_by(characters.id);
                     });
                 }
                 FormFieldKind::CheckBox | FormFieldKind::Radio => {
@@ -293,14 +312,18 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                     use pdfcraft_engine::field_flags as ff;
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(tl!("Default:"));
+                        let name = ui.label(tl!("Default:"));
                         let shown = if d.default.is_empty() { tl!("(none)").to_string() } else { d.default.clone() };
-                        craft_ui::ComboBox::from_id_salt("choice-default").selected_text(shown).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut d.default, String::new(), tl!("(none)"));
-                            for o in d.options.clone() {
-                                ui.selectable_value(&mut d.default, o.clone(), o);
-                            }
-                        });
+                        craft_ui::ComboBox::from_id_salt("choice-default")
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut d.default, String::new(), tl!("(none)"));
+                                for o in d.options.clone() {
+                                    ui.selectable_value(&mut d.default, o.clone(), o);
+                                }
+                            })
+                            .response
+                            .labelled_by(name.id);
                     });
                     flag_box(ui, &mut d.flags, ff::SORT, false, tl!("Sort items"));
                     if d.kind == FormFieldKind::Combo {

@@ -684,7 +684,7 @@ fn inline_editor(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, rows: usize)
         egui::TextEdit::store_state(ui.ctx(), id, egui::text_edit::TextEditState::default());
     }
     let (_, _, text) = view.comments.editing.as_mut()?;
-    let r = ui.add(crate::widgets::block(text).desired_rows(rows).desired_width(f32::INFINITY).id(id));
+    let r = ui.add(crate::widgets::block(text).desired_rows(rows).desired_width(f32::INFINITY).id(id)).accessible_name(tl!("Edit comment"));
     match view.comments.editor_focus.take() {
         Some(crate::comments::EditorFocus::Take) => r.request_focus(),
         Some(crate::comments::EditorFocus::Release) => r.surrender_focus(),

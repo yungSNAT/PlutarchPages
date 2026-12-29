@@ -207,7 +207,7 @@ impl PdfCraftApp {
         let modal = prompt_modal.show(ctx, |ui| {
             crate::widgets::dialog_scroll(ui, egui::Id::unique(prompt_id), false, |ui| {
                 crate::widgets::dialog_width(ui, 360.0);
-                ui.heading(tl!("This document's script is asking"));
+                let heading = ui.heading(tl!("This document's script is asking"));
                 ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
                 ui.separator();
                 match prompt {
@@ -221,11 +221,16 @@ impl PdfCraftApp {
                         if !title.is_empty() {
                             ui.label(title);
                         }
-                        ui.label(question);
+                        // The box is named by the nearest of these that has words.
+                        let asked = ui.label(question);
+                        let mut name = if question.trim().is_empty() { heading.id } else { asked.id };
                         if !label.is_empty() {
-                            ui.label(label);
+                            let label_id = ui.label(label).id;
+                            if !label.trim().is_empty() {
+                                name = label_id;
+                            }
                         }
-                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096));
+                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096)).labelled_by(name);
                         if pending.focus {
                             field.request_focus();
                             pending.focus = false;

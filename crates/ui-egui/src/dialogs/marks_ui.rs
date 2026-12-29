@@ -615,10 +615,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.add_enabled_ui(!d.use_file, |ui| {
-                        ui.label(tl!("Text"));
+                        let name = ui.label(tl!("Text"));
                         ui.add(
                             crate::widgets::block(&mut d.wm.text).desired_rows(2).desired_width(320.0).hint_text("CONFIDENTIAL").id_salt("wm-text"),
-                        );
+                        )
+                        .labelled_by(name.id);
                     });
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!d.use_file, |ui| ui.add(widgets::checkbox(&mut d.fit, tl!("Fit to page"))));
@@ -632,11 +633,11 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                         color_button(ui, &mut d.wm.color);
                     });
                     ui.horizontal(|ui| {
-                        ui.label(tl!("Rotation"));
+                        let name = ui.label(tl!("Rotation"));
                         for r in [-45.0, 0.0, 45.0] {
                             widgets::radio_value(ui, &mut d.wm.rotation, r, if r == 0.0 { tl!("None").to_string() } else { format!("{r}°") });
                         }
-                        ui.add(egui::DragValue::new(&mut d.wm.rotation).range(-180.0..=180.0).suffix("°"));
+                        ui.add(egui::DragValue::new(&mut d.wm.rotation).range(-180.0..=180.0).suffix("°")).labelled_by(name.id);
                     });
                     ui.horizontal(|ui| {
                         let label = ui.label(tl!("Opacity"));
@@ -651,11 +652,15 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, kind: M
                         widgets::radio_value(ui, &mut d.wm.behind, false, tl!("Appear on top of page"));
                     });
                     ui.horizontal(|ui| {
-                        ui.label(tl!("Offset from centre"));
-                        ui.label(tl!("Horizontal"));
-                        ui.add(egui::DragValue::new(&mut d.wm.offset[0]).range(-MAX_OFFSET..=MAX_OFFSET).suffix(" pt"));
-                        ui.label(tl!("Vertical"));
-                        ui.add(egui::DragValue::new(&mut d.wm.offset[1]).range(-MAX_OFFSET..=MAX_OFFSET).suffix(" pt"));
+                        let offset = ui.label(tl!("Offset from centre"));
+                        let name = ui.label(tl!("Horizontal"));
+                        ui.add(egui::DragValue::new(&mut d.wm.offset[0]).range(-MAX_OFFSET..=MAX_OFFSET).suffix(" pt"))
+                            .labelled_by(offset.id)
+                            .labelled_by(name.id);
+                        let name = ui.label(tl!("Vertical"));
+                        ui.add(egui::DragValue::new(&mut d.wm.offset[1]).range(-MAX_OFFSET..=MAX_OFFSET).suffix(" pt"))
+                            .labelled_by(offset.id)
+                            .labelled_by(name.id);
                     });
                 });
             });

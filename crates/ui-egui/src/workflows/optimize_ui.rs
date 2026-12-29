@@ -115,10 +115,14 @@ fn summary(r: &OptimizeReport) -> String {
 fn image_row(ui: &mut egui::Ui, id: &str, title: &str, s: &mut ImageSettings) {
     let images = ui.label(egui::RichText::new(tl!(title)).font(theme::semibold(13.0)));
     ui.horizontal(|ui| {
-        ui.add(widgets::checkbox(&mut s.downsample, tl!("Bicubic downsampling to")));
-        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.target_ppi).range(9.0..=2400.0).suffix(" ppi"));
-        ui.label(tl!("for images above"));
-        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.above_ppi).range(9.0..=2400.0).suffix(" ppi"));
+        let name = ui.add(widgets::checkbox(&mut s.downsample, tl!("Bicubic downsampling to")));
+        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.target_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
+        let name = ui.label(tl!("for images above"));
+        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.above_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
     });
     s.above_ppi = s.above_ppi.max(s.target_ppi);
     ui.horizontal(|ui| {
@@ -164,10 +168,14 @@ fn image_row(ui: &mut egui::Ui, id: &str, title: &str, s: &mut ImageSettings) {
 fn mono_row(ui: &mut egui::Ui, m: &mut MonoSettings) {
     let images = ui.label(egui::RichText::new(tl!("Monochrome Images")).font(theme::semibold(13.0)));
     ui.horizontal(|ui| {
-        ui.add(widgets::checkbox(&mut m.downsample, tl!("Downsample to")));
-        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.target_ppi).range(9.0..=2400.0).suffix(" ppi"));
-        ui.label(tl!("for images above"));
-        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.above_ppi).range(9.0..=2400.0).suffix(" ppi"));
+        let name = ui.add(widgets::checkbox(&mut m.downsample, tl!("Downsample to")));
+        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.target_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
+        let name = ui.label(tl!("for images above"));
+        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.above_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
     });
     m.above_ppi = m.above_ppi.max(m.target_ppi);
     ui.horizontal(|ui| {

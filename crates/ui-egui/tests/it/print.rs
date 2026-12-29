@@ -313,7 +313,7 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     h.run_steps(2);
     h.get_by_label("Sheet 1 of 3");
     h.get_by_label_contains("Keep the sheets in order");
-    h.get_by_label("›").click();
+    h.get_by_label("Next sheet").click();
     h.run_steps(2);
     h.get_by_label("Sheet 2 of 3");
     h.state_mut().print_draft.duplex = Some(Duplex::LongEdge);

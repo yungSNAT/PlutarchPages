@@ -595,7 +595,7 @@ fn date_fields_offer_a_calendar() {
     let month =
         ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][(m - 1) as usize];
     h.get_by_label(&format!("{month} {y}"));
-    h.get_by_label("›").click();
+    h.get_by_label("Next month").click();
     h.run_steps(2);
     h.get_by_label("15").click();
     h.run_steps(4);
@@ -631,7 +631,7 @@ fn the_calendar_follows_a_complete_date_typed_while_it_is_open() {
     h.get_by_label("March 2025");
     // The arrows still turn the months, and the calendar stays on their month while the text
     // doesn't change.
-    h.get_by_label("›").click();
+    h.get_by_label("Next month").click();
     h.run_steps(3);
     h.get_by_label("April 2025");
 }
@@ -690,7 +690,9 @@ fn the_calendar_picks_today_in_the_fields_format_from_any_month() {
     }));
     h.run_steps(4);
     // Two months on, and two months back: Today still picks the 14th of November.
-    for (name, arrow, shown, want) in [("due", "›", "January 2024", "11/14/2023"), ("start", "‹", "September 2023", "2023-11-14")] {
+    for (name, arrow, shown, want) in
+        [("due", "Next month", "January 2024", "11/14/2023"), ("start", "Previous month", "September 2023", "2023-11-14")]
+    {
         click_field(&mut h, name, 0);
         h.get_by_label("November 2023");
         for _ in 0..2 {
@@ -736,7 +738,7 @@ fn lithuanian_calendar_localizes_months_and_weekdays_without_changing_field_valu
     for day in ["Sk", "Pr", "An", "Tr", "Kt", "Pn", "Št"] {
         h.get_by_label(day);
     }
-    h.get_by_label("›").click();
+    h.get_by_label("Kitas mėnuo").click();
     h.run_steps(2);
     let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
     h.get_by_label(&format!("{ny} m. {}", months[(nm - 1) as usize]));

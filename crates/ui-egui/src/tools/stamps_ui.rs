@@ -138,13 +138,18 @@ pub(crate) fn create_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) 
         ui.horizontal(|ui| {
             ui.add(crate::widgets::line(&mut d.category).desired_width(200.0).hint_text(tl!("e.g. My stamps"))).labelled_by(l.id);
             if !categories.is_empty() {
-                craft_ui::ComboBox::from_id_salt("stamp-categories").selected_text("").width(24.0).show_ui(ui, |ui| {
-                    for c in &categories {
-                        if ui.selectable_label(d.category == *c, c).clicked() {
-                            d.category = c.clone();
+                craft_ui::ComboBox::from_id_salt("stamp-categories")
+                    .selected_text("")
+                    .width(24.0)
+                    .show_ui(ui, |ui| {
+                        for c in &categories {
+                            if ui.selectable_label(d.category == *c, c).clicked() {
+                                d.category = c.clone();
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .labelled_by(l.id);
             }
         });
         ui.end_row();
@@ -154,9 +159,9 @@ pub(crate) fn create_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) 
     });
     ui.add_space(8.0);
     // A dynamic stamp (#1741): a line under the picture, filled in when it is placed.
-    ui.add(widgets::checkbox(&mut d.dynamic, tl!("Add a line filled in when the stamp is placed")));
+    let line = ui.add(widgets::checkbox(&mut d.dynamic, tl!("Add a line filled in when the stamp is placed")));
     if d.dynamic {
-        ui.add(crate::widgets::line(&mut d.line).desired_width(320.0).char_limit(pdfcraft_engine::MAX_STAMP_LINE));
+        ui.add(crate::widgets::line(&mut d.line).desired_width(320.0).char_limit(pdfcraft_engine::MAX_STAMP_LINE)).labelled_by(line.id);
         ui.label(egui::RichText::new(tl!("{name}, {date} and {time} become your name, the date and the time.")).small().color(t.text_muted));
     }
     ui.add_space(12.0);
