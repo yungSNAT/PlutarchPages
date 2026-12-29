@@ -394,8 +394,25 @@ pub(super) fn detach(doc: &mut Document, field: ObjRef) -> Result<(), FormError>
 /// The first free "<base>N" name: not a field's, and not held by a node at the top of the field
 /// tree (`held`), such as a parent field left empty by a move, which isn't in `existing`.
 pub(super) fn free_name(existing: &[Field], held: &[String], base: &str) -> String {
-    let free = |c: &String| !held.contains(c) && !existing.iter().any(|f| f.name == *c || f.name.starts_with(&format!("{c}.")));
-    (1..=u64::MAX).map(|n| format!("{base}{n}")).find(free).unwrap_or_else(|| base.to_string())
+    let parse_suffix =
+        |s: &str| -> Option<u64> { (!s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten() };
+    let mut taken = std::collections::HashSet::new();
+    for name in held {
+        if let Some(n) = name.strip_prefix(base).and_then(parse_suffix) {
+            taken.insert(n);
+        }
+    }
+    for f in existing {
+        if let Some(rest) = f.name.strip_prefix(base) {
+            let head = rest.split_once('.').map_or(rest, |(h, _)| h);
+            if let Some(n) = parse_suffix(head) {
+                taken.insert(n);
+            }
+        }
+    }
+    let limit = (taken.len() as u64).saturating_add(1);
+    let n = (1..=limit).find(|n| !taken.contains(n)).unwrap_or(1);
+    format!("{base}{n}")
 }
 
 /// The own names (`/T`) of the nodes in the form's `/Fields`, changing nothing.
@@ -581,5 +598,31 @@ mod tests {
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Null)).unwrap();
         form_fonts_as_objects(&mut doc, &[]).unwrap();
         detach(&mut doc, child_ref).unwrap();
+
+        // free_name skips held exact matches and existing exact/prefixed names (including dotted bases)
+        // while ignoring leading-zero or signed lookalikes and non-exact dotted held entries.
+        let mk_field = |name: &str| Field {
+            name: name.into(),
+            obj: child_ref,
+            kind: crate::FieldKind::Text,
+            value: Vec::new(),
+            default: Vec::new(),
+            flags: 0,
+            max_len: None,
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            widgets: Vec::new(),
+            actions: crate::af::Actions::default(),
+            button: None,
+        };
+        let existing = [mk_field("f2"), mk_field("f3.sub"), mk_field("f04"), mk_field("f+4")];
+        let held = ["f1".to_string(), "f4.child".to_string()];
+        assert_eq!(free_name(&existing, &held, "f"), "f4");
+        let dotted = [mk_field("g.f1.x")];
+        assert_eq!(free_name(&dotted, &[], "g.f"), "g.f2");
     }
 }

@@ -137,8 +137,9 @@ impl Writer<'_> {
             Object::Real(r) => self.out.push_str(&format!("<FIXED{k} VAL=\"{}\"/>\n", if r.is_finite() { *r } else { 0.0 })),
             Object::Name(n) => self.out.push_str(&format!("<NAME{k} VAL=\"{}\"/>\n", esc(&pdfcraft_forms::name_text(n)))),
             Object::String(s) => match std::str::from_utf8(&s.bytes) {
-                // Text XML can hold as it is (`esc` would drop other control characters).
-                Ok(t) if t.chars().all(|c| !(c < ' ' && !matches!(c, '\t' | '\n' | '\r')) && c != '\u{FFFE}' && c != '\u{FFFF}') => {
+                // Control characters (including `\t`, `\n`, `\r`, which XML attribute normalisation
+                // turns into spaces) go as hex so the PDF string round-trips byte for byte.
+                Ok(t) if t.chars().all(|c| c >= ' ' && c != '\u{FFFE}' && c != '\u{FFFF}') => {
                     self.out.push_str(&format!("<STRING{k} VAL=\"{}\"/>\n", esc(t)));
                 }
                 _ => self.out.push_str(&format!("<STRING{k} ENCODING=\"HEX\" VAL=\"{}\"/>\n", hex_of(&s.bytes, false))),
@@ -165,7 +166,7 @@ impl Writer<'_> {
                 let ascii = s.raw.len() < ASCII_DATA_LIMIT && printable && !s.dict.contains(b"Filter");
                 // The data, in the encoding it is written in, must fit what is left of the budget
                 // (as text it is at least its own length; the finished XML is checked again).
-                let size = if ascii { s.raw.len() } else { s.raw.len().saturating_mul(2) };
+                let size = if ascii { s.raw.len() } else { s.raw.len().saturating_mul(2).saturating_add(s.raw.len().saturating_sub(1) / 40) };
                 if size.saturating_add(self.out.len()) > self.limit {
                     return None;
                 }
@@ -196,7 +197,7 @@ fn esc_data(s: &str) -> String {
 /// Bytes as upper-case hexadecimal, with a line feed after every 80 characters when `wrap`.
 fn hex_of(bytes: &[u8], wrap: bool) -> String {
     const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2).saturating_add(bytes.len() / 40));
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2).saturating_add(bytes.len().saturating_sub(1) / 40));
     for (i, b) in bytes.iter().enumerate() {
         if wrap && i > 0 && i % 40 == 0 {
             out.push('\n');
@@ -369,5 +370,47 @@ pub(crate) fn has_appearance(doc: &Document, d: &Dict) -> bool {
         Object::Stream(_) => true,
         Object::Dict(states) => !states.is_empty() && states.iter().all(|(_, s)| matches!(doc.resolve(s).as_ref(), Object::Stream(_))),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn string_control_chars_use_hex_and_stream_size_precheck_counts_wrap_newlines() {
+        let doc = Document::new_empty();
+        // Space stays plain text (kills `>= ' '` -> `> ' '`), while `\n` encodes as HEX so XML
+        // attribute normalisation preserves the exact bytes.
+        let mut w_plain = Writer { doc: &doc, out: String::new(), values: 10, path: Vec::new(), limit: 1024 };
+        w_plain.value(None, &Object::String(PdfString::literal(b"a b".to_vec())), 0).unwrap();
+        assert!(w_plain.out.contains("VAL=\"a b\"") && !w_plain.out.contains("HEX"), "{}", w_plain.out);
+
+        for raw in [b"a\nb".as_slice(), b"a\tb", b"a\rb", "\u{FFFE}".as_bytes(), "\u{FFFF}".as_bytes()] {
+            let mut w_ctrl = Writer { doc: &doc, out: String::new(), values: 10, path: Vec::new(), limit: 1024 };
+            w_ctrl.value(None, &Object::String(PdfString::literal(raw.to_vec())), 0).unwrap();
+            assert!(w_ctrl.out.contains("ENCODING=\"HEX\""), "{raw:?} -> {}", w_ctrl.out);
+        }
+
+        // Exact wrap-newline precheck with non-empty `out` (`10` bytes):
+        // - 40 bytes -> 80 hex digits + 0 wrap newlines = 80 bytes (total 90);
+        // - 41 bytes -> 82 hex digits + 1 wrap newline  = 83 bytes (total 93);
+        // - 200 bytes -> 400 hex digits + 4 wrap newlines = 404 bytes (total 414).
+        let s40 = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![0x80; 40]));
+        let mut w40 = Writer { doc: &doc, out: "x".repeat(10), values: 10, path: Vec::new(), limit: 90 };
+        assert!(w40.value(None, &s40, 0).is_some());
+
+        let s41 = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![0x80; 41]));
+        let mut w41_tight = Writer { doc: &doc, out: "x".repeat(10), values: 10, path: Vec::new(), limit: 92 };
+        assert!(w41_tight.value(None, &s41, 0).is_none());
+        assert_eq!(w41_tight.out.len(), 10);
+        let mut w41_fit = Writer { doc: &doc, out: "x".repeat(10), values: 10, path: Vec::new(), limit: 93 };
+        assert!(w41_fit.value(None, &s41, 0).is_some());
+
+        let s200 = Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![0x80; 200]));
+        let mut w200_tight = Writer { doc: &doc, out: "x".repeat(10), values: 10, path: Vec::new(), limit: 413 };
+        assert!(w200_tight.value(None, &s200, 0).is_none());
+        let mut w200_fit = Writer { doc: &doc, out: "x".repeat(10), values: 10, path: Vec::new(), limit: 414 };
+        assert!(w200_fit.value(None, &s200, 0).is_some());
     }
 }

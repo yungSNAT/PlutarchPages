@@ -160,4 +160,40 @@ mod doc_state_cov_tests {
         let out = writable(&cos).unwrap();
         assert!(!pdfcraft_xfa::has_password_values(&out));
     }
+
+    /// A form whose XFA datasets have a filter no reader knows, with one text field whose flags
+    /// are `ff`.
+    fn undecodable_datasets(ff: u32) -> Arc<Vec<u8>> {
+        let field = format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /Ff {ff} /Rect [10 10 90 30] /P 3 0 R >>");
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /XFA [(template) 5 0 R (datasets) 6 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>")
+            .obj(field)
+            .stream("", "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form\"/></template>")
+            .stream("/Filter /Unknown", "damaged")
+            .build();
+        Arc::new(bytes)
+    }
+
+    /// Damaged XFA data stops neither a save nor a recovery file of a form with no password field.
+    /// One with a password field is refused with the reason, and stays due for recovery.
+    #[test]
+    fn undecodable_xfa_data_refuses_a_save_only_for_a_form_with_a_password_field() {
+        for password in [false, true] {
+            let bytes = undecodable_datasets(if password { 1 << 13 } else { 1 << 1 });
+            assert_eq!(writable(&pdfcraft_cos::Document::open(bytes.clone()).unwrap()).is_err(), password);
+            let mut s = crate::Session::new();
+            let id = s.open("form.pdf", None, bytes, None).unwrap();
+            s.apply(id, crate::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+            assert_eq!(s.autosave_snapshots().len(), usize::from(!password));
+            assert_eq!(s.has_pending_autosave(), password);
+            for saved in [s.save_bytes(id), s.save_full_bytes(id)] {
+                assert_eq!(saved.is_err(), password);
+                if let Err(e) = saved {
+                    assert!(e.to_string().contains("typed passwords could not be removed from the form's XFA data"), "{e}");
+                }
+            }
+        }
+    }
 }

@@ -1,5 +1,5 @@
 use super::build::{escape, fresh_datasets, xml_name};
-use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, qname, start_tag_end};
+use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, qname};
 use super::values::Want;
 use super::write::{DatasetsWrite, rewrite};
 use super::{DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
@@ -91,32 +91,39 @@ fn serialize_node(n: &ImportNode, xfa: &str, out: &mut String, depth: usize) {
         return;
     }
     let mut decls: Vec<(String, String)> = Vec::new();
-    let mut qualify = |ns: &Option<String>, name: &str, attr: bool| -> String {
+    let mut next_ns = 0usize;
+    let mut qualify = |ns: &Option<String>, name: &str| -> String {
         match ns.as_deref() {
             None => xml_name(name),
             Some(uri) if uri == XFA_DATA_NS => format!("{xfa}:{}", xml_name(name)),
             Some("http://www.w3.org/XML/1998/namespace") => format!("xml:{}", xml_name(name)),
             Some(uri) => {
-                let p = match decls.iter().position(|(_, u)| u == uri) {
-                    Some(i) => format!("n{i}"),
+                let p = match decls.iter().find(|(_, u)| u == uri) {
+                    Some((p, _)) => p.clone(),
                     None => {
-                        decls.push((format!("n{}", decls.len()), uri.to_string()));
-                        format!("n{}", decls.len() - 1)
+                        // The data namespace's prefix is the only one taken, so the next is free.
+                        if format!("n{next_ns}") == xfa {
+                            next_ns += 1;
+                        }
+                        let p = format!("n{next_ns}");
+                        next_ns += 1;
+                        decls.push((p.clone(), uri.to_string()));
+                        p
                     }
                 };
-                let _ = attr;
                 format!("{p}:{}", xml_name(name))
             }
         }
     };
-    let tag = qualify(&n.ns, &n.name, false);
+    let tag = qualify(&n.ns, &n.name);
+    let mut seen_attrs = std::collections::HashSet::new();
     let attrs: Vec<String> = n
         .attrs
         .iter()
         .take(256)
-        .map(|(ns, name, value)| {
-            let q = qualify(ns, name, true);
-            format!(" {q}=\"{}\"", escape(value).0)
+        .filter_map(|(ns, name, value)| {
+            let q = qualify(ns, name);
+            seen_attrs.insert(q.clone()).then(|| format!(" {q}=\"{}\"", escape(value).0))
         })
         .collect();
     out.push('<');
@@ -253,27 +260,28 @@ pub fn import_data(doc: &mut Document, text: &str, expect_root: Option<&str>, re
 
 /// The datasets packet's text: from the XFA array's `datasets` item, or the whole XDP.
 pub(super) fn datasets_packet(doc: &Document) -> Result<Option<String>, XfaError> {
+    Ok(packet_bytes(doc, "datasets")?.and_then(|b| crate::packets::decode(&b)).map(|(t, _)| t))
+}
+
+/// The decoded bytes of the XFA array's packet `name`, or of the whole XDP. `None` when there is
+/// no such stream.
+pub(super) fn packet_bytes(doc: &Document, name: &str) -> Result<Option<Vec<u8>>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
     let catalog = doc.get(root);
     let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(None) };
     let Some(xfa) = acro.as_dict().and_then(|a| a.get(b"XFA")).map(|x| doc.resolve(x)) else { return Ok(None) };
-    let text_of = |o: &Object| -> Result<Option<String>, XfaError> {
+    let bytes_of = |o: &Object| -> Result<Option<Vec<u8>>, XfaError> {
         match &*doc.resolve(o) {
-            Object::Stream(s) => Ok(crate::packets::decode(&s.decoded_within(64 << 20)?).map(|(t, _)| t)),
+            Object::Stream(s) => Ok(Some(s.decoded_within(crate::packets::MAX_XDP)?)),
             _ => Ok(None),
         }
     };
     match &*xfa {
-        Object::Array(items) => {
-            let at = (0..items.len())
-                .step_by(2)
-                .find(|&i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "datasets") && i + 1 < items.len());
-            match at.and_then(|i| items.get(i + 1)) {
-                Some(o) => text_of(o),
-                None => Ok(None),
-            }
-        }
-        Object::Stream(_) => text_of(&xfa),
+        Object::Array(items) => match super::write::packet_index(items, name).and_then(|i| items.get(i + 1)) {
+            Some(o) => bytes_of(o),
+            None => Ok(None),
+        },
+        Object::Stream(_) => bytes_of(&xfa),
         _ => Ok(None),
     }
 }
@@ -341,15 +349,14 @@ fn datasets_markup(text: &str) -> Result<Option<(String, String)>, ()> {
 fn element_markup(src: &str, n: crate::xml::Node) -> Option<String> {
     let range = n.range();
     let text = src.get(range.clone())?;
-    let tag_end = start_tag_end(src, &range)?;
-    let start_tag = src.get(range.start..tag_end)?;
+    let own: std::collections::HashSet<Option<&str>> = n.own_namespaces().map(|(p, _)| p).collect();
     let mut decls = String::new();
     for ns in n.namespaces() {
-        let attr = match ns.name() {
-            Some(p) => format!("xmlns:{p}="),
-            None => "xmlns=".to_string(),
-        };
-        if !start_tag.contains(&attr) {
+        if !own.contains(&ns.name()) {
+            let attr = match ns.name() {
+                Some(p) => format!("xmlns:{p}="),
+                None => "xmlns=".to_string(),
+            };
             decls.push_str(&format!(" {attr}\"{}\"", escape(ns.uri()).0));
         }
     }
@@ -474,5 +481,49 @@ mod cov_tests {
         let plain_nodes = parse_data_file(plain_xdp, Some("form")).unwrap();
         assert_eq!(plain_nodes[0].name, "form");
         assert_eq!(plain_nodes[0].children[0].text, "v");
+
+        // serialize_node skips the active xfa prefix when allocating custom prefixes and deduplicates sanitised attributes.
+        let mut out = String::new();
+        let node = ImportNode {
+            name: "item".into(),
+            ns: Some("urn:custom".into()),
+            attrs: vec![
+                (None, "a!b".into(), "first".into()),
+                (None, "a?b".into(), "second".into()),
+                (Some("urn:custom".into()), "k".into(), "v".into()),
+            ],
+            text: String::new(),
+            children: Vec::new(),
+        };
+        serialize_node(&node, "n0", &mut out, 0);
+        assert!(out.contains("xmlns:n1=\"urn:custom\""), "{out}");
+        assert!(!out.contains("xmlns:n0="), "{out}");
+        assert!(out.contains("a_b=\"first\"") && !out.contains("second"), "{out}");
+        assert!(crate::xml::Document::parse(&out).is_ok(), "{out}");
+
+        // Each namespace gets a prefix of its own on either side of the one the data takes.
+        let mut two = String::new();
+        let node = ImportNode {
+            name: "item".into(),
+            ns: Some("urn:a".into()),
+            attrs: vec![(Some("urn:b".into()), "k".into(), "v".into()), (Some("urn:c".into()), "k".into(), "w".into())],
+            text: String::new(),
+            children: Vec::new(),
+        };
+        serialize_node(&node, "n1", &mut two, 0);
+        assert_eq!(two, r#"<n0:item xmlns:n0="urn:a" xmlns:n2="urn:b" xmlns:n3="urn:c" n2:k="v" n3:k="w"/>"#);
+
+        // element_markup inspects declared namespaces structurally rather than by substring search.
+        let xml = r#"<root xmlns="urn:outer" xmlns:p="urn:p"><child data-xmlns="1" xmlns = "urn:inner"><leaf data-xmlns="x"/></child></root>"#;
+        let doc = crate::xml::Document::parse(xml).unwrap();
+        let child = doc.root_element().children().find(|c| c.is_element()).unwrap();
+        let child_markup = element_markup(xml, child).unwrap();
+        assert!(!child_markup.contains("xmlns=\"urn:outer\"") && child_markup.contains("xmlns = \"urn:inner\""), "{child_markup}");
+        assert!(child_markup.contains("xmlns:p=\"urn:p\""), "{child_markup}");
+        assert!(crate::xml::Document::parse(&child_markup).is_ok(), "{child_markup}");
+        let leaf = child.children().find(|c| c.is_element()).unwrap();
+        let leaf_markup = element_markup(xml, leaf).unwrap();
+        assert!(leaf_markup.contains("xmlns=\"urn:inner\"") && leaf_markup.contains("xmlns:p=\"urn:p\""), "{leaf_markup}");
+        assert!(crate::xml::Document::parse(&leaf_markup).is_ok(), "{leaf_markup}");
     }
 }
