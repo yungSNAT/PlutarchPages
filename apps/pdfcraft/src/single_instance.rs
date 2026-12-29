@@ -256,16 +256,21 @@ fn unix_dir_problem(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn check_unix_private_dir(dir: &std::path::Path, tighten: bool) -> std::io::Result<()> {
+fn open_unix_private_dir(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY.union(OFlags::DIRECTORY).union(OFlags::NOFOLLOW).union(OFlags::CLOEXEC);
+    Ok(std::fs::File::from(open(dir, flags, Mode::empty())?))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn check_unix_private_dir(dir: &std::path::Path, tighten: bool) -> std::io::Result<()> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
     // Inspect and tighten the same directory, never the target of a substituted link.
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let handle = std::fs::File::from(open(dir, flags, Mode::empty())?);
+    let handle = open_unix_private_dir(dir)?;
     let user = rustix::process::geteuid().as_raw();
     let mut meta = handle.metadata()?;
-    if tighten && meta.uid() == user && meta.mode() & 0o777 != 0o700 {
+    if tighten && meta.uid() == user && unix_dir_problem(meta.uid(), user, meta.mode()).is_some() {
         handle.set_permissions(std::fs::Permissions::from_mode(0o700))?;
         meta = handle.metadata()?;
     }
@@ -839,7 +844,15 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(validated_unix_socket_path(Some(dir.clone()), "instance.sock"), None);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let handle = open_unix_private_dir(&dir).unwrap();
+        assert!(rustix::io::fcntl_getfd(&handle).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
+        drop(handle);
         assert_eq!(validated_unix_socket_path(Some(dir.clone()), "instance.sock"), Some(dir.join("pdfcraft/instance.sock")));
+        let file_0700 = dir.join("not-a-dir");
+        std::fs::write(&file_0700, b"").unwrap();
+        std::fs::set_permissions(&file_0700, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(check_unix_private_dir(&file_0700, false).is_err());
+        assert!(check_unix_private_dir(&file_0700, true).is_err());
 
         // An existing 0o755 subdir is tightened to 0o700 by ensure_private_dir; a symlink to a dir is refused.
         let sock_dir = dir.join("pdfcraft");
