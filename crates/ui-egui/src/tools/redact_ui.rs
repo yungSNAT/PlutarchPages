@@ -520,7 +520,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                         widgets::fitting_row(ui, |ui| {
                             for &code in row {
                                 let mut picked = d.codes.contains(&code);
-                                if ui.add_sized([62.0, 18.0], widgets::checkbox(&mut picked, code)).changed() {
+                                if ui.add_sized([62.0, ui.spacing().interact_size.y], widgets::checkbox(&mut picked, code)).changed() {
                                     d.codes.retain(|c| *c != code);
                                     if picked {
                                         d.codes.push(code);
