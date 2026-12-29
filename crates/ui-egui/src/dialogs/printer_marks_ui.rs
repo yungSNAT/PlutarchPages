@@ -105,23 +105,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     ui.label(egui::RichText::new(tl!("The trim box is kept where it is, so the printed page cuts the same.")).small().color(t.text_muted));
     widgets::section_title(ui, tl!("Pages"));
     ui.horizontal(|ui| {
-        widgets::radio_value(ui, &mut d.range, Range::All, tl!("All"));
-        widgets::radio_value(ui, &mut d.range, Range::Current, crate::i18n::fmt(tl!("Current page ({n})"), &[("n", &(current + 1).to_string())]));
-        let (mut a, mut b) = match d.range {
-            Range::Pages(a, b) => (a, b),
-            _ => (1, count.max(1)),
-        };
-        let on = matches!(d.range, Range::Pages(..));
-        let from = ui.add(widgets::radio(on, tl!("From")));
-        if from.clicked() {
-            d.range = Range::Pages(a, b);
-        }
-        let ra = ui.add(egui::DragValue::new(&mut a).range(1..=count.max(1))).labelled_by(from.id);
-        let to = ui.label(tl!("to"));
-        let rb = ui.add(egui::DragValue::new(&mut b).range(1..=count.max(1))).labelled_by(to.id);
-        if ra.changed() || rb.changed() {
-            d.range = Range::Pages(a.min(b), b.max(a));
-        }
+        d.range.all_or_current(ui, current);
+        d.range.run_of_pages(ui, count);
     });
     ui.add_space(12.0);
     let (mut go, mut cancel) = (false, false);
