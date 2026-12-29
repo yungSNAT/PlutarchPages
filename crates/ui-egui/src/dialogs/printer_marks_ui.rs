@@ -74,16 +74,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     if ui.add(widgets::checkbox(&mut all, tl!("All marks"))).changed() {
         d.set_all(all);
     }
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.settings.trim, tl!("Trim marks")));
         ui.add(widgets::checkbox(&mut d.settings.bleed, tl!("Bleed marks")));
         ui.add(widgets::checkbox(&mut d.settings.registration, tl!("Registration marks")));
     });
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.settings.color_bars, tl!("Colour bars")));
         ui.add(widgets::checkbox(&mut d.settings.page_info, tl!("Page information")));
     });
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         let weight_label = ui.label(tl!("Line weight"));
         let weights = [(0.25, "0.25 pt"), (0.5, "0.50 pt"), (1.0, "1.00 pt")];
         let shown = weights.iter().find(|(w, _)| (*w - d.settings.line_weight).abs() < 1e-6).map_or("0.25 pt", |(_, l)| l);
@@ -95,7 +95,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         combo.response.labelled_by(weight_label.id);
     });
     widgets::section_title(ui, tl!("Page"));
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.make_room, tl!("Widen the page to make room")));
         ui.add_enabled_ui(d.make_room, |ui| {
             let room_label = ui.label(tl!("Room on each side"));
@@ -104,9 +104,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     });
     ui.label(egui::RichText::new(tl!("The trim box is kept where it is, so the printed page cuts the same.")).small().color(t.text_muted));
     widgets::section_title(ui, tl!("Pages"));
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         d.range.all_or_current(ui, current);
-        d.range.run_of_pages(ui, count);
+        ui.horizontal(|ui| d.range.run_of_pages(ui, count));
     });
     ui.add_space(12.0);
     let (mut go, mut cancel) = (false, false);

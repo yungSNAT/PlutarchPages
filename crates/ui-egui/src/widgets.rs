@@ -60,16 +60,58 @@ pub fn dialog_fits(ctx: &egui::Context, width: f32) -> bool {
     dialog_room(ctx).x >= width
 }
 
+/// The key under which [`dialog_scroll`] tells the contents it draws whether they were too wide for
+/// the window last frame.
+fn too_wide_id() -> egui::Id {
+    egui::Id::unique("dialog-too-wide")
+}
+
+/// Draw part of a dialog as usual or, once that has made the dialog too wide for the window, in a
+/// narrower way: `draw` is told which. What was measured decides, as a width that is enough for the
+/// words of one language is not for those of another.
+pub fn dialog_fit<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui, bool) -> egui::InnerResponse<R>) -> egui::InnerResponse<R> {
+    /// The frame that last drew it, its width as usual, and whether it was drawn narrower.
+    type Last = (u64, f32, bool);
+    let id = ui.next_auto_id().with(("dialog-fit", crate::i18n::current().code()));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let too_wide = ui.data(|d| d.get_temp(too_wide_id())).unwrap_or(false);
+    // Measured afresh when it has just come into view.
+    let last = ui.data(|d| d.get_temp::<Last>(id)).filter(|last| last.0 + 1 >= frame);
+    let narrow = last.filter(|&(_, width, narrow)| (narrow || too_wide) && ui.cursor().left() + width > ui.max_rect().right());
+    let shown = draw(ui, narrow.is_some());
+    let width = narrow.map_or(shown.response.rect.width(), |last| last.1);
+    ui.data_mut(|d| d.insert_temp::<Last>(id, (frame, width, narrow.is_some())));
+    shown
+}
+
+/// A row of a dialog that puts each of its widgets on a line of its own when the window has no room
+/// for it.
+pub fn fitting_row<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    dialog_fit(ui, |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
+}
+
+/// A grid of a dialog that puts each label above its control when the window has no room for it.
+pub fn fitting_grid<R>(ui: &mut egui::Ui, grid: egui::Grid, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    dialog_fit(ui, |ui, narrow| if narrow { ui.vertical(contents) } else { grid.show(ui, contents) })
+}
+
+/// A grid of a dialog that wraps the text of its columns at `column` when the window has no room for
+/// it.
+pub fn capped_grid<R>(ui: &mut egui::Ui, grid: egui::Grid, column: f32, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    dialog_fit(ui, |ui, narrow| if narrow { grid.max_col_width(column) } else { grid }.show(ui, contents))
+}
+
 /// Lay the columns of a dialog `width` wide out side by side, or one below the other in a window
 /// without room for them.
 pub fn dialog_columns<R>(ui: &mut egui::Ui, width: f32, columns: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    if dialog_fits(ui.ctx(), width) { ui.horizontal_top(columns) } else { ui.vertical(columns) }
+    let fits = dialog_fits(ui.ctx(), width);
+    dialog_fit(ui, |ui, narrow| if fits && !narrow { ui.horizontal_top(columns) } else { ui.vertical(columns) })
 }
 
-/// Lay out a row of a dialog `width` wide, or, in a window without room for that dialog, put each
-/// widget of the row on a line of its own.
+/// [`fitting_row`] of a dialog `width` wide: in a window without room for that dialog, every row has
+/// each widget on a line of its own.
 pub fn dialog_row<R>(ui: &mut egui::Ui, width: f32, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    if dialog_fits(ui.ctx(), width) { ui.horizontal(row) } else { ui.vertical(row) }
+    if dialog_fits(ui.ctx(), width) { fitting_row(ui, row) } else { ui.vertical(row) }
 }
 
 /// Show the contents of the modal `id`, scrolling what the window has no room for, so that every
@@ -109,6 +151,7 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
     }
     let shown = area.show(ui, |ui| {
         ui.spacing_mut().scroll.bar_outer_margin = inner_margin;
+        ui.data_mut(|d| d.insert_temp(too_wide_id(), scrolls[0]));
         contents(ui)
     });
     let size = ui.min_rect().size();

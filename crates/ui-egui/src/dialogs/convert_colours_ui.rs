@@ -49,29 +49,29 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     ui.label(egui::RichText::new(tl!("Convert colours")).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     widgets::section_title(ui, tl!("Convert to"));
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         widgets::radio_value(ui, &mut d.settings.target, ColourTarget::Gray, tl!("Grayscale"));
         widgets::radio_value(ui, &mut d.settings.target, ColourTarget::Rgb, tl!("RGB"));
         widgets::radio_value(ui, &mut d.settings.target, ColourTarget::Cmyk, tl!("CMYK"));
     });
     ui.label(egui::RichText::new(tl!("By the standard device formulas; profiles are not applied.")).small().color(t.text_muted));
     widgets::section_title(ui, tl!("Options"));
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.settings.preserve_black, tl!("Preserve black")));
         ui.label(egui::RichText::new(tl!("pure black stays 100% K or gray 0 instead of a mix")).small().color(t.text_muted));
     });
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.settings.images, tl!("Pictures too")));
         ui.label(egui::RichText::new(tl!("re-encoded in the target space; JPEGs stay JPEG")).small().color(t.text_muted));
     });
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(widgets::checkbox(&mut d.settings.annotations, tl!("Comments and form fields")));
         ui.label(egui::RichText::new(tl!("their appearances as well as the page")).small().color(t.text_muted));
     });
     widgets::section_title(ui, tl!("Pages"));
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         d.range.all_or_current(ui, current);
-        d.range.run_of_pages(ui, count);
+        ui.horizontal(|ui| d.range.run_of_pages(ui, count));
     });
     ui.add_space(12.0);
     let (mut go, mut cancel) = (false, false);

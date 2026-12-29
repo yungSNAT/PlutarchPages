@@ -827,6 +827,83 @@ fn other_states_of_crowded_dialogs_fit_the_smallest_window() {
     }
 }
 
+/// Words longer than the English ones don't make a dialog scroll sideways either: each dialog that
+/// did so, in the 2 languages where it was worst, then the tabs and choices no command opens it on.
+/// The app's own fonts have all these scripts, so no language is skipped.
+#[test]
+fn dialogs_with_longer_words_fit_a_small_window() {
+    use pdfcraft_ui_egui::PrintHandling;
+    type Set = fn(&mut PdfCraftApp);
+    let worst = [
+        ("a11y.check", ["id", "es"]),
+        ("app.preferences", ["ru", "bg"]),
+        ("edit.background", ["uk", "fr"]),
+        ("edit.bates", ["uk", "fr"]),
+        ("edit.header_footer", ["uk", "fr"]),
+        ("edit.watermark", ["bg", "fr"]),
+        ("export.image", ["fr", "id"]),
+        ("export.text", ["fr", "id"]),
+        ("help.shortcuts", ["de", "uk"]),
+        ("ocr.enhance", ["fr", "es"]),
+        ("ocr.recognize", ["bg", "pl"]),
+        ("optimize.advanced", ["uk", "pl"]),
+        ("page.boxes", ["kk", "hu"]),
+        ("prepress.convert_colors", ["es", "ca"]),
+        ("prepress.marks", ["ru", "bg"]),
+        ("print.dialog", ["ru", "el"]),
+        ("redact.properties", ["bg", "ca"]),
+    ];
+    let states: [(&str, Set); 8] = [
+        ("app.preferences", |app| {
+            app.set_reading_colors(pdfcraft_render::ReadingColors::parse("custom", Some("#eeeeee"), Some("#182430"), None, None).unwrap())
+        }),
+        ("print.dialog", |app| app.print_draft.set_handling(PrintHandling::Poster)),
+        ("print.dialog", |app| (app.print_draft.handling, app.print_draft.custom_grid) = (PrintHandling::Multiple, false)),
+        ("print.dialog", |app| (app.print_draft.handling, app.print_draft.custom_grid) = (PrintHandling::Multiple, true)),
+        ("print.dialog", |app| app.print_draft.set_handling(PrintHandling::Booklet)),
+        ("print.dialog", |app| (app.print_draft.as_image, app.print_draft.custom_new) = (true, Some(Default::default()))),
+        ("edit.watermark", |app| (app.marks_draft.use_file, app.marks_draft.file) = (true, Some(("a.pdf".into(), b"%PDF".to_vec().into())))),
+        ("redact.properties", |app| (app.redact_prefs.use_overlay, app.redact_prefs.look.size) = (true, 12.0)),
+    ];
+    let opened = worst.iter().flat_map(|&(command, langs)| langs.map(|lang| (command, lang, (|_| {}) as Set)));
+    let set = states.iter().flat_map(|&(command, set)| ["ru", "uk"].map(|lang| (command, lang, set)));
+    let mut wrong = Vec::new();
+    for (command, lang, set) in opened.chain(set) {
+        let mut h = harness();
+        h.state_mut().set_option("language", lang).unwrap();
+        for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
+            h.set_size(size);
+            assert!(h.state_mut().execute(command));
+            set(h.state_mut());
+            h.run_steps(8);
+            let hidden = hidden_width(&h);
+            if hidden > 0.5 {
+                wrong.push(format!("{command} in {lang} at {size:?}: by {hidden}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "these dialogs scroll sideways:\n{}", wrong.join("\n"));
+}
+
+/// A row that was stacked for want of room is a row again once the window has it.
+#[test]
+fn a_stacked_row_goes_back_when_the_window_grows() {
+    let mut h = harness();
+    h.state_mut().set_option("language", "uk").unwrap();
+    let trim = |h: &Harness<'static, PdfCraftApp>| {
+        ["Trim marks", "Registration marks"].map(|name| h.get_by_label(pdfcraft_ui_egui::i18n::t(name)).rect().top())
+    };
+    let mut same_line = Vec::new();
+    for width in [1400.0, 480.0, 1400.0] {
+        h.set_size(egui::vec2(width, 900.0));
+        h.state_mut().execute("prepress.marks");
+        h.run_steps(8);
+        let [first, last] = trim(&h);
+        same_line.push(first == last);
+    }
+    assert_eq!(same_line, [true, false, true]);
+}
+
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
 /// laptop screen. What does not fit scrolls, but only up and down: a row that runs past the edge is
 /// hard to read.

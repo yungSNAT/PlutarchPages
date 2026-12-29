@@ -1673,7 +1673,8 @@ fn dialog_shortcuts(ui: &mut egui::Ui) -> bool {
     // In a narrow window both columns wrap.
     let column = if widgets::dialog_fits(ui.ctx(), 560.0) { f32::INFINITY } else { 200.0 };
     egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
-        egui::Grid::new("keys").num_columns(2).max_col_width(column).spacing([24.0, 6.0]).show(ui, |ui| {
+        let grid = egui::Grid::new("keys").num_columns(2).max_col_width(column).spacing([24.0, 6.0]);
+        widgets::capped_grid(ui, grid, column.min(300.0), |ui| {
             for (k, v) in &rows {
                 ui.label(egui::RichText::new(k).font(egui::FontId::monospace(12.5)));
                 ui.label(v);
