@@ -1645,6 +1645,8 @@ fn combine_of(names: &[(&str, usize)]) -> Harness<'static, PdfCraftApp> {
 #[test]
 fn column_headings_sort_the_list_and_flip_on_the_second_click() {
     let mut h = combine_of(&[("scan10.pdf", 1), ("Scan2.pdf", 3), ("a.pdf", 2)]);
+    // Each row's page range says whose pages they are.
+    h.get_by_role_and_label(Role::TextInput, "a.pdf: Pages");
     h.get_by_label("File name").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["a.pdf", "Scan2.pdf", "scan10.pdf"], "case-insensitive, numbers by value");

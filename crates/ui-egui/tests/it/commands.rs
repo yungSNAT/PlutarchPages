@@ -885,6 +885,7 @@ fn holds_a_value(role: Role) -> bool {
 /// egui names a number box after its suffix.
 fn badly_named(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
     const UNITS: [&str; 8] = ["pt", "ppi", "dpi", "px", "mb", "mm", "cm", "in"];
+    let text = |role: Role| matches!(role, Role::TextInput | Role::MultilineTextInput | Role::PasswordInput);
     let bare = |role: Role, name: &str| {
         !name.chars().any(char::is_alphanumeric) || holds_a_value(role) && UNITS.contains(&name.trim().to_lowercase().as_str())
     };
@@ -893,20 +894,26 @@ fn badly_named(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
             egui::accessibility::is_input(n.role()) && n.label().is_some_and(|name| !name.trim().is_empty() && bare(n.role(), &name))
         })
         .map(|n| format!("{:?} named only {:?} at {:?}", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default(), n.rect()));
-    h.unnamed_widgets().into_iter().chain(bare).collect()
+    // A hint counts as a name for egui, but it goes once something is typed.
+    let hinted = h
+        .query_all_by(move |n| text(n.role()) && n.label().is_none() && n.placeholder().is_some())
+        .map(|n| format!("a box known only by its hint {:?} at {:?}", n.accesskit_node().placeholder(), n.rect()));
+    h.unnamed_widgets().into_iter().chain(bare).chain(hinted).collect()
 }
 
 /// Every control a command shows has a name that a screen reader can announce.
 #[test]
 fn every_control_has_a_name() {
-    let mut nameless = Vec::new();
+    let (mut nameless, mut dialogs) = (Vec::new(), 0);
     for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
         let mut h = names_harness("doc.pdf", fixture(3));
         h.state_mut().execute(spec.id);
         h.run_ok();
+        dialogs += usize::from(h.ctx.memory(|m| m.top_modal_layer()).is_some());
         nameless.extend(badly_named(&h).into_iter().map(|widget| format!("{}: {widget}", spec.id)));
     }
     assert!(nameless.is_empty(), "{} controls have no proper name:\n{}", nameless.len(), nameless.join("\n"));
+    assert!(dialogs > 40, "only {dialogs} commands opened a dialog");
 }
 
 /// Adds `shape` to page 1 and opens Comment Properties on it.
@@ -1104,7 +1111,7 @@ const SURFACES: &[Surface] = &[
             }
             h.state_mut().stamp_draft.dynamic = true;
         },
-        &["Category:", "Name:", "Add a line filled in when the stamp is placed"],
+        &["Category:", "All Categories", "Name:", "Add a line filled in when the stamp is placed"],
     ),
     ("the quick bar's Opacity", |h| quick_bar_menu(h, "Opacity"), &["Opacity"]),
     ("the quick bar's Line thickness", |h| quick_bar_menu(h, "Line thickness"), &["Line thickness"]),
@@ -1126,7 +1133,7 @@ const SURFACES: &[Surface] = &[
             h.run_steps(2);
             h.get_by_label("New Action…").click();
         },
-        &["Action name:", "Step to add"],
+        &["Action name:", "Add Step"],
     ),
     (
         "the Comments panel's editor",

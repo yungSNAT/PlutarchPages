@@ -369,6 +369,7 @@ fn a_script_prompts_box_has_a_name() {
         ("app.response({cQuestion:'Who are you?',cLabel:'Name'});", Role::TextInput, "Name"),
         ("app.response({cQuestion:'Type a value'});", Role::TextInput, "Type a value"),
         ("app.response({cQuestion:'Type a secret',bPassword:true});", Role::PasswordInput, "Type a secret"),
+        ("app.response({cQuestion:'',cTitle:'Log in'});", Role::TextInput, "Log in"),
         ("app.response({cQuestion:' '});", Role::TextInput, heading),
     ] {
         let mut h = harness();

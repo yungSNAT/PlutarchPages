@@ -250,8 +250,9 @@ fn bool_row(ui: &mut egui::Ui, label: &str, c: &mut Change<bool>) {
     });
 }
 
-fn color(ui: &mut egui::Ui, value: &mut Option<[f64; 3]>, _: egui::Id) {
+fn color(ui: &mut egui::Ui, value: &mut Option<[f64; 3]>, name: egui::Id) {
     ui.horizontal(|ui| {
+        widgets::group_labelled_by(ui, name);
         let mut none = value.is_none();
         if ui.add(widgets::checkbox(&mut none, tl!("No color"))).changed() {
             *value = if none { None } else { Some([0.0; 3]) };

@@ -251,17 +251,19 @@ fn footer(ui: &mut egui::Ui, parts: &mut Parts<'_>, a: &Annotation) {
         });
     }
     let Some(mut reply) = parts.cv.popup_reply.as_ref().filter(|(p, i, _)| (*p, *i) == key).map(|(_, _, s)| s.clone()) else { return };
-    let field = ui.add(
-        egui::TextEdit::multiline(&mut reply)
-            .desired_rows(1)
-            .desired_width(f32::INFINITY)
-            .hint_text(tl!("Add a reply"))
-            .font(theme::regular(12.5))
-            .text_color(parts.pal.ink)
-            .background_color(theme::PLATINUM)
-            .margin(egui::Margin::symmetric(4, 2))
-            .id_salt(("popup-reply", a.page, a.index)),
-    );
+    let field = ui
+        .add(
+            egui::TextEdit::multiline(&mut reply)
+                .desired_rows(1)
+                .desired_width(f32::INFINITY)
+                .hint_text(tl!("Add a reply"))
+                .font(theme::regular(12.5))
+                .text_color(parts.pal.ink)
+                .background_color(theme::PLATINUM)
+                .margin(egui::Margin::symmetric(4, 2))
+                .id_salt(("popup-reply", a.page, a.index)),
+        )
+        .accessible_name(tl!("Add a reply"));
     if opened {
         field.request_focus();
     }

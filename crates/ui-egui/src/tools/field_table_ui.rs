@@ -205,20 +205,20 @@ fn close(app: &mut PdfCraftApp) {
 fn body(ui: &mut egui::Ui, d: &mut FieldTableDraft, info: &PageInfo, form: &[FormField], t: &theme::Tokens) -> (Option<Choice>, Arc<Laid>) {
     let columns = d.table.columns.len();
     egui::Grid::new("field_table_grid").num_columns(2).spacing([14.0, 8.0]).min_col_width(120.0).show(ui, |ui| {
-        let name = ui.label(tl!("Rows"));
-        stepper(ui, (name.id, tl!("Rows")), &mut d.table.rows, 1..=MAX_ROWS, 1.0, "");
+        ui.label(tl!("Rows"));
+        stepper(ui, tl!("Rows"), &mut d.table.rows, 1..=MAX_ROWS, 1.0, "");
         ui.end_row();
-        let name = ui.label(tl!("Columns"));
+        ui.label(tl!("Columns"));
         let mut n = columns;
-        if stepper(ui, (name.id, tl!("Columns")), &mut n, 1..=MAX_COLUMNS, 1.0, "") {
+        if stepper(ui, tl!("Columns"), &mut n, 1..=MAX_COLUMNS, 1.0, "") {
             d.table.set_columns(n, &d.base);
         }
         ui.end_row();
-        let name = ui.label(tl!("Row spacing"));
-        stepper(ui, (name.id, tl!("Row spacing")), &mut d.table.row_gap, 0.0..=100.0, 1.0, " pt");
+        ui.label(tl!("Row spacing"));
+        stepper(ui, tl!("Row spacing"), &mut d.table.row_gap, 0.0..=100.0, 1.0, " pt");
         ui.end_row();
-        let name = ui.label(tl!("Column spacing"));
-        ui.add_enabled_ui(columns > 1, |ui| stepper(ui, (name.id, tl!("Column spacing")), &mut d.table.column_gap, 0.0..=100.0, 1.0, " pt"));
+        ui.label(tl!("Column spacing"));
+        ui.add_enabled_ui(columns > 1, |ui| stepper(ui, tl!("Column spacing"), &mut d.table.column_gap, 0.0..=100.0, 1.0, " pt"));
         ui.end_row();
         let name = ui.label(tl!("First row number"));
         ui.add(egui::DragValue::new(&mut d.table.first_row).range(0..=MAX_FIRST_ROW)).labelled_by(name.id);
@@ -317,24 +317,18 @@ fn column_label(index: usize) -> String {
 }
 
 /// A number with minus and plus buttons either side, held to `range`, moving by `step`. All 3 are
-/// named after `label`: the label beside them and its text. Whether it changed.
-fn stepper<N: egui::emath::Numeric>(
-    ui: &mut egui::Ui,
-    label: (egui::Id, &str),
-    value: &mut N,
-    range: RangeInclusive<N>,
-    step: f64,
-    suffix: &str,
-) -> bool {
+/// named after `name`, the text of the label beside them. Whether it changed.
+fn stepper<N: egui::emath::Numeric>(ui: &mut egui::Ui, name: &str, value: &mut N, range: RangeInclusive<N>, step: f64, suffix: &str) -> bool {
     let before = *value;
     let (low, high) = (range.start().to_f64(), range.end().to_f64());
     ui.horizontal(|ui| {
-        let button = |ui: &mut egui::Ui, sign: &str, name: &str| ui.button(sign).accessible_name(i18n::fmt(name, &[("name", label.1)])).clicked();
-        if button(ui, "-", tl!("Decrease {name}")) {
+        // A minus sign, which screen readers say; they skip a hyphen.
+        let button = |ui: &mut egui::Ui, sign: &str, said: char| ui.button(sign).accessible_name(format!("{name} {said}")).clicked();
+        if button(ui, "-", '\u{2212}') {
             *value = N::from_f64((value.to_f64() - step).max(low));
         }
-        ui.add(egui::DragValue::new(value).range(range).speed(step / 2.0).suffix(suffix)).labelled_by(label.0);
-        if button(ui, "+", tl!("Increase {name}")) {
+        ui.add(egui::DragValue::new(value).range(range).speed(step / 2.0).suffix(suffix)).accessible_name(name);
+        if button(ui, "+", '+') {
             *value = N::from_f64((value.to_f64() + step).min(high));
         }
     });

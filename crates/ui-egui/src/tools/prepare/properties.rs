@@ -115,9 +115,10 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme::Toke
                         for (index, (label, slot)) in
                             [(tl!("Border Color:"), &mut l.border), (tl!("Fill Color:"), &mut l.fill)].into_iter().enumerate()
                         {
-                            ui.label(label);
+                            let name = ui.label(label);
                             ui.push_id(("field-color", index), |ui| {
                                 ui.horizontal(|ui| {
+                                    widgets::group_labelled_by(ui, name.id);
                                     let mut none = slot.is_none();
                                     if ui.add(widgets::checkbox(&mut none, tl!("No color"))).changed() {
                                         *slot = if none { None } else { Some([0.0; 3]) };

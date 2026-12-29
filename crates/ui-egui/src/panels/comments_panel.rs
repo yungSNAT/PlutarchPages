@@ -557,6 +557,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                             .desired_width(f32::INFINITY)
                             .id_salt(("comment-reply", key)),
                     );
+                    let r = r.accessible_name(tl!("Add a reply"));
                     let enter = crate::comments::submit_key(ui, &r, true);
                     let ok = !view.comments.reply.trim().is_empty();
                     let post =

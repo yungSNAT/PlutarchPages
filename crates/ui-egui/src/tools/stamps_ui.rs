@@ -149,7 +149,7 @@ pub(crate) fn create_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) 
                         }
                     })
                     .response
-                    .labelled_by(l.id);
+                    .accessible_name(tl!("All Categories"));
             }
         });
         ui.end_row();
