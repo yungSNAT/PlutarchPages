@@ -426,6 +426,14 @@ struct Walker<'a> {
     /// Something was painted on the page whose colours the audit doesn't read as what lies under
     /// text: a stroke not read as a band, or an image with a mask of its own.
     unread: bool,
+    /// Whether layer 0 drew any image, including images that cannot be treated as covers.
+    page_image: bool,
+    /// Clipped layer-0 non-stencil image bounds for mixed scan + native-text detection.
+    page_image_rects: Vec<[f64; 4]>,
+    /// Set if layer 0 drew more than `MAX_IMAGE_RECTS` non-stencil images, drew a non-stencil image
+    /// inside an unplaced stream (tiling pattern, Type 3 glyph or soft-mask group), or encountered
+    /// non-finite CTM, path, clip or form bounds (fail closed).
+    page_image_overflow: bool,
 }
 
 impl<'a> Walker<'a> {
@@ -456,6 +464,7 @@ impl<'a> Walker<'a> {
         // points), how many subpaths it has, and, once `W` makes the path the clip when it is
         // painted, whether that path is the box.
         let mut path_box: Option<[f64; 4]> = None;
+        let mut path_overflow = false;
         let mut subpaths = 0;
         let mut clipping: Option<bool> = None;
         // Text shown since `BT` in a clipping render mode: at `ET` its glyphs become part of the clip.
@@ -467,22 +476,7 @@ impl<'a> Walker<'a> {
             if matches!(op.op.as_slice(), b"m" | b"re") {
                 subpaths += 1;
             }
-            match op.op.as_slice() {
-                b"m" | b"l" | b"c" | b"v" | b"y" => {
-                    for p in op.operands.as_chunks::<2>().0 {
-                        if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
-                            let (x, y) = gs.ctm.apply(x, y);
-                            path_box = Some(join(path_box, [x, y, x, y]));
-                        }
-                    }
-                }
-                b"re" => {
-                    if let Some([x, y, w, h]) = op.nums::<4>() {
-                        path_box = Some(join(path_box, gs.ctm.bbox([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)])));
-                    }
-                }
-                _ => {}
-            }
+            extend_path_box(op, &gs.ctm, &mut path_box, &mut path_overflow);
             match op.op.as_slice() {
                 b"q" => {
                     if self.saved >= MAX_SAVED {
@@ -505,6 +499,9 @@ impl<'a> Walker<'a> {
                         && m.0.iter().all(|v| v.is_finite())
                     {
                         gs.ctm = m.then(&gs.ctm);
+                        if self.layer == 0 && !gs.ctm.0.iter().all(|v| v.is_finite()) {
+                            self.page_image_overflow = true;
+                        }
                     }
                     // A `cm` that leaves the CTM unchanged (an identity matrix) cannot move the
                     // pending path, so keep it for the fill (#1333).
@@ -625,18 +622,22 @@ impl<'a> Walker<'a> {
                     path = Path::Empty;
                     line = Line::Empty;
                 }
-                b"BI" => op.inline.iter().for_each(|(image, _)| self.paint_image(image, gs, calls, i)),
+                b"BI" => op.inline.iter().for_each(|(image, _)| self.paint_image(image, gs, calls, i, true)),
                 _ => {}
             }
             // A path ends where it is painted, and after `W` it is the clip from then on.
             if matches!(op.op.as_slice(), b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n") {
-                if let Some(exact) = clipping.take()
-                    && let Some(b) = path_box
-                {
-                    gs.clip = meet(gs.clip, b);
-                    gs.clip_exact &= exact;
+                if let Some(exact) = clipping.take() {
+                    if self.layer == 0 && path_overflow {
+                        self.page_image_overflow = true;
+                    }
+                    if let Some(b) = path_box {
+                        gs.clip = meet(gs.clip, b);
+                        gs.clip_exact &= exact;
+                    }
                 }
                 path_box = None;
+                path_overflow = false;
                 subpaths = 0;
                 line = Line::Empty;
             }
@@ -778,21 +779,36 @@ impl<'a> Walker<'a> {
     /// mask paints in the fill colour, another image in colours the audit doesn't read. An image with
     /// a mask of its own (`/SMask`, `/Mask`, or a JPEG 2000 image's `/SMaskInData`) is no cover: it
     /// lets what lies under it show where its mask says, which the audit doesn't read.
-    fn paint_image(&mut self, image: &Dict, gs: &Gs, calls: &[usize], at: usize) {
-        // An inline image may name its entries by their abbreviations (ISO 32000-2 §8.9.7).
-        let get = |key: &[u8], short: &[u8]| image.get(key).or_else(|| image.get(short)).map(|o| self.doc.resolve(o));
-        let stencil = get(b"ImageMask", b"IM").is_some_and(|o| matches!(*o, Object::Bool(true)));
-        let alpha_in_data = image.get(b"SMaskInData").and_then(|o| self.doc.resolve(o).as_int()).is_some_and(|n| n != 0);
-        // An entry that is null is no mask (ISO 32000-2 §7.3.9).
-        let mask = |key: &[u8]| image.get(key).is_some_and(|o| !matches!(*self.doc.resolve(o), Object::Null));
-        let own_mask = mask(b"SMask") || mask(b"Mask") || alpha_in_data;
+    fn paint_image(&mut self, image: &Dict, gs: &Gs, calls: &[usize], at: usize, inline: bool) {
+        // Inline-only abbreviations (ISO 32000-2 §8.9.7) must never be honoured on Image XObjects.
+        let non_null = |key: &[u8]| image.get(key).map(|o| self.doc.resolve(o)).filter(|o| !matches!(**o, Object::Null));
+        let alpha_in_data = non_null(b"SMaskInData").is_some_and(|o| o.as_int() != Some(0));
+        let own_mask = non_null(b"SMask").is_some() || non_null(b"Mask").is_some() || alpha_in_data;
+        let is_mask = non_null(b"ImageMask").or_else(|| inline.then(|| non_null(b"IM")).flatten()).is_some_and(|o| matches!(*o, Object::Bool(true)))
+            && !(inline && non_null(b"IM").is_some_and(|o| !matches!(*o, Object::Bool(true))));
+        let has_cs = non_null(b"ColorSpace").is_some() || (inline && non_null(b"CS").is_some());
+        let bad_bpc = |key: &[u8]| non_null(key).is_some_and(|o| o.as_int() != Some(1));
+        let stencil = is_mask && !own_mask && !has_cs && !bad_bpc(b"BitsPerComponent") && !(inline && bad_bpc(b"BPC"));
         const UNIT: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
-        self.unread |= own_mask && self.inside.is_none();
-        if !own_mask {
-            let area = meet(gs.clip, gs.ctm.bbox(UNIT));
-            if self.covers_box(area, box_on_page(&gs.ctm, UNIT), gs) {
-                self.paint(area, if stencil { gs.fill } else { None }, gs, true, calls, at);
+        let raw = gs.ctm.bbox(UNIT);
+        let area = meet(gs.clip, raw);
+        if self.layer == 0 {
+            self.page_image = true;
+            if !stencil {
+                if self.inside.is_some() || !gs.ctm.0.iter().all(|v| v.is_finite()) || !raw.iter().all(|v| v.is_finite()) {
+                    self.page_image_overflow = true;
+                } else if area[2] > area[0] && area[3] > area[1] {
+                    if self.page_image_rects.len() >= MAX_IMAGE_RECTS {
+                        self.page_image_overflow = true;
+                    } else {
+                        self.page_image_rects.push(area);
+                    }
+                }
             }
+        }
+        self.unread |= own_mask && self.inside.is_none();
+        if !own_mask && self.covers_box(area, box_on_page(&gs.ctm, UNIT), gs) {
+            self.paint(area, if stencil { gs.fill } else { None }, gs, true, calls, at);
         }
     }
 
@@ -809,7 +825,7 @@ impl<'a> Walker<'a> {
         match crate::subtype(self.doc, dict)?.as_deref() {
             Some(b"Form") => {}
             Some(b"Image") => {
-                self.paint_image(dict, gs, calls, at);
+                self.paint_image(dict, gs, calls, at, false);
                 return Ok(());
             }
             _ => return Ok(()),
@@ -830,12 +846,18 @@ impl<'a> Walker<'a> {
         // The XObject matrix maps form space into the user space active at `Do`.
         let mut sub_gs = gs.clone();
         sub_gs.ctm = matrix.then(&gs.ctm);
+        let mut form_overflow = !sub_gs.ctm.0.iter().all(|v| v.is_finite());
         // A `/Group` makes the form a transparency group (ISO 32000-2 §11.6.6), as the renderer reads it.
         let group = dict.get(b"Group").is_some_and(|o| self.doc.resolve(o).as_dict().is_some());
         sub_gs.grouped |= group && (gs.alpha < 1.0 || gs.blended || gs.masked);
         if let Some(bbox) = form_bbox(self.doc, dict) {
-            sub_gs.clip = meet(sub_gs.clip, sub_gs.ctm.bbox(bbox));
+            let mapped = sub_gs.ctm.bbox(bbox);
+            form_overflow |= !mapped.iter().all(|v| v.is_finite());
+            sub_gs.clip = meet(sub_gs.clip, mapped);
             sub_gs.clip_exact &= box_on_page(&sub_gs.ctm, bbox);
+        }
+        if self.layer == 0 && form_overflow {
+            self.page_image_overflow = true;
         }
         calls.push(at);
         self.walk_nested(ops(&data), &mut sub_gs, sub, calls)?;
@@ -1154,21 +1176,119 @@ fn shows_through(doc: &Document, bm: &Object) -> bool {
     first.as_deref().unwrap_or(bm).as_name().is_some_and(|name| BLEND_MODES.contains(&name) && !matches!(name, b"Normal" | b"Compatible"))
 }
 
+fn extend_path_box(op: &Op, ctm: &Matrix, path_box: &mut Option<[f64; 4]>, path_overflow: &mut bool) {
+    match op.op.as_slice() {
+        b"m" | b"l" | b"c" | b"v" | b"y" => {
+            for p in op.operands.as_chunks::<2>().0 {
+                if let (Some(x), Some(y)) = (p[0].as_f64(), p[1].as_f64()) {
+                    let (x, y) = ctm.apply(x, y);
+                    *path_overflow |= !x.is_finite() || !y.is_finite();
+                    *path_box = Some(join(*path_box, [x, y, x, y]));
+                }
+            }
+        }
+        b"re" => {
+            if let Some([x, y, w, h]) = op.nums::<4>() {
+                let rect = [x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)];
+                let bbox = ctm.bbox(rect);
+                *path_overflow |= !ctm.0.iter().all(|v| v.is_finite()) || !rect.iter().all(|v| v.is_finite()) || !bbox.iter().all(|v| v.is_finite());
+                *path_box = Some(join(*path_box, bbox));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Minimum fraction of crop-box area covered by layer-0 non-stencil raster images to treat a
+/// page as a mixed scan even when native header/footer text exists.
+const SUBSTANTIAL_IMAGE_RATIO: f64 = 0.25;
+/// Upper bound on tracked layer-0 image boxes per page; overflowing fails closed as substantial.
+const MAX_IMAGE_RECTS: usize = 256;
+
+/// Summary of layer-0 raster images painted directly by a page's content (or its forms).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageImages {
+    None,
+    Minor,
+    Substantial,
+}
+
+fn strip_union_height(ys: &mut [(f64, f64)], crop_h: f64) -> f64 {
+    if ys.is_empty() {
+        return 0.0;
+    }
+    ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut cur0, mut cur1) = ys[0];
+    let mut covered_y = 0.0;
+    for &(y0, y1) in &ys[1..] {
+        if y0 > cur1 {
+            covered_y += (cur1 - cur0) / crop_h;
+            cur0 = y0;
+            cur1 = y1;
+        } else if y1 > cur1 {
+            cur1 = y1;
+        }
+    }
+    covered_y + (cur1 - cur0) / crop_h
+}
+
+/// Exact union area fraction of finite rectangles clipped to `crop`, normalized by crop width and
+/// height so huge finite boxes never overflow `area` into `INFINITY / INFINITY = NaN`.
+/// Non-finite or degenerate crops and non-finite rectangles return `1.0` to fail closed.
+fn image_coverage_ratio(crop: [f64; 4], rects: &[[f64; 4]]) -> f64 {
+    if rects.is_empty() {
+        return 0.0;
+    }
+    let crop_w = crop[2] - crop[0];
+    let crop_h = crop[3] - crop[1];
+    if !crop_w.is_finite() || !crop_h.is_finite() || crop_w <= 0.0 || crop_h <= 0.0 {
+        return 1.0;
+    }
+    let mut clipped = Vec::with_capacity(rects.len());
+    let mut xs = Vec::with_capacity(rects.len() * 2);
+    for &r in rects {
+        if !r.iter().all(|v| v.is_finite()) {
+            return 1.0;
+        }
+        let c = meet(crop, r);
+        if c[2] > c[0] && c[3] > c[1] {
+            xs.push(c[0]);
+            xs.push(c[2]);
+            clipped.push(c);
+        }
+    }
+    if clipped.is_empty() {
+        return 0.0;
+    }
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    let mut ratio = 0.0;
+    let mut ys = Vec::with_capacity(clipped.len());
+    for w in xs.windows(2) {
+        let (x0, x1) = (w[0], w[1]);
+        ys.clear();
+        ys.extend(clipped.iter().filter(|c| c[0] <= x0 && c[2] >= x1).map(|c| (c[1], c[3])));
+        ratio += ((x1 - x0) / crop_w) * strip_union_height(&mut ys, crop_h);
+    }
+    ratio.clamp(0.0, 1.0)
+}
+
 /// Every filled rectangle drawn by the content of page `n` (and its form XObjects), then by
 /// its annotations' `appearances`, with paint positions. A page's content streams are walked once,
 /// joined, with one graphics state, so state set in an earlier stream is still in force in the
 /// later ones. Any content stream that cannot be decoded, content, forms and appearances that
 /// decode or enter past one page's [`DecodeBudget`] in all, or text in a glyph procedure or
 /// pattern cell is an audit failure, never an empty result. `crop` is the page's crop box, the clip
-/// its content and appearances start with. Also the layers that fill a shape other than a box, and
-/// whether a stroke or an image with a mask of its own was painted.
+/// its content and appearances start with. Also the layers that fill a shape other than a box,
+/// whether a stroke or an image with a mask of its own was painted, and a summary of layer-0
+/// raster images on the page.
 pub fn filled_rects(
     doc: &Document,
     page: &Dict,
     crop: [f64; 4],
     n: usize,
     appearances: &[&Appearance],
-) -> Result<(Vec<FilledRect>, HashSet<usize>, bool), AuditError> {
+) -> Result<(Vec<FilledRect>, HashSet<usize>, bool, PageImages), AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents: Vec<Object> = match page.get(b"Contents") {
         None => Vec::new(),
@@ -1197,6 +1317,9 @@ pub fn filled_rects(
         saved: 0,
         shaped: HashSet::new(),
         unread: false,
+        page_image: false,
+        page_image_rects: Vec::new(),
+        page_image_overflow: false,
     };
     let mut gs = Gs::new(crop);
     // Read one operator at a time: the joined stream can hold millions of them within the
@@ -1219,5 +1342,43 @@ pub fn filled_rects(
         let mut gs = Gs { ctm: a.ctm, clip_exact: bbox.is_none_or(|bbox| box_on_page(&a.ctm, bbox)), ..Gs::new(clip) };
         w.walk_nested(ops(&data), &mut gs, own_resources(own.as_ref(), a.contents.as_ref()).unwrap_or(page), &mut Vec::new())?;
     }
-    Ok((w.out, w.shaped, w.unread))
+    let page_images = if !w.page_image {
+        PageImages::None
+    } else if w.page_image_overflow
+        || image_coverage_ratio(crop, &w.page_image_rects).partial_cmp(&SUBSTANTIAL_IMAGE_RATIO) != Some(std::cmp::Ordering::Less)
+    {
+        PageImages::Substantial
+    } else {
+        PageImages::Minor
+    };
+    Ok((w.out, w.shaped, w.unread, page_images))
+}
+
+#[cfg(test)]
+mod coverage_ratio_tests {
+    use super::{SUBSTANTIAL_IMAGE_RATIO, image_coverage_ratio};
+
+    #[test]
+    fn image_coverage_ratio_handles_boundaries_overlaps_and_overflow() {
+        let crop = [0.0, 0.0, 100.0, 100.0];
+        assert_eq!(image_coverage_ratio(crop, &[]), 0.0);
+        assert_eq!(image_coverage_ratio([0.0, 0.0, f64::NAN, 100.0], &[[0.0, 0.0, 10.0, 10.0]]), 1.0);
+        assert_eq!(image_coverage_ratio([0.0, 0.0, 0.0, 100.0], &[[0.0, 0.0, 10.0, 10.0]]), 1.0);
+        assert_eq!(image_coverage_ratio(crop, &[[0.0, 0.0, f64::INFINITY, 10.0]]), 1.0);
+        assert_eq!(image_coverage_ratio(crop, &[[150.0, 0.0, 200.0, 50.0]]), 0.0);
+        // Disjoint side-by-side rectangles exercise the empty gap strip (`ys.is_empty()`).
+        assert!((image_coverage_ratio(crop, &[[0.0, 0.0, 10.0, 50.0], [50.0, 0.0, 60.0, 50.0]]) - 0.10).abs() < 1e-12);
+        // Vertically separated and vertically nested rectangles exercise gap and containment branches.
+        assert!((image_coverage_ratio(crop, &[[0.0, 0.0, 50.0, 10.0], [0.0, 30.0, 50.0, 40.0]]) - 0.10).abs() < 1e-12);
+        assert!((image_coverage_ratio(crop, &[[0.0, 0.0, 50.0, 60.0], [0.0, 10.0, 50.0, 30.0]]) - 0.30).abs() < 1e-12);
+        // Partially overlapping rectangles: sum = 0.36 (> 0.25), union = 0.24 (< 0.25).
+        let overlap = [[0.0, 0.0, 30.0, 40.0], [10.0, 10.0, 40.0, 50.0], [20.0, 20.0, 50.0, 60.0]];
+        let u = image_coverage_ratio(crop, &overlap);
+        assert!((u - 0.24).abs() < 1e-12, "union={u}");
+        assert!(u < SUBSTANTIAL_IMAGE_RATIO);
+        // Exact 0.25 boundary.
+        assert_eq!(image_coverage_ratio(crop, &[[0.0, 0.0, 50.0, 50.0]]), SUBSTANTIAL_IMAGE_RATIO);
+        // Huge finite MediaBox must not overflow area to NaN.
+        assert_eq!(image_coverage_ratio([0.0, 0.0, 1e155, 1e155], &[[0.0, 0.0, 1e155, 1e155]]), 1.0);
+    }
 }
