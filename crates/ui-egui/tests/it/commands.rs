@@ -48,7 +48,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// Commands that open a native file picker can't run headless.
 /// (Create ▸ Clipboard reads the system clipboard: tests use `create_from_clip`.)
-const PICKERS: &[&str] = &[
+pub(crate) const PICKERS: &[&str] = &[
     "file.open",
     "page.combine",
     "page.insert",
