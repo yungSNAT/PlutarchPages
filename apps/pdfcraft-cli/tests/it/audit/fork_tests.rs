@@ -114,6 +114,72 @@ fn audit_before_fails_on_an_unreadable_original() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("missing.pdf"), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
+#[test]
+fn image_only_and_mixed_scan_pages_are_unchecked_whilst_small_logos_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan.pdf");
+    let scan = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    std::fs::write(&path, fixture(&format!("{scan}\n{REDACTED}"), "", "")).unwrap();
+    for args in [&["--report", "json"][..], &["--report", "json", "--forbid", "INVOICE"][..], &[]] {
+        let out = Command::new(BIN).arg("audit").arg(&path).args(args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["text_check"], "not_checked", "{args:?}: {report}");
+        assert_eq!(report["document_findings"][0]["kind"], "image-pages-without-text");
+        assert_eq!(report["document_findings"][0]["count"], 2);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("without extractable text"), "{args:?}");
+        if args.contains(&"--report") {
+            assert_eq!(report["clean"], false);
+            assert_eq!(report["leaks"], 0);
+            assert!(report.get("file").is_none());
+        }
+        if args.contains(&"--forbid") {
+            assert_eq!(report["forbid_passed"], false);
+            assert_eq!(report["forbid_unsearched"], true);
+        }
+    }
+
+    // Mixed scan + native footer: unchecked when forbidden pattern is absent, potential_leak when
+    // forbidden pattern matches the native footer text.
+    let mixed = format!("{scan}\nBT /F1 12 Tf 90 30 Td (Page 1 of 1) Tj ET");
+    std::fs::write(&path, fixture(&mixed, "", "")).unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json", "--forbid", "INVOICE"]).output().unwrap();
+    assert!(!out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["text_check"], "not_checked");
+    assert_eq!(report["clean"], false);
+    assert_eq!(report["forbid_passed"], false);
+    assert_eq!(report["forbid_unsearched"], true);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("without extractable text"));
+
+    let out = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json", "--forbid", "Page 1 of 1"]).output().unwrap();
+    assert!(!out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["text_check"], "potential_leak");
+    assert_eq!(report["clean"], false);
+    assert_eq!(report["forbid_passed"], false);
+    assert_eq!(report["forbid_unsearched"], true);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("forbidden text pattern"));
+
+    // Small decorative logo (< 25% of crop) + native text remains clean when pattern is absent.
+    let logo = "q 120 0 0 120 20 20 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    std::fs::write(&path, fixture(&format!("{logo}\nBT /F1 12 Tf 90 700 Td (Text) Tj ET"), "", "")).unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json", "--forbid", "ABSENT"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["text_check"], "no_leak_found");
+    assert_eq!(report["clean"], true);
+    assert_eq!(report["forbid_passed"], true);
+
+    std::fs::write(&path, fixture("BT /F1 12 Tf 90 700 Td (Text) Tj ET", "", " /Info 7 0 R")).unwrap();
+    let out = Command::new(BIN).arg("audit").arg(&path).args(["--report", "json"]).output().unwrap();
+    assert!(out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["text_check"], "no_leak_found");
+    assert_eq!(report["clean"], false);
+    assert_eq!(report["document_findings"][0]["kind"], "document-info");
+}
+
 /// `--report json` emits content-free schema v1 JSON with SHA-256 hashes and never prints
 /// covered text, whilst `--before` records both hashes and leak counts.
 #[test]
@@ -138,6 +204,7 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     assert!(report.get("file").is_none(), "{report}");
     assert_eq!(report["clean"], false);
     assert_eq!(report["page_finding_count"], 2);
+    assert_eq!(report["text_check"], "potential_leak");
     assert_eq!(report["sha256"], orig_sha);
     assert_eq!(report["page_findings"][0]["covered_text_chars"], 10);
     assert!(report["page_findings"][0].get("covered_text").is_none());
@@ -151,6 +218,7 @@ fn audit_report_json_emits_content_free_hashes_and_omits_secrets() {
     assert_eq!(report["leaks"], 0);
     assert_eq!(report["sha256"], red_sha);
     assert_eq!(report["before"]["leaks"], 2);
+    assert_eq!(report["text_check"], "no_leak_found");
     assert_eq!(report["before"]["sha256"], orig_sha);
     assert_ne!(report["sha256"], report["before"]["sha256"]);
 }
@@ -172,6 +240,7 @@ fn audit_forbid_enforces_no_text_check_without_leaking_patterns() {
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["clean"], false);
     assert_eq!(report["forbid_passed"], false);
+    assert_eq!(report["text_check"], "potential_leak");
     assert_eq!(report["forbidden_hits"][0]["pattern_index"], 0);
     assert_eq!(report["forbidden_hits"][0]["pages"], serde_json::json!([1, 2]));
 

@@ -719,7 +719,7 @@ impl Search {
 /// What [`scrub`] did.
 #[derive(Debug, Default)]
 pub(crate) struct Scrubbed {
-    /// `/Info` entries and XMP streams removed.
+    /// `/Info` entries, XMP streams and `/PieceInfo` dictionaries removed.
     pub(crate) removed: usize,
     /// What became of the PDF/A and PDF/UA identification of a removed catalog packet.
     pub(crate) identification: crate::Identification,
@@ -811,16 +811,17 @@ fn replace_xmp_metadata(
 
 /// Remove the metadata that still holds `removed` text: matching `/Info` entries, and the
 /// catalog's and pages' XMP streams that mention it or carry embedded page thumbnails
-/// (`xmp:Thumbnails`, `xmpGImg:*`). `complete` is false when the collection of removed text was
+/// (`xmp:Thumbnails`, `xmpGImg:*`). Also removes `/PieceInfo` private application data outside
+/// name maps. `complete` is false when the collection of removed text was
 /// cut short; then, as when the terms themselves exceed their limits, every `/Info` string and
 /// every XMP stream goes. A removed catalog packet's PDF/A and PDF/UA identification is written
 /// back in a packet of its own ([`crate::identification`]).
-pub(crate) fn scrub(doc: &mut Document, removed: &[String], complete: bool) -> Result<Scrubbed, pdfcraft_cos::CosError> {
+pub(crate) fn scrub(doc: &mut Document, removed: &[String], complete: bool) -> Result<Scrubbed, crate::RedactError> {
     scrub_within(doc, removed, complete, MAX_WORK)
 }
 
 /// [`scrub`] with the searching it may do given, so tests can run out of it.
-pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: bool, limit: usize) -> Result<Scrubbed, pdfcraft_cos::CosError> {
+pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: bool, limit: usize) -> Result<Scrubbed, crate::RedactError> {
     let search = Search::new(removed, complete, limit);
     let mut out = Scrubbed::default();
     let mut n = 0;
@@ -839,6 +840,7 @@ pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: boo
             n += 1;
         }
     }
+    n += crate::sanitize::strip_piece_info(doc)?;
     out.removed = n;
     Ok(out)
 }

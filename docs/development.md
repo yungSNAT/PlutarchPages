@@ -79,9 +79,10 @@ crash recovery and new digital IDs go there too. A start from a desktop menu, Fi
 menu has no terminal, so this file is what to attach to a bug report: a failed autosave, a page that
 would not render, a render worker that could not start and the report of an internal error all land
 there.
-Each launch moves the previous log to `pdfcraft.1.log` (and that one to `pdfcraft.2.log`), so the
-log of a run that crashed survives the next start. The file stops growing at 16 MiB. `--version`
-writes no file.
+Each new instance moves the previous log to `pdfcraft.1.log` (and that one to `pdfcraft.2.log`), so the
+log of a run that crashed survives the next start. Invalid arguments go to
+`logs/argument-errors/pdfcraft.log` and leave the running instance's logs intact.
+Each file stops growing at 16 MiB. `--version` writes no file.
 
 By default PdfCraft's own crates (`pdfcraft*`) log at `info` and everything else at `warn`.
 `RUST_LOG` replaces that with env_logger-style directives, for example `RUST_LOG=debug`,

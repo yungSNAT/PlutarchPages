@@ -37,6 +37,9 @@ fmv-macos-events = "=0.2.0"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "fs"] }
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Whether the window is on Wayland, where it can't bring itself forward (src/single_instance.rs).
 # Already in the tree through winit and eframe.
@@ -45,6 +48,7 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 # Waits for wgpu's adapter, device and error-scope futures in tests (already in the tree through wgpu).
 pollster = "1.0"
+tempfile = "3.27"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Exercise the vendored Wayland scroll policy with the actual winit event type.
