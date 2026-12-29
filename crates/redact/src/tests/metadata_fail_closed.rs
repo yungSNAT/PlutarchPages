@@ -178,3 +178,138 @@ fn a_form_whose_content_cant_be_read_clears_the_metadata() {
     assert_eq!(r.forms_removed, 1, "{r:?}");
     assert_cleared(&doc, &r);
 }
+
+fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn direct_page_piece_info_is_stripped_with_or_without_removed_text() {
+    let make_doc = |marker: &[u8]| {
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /PieceInfo << /App << /Private ({}) >> >> >>",
+                std::str::from_utf8(marker).unwrap()
+            )
+            .into_bytes(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (Bluefin) Tj ET"),
+            FONT.replace("95 0 R", "6 0 R").into_bytes(),
+            widths(),
+        ];
+        pdf(objs)
+    };
+    let mut with_text = make_doc(b"BLUEFIN_PRIVATE");
+    let r = redact_line(&mut with_text);
+    assert_eq!(r.metadata, 1, "{r:?}");
+    assert!(!pdfcraft_model::pages(&with_text)[0].dict.contains(b"PieceInfo"));
+    let out = write_full(&with_text, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!has_bytes(&out, b"BLUEFIN_PRIVATE"), "private data survived in output");
+
+    let mut without_text = make_doc(b"UNRELATED_APP_DATA");
+    let scrubbed = crate::metadata::scrub(&mut without_text, &[], true).unwrap();
+    assert_eq!(scrubbed.removed, 1);
+    assert!(!pdfcraft_model::pages(&without_text)[0].dict.contains(b"PieceInfo"));
+    let out_empty = write_full(&without_text, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!has_bytes(&out_empty, b"UNRELATED_APP_DATA"), "private data survived without removed text");
+}
+
+#[test]
+fn trailer_reachable_piece_info_is_stripped() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /PieceInfo << /App << /Private (PAGES_PRIVATE) >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /PieceInfo << /App << /Private (RES_PRIVATE) >> >> /Properties << /PieceInfo << /Kept (MAP_KEPT) >> >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (Bluefin) Tj ET /Artifact /PieceInfo BDC EMC"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Title (Doc) /PieceInfo << /App << /Private (INFO_PRIVATE) >> >> >>".to_vec(),
+        b"<< /PieceInfo << /App << /Private (TRAILER_ENTRY_PRIVATE) >> >> >>".to_vec(),
+    ];
+    let mut doc = pdf(objs);
+    doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(ObjRef::new(7, 0)));
+    doc.trailer_mut().set(b"CustomTrailer".to_vec(), Object::Ref(ObjRef::new(8, 0)));
+    doc.trailer_mut().set(
+        b"PieceInfo".to_vec(),
+        Object::Dict(Dict::from_iter([(b"Private".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(b"DIRECT_TRAILER_PRIVATE".to_vec())))])),
+    );
+    let r = redact_line(&mut doc);
+    assert_eq!(r.metadata, 5, "{r:?}");
+    assert!(!doc.trailer().contains(b"PieceInfo"));
+    let out = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    for needle in [b"PAGES_PRIVATE".as_slice(), b"RES_PRIVATE", b"INFO_PRIVATE", b"TRAILER_ENTRY_PRIVATE", b"DIRECT_TRAILER_PRIVATE"] {
+        assert!(!has_bytes(&out, needle), "private data survived: {}", String::from_utf8_lossy(needle));
+    }
+    assert!(has_bytes(&out, b"MAP_KEPT"), "used /Properties name-map key was dropped");
+}
+
+#[test]
+fn indirect_piece_info_stream_catalog_and_form_are_stripped() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /PieceInfo 7 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Fm 9 0 R >> >> /PieceInfo 7 0 R >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (Bluefin) Tj ET q 1 0 0 1 200 200 cm /Fm Do Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /App << /Private 8 0 R >> >>".to_vec(),
+        stream("", b"PRIVATE_STREAM_PAYLOAD"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /PieceInfo << /App << /Private (FORM_PRIVATE) >> >>", b"q Q"),
+    ];
+    let mut doc = pdf(objs);
+    let r = redact_line(&mut doc);
+    assert_eq!(r.metadata, 3, "{r:?}");
+    assert!(!doc.get(doc.root().unwrap()).as_dict().unwrap().contains(b"PieceInfo"));
+    assert!(!pdfcraft_model::pages(&doc)[0].dict.contains(b"PieceInfo"));
+    assert!(!doc.get(ObjRef::new(9, 0)).as_dict().unwrap().contains(b"PieceInfo"));
+    let out = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!has_bytes(&out, b"PRIVATE_STREAM_PAYLOAD"));
+    assert!(!has_bytes(&out, b"FORM_PRIVATE"));
+}
+
+#[test]
+fn image_only_redaction_still_strips_piece_info() {
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> /PieceInfo << /App << /Private (IMAGE_ONLY_PRIVATE) >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 50 10 90 cm /Im Do Q"),
+        stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\x00"),
+    ];
+    let mut doc = pdf(objs);
+    let r = redact_line(&mut doc);
+    assert_eq!(r.metadata, 1, "{r:?}");
+    assert!(!pdfcraft_model::pages(&doc)[0].dict.contains(b"PieceInfo"));
+    let out = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(!has_bytes(&out, b"IMAGE_ONLY_PRIVATE"));
+}
+
+#[test]
+fn piece_info_deep_nesting_fails_closed_and_name_map_key_is_preserved() {
+    // A name map entry called `/PieceInfo` inside `/Properties` is not application private data.
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /PieceInfo << /Kept (YES) >> >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (Bluefin) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+    ];
+    let mut kept_doc = pdf(objs.clone());
+    // Call `strip_piece_info` directly so unused-resource pruning cannot mask the name-map check.
+    assert_eq!(crate::sanitize::strip_piece_info(&mut kept_doc).unwrap(), 0);
+    let out = write_full(&kept_doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(has_bytes(&out, b"YES"));
+
+    // Nesting past MAX_DIRECT_DEPTH fails closed with TooDeep instead of silently leaving data.
+    let mut deep_doc = pdf(objs);
+    let mut nested = Object::Dict(Dict::from_iter([(b"PieceInfo".to_vec(), Object::Dict(Dict::new()))]));
+    for _ in 0..270 {
+        nested = Object::Array(vec![nested]);
+    }
+    deep_doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Extra".to_vec(), nested)).unwrap();
+    mark(&mut deep_doc, 0, &[[0.0, 95.0, 300.0, 110.0]], "");
+    assert!(matches!(apply(&mut deep_doc, None), Err(RedactError::TooDeep)));
+    assert!(deep_doc.get(ObjRef::new(3, 0)).as_dict().unwrap().contains(b"Extra"));
+}
