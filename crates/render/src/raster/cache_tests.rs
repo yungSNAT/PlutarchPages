@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use craft_pdf::interpret::{InterpreterCache, InterpreterSettings};
 
-use super::{PRINT_TAG, PageRenderer, RenderConfig, RenderPool, RenderRequest, RendererBackend, RequestKind, SessionCmd, parse};
+use super::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RendererBackend, RequestKind, parse};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{RenderPool, SessionCmd};
 use crate::text::TextFilter;
 
 fn multi_page_shared_resources_pdf() -> Vec<u8> {
@@ -152,6 +154,7 @@ fn page_renderer_session_matches_inline_across_pixels_and_text() {
     assert_eq!(session.stats().parser_builds, 1);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn render_pool_text_extraction_matches_fresh_renderer() {
     let bytes = Arc::new(multi_page_shared_resources_pdf());

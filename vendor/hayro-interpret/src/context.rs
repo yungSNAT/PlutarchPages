@@ -658,7 +658,9 @@ impl<'a> Context<'a> {
 
         let resolved = {
             let mut font_cache = self.interpreter_cache.font_cache.borrow_mut();
-            crate::cache::make_room(&mut font_cache, cache_key);
+            if crate::cache::make_room(&mut font_cache, cache_key) {
+                self.interpreter_cache.type3_procs.held.set(0);
+            }
             font_cache
                 .entry(cache_key)
                 .or_insert_with(|| {

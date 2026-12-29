@@ -17,10 +17,12 @@ pub(crate) struct Cache(Arc<Mutex<CacheMap>>, Arc<AtomicUsize>, Arc<AtomicUsize>
 
 // Document workers reuse resources across pages. Evict only on a new key so
 // a document at the limit can keep using all of its fonts and colour spaces.
-pub(crate) fn make_room<T>(map: &mut HashMap<u128, T>, key: u128) {
+pub(crate) fn make_room<T>(map: &mut HashMap<u128, T>, key: u128) -> bool {
     if map.len() >= 128 && !map.contains_key(&key) {
         map.clear();
+        return true;
     }
+    false
 }
 
 impl Default for Cache {
@@ -78,7 +80,7 @@ impl Cache {
                 drop(locked);
                 let val = f();
                 let mut entries = self.0.lock().unwrap();
-                make_room(&mut entries, id);
+                let _ = make_room(&mut entries, id);
                 entries.insert(
                     id,
                     val.clone()
