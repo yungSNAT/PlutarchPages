@@ -182,7 +182,7 @@ pub(crate) const MAX_CACHED_TYPE3_PROCS: usize = 32 << 20;
 
 /// PdfCraft patch (87): the decoded glyph procedure bytes the Type 3 fonts of a cache keep,
 /// and how many procedures they decoded.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Type3Procs {
     pub(crate) held: core::cell::Cell<usize>,
     pub(crate) decodes: core::cell::Cell<usize>,
@@ -210,6 +210,12 @@ impl<'a> InterpreterCache<'a> {
     /// decoded again.
     pub fn type3_proc_decodes(&self) -> usize {
         self.type3_procs.decodes.get()
+    }
+
+    /// PdfCraft patch (87): how many decoded Type 3 glyph procedure bytes the live fonts
+    /// of this cache currently hold, for diagnostics and tests.
+    pub fn type3_proc_held(&self) -> usize {
+        self.type3_procs.held.get()
     }
 
     /// PdfCraft patch (32): how many images were decoded through this cache (its misses, not
@@ -658,9 +664,7 @@ impl<'a> Context<'a> {
 
         let resolved = {
             let mut font_cache = self.interpreter_cache.font_cache.borrow_mut();
-            if crate::cache::make_room(&mut font_cache, cache_key) {
-                self.interpreter_cache.type3_procs.held.set(0);
-            }
+            crate::cache::make_room(&mut font_cache, cache_key);
             font_cache
                 .entry(cache_key)
                 .or_insert_with(|| {

@@ -13,12 +13,12 @@ Upstream PdfCraft builds hayro from craft-libs at that revision. This copy is cr
   for the fork's `font_mapping_differs` signal (#74). Covered by
   `text::tests::fork_tests::integrity_signals_distinguish_each_split_view_family` in
   `pdfcraft-render`.
-- `src/cache.rs` and `src/context.rs` limit each interpreter's font and object maps to 128
-  entries. At capacity, a miss clears that map; clearing `font_cache` also resets
-  `type3_procs.held` to 0 so newly loaded Type 3 fonts can cache decoded glyph procedures again.
-  Hits never evict resources. The multi-page tests in `pdfcraft-render` cover font and indexed
-  colour reuse and eviction.
-- `SOURCE.json` records the updated `sha256` values for these 4 files.
+- `src/cache.rs`, `src/context.rs` and `src/font/type3.rs` limit each interpreter's font and
+  object maps to 128 entries. At capacity, a miss clears that map. Hits never evict resources.
+  Each `Type3` font releases its cached glyph procedure bytes from `type3_procs.held` in `Drop`
+  (rather than zeroing `held` on eviction), and `src/context.rs` exposes `type3_proc_held`.
+  The multi-page tests in `pdfcraft-render` cover font and indexed colour reuse and eviction.
+- `SOURCE.json` records the updated `sha256` values for these 5 files.
 - This file.
 
 ## Moving to another revision

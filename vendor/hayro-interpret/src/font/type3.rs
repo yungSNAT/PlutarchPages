@@ -24,7 +24,7 @@ use hayro_syntax::object::dict::keys::{CHAR_PROCS, FONT_BBOX, FONT_MATRIX, RESOU
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Rect};
 use skrifa::GlyphId;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -50,6 +50,8 @@ pub(crate) struct Type3<'a> {
     /// [`MAX_CACHED_PROC`] bytes are kept, and the fonts of one interpreter cache keep at most
     /// `context::MAX_CACHED_TYPE3_PROCS` bytes together.
     decoded_procs: RefCell<HashMap<String, Rc<[u8]>>>,
+    cached_proc_bytes: Cell<usize>,
+    procs_budget: RefCell<Option<Rc<Type3Procs>>>,
     /// PdfCraft patch: whether the font's numbered glyph names all name their own codes
     /// (`numbered_names_name_their_codes`), worked out on first use.
     own_code_names: OnceLock<bool>,
@@ -103,6 +105,8 @@ impl<'a> Type3<'a> {
             dict: dict.clone(),
             to_unicode,
             decoded_procs: RefCell::new(HashMap::new()),
+            cached_proc_bytes: Cell::new(0),
+            procs_budget: RefCell::new(None),
             own_code_names: OnceLock::new(),
         })
     }
@@ -117,7 +121,7 @@ impl<'a> Type3<'a> {
         &self,
         name: &str,
         program: &Stream<'a>,
-        procs: &Type3Procs,
+        procs: &Rc<Type3Procs>,
     ) -> Option<(Rc<[u8]>, HeldContent)> {
         let kept = self.decoded_procs.borrow().get(name).cloned();
         if let Some(bytes) = kept {
@@ -140,10 +144,16 @@ impl<'a> Type3<'a> {
             && bytes.len() <= MAX_CACHED_PROC
             && total <= MAX_CACHED_TYPE3_PROCS
         {
-            procs.held.set(total);
-            self.decoded_procs
-                .borrow_mut()
-                .insert(name.to_string(), bytes.clone());
+            let mut cache = self.decoded_procs.borrow_mut();
+            if !cache.contains_key(name) {
+                procs.held.set(total);
+                self.cached_proc_bytes
+                    .set(self.cached_proc_bytes.get().saturating_add(cost));
+                self.procs_budget
+                    .borrow_mut()
+                    .get_or_insert_with(|| Rc::clone(procs));
+                cache.insert(name.to_string(), bytes.clone());
+            }
         }
         Some((bytes, held))
     }
@@ -396,4 +406,14 @@ impl<'a, T: Device<'a>> Device<'a> for Type3ShapeGlyphDevice<'a, '_, T> {
     }
 
     fn set_blend_mode(&mut self, _: BlendMode) {}
+}
+
+impl Drop for Type3<'_> {
+    fn drop(&mut self) {
+        if let Some(procs) = self.procs_budget.get_mut().as_ref() {
+            procs
+                .held
+                .set(procs.held.get().saturating_sub(self.cached_proc_bytes.get()));
+        }
+    }
 }

@@ -93,6 +93,64 @@ fn font_and_colour_caches_reuse_hits_at_capacity_then_release_old_resources() {
 }
 
 #[test]
+fn type3_proc_budget_tracks_live_fonts_across_font_cache_eviction() {
+    let mut font_entries = String::from("/FT3 4 0 R /FT3B 5 0 R ");
+    let mut page1_ops = String::from("q BT /FT3 12 Tf 5 20 Td (a) Tj ET ");
+    let mut page2_fonts = String::new();
+    let mut page2_ops = String::new();
+    for i in 0..128 {
+        font_entries.push_str(&format!("/F{i} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Name /F{i} >> "));
+        page1_ops.push_str(&format!("BT /F{i} 12 Tf 5 20 Td (x) Tj ET "));
+        page2_fonts.push_str(&format!("/G{i} << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Name /G{i} >> "));
+        page2_ops.push_str(&format!("BT /G{i} 12 Tf 5 20 Td (y) Tj ET "));
+    }
+    page1_ops.push_str("BT /FT3B 12 Tf 5 20 Td (a) Tj ET Q");
+    let bytes = Arc::new(
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [6 0 R 7 0 R 8 0 R] /Count 3 >>")
+            .stream("", b"500 0 0 0 100 100 d1 0 0 100 100 re f")
+            .obj(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [0.001 0 0 0.001 0 0] \
+                 /CharProcs << /a 3 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+                 /FirstChar 97 /LastChar 97 /Widths [500] >>",
+            )
+            .obj(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [0.001 0 0 0.001 0 0] \
+                 /CharProcs << /a 3 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+                 /FirstChar 97 /LastChar 97 /Widths [500] >>",
+            )
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] /Resources << /Font << /FT3 4 0 R >> >> /Contents 9 0 R >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] /Resources << /Font << {font_entries} >> >> /Contents 10 0 R >>"))
+            .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 40] /Resources << /Font << {page2_fonts} >> >> /Contents 11 0 R >>"))
+            .stream("", b"BT /FT3 12 Tf 5 20 Td (a) Tj ET")
+            .stream("", page1_ops.as_bytes())
+            .stream("", page2_ops.as_bytes())
+            .build(),
+    );
+    let pdf = parse(&bytes, None).expect("parses");
+    let cache = InterpreterCache::new();
+    let settings = InterpreterSettings::default();
+    let _ = crate::text::extract_page_cached(&pdf, &cache, 0, &settings).expect("page 0");
+    let held_a = cache.type3_proc_held();
+    assert_eq!(cache.type3_proc_decodes(), 1);
+    assert!(held_a > 0);
+    let _ = crate::text::extract_page_cached(&pdf, &cache, 0, &settings).expect("page 0 cached");
+    assert_eq!(cache.type3_proc_decodes(), 1);
+    assert_eq!(cache.type3_proc_held(), held_a);
+    // Page 1 holds /FT3 across eviction by 128 Type 1 fonts, caches /FT3B, then pops /FT3.
+    let _ = crate::text::extract_page_cached(&pdf, &cache, 1, &settings).expect("page 1");
+    assert_eq!(cache.type3_proc_decodes(), 2);
+    assert_eq!(cache.type3_proc_held(), held_a);
+    // Page 2 evicts /FT3B and drops the last live Type 3 font.
+    let _ = crate::text::extract_page_cached(&pdf, &cache, 2, &settings).expect("page 2");
+    assert_eq!(cache.type3_proc_held(), 0);
+    let _ = crate::text::extract_page_cached(&pdf, &cache, 0, &settings).expect("page 0 again");
+    assert_eq!(cache.type3_proc_decodes(), 3);
+    assert_eq!(cache.type3_proc_held(), held_a);
+}
+
+#[test]
 fn raster_cache_rotates_without_changing_pixels() {
     let bytes = Arc::new(multi_page_shared_resources_pdf());
     let pdf = parse(&bytes, None).expect("parses");
