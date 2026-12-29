@@ -496,7 +496,7 @@ fn redaction_codes_become_the_overlay_text() {
     h.get_by_label("Use overlay text").click();
     h.run_steps(2);
     h.state_mut().redact_prefs.overlay = "CONFIDENTIAL".into();
-    h.get_by_label("Redaction code:").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Redaction code:").click();
     h.run_steps(2);
     h.get_by_label("(b)(7)(C)").click();
     h.run_steps(2);
@@ -581,7 +581,7 @@ fn redaction_properties_for_this_run_only_and_cancel() {
     h.get_by_label("Redaction mark appearance");
     h.get_by_label("Outline colour:");
     h.get_by_label("Fill colour:");
-    h.get_by_label("Opacity:");
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Opacity:");
     h.get_by_label("Make properties default").click();
     h.run_steps(3);
     assert!(!h.state().redact_prefs.remember);
