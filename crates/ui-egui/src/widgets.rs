@@ -360,30 +360,31 @@ pub fn typing_into(field: &Response) -> bool {
 }
 
 /// The box of a checkbox or the circle of a radio button. egui draws it with the widgets' visuals
-/// and has no style of its own for it, so it is set in a scope around the widget, keeping what
-/// the caller set (dialogs and the search panel already outline theirs):
+/// and has no style of its own for it, so it is set for this widget alone, keeping what the
+/// caller set (dialogs and the search panel already outline theirs), and never in a ui of its
+/// own, whose first widget can't wrap to a new line in a row that wraps:
 /// - an outline, darker on hover, round the plain field colour;
 /// - for a checkbox, a corner radius small enough to keep the box square.
 fn toggle<'a>(widget: impl egui::Widget + 'a, radius: Option<u8>) -> impl egui::Widget + 'a {
     move |ui: &mut egui::Ui| {
-        ui.scope(|ui| {
-            let t = Tokens::get(ui.ctx());
-            let w = &mut ui.visuals_mut().widgets;
-            if let Some(radius) = radius {
-                for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                    v.corner_radius = CornerRadius::same(radius);
-                }
+        let callers = ui.style().clone();
+        let t = Tokens::get(ui.ctx());
+        let w = &mut ui.visuals_mut().widgets;
+        if let Some(radius) = radius {
+            for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                v.corner_radius = CornerRadius::same(radius);
             }
-            w.inactive.bg_fill = t.field;
-            if w.inactive.bg_stroke.is_empty() {
-                w.inactive.bg_stroke = Stroke::new(1.0, t.border);
-            }
-            if w.hovered.bg_stroke.is_empty() {
-                w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
-            }
-            ui.add(widget)
-        })
-        .inner
+        }
+        w.inactive.bg_fill = t.field;
+        if w.inactive.bg_stroke.is_empty() {
+            w.inactive.bg_stroke = Stroke::new(1.0, t.border);
+        }
+        if w.hovered.bg_stroke.is_empty() {
+            w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
+        }
+        let response = ui.add(widget);
+        ui.set_style(callers);
+        response
     }
 }
 

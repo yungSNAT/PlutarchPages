@@ -286,7 +286,9 @@ pub(super) fn outline_item(
                         styled = Some(BmAction::SetStyle(path.to_vec(), None, Some(italic)));
                     }
                 });
-                ui.menu_button(tl!("Colour"), |ui| {
+                // The colour picker is used over several clicks, so a click inside keeps this menu open.
+                let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let _ = egui::containers::menu::SubMenuButton::new(tl!("Colour")).config(keep_open).ui(ui, |ui| {
                     let current = item.color.map_or([0.0; 3], |c| c.map(f64::from));
                     if let Some(c) = crate::comments::swatch_grid(ui, Some(current)) {
                         styled = Some(BmAction::SetColor(path.to_vec(), c));
