@@ -117,6 +117,22 @@ fn a_long_script_message_scrolls_to_its_buttons() {
 }
 
 #[test]
+fn a_script_shows_its_label_and_gets_the_button_pressed() {
+    let mut h = harness();
+    let id = h.state().active_ids().unwrap().1;
+    // The numbers are the ones `app.alert` returns for each button.
+    for (button, answer) in [("Yes", "4"), ("No", "3")] {
+        h.state_mut().run_button_script(id, "hello", "getField('greeting').value = String(app.alert('Go on?', 2, 2));");
+        wait_for(&mut h, button);
+        h.get_by_label(button).click();
+        wait_value(&mut h, "greeting", answer);
+    }
+    h.state_mut().run_button_script(id, "hello", "app.response({cQuestion: 'How many?', cLabel: 'Copies'});");
+    wait_for(&mut h, "How many?");
+    h.get_by_label("Copies");
+}
+
+#[test]
 fn text_widget_mouse_up_runs_its_menu_and_keeps_the_result() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PdfCraftApp::new();

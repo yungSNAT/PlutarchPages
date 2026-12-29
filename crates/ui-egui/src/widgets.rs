@@ -843,28 +843,49 @@ mod tests {
     use super::*;
     use egui::Pos2;
 
+    /// Draw the dialog `id` at 480 by 520 until its bar has faded in. Returns whether it scrolls,
+    /// whether it asked to be drawn again after the first frame, and its card and bar.
+    fn draw_dialog(ctx: &egui::Context, id: &str, contents: egui::Vec2) -> (bool, bool, Rect, Option<Rect>) {
+        let (mut scrolls, mut again, mut card, mut bar) = (false, false, Rect::NOTHING, None);
+        for frame in 0..30 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 520.0)));
+            let output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                card = show_modal(ui.ctx(), id, |ui| {
+                    // Only a dialog that scrolls keeps its bar in sight.
+                    scrolls = ui.spacing().scroll.dormant_handle_opacity > 0.0;
+                    ui.allocate_exact_size(contents, Sense::hover());
+                })
+                .response
+                .rect;
+            });
+            if frame == 0 {
+                again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
+            }
+            bar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(bar) if bar.rect.width() < 10.0 && bar.rect.height() > 100.0 => Some(bar.rect),
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+        }
+        (scrolls, again, card, bar)
+    }
+
     #[test]
     fn a_dialog_scrolls_only_what_the_window_has_no_room_for() {
         let ctx = egui::Context::default();
-        let scrolls = |id: &str, contents: egui::Vec2| {
-            let mut scrolls = false;
-            for _ in 0..3 {
-                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 520.0)));
-                ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
-                    show_modal(ui.ctx(), id, |ui| {
-                        // Only a dialog that scrolls keeps its bar in sight.
-                        scrolls = ui.spacing().scroll.dormant_handle_opacity > 0.0;
-                        ui.allocate_exact_size(contents, Sense::hover());
-                    });
-                })
-                .drop_without_applying_deltas();
-            }
-            scrolls
-        };
         // The window less the padding, 20 at each side and 16 above and below, and half a point.
-        assert!(!scrolls("fits", vec2(440.5, 488.5)));
-        assert!(scrolls("wide", vec2(441.0, 10.0)));
-        assert!(scrolls("tall", vec2(10.0, 489.0)));
+        let (scrolls, _, card, bar) = draw_dialog(&ctx, "fits", vec2(440.5, 488.5));
+        assert!(!scrolls && bar.is_none());
+        assert_eq!(card.size(), vec2(482.5, 522.5), "the padding and a border of 1 point are around the contents");
+        assert!(draw_dialog(&ctx, "wide", vec2(441.0, 10.0)).0);
+
+        let (scrolls, _, card, bar) = draw_dialog(&ctx, "tall", vec2(200.0, 600.0));
+        let bar = bar.expect("a bar that shows");
+        assert!(scrolls && bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "the bar is in the padding: {bar:?} in {card:?}");
+        assert!(!draw_dialog(&ctx, "tall", vec2(200.0, 600.0)).1, "nothing changed");
+        // As much of it shows as before, and only the next frame knows that all of it now fits.
+        let (scrolls, again, ..) = draw_dialog(&ctx, "tall", vec2(200.0, 480.0));
+        assert!(!scrolls && again);
     }
 
     #[test]
