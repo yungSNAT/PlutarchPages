@@ -41,21 +41,52 @@ pub(super) struct BusyPublishGate {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) struct TestBarrier {
+    state: Mutex<(usize, usize)>,
+    cv: std::sync::Condvar,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl TestBarrier {
+    pub(super) fn new() -> Self {
+        Self { state: Mutex::new((0, 0)), cv: std::sync::Condvar::new() }
+    }
+
+    pub(super) fn wait(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut state = lock(&self.state);
+        let epoch = state.0;
+        state.1 += 1;
+        if state.1 == 2 {
+            state.0 = epoch.wrapping_add(1);
+            state.1 = 0;
+            self.cv.notify_all();
+            return;
+        }
+        while state.0 == epoch {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "test barrier timed out");
+            state = self.cv.wait_timeout(state, remaining).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(super) struct RenderGate {
     pub(super) page: usize,
     pub(super) shared_generation: bool,
     pub(super) claimed: Arc<std::sync::atomic::AtomicBool>,
-    pub(super) entered: Arc<std::sync::Barrier>,
-    pub(super) release: Arc<std::sync::Barrier>,
-    pub(super) finished: Arc<std::sync::Barrier>,
+    pub(super) entered: Arc<TestBarrier>,
+    pub(super) release: Arc<TestBarrier>,
+    pub(super) finished: Arc<TestBarrier>,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(super) struct ParseGate {
-    pub(super) entered: Arc<std::sync::Barrier>,
-    pub(super) release: Arc<std::sync::Barrier>,
+    pub(super) entered: Arc<TestBarrier>,
+    pub(super) release: Arc<TestBarrier>,
 }
 
 /// State shared by the pool and its workers.
@@ -397,6 +428,11 @@ impl RenderPool {
     }
 
     /// Give up on renders that exceeded `stuck_after` (see the type docs).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn has_live_worker(&self) -> bool {
+        self.inline.is_some() || lock(&self._workers).iter().any(|h| !h.is_finished())
+    }
+
     pub(super) fn watchdog(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -789,9 +825,11 @@ mod cov_tests {
         pool.set_queue(vec![RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }]);
         let start = std::time::Instant::now();
         let page = loop {
+            let alive = pool.has_live_worker();
             if let Some(p) = pool.try_recv() {
                 break p;
             }
+            assert!(alive, "all render workers exited");
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out waiting for unparsable error");
             std::thread::sleep(std::time::Duration::from_millis(5));
         };

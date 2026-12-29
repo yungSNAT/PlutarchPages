@@ -270,9 +270,11 @@ fn render_pool_text_extraction_matches_fresh_renderer() {
     for _ in 0..4 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let out = loop {
+            let alive = pool.has_live_worker();
             if let Some(page) = pool.try_recv() {
                 break page;
             }
+            assert!(alive, "all render workers exited");
             assert!(std::time::Instant::now() < deadline, "timed out waiting for pool text result");
             std::thread::sleep(std::time::Duration::from_millis(1));
         };
@@ -533,4 +535,61 @@ fn disconnected_session_and_non_matching_helpers_fail_gracefully() {
         assert!(disconnected.text_with_hidden(0).is_err());
         assert!(disconnected.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 1.0, ..Default::default() }).error.is_some());
     }
+}
+
+#[test]
+fn print_preview_ignores_caller_system_font_resolver() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let pdf = parse(&bytes, None).expect("parses");
+    let caches = super::PageCaches::default();
+    let config = RenderConfig { system_fonts: true, ..RenderConfig::default() };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let base = InterpreterSettings::default().font_resolver;
+    let settings = InterpreterSettings {
+        font_resolver: Arc::new(move |query| {
+            count.fetch_add(1, Ordering::Relaxed);
+            base(query)
+        }),
+        ..InterpreterSettings::default()
+    };
+
+    let print = super::render_page_with_caches(
+        &pdf,
+        &caches,
+        &settings,
+        &config,
+        RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: PRINT_TAG, preview: false },
+    );
+    assert!(print.is_ok());
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "print preview must use its own font resolver");
+
+    let screen = super::render_page_with_caches(
+        &pdf,
+        &caches,
+        &settings,
+        &config,
+        RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false },
+    );
+    assert!(screen.is_ok());
+    assert!(calls.load(Ordering::Relaxed) > 0, "screen render uses caller font resolver");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn session_spawn_or_handshake_failure_falls_back_to_inline() {
+    let bytes = Arc::new(multi_page_shared_resources_pdf());
+    let req = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false };
+    let expected = PageRenderer::new_inline(bytes.clone(), RenderConfig::default()).render(req);
+    assert!(expected.error.is_none(), "{:?}", expected.error);
+
+    let mut spawn_err = PageRenderer::new_with_spawn(bytes.clone(), RenderConfig::default(), |_| Err(std::io::Error::other("spawn failed")));
+    assert_eq!(spawn_err.page_count(), 4);
+    assert_eq!(spawn_err.render(req).rgba, expected.rgba);
+
+    let mut handshake_err = PageRenderer::new_with_spawn(bytes, RenderConfig::default(), |_| Ok(std::thread::spawn(|| ())));
+    assert_eq!(handshake_err.page_count(), 4);
+    assert_eq!(handshake_err.render(req).rgba, expected.rgba);
 }

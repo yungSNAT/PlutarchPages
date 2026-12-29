@@ -1,6 +1,6 @@
 #[cfg(not(target_arch = "wasm32"))]
 fn render_gate(page: usize, shared_generation: bool) -> super::RenderGate {
-    let barrier = || std::sync::Arc::new(std::sync::Barrier::new(2));
+    let barrier = || std::sync::Arc::new(super::pool::TestBarrier::new());
     super::RenderGate {
         page,
         shared_generation,
@@ -13,7 +13,7 @@ fn render_gate(page: usize, shared_generation: bool) -> super::RenderGate {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_gate() -> super::ParseGate {
-    let barrier = || std::sync::Arc::new(std::sync::Barrier::new(2));
+    let barrier = || std::sync::Arc::new(super::pool::TestBarrier::new());
     super::ParseGate { entered: barrier(), release: barrier() }
 }
 
@@ -22,12 +22,19 @@ fn receive_before_deadline(pool: &RenderPool) -> RenderedPage {
     // Generous: a loaded CI machine runs many render tests at once.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
+        let alive = pool.has_live_worker();
         if let Some(page) = pool.try_recv() {
             return page;
         }
+        assert!(alive, "all render workers exited");
         assert!(std::time::Instant::now() < deadline, "no worker result");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn receive_before_deadline(pool: &RenderPool) -> RenderedPage {
+    pool.try_recv().expect("inline render result")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -185,9 +192,11 @@ fn a_pool_without_replacements_never_runs_a_second_thread() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let answer = loop {
         assert!(pool.threads() <= 1, "{} render threads", pool.threads());
+        let alive = pool.has_live_worker();
         if let Some(page) = pool.try_recv() {
             break page;
         }
+        assert!(alive, "all render workers exited");
         assert!(std::time::Instant::now() < deadline, "the stuck render is answered");
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
@@ -1592,10 +1601,14 @@ fn re_sent_queues_render_each_page_once() {
     let t = std::time::Instant::now();
     while got.contains(&0) || lock(&pool.shared.busy).iter().any(Option::is_some) {
         assert!(t.elapsed() < std::time::Duration::from_secs(30), "rendered so far: {got:?}");
+        #[cfg(not(target_arch = "wasm32"))]
+        let alive = pool.has_live_worker();
         while let Some(p) = pool.try_recv() {
             assert!(p.error.is_none(), "{:?}", p.error);
             got[p.request.page] += 1;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(alive || !got.contains(&0), "all render workers exited");
         let queue: Vec<RenderRequest> = wanted.iter().copied().filter(|r| got[r.page] == 0).collect();
         if queue != last {
             pool.set_queue(queue.clone());
@@ -1981,12 +1994,7 @@ fn shared_soft_mask_uses_each_inherited_resource_context() {
 fn renders_a_blue_rectangle() {
     let pool = RenderPool::new(Arc::new(ONE_PAGE.to_vec()), 1, RenderConfig::default());
     pool.set_queue(vec![RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 7, ..Default::default() }]);
-    let page = loop {
-        if let Some(p) = pool.try_recv() {
-            break p;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+    let page = receive_before_deadline(&pool);
     assert!(page.error.is_none(), "{:?}", page.error);
     assert_eq!((page.width, page.height, page.request.tag), (100, 50, 7));
     // Pixel (20, 30) in y-down device space is inside the rect drawn at y 10..30 (y-up).
@@ -9274,12 +9282,7 @@ fn transparent_pages_paint_only_their_content() {
         assert_eq!((pixel(&tile, 5, 5), pixel(&tile, 50, 20)), (pixel(&page, 5, 45), pixel(&page, 50, 60)), "{reading_colors:?}");
         let pool = RenderPool::new(Arc::new(pdf.clone()), 1, config);
         pool.set_queue(vec![RenderRequest { page: 0, scale: 2.0, ..Default::default() }]);
-        let pooled = loop {
-            if let Some(p) = pool.try_recv() {
-                break p;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        };
+        let pooled = receive_before_deadline(&pool);
         assert_eq!(pooled.rgba, page.rgba, "{reading_colors:?}: the pool renders the same");
     }
     let opaque = PageRenderer::new(Arc::new(pdf), RenderConfig::default()).render(RenderRequest { page: 0, scale: 2.0, ..Default::default() });
@@ -9382,12 +9385,7 @@ fn print_preview_requests_render_with_reading_colors_off() {
     // The same override on the worker path the print dialog's canvas renders through.
     let pool = RenderPool::new(pdf, 1, RenderConfig { reading_colors: ReadingColors::WHITE_ON_BLACK, ..Default::default() });
     pool.set_queue(vec![preview]);
-    let worker = loop {
-        if let Some(p) = pool.try_recv() {
-            break p;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    };
+    let worker = receive_before_deadline(&pool);
     assert!(worker.error.is_none(), "{:?}", worker.error);
     assert_eq!(worker.rgba, truth.rgba);
 }
@@ -11273,14 +11271,7 @@ fn print_preview_excludes_installed_fonts_without_poisoning_viewer_cache() {
             let truth = output.render(req);
             assert!(truth.error.is_none(), "{:?}", truth.error);
             pool.set_queue(vec![req]);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let worker = loop {
-                if let Some(page) = pool.try_recv() {
-                    break page;
-                }
-                assert!(std::time::Instant::now() < deadline, "print-preview worker timed out");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            };
+            let worker = receive_before_deadline(&pool);
             for page in [inline.render(req), worker] {
                 assert!(page.error.is_none(), "{:?}", page.error);
                 if tag & PRINT_TAG != 0 {

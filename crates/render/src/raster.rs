@@ -641,16 +641,13 @@ impl Drop for WorkerExitFlag {
 impl Drop for NativeSession {
     fn drop(&mut self) {
         drop(self.tx.take());
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        let _ = self.handle.take().map(JoinHandle::join);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingRebuild {
     send: Box<dyn FnOnce(Rebuild)>,
-    #[cfg(test)]
     fail_reparse: bool,
 }
 
@@ -661,7 +658,6 @@ fn reply_or_rebuild<T: Send + 'static>(reply: SyncSender<(T, Rebuild)>, value: T
             send: Box::new(move |rebuild| {
                 let _ = reply.send((value, rebuild));
             }),
-            #[cfg(test)]
             fail_reparse: false,
         });
     }
@@ -745,14 +741,7 @@ fn session_worker(
         // Drop `caches` and `pdf` before re-parsing so no state from the failed page survives.
         drop(caches);
         drop(pdf);
-        #[cfg(test)]
-        {
-            parsed = if pending.fail_reparse { None } else { parse(&bytes, config.password.as_deref()) };
-        }
-        #[cfg(not(test))]
-        {
-            parsed = parse(&bytes, config.password.as_deref());
-        }
+        parsed = if pending.fail_reparse { None } else { parse(&bytes, config.password.as_deref()) };
         (pending.send)(Rebuild::Rebuilt(parsed.as_ref().map(|p| p.pages().len())));
     }
 }
@@ -786,24 +775,40 @@ impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let (tx, rx) = sync_channel(1);
-            let (init_tx, init_rx) = sync_channel(1);
-            let (worker_bytes, worker_config) = (bytes.clone(), config.clone());
-            #[cfg(test)]
-            let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            #[cfg(test)]
-            let worker_exited = exited.clone();
-            if let Ok(handle) = std::thread::Builder::new().name("pdfcraft-render-session".into()).stack_size(8 * 1024 * 1024).spawn(move || {
-                session_worker(
-                    worker_bytes,
-                    worker_config,
-                    init_tx,
-                    rx,
-                    #[cfg(test)]
-                    worker_exited,
-                )
-            }) && let Ok(initial) = init_rx.recv()
-            {
+            Self::new_with_spawn(bytes, config, |f| {
+                std::thread::Builder::new().name("pdfcraft-render-session".into()).stack_size(8 * 1024 * 1024).spawn(f)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::new_inline(bytes, config)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new_with_spawn(
+        bytes: Arc<Vec<u8>>,
+        config: RenderConfig,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Self {
+        let (tx, rx) = sync_channel(1);
+        let (init_tx, init_rx) = sync_channel(1);
+        let (worker_bytes, worker_config) = (bytes.clone(), config.clone());
+        #[cfg(test)]
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let worker_exited = exited.clone();
+        if let Ok(handle) = spawn(Box::new(move || {
+            session_worker(
+                worker_bytes,
+                worker_config,
+                init_tx,
+                rx,
+                #[cfg(test)]
+                worker_exited,
+            )
+        })) {
+            if let Ok(initial) = init_rx.recv() {
                 let (backend, page_count) = match initial {
                     Some(count) => (
                         RendererBackend::Session(NativeSession {
@@ -821,6 +826,7 @@ impl PageRenderer {
                 };
                 return Self { backend, page_count, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } };
             }
+            let _ = handle.join();
         }
         Self::new_inline(bytes, config)
     }
@@ -863,18 +869,15 @@ impl PageRenderer {
     }
 
     fn reparse_inline(&mut self) {
-        let RendererBackend::Inline(inline) = &self.backend else {
+        let RendererBackend::Inline(inline) = &mut self.backend else {
             return;
         };
         let next = parse(&inline.bytes, inline.config.password.as_deref());
         self.page_count = next.as_ref().map(|p| p.pages().len()).unwrap_or(0);
         self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
-        if let Some(next_pdf) = next {
-            if let RendererBackend::Inline(inline) = &mut self.backend {
-                inline.pdf = next_pdf;
-            }
-        } else {
-            self.backend = RendererBackend::Unparsed;
+        match next {
+            Some(next_pdf) => inline.pdf = next_pdf,
+            None => self.backend = RendererBackend::Unparsed,
         }
     }
 
