@@ -86,31 +86,49 @@ fn answer_across_a_resize(h: &mut Harness<'static, PdfCraftApp>, view: usize, to
     wait_value(h, "greeting", "Ada Lovelace");
 }
 
+/// Continuous view in a window of `size`, with page 3's top (or bottom) edge at a share of the view's
+/// height.
+fn on_page_three(size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness();
+    add_pages(&mut h, &[400.0; 5]);
+    h.set_size(size);
+    h.state_mut().views[0].set_fit(Fit::Width);
+    h.state_mut().views[0].go_to_page(3);
+    h.run_steps(20);
+    let view = &mut h.state_mut().views[0];
+    let (page, area) = (view.page_screen_rect(3).unwrap().height(), view.viewport_rect().height());
+    let above = top.map_or_else(|| 1.0 - bottom.unwrap_or(0.0) * area / page, |top: f32| -top * area / page);
+    view.goto = Some((3, above));
+    h.run_steps(20);
+    assert_eq!(h.state().views[0].current, 3);
+    h
+}
+
 /// In continuous view a resize that would leave a neighbour showing more of itself than the page a
 /// question was asked on keeps that page current, so the question and what is typed stay.
 #[test]
 fn a_resize_keeps_the_page_a_question_was_asked_on() {
     let (narrow, wide) = (egui::vec2(700.0, 900.0), egui::vec2(1400.0, 900.0));
-    // Where the page's top (or bottom) edge is, as a share of the view's height.
     for (what, from, to, top, bottom) in [
         ("the page above grows", narrow, wide, Some(0.4), None),
         ("the page below comes into view", wide, narrow, None, Some(0.6)),
         ("the window gets shorter", wide, egui::vec2(1400.0, 500.0), Some(0.4), None),
     ] {
-        let mut h = harness();
-        add_pages(&mut h, &[400.0; 5]);
-        h.set_size(from);
-        h.state_mut().views[0].set_fit(Fit::Width);
-        h.state_mut().views[0].go_to_page(3);
-        h.run_steps(20);
-        let view = &mut h.state_mut().views[0];
-        let (page, area) = (view.page_screen_rect(3).unwrap().height(), view.viewport_rect().height());
-        let above = top.map_or_else(|| 1.0 - bottom.unwrap_or(0.0) * area / page, |top: f32| -top * area / page);
-        view.goto = Some((3, above));
-        h.run_steps(20);
-        assert_eq!(h.state().views[0].current, 3, "{what}");
-        answer_across_a_resize(&mut h, 0, to, what);
+        answer_across_a_resize(&mut on_page_three(from, top, bottom), 0, to, what);
     }
+}
+
+/// A resize whilst the script still works, before its question shows, keeps the page too.
+#[test]
+fn a_resize_keeps_the_page_of_a_script_that_still_works() {
+    let mut h = on_page_three(egui::vec2(1400.0, 900.0), Some(0.4), None);
+    let id = h.state().views[0].id;
+    ask_slowly(&mut h, id);
+    h.set_size(egui::vec2(1400.0, 500.0));
+    h.run_steps(6);
+    assert!(h.query_by_label(ASKS).is_none(), "the script still works");
+    assert_eq!(h.state().views[0].current, 3, "the page stays the current one");
+    wait_for(&mut h, "On page 3");
 }
 
 /// In 2-page view a taller page beside the one a question was asked on must not become current either:

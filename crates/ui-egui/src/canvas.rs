@@ -2326,16 +2326,16 @@ fn draw_pages(
 }
 
 /// A zoom the fit mode changed keeps the page at the top of the view in place, or, just after a
-/// find step, the match in the middle of the view (`avail` is the view's size). Whilst a script's
-/// question waits (`asking`), a new zoom or height keeps the current page current: the question
-/// goes away with its page, which a resize must not change.
-fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old: (f32, f32), asking: bool) {
+/// find step, the match in the middle of the view (`avail` is the view's size). Whilst a script
+/// works or asks (`scripted`), a new zoom or height keeps the current page current: the script is
+/// dropped with its page, which a resize must not change.
+fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old: (f32, f32), scripted: bool) {
     let avail_width = avail.x;
     let (old_zoom, old_height) = old;
     let zoomed = (view.zoom - old_zoom).abs() > 1e-4;
-    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (zoomed || asking && avail.y != old_height) {
+    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (zoomed || scripted && avail.y != old_height) {
         let prev_viewport = view.viewport_screen;
-        if asking && let Some((page, r)) = view.screen_rects.iter().find(|(p, _)| *p == view.current) {
+        if scripted && let Some((page, r)) = view.screen_rects.iter().find(|(p, _)| *p == view.current) {
             // The page's point nearest the middle of the view goes to the middle, or the nearest to it
             // that shows the page whole or fills the view with it: either keeps the page current,
             // whatever shows above, below or beside it.
@@ -3373,10 +3373,10 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     view.viewport_h = avail.height();
     view.fit_zoom(info);
     #[cfg(not(target_arch = "wasm32"))]
-    let asking = app.script_pending.as_ref().is_some_and(|p| p.asks_from(view.view_key()));
+    let scripted = app.script_pending.as_ref().is_some_and(|p| p.started_from(view.view_key()));
     #[cfg(target_arch = "wasm32")]
-    let asking = false;
-    anchor_zoom_change(view, avail.size(), old, asking);
+    let scripted = false;
+    anchor_zoom_change(view, avail.size(), old, scripted);
 
     // Pinch / ctrl+scroll zoom, anchored on the current page.
     let zoom_delta = crate::motion::zoom_delta(ui.ctx());
