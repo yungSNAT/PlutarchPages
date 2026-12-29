@@ -77,10 +77,7 @@ fn a_very_deep_tree_is_confidential_or_refused() {
         let kid = if i + 1 == DEPTH { 3 } else { num + 1 };
         objs.push(format!("<< /Type /Pages /Parent {parent} 0 R /Kids [{kid} 0 R] /Count 1 >>").into_bytes());
     }
-    confidential_or_refused(doc_or(objs), 0);
-}
-fn doc_or(objs: Vec<Vec<u8>>) -> Document {
-    open(objs)
+    confidential_or_refused(open(objs), 0);
 }
 /// The shadowed-root and missing-parent shapes again, with every dictionary in object streams.
 #[test]

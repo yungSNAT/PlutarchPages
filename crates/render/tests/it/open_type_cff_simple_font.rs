@@ -6,8 +6,7 @@
 //! Drawn right, the bare program and the same program in an OpenType wrapper give the same
 //! pixels; the stand-in a serif font falls back to is a different face.
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
-use std::sync::Arc;
+use super::{inked, pixels};
 
 fn foxit_fixed() -> Vec<u8> {
     use craft_pdf::interpret::InterpreterSettings;
@@ -49,32 +48,7 @@ fn page(program: Option<(&[u8], &str)>) -> Vec<u8> {
         objects.push(stream);
     }
 
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, object) in objects.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(object);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for offset in offsets {
-        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
-    bytes
-}
-
-fn pixels(bytes: Vec<u8>) -> Vec<u8> {
-    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
-    let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(image.error.is_none(), "{:?}", image.error);
-    image.rgba.to_vec()
-}
-
-fn inked(rgba: &[u8]) -> usize {
-    rgba.chunks(4).filter(|p| p.first().is_some_and(|r| *r < 128)).count()
+    super::rotated_image_snap::pdf(&objects)
 }
 
 #[test]

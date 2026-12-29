@@ -32,7 +32,9 @@ const MAX_ARROW_FUNCTIONS: usize = 256;
 /// Bound active chains, rather than the total operators in independent statements.
 const MAX_RIGHT_ASSOCIATIVE_OPERATORS: usize = 4096;
 
-/// The script thread's stack.
+/// Boa recursively parses and compiles nested expressions. The script thread reserves
+/// a large stack, committed as it is used. Nesting limits bound brackets and prefix
+/// operators, and the script byte limit bounds other recursive constructs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SCRIPT_STACK: usize = 1 << 30;
 

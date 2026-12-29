@@ -13,7 +13,6 @@ pub(crate) use register::install;
 
 // ── app, util, console ──────────────────────────────────────────────────────────────────────
 
-/// A message argument: a string, or an object with `cMsg`, cut to a message's length.
 fn message(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<String> {
     match named_params(v, key, ctx)? {
         Some(o) => {
@@ -350,7 +349,7 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             let shared = host(ctx)?;
             let mut h = shared.borrow_mut();
             let target = Arc::make_mut(&mut h.fields).get_mut(index).ok_or_else(|| error("the field is no longer available"))?;
-            super::host::set_value(target, vec![value]);
+            target.value = super::host::value_for(target.kind, vec![value]);
             h.changed.insert(index);
             h.formatted.insert(index);
         }

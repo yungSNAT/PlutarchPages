@@ -3,8 +3,7 @@
 //! Pattern cells paint through a path, not `Do`, so clipping/removing the path does not remove
 //! their bytes. Inspect the rewritten pages' resource graphs before committing the
 //! working copy. This is deliberately conservative: an unused text/image-bearing pattern is
-//! refused too. A plain vector pattern remains supported. The bounded read-only pass follows
-//! the fail-closed approach proposed in PR #162.
+//! refused too. A plain vector pattern remains supported.
 
 use std::collections::HashSet;
 

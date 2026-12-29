@@ -14,7 +14,7 @@ fn full_save_holds(doc: &Document, needle: &[u8]) -> bool {
     saved.scan_objects().into_iter().any(|(_, o)| matches!(&*o, Object::Stream(s) if s.decoded().is_ok_and(|d| has(&d))))
 }
 
-fn patch_obj_header_gen(bytes: &mut [u8], obj_num: u32, header_gen: u16) {
+pub(super) fn patch_obj_header_gen(bytes: &mut [u8], obj_num: u32, header_gen: u16) {
     let from = format!("\n{obj_num} 0 obj\n");
     let to = format!("\n{obj_num} {header_gen} obj\n");
     assert_eq!(from.len(), to.len(), "header generation patch must keep byte offsets unchanged");

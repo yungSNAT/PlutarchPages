@@ -14,6 +14,15 @@ type CacheMap = HashMap<u128, Option<Box<dyn Any + Send + Sync>>>;
 /// counts the `/Indexed` lookup tables read ([`Cache::indexed_lookup_reads`]).
 #[derive(Clone)]
 pub(crate) struct Cache(Arc<Mutex<CacheMap>>, Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+// Document workers reuse resources across pages. Evict only on a new key so
+// a document at the limit can keep using all of its fonts and colour spaces.
+pub(crate) fn make_room<T>(map: &mut HashMap<u128, T>, key: u128) {
+    if map.len() >= 128 && !map.contains_key(&key) {
+        map.clear();
+    }
+}
+
 impl Default for Cache {
     fn default() -> Self {
         Self::new()
@@ -68,7 +77,9 @@ impl Cache {
             Entry::Vacant(_) => {
                 drop(locked);
                 let val = f();
-                self.0.lock().unwrap().insert(
+                let mut entries = self.0.lock().unwrap();
+                make_room(&mut entries, id);
+                entries.insert(
                     id,
                     val.clone()
                         .map(|val| Box::new(val) as Box<dyn Any + Send + Sync>),

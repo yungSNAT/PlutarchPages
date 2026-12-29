@@ -271,8 +271,24 @@ fn values_of(doc: &Document, o: Option<&Object>, budget: &mut DecodeBudget) -> V
     match &*doc.resolve(o) {
         Object::Array(a) => a.iter().filter_map(|x| text_of(&doc.resolve(x))).collect(),
         Object::Stream(s) => budget.decode(s).ok().map(|b| PdfString::literal(b).to_text()).into_iter().collect(),
-        other => text_of(other).filter(|s| s != "Off" && !s.is_empty()).into_iter().collect(),
+        other => scalar_values(text_of(other)),
     }
+}
+
+/// An empty or off scalar contributes no operand to form calculations.
+pub(super) fn scalar_values(text: Option<String>) -> Vec<String> {
+    text.filter(|s| s != "Off" && !s.is_empty()).into_iter().collect()
+}
+
+/// Named children can inherit a changed value or flags even when their parent has widgets of its own.
+pub(super) fn has_field_children(doc: &Document, field: ObjRef) -> bool {
+    let parent = doc.get(field);
+    let Some(kids) = parent.as_dict().and_then(|d| d.get(b"Kids")) else { return false };
+    doc.resolve(kids).as_array().is_some_and(|kids| kids.iter().filter_map(Object::as_ref).any(|kid| is_field_child(doc, kid)))
+}
+
+fn is_field_child(doc: &Document, kid: ObjRef) -> bool {
+    doc.get(kid).as_dict().is_some_and(|d| d.contains(b"T"))
 }
 
 /// A choice field's `/I` (ISO 32000-2 Table 234) as option positions, when it is usable: an array
@@ -692,8 +708,7 @@ fn walk(
     let kids: Vec<ObjRef> =
         d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|k| k.as_ref()).collect();
     // Kids with /T are fields; kids without are this field's widgets.
-    let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) =
-        kids.into_iter().partition(|k| doc.get(*k).as_dict().is_some_and(|kd| kd.contains(b"T")));
+    let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) = kids.into_iter().partition(|k| is_field_child(doc, *k));
     let field_kids: Vec<ObjRef> = field_kids.into_iter().filter(|k| !not_a_child(doc, seen, r, *k)).collect();
     if !field_kids.is_empty() {
         seen.path.push(r);
