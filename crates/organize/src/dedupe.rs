@@ -290,7 +290,7 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
                 hash_obj(o, doc, &map, &mut h);
             }
             let bucket = buckets.entry(h.finish()).or_default();
-            let target = bucket.iter().copied().find_map(|&j| universe.get(j).filter(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t));
+            let target = bucket.iter().find_map(|&j| universe.get(j).filter(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t));
             match target {
                 Some(t) if cand.contains(r) => {
                     map.insert(*r, t);

@@ -399,7 +399,7 @@ enum SkewSource {
 }
 
 /// Collect sparse `(u16, u16)` ink coordinates up to `cap` (<= 32 MiB at 64 MP; `MAX_SIDE` fits
-/// `u16`). Denser pages short-circuit and retain `gray` directly with zero extra allocation.
+/// `u16`). Denser pages drop the temporary buffer and retain `gray` directly.
 fn collect_skew_source(gray: Vec<u8>, w: usize, t: u32, cap: usize) -> Option<SkewSource> {
     let mut coords = Vec::new();
     for (y, row) in gray.chunks_exact(w).enumerate() {
@@ -1193,7 +1193,7 @@ mod tests {
             assert_eq!(estimate_skew(&img), Some(degrees), "exact {degrees}°");
         }
         assert!(estimate_skew(&white(600, 600)).is_none(), "blank large page stays a no-op");
-        // Dense dark scan (> 1/8 ink) exercises the direct `gray` fallback without sparse allocation.
+        // Dense dark scan (> 1/8 ink) exercises the `SkewSource::Dense` fallback.
         let mut dense = OcrImage::new(128, 128, vec![0u8; 128 * 128 * 4]).unwrap();
         let slope = 3.0f64.to_radians().tan();
         for base in (16u32..112).step_by(20) {
