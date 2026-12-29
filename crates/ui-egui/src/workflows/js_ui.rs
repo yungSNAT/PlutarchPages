@@ -562,14 +562,12 @@ mod tests {
         h.run_steps(4);
         assert!(h.state_mut().execute("view.split"));
         let drawn = |app: &PdfCraftApp| [0, 1].map(|i| app.views[i].drawn_page_size(0).is_some());
-        for _ in 0..200 {
-            h.step();
-            if drawn(h.state()) == [true, true] {
-                break;
-            }
+        let both = (0..200).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert_eq!((drawn(h.state()), h.state().active), ([true, true], Some(1)));
+            h.step();
+            drawn(h.state()) == [true, true]
+        });
+        assert_eq!((both, h.state().active), (true, Some(1)));
         let id = h.state().views[1].id;
         h.state_mut().run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
         assert_eq!(h.state().session.get(id).unwrap().form[0].value, ["WillPrint"]);
