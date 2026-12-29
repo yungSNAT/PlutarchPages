@@ -24,5 +24,5 @@ Upstream PdfCraft builds hayro from craft-libs at that revision. This copy is cr
 ## Moving to another revision
 
 1. Copy craft-libs `vendor/hayro-interpret` at the new revision over this folder, keeping this file.
-2. Reapply both patches and recompute the 4 `SOURCE.json` hashes.
+2. Reapply both patches and recompute the 5 `SOURCE.json` hashes.
 3. Set the base above, and run `cargo xtask pdf-deps` and the `pdfcraft-render` tests.
