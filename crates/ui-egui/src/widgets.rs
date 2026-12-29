@@ -844,6 +844,30 @@ mod tests {
     use egui::Pos2;
 
     #[test]
+    fn a_dialog_scrolls_only_what_the_window_has_no_room_for() {
+        let ctx = egui::Context::default();
+        let scrolls = |id: &str, contents: egui::Vec2| {
+            let mut scrolls = false;
+            for _ in 0..3 {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 520.0)));
+                ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                    show_modal(ui.ctx(), id, |ui| {
+                        // Only a dialog that scrolls keeps its bar in sight.
+                        scrolls = ui.spacing().scroll.dormant_handle_opacity > 0.0;
+                        ui.allocate_exact_size(contents, Sense::hover());
+                    });
+                })
+                .drop_without_applying_deltas();
+            }
+            scrolls
+        };
+        // The window less the padding, 20 at each side and 16 above and below, and half a point.
+        assert!(!scrolls("fits", vec2(440.5, 488.5)));
+        assert!(scrolls("wide", vec2(441.0, 10.0)));
+        assert!(scrolls("tall", vec2(10.0, 489.0)));
+    }
+
+    #[test]
     fn search_placeholder_never_overlaps_the_shortcut() {
         if !crate::i18n::needs_catalogs() {
             return;
