@@ -2768,6 +2768,17 @@ usage = "README badge row; committed static SVG, text names the font family only
 sha256 = "d60e88a8c56df37dda916263fa5cea446da6d3f8ab886bcb877252c9e2555115"
 
 [[asset]]
+path = ".github/assets/badges/slsa.svg"
+title = "PlutarchPages README badge: SLSA provenance"
+author = "shields.io contributors (static badge template); badge text by yungSNAT"
+source = "https://img.shields.io/badge/SLSA-provenance-990024?labelColor=000000&style=flat (badges/shields)"
+licence = "Apache-2.0"
+licence_file = "LICENSE-APACHE"
+kind = "image"
+usage = "README badge row; committed static SVG, text names the font family only, no embedded fonts"
+sha256 = "0122c77a972aa8d1068c3fc0aca7b000b8293346698ebb07fa017f9188dfaad1"
+
+[[asset]]
 path = "assets/icons/pin.svg"
 title = "Lucide icon \"pin\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
