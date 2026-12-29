@@ -427,13 +427,18 @@ pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) ->
         ui.add(widgets::checkbox(&mut d.case_sensitive, tl!("Case-sensitive")));
     });
     ui.add_space(6.0);
-    widgets::radio_value(ui, &mut d.mode, SearchMode::Patterns, tl!("Patterns"));
+    let label = widgets::radio_value(ui, &mut d.mode, SearchMode::Patterns, tl!("Patterns"));
     ui.add_enabled_ui(d.mode == SearchMode::Patterns, |ui| {
-        craft_ui::ComboBox::from_id_salt("redact-pattern").selected_text(tl!(d.pattern.label())).width(240.0).show_ui(ui, |ui| {
-            for p in REDACT_PATTERNS {
-                ui.selectable_value(&mut d.pattern, p, tl!(p.label()));
-            }
-        });
+        craft_ui::ComboBox::from_id_salt("redact-pattern")
+            .selected_text(tl!(d.pattern.label()))
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for p in REDACT_PATTERNS {
+                    ui.selectable_value(&mut d.pattern, p, tl!(p.label()));
+                }
+            })
+            .response
+            .labelled_by(label.id);
     });
     ui.add_space(6.0);
     ui.label(egui::RichText::new(tl!("Text in images isn't found; recognise text (OCR) first.")).small().color(t.text_faint));
@@ -487,19 +492,24 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                 }
                 ui.add_enabled(on && !d.use_code, crate::widgets::line(&mut d.overlay).desired_width(220.0)).labelled_by(l.id);
                 ui.end_row();
-                if ui.add_enabled(on, widgets::radio(d.use_code, tl!("Redaction code:"))).clicked() {
+                let label = ui.add_enabled(on, widgets::radio(d.use_code, tl!("Redaction code:")));
+                if label.clicked() {
                     d.use_code = true;
                 }
                 let codes_on = on && d.use_code;
                 ui.add_enabled_ui(codes_on, |ui| {
-                    craft_ui::ComboBox::from_id_salt("redaction-code-set").selected_text(d.code_set.name).show_ui(ui, |ui| {
-                        for set in REDACTION_CODE_SETS {
-                            if ui.selectable_label(d.code_set == set, set.name).clicked() && d.code_set != set {
-                                d.code_set = set;
-                                d.codes.clear();
+                    craft_ui::ComboBox::from_id_salt("redaction-code-set")
+                        .selected_text(d.code_set.name)
+                        .show_ui(ui, |ui| {
+                            for set in REDACTION_CODE_SETS {
+                                if ui.selectable_label(d.code_set == set, set.name).clicked() && d.code_set != set {
+                                    d.code_set = set;
+                                    d.codes.clear();
+                                }
                             }
-                        }
-                    });
+                        })
+                        .response
+                        .labelled_by(label.id);
                 });
                 ui.end_row();
                 for row in d.code_set.codes.chunks(4) {
@@ -520,13 +530,17 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                     ui.end_row();
                 }
                 let look = &mut d.look;
-                ui.label(tl!("Font:"));
+                let label = ui.label(tl!("Font:"));
                 ui.add_enabled_ui(on, |ui| {
-                    craft_ui::ComboBox::from_id_salt("overlay-font").selected_text(look.font.name()).show_ui(ui, |ui| {
-                        for f in pdfcraft_engine::OverlayFont::ALL {
-                            ui.selectable_value(&mut look.font, f, f.name());
-                        }
-                    });
+                    craft_ui::ComboBox::from_id_salt("overlay-font")
+                        .selected_text(look.font.name())
+                        .show_ui(ui, |ui| {
+                            for f in pdfcraft_engine::OverlayFont::ALL {
+                                ui.selectable_value(&mut look.font, f, f.name());
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
                 });
                 ui.end_row();
                 ui.label(tl!("Font size:"));
@@ -583,9 +597,9 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                     ui.label(egui::RichText::new(tl!("Shown while the pointer is over a mark.")).weak().size(11.5));
                 });
                 ui.end_row();
-                ui.label(tl!("Opacity:"));
+                let label = ui.label(tl!("Opacity:"));
                 let mut pct = d.opacity * 100.0;
-                if ui.add(egui::Slider::new(&mut pct, 10.0..=100.0).suffix("%")).changed() {
+                if ui.add(egui::Slider::new(&mut pct, 10.0..=100.0).suffix("%")).labelled_by(label.id).changed() {
                     d.opacity = (pct / 100.0).clamp(0.1, 1.0);
                 }
                 ui.end_row();

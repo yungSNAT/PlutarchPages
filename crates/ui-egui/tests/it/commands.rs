@@ -48,7 +48,7 @@ fn harness() -> Harness<'static, PdfCraftApp> {
 
 /// Commands that open a native file picker can't run headless.
 /// (Create ▸ Clipboard reads the system clipboard: tests use `create_from_clip`.)
-const PICKERS: &[&str] = &[
+pub(crate) const PICKERS: &[&str] = &[
     "file.open",
     "page.combine",
     "page.insert",
@@ -789,8 +789,7 @@ fn every_dialog_stays_inside_a_small_window() {
     let mut dialogs = 0;
     for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
         for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
-            // Only the layout is checked here: some dialogs have controls without a name.
-            let mut h = Harness::builder().with_size(size).with_max_steps(30).with_accessibility_check(false).build_eframe(|_cc| {
+            let mut h = Harness::builder().with_size(size).with_max_steps(30).build_eframe(|_cc| {
                 let mut app = PdfCraftApp::new();
                 app.set_option("language", "en").unwrap();
                 app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
@@ -813,4 +812,24 @@ fn every_dialog_stays_inside_a_small_window() {
         }
     }
     assert!(dialogs > 60, "only {dialogs} dialogs opened");
+}
+
+/// Every control a command shows has a name that a screen reader can announce.
+#[test]
+fn every_control_has_a_name() {
+    let mut nameless = Vec::new();
+    for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
+        // The harness's own check stops at the first window; this collects them all.
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(30).with_accessibility_check(false).build_eframe(|_cc| {
+            let mut app = PdfCraftApp::new();
+            app.set_option("language", "en").unwrap();
+            app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
+            app
+        });
+        h.run_steps(2);
+        h.state_mut().execute(spec.id);
+        h.run_ok();
+        nameless.extend(h.unnamed_widgets().into_iter().map(|widget| format!("{}: {widget}", spec.id)));
+    }
+    assert!(nameless.is_empty(), "{} controls have no name:\n{}", nameless.len(), nameless.join("\n"));
 }

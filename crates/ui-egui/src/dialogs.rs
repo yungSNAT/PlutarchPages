@@ -1536,13 +1536,13 @@ fn dialog_number_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
     egui::Grid::new("number_pages").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Pages"));
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut d.from).range(1..=n));
-            ui.label(tl!("to"));
-            typing_to = widgets::typing_into(&ui.add(egui::DragValue::new(&mut d.to).range(1..=n)));
+            ui.add(egui::DragValue::new(&mut d.from).range(1..=n)).accessible_name(tl!("Pages from"));
+            let to = ui.label(tl!("to"));
+            typing_to = widgets::typing_into(&ui.add(egui::DragValue::new(&mut d.to).range(1..=n)).labelled_by(to.id));
             ui.label(egui::RichText::new(crate::i18n::fmt(tl!("of {name}"), &[("name", &n.to_string())])).color(t.text_muted));
         });
         ui.end_row();
-        ui.label(tl!("Style"));
+        let label = ui.label(tl!("Style"));
         let styles = [
             (L::Decimal, "1, 2, 3"),
             (L::LowerRoman, "i, ii, iii"),
@@ -1552,17 +1552,21 @@ fn dialog_number_pages(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pendi
             (L::None, tl!("None (prefix only)")),
         ];
         let current = styles.iter().find(|(s, _)| *s == d.style).map_or("1, 2, 3", |(_, l)| *l);
-        craft_ui::ComboBox::from_id_salt("label_style").selected_text(current).show_ui(ui, |ui| {
-            for (s, l) in styles {
-                ui.selectable_value(&mut d.style, s, l);
-            }
-        });
+        craft_ui::ComboBox::from_id_salt("label_style")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (s, l) in styles {
+                    ui.selectable_value(&mut d.style, s, l);
+                }
+            })
+            .response
+            .labelled_by(label.id);
         ui.end_row();
         let l = ui.label(tl!("Prefix"));
         ui.add(widgets::line(&mut d.prefix).desired_width(160.0)).labelled_by(l.id);
         ui.end_row();
-        ui.label(tl!("Start"));
-        ui.add(egui::DragValue::new(&mut d.start).range(1..=99_999));
+        let label = ui.label(tl!("Start"));
+        ui.add(egui::DragValue::new(&mut d.start).range(1..=99_999)).labelled_by(label.id);
         ui.end_row();
     });
     widgets::keep_range_ordered(d.from, &mut d.to, typing_to);

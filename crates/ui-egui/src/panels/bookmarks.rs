@@ -135,7 +135,7 @@ pub(crate) fn ellipsized_prefix(text: &str, mut fits: impl FnMut(&str) -> bool) 
 /// alone. Same pattern as the zoom box in `chrome.rs`.
 fn rename_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id) -> egui::Response {
     let first_frame = !ui.memory(|m| m.has_focus(id));
-    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id));
+    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id)).accessible_name(tl!("Title"));
     if !resp.has_focus() && !resp.lost_focus() {
         if first_frame {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();

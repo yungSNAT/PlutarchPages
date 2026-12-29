@@ -93,21 +93,26 @@ pub(crate) fn options_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens)
     group(ui, "Page Range", &mut |ui| {
         ui.horizontal(|ui| {
             widgets::radio_value(ui, &mut o.all_pages, true, tl!("All pages in document"));
-            widgets::radio_value(ui, &mut o.all_pages, false, tl!("Pages from"));
-            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.from).range(1..=pages));
-            ui.label(tl!("to"));
-            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.to).range(1..=pages));
+            let from = widgets::radio_value(ui, &mut o.all_pages, false, tl!("Pages from"));
+            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.from).range(1..=pages)).labelled_by(from.id);
+            let to = ui.label(tl!("to"));
+            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.to).range(1..=pages)).labelled_by(to.id);
         });
     });
     let on = o.rules.len();
     group(ui, &crate::i18n::fmt(tl!("Checking Options ({on} of 32 in all categories)"), &[("on", &on.to_string())]), &mut |ui| {
         ui.horizontal(|ui| {
-            ui.label(tl!("Category:"));
-            craft_ui::ComboBox::from_id_salt("a11y-category").selected_text(tl!(o.category.label())).width(260.0).show_ui(ui, |ui| {
-                for c in Category::ALL {
-                    ui.selectable_value(&mut o.category, c, tl!(c.label()));
-                }
-            });
+            let label = ui.label(tl!("Category:"));
+            craft_ui::ComboBox::from_id_salt("a11y-category")
+                .selected_text(tl!(o.category.label()))
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    for c in Category::ALL {
+                        ui.selectable_value(&mut o.category, c, tl!(c.label()));
+                    }
+                })
+                .response
+                .labelled_by(label.id);
         });
         ui.add_space(4.0);
         for r in Rule::ALL.into_iter().filter(|r| r.category() == o.category) {
