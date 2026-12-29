@@ -60,6 +60,11 @@ getrandom = "0.4"
 # below the root's open folder (rename::rooted).
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(windows)'.dependencies]
+# Already in the graph (ui-egui, pdfcraft): atomic no-overwrite rename via MoveFileExW without
+# hard-linking first (move_no_replace).
+winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # In the browser the secure generator is Web Crypto.
 getrandom = { version = "0.4", features = ["wasm_js"] }

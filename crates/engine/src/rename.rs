@@ -183,16 +183,26 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Move `old` to `new`, never replacing a file that already has that name (`AlreadyExists`).
 ///
-/// `std::fs::rename` replaces its target on every system and std has no no-replace rename, so the
-/// move is a hard link (which fails atomically when `new` exists) and then the removal of `old`;
-/// if `old` can't be removed the new name is taken away again, so a failure never leaves both. Where
-/// hard links are not available (FAT/exFAT, some network shares, or any other error that means the
-/// link can't be made) it falls back to checking and then renaming: a file created in between is
-/// replaced, a window that remains only there. The same file under another letter case is plainly
-/// renamed (nothing to replace).
+/// `std::fs::rename` replaces its target on every system and std has no no-replace rename. On
+/// Windows, `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (via `winsafe::MoveFileEx`) moves
+/// atomically without creating a hard link first, so an immediate overwrite-save over the renamed
+/// file does not hit a sharing violation. Elsewhere, and for Windows paths that are not valid
+/// UTF-8, the move is a hard link (which fails atomically when `new` exists) and then the removal
+/// of `old`; if `old` can't be removed the new name is taken away again, so a failure never leaves
+/// both. Where hard links are not available (FAT/exFAT, some network shares, or any other error
+/// that means the link can't be made) it falls back to checking and then renaming: a file created
+/// in between is replaced, a window that remains only there. The same file under another letter
+/// case is plainly renamed (nothing to replace).
 fn move_no_replace(old: &Path, new: &Path) -> std::io::Result<()> {
     if same_file(old, new) {
         return std::fs::rename(old, new);
+    }
+    #[cfg(windows)]
+    if let (Some(from), Some(to)) = (old.to_str(), new.to_str()) {
+        if from.is_empty() || to.is_empty() || from.contains('\0') || to.contains('\0') {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        return winsafe::MoveFileEx(from, Some(to), winsafe::co::MOVEFILE::default()).map_err(|e| std::io::Error::from_raw_os_error(e.raw() as i32));
     }
     match std::fs::hard_link(old, new) {
         Ok(()) => std::fs::remove_file(old).inspect_err(|_| {
@@ -499,9 +509,30 @@ mod tests {
         assert!(!old.exists(), "the old name is gone");
         assert_eq!(std::fs::read(&new).unwrap(), b"mine");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "one name is left");
+        // Immediate overwrite-save right after the cross-name move succeeds without sharing error.
+        let staged = dir.join("staged.tmp");
+        std::fs::write(&staged, b"updated").unwrap();
+        std::fs::rename(&staged, &new).unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), b"updated");
         // The same file under another letter case is renamed, not refused.
         move_no_replace(&new, &dir.join("NEW.pdf")).unwrap();
-        assert_eq!(std::fs::read(dir.join("NEW.pdf")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(dir.join("NEW.pdf")).unwrap(), b"updated");
+        let entry_names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(entry_names.iter().any(|n| n == "NEW.pdf"), "{entry_names:?}");
+        // Missing source fails with NotFound.
+        let missing = move_no_replace(&dir.join("absent.pdf"), &dir.join("dest.pdf")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        // Existing directory destination fails with AlreadyExists and stays intact.
+        let existing_dir = dir.join("subdir");
+        std::fs::create_dir(&existing_dir).unwrap();
+        let dir_err = move_no_replace(&dir.join("NEW.pdf"), &existing_dir).unwrap_err();
+        assert_eq!(dir_err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(existing_dir.is_dir());
+        #[cfg(windows)]
+        {
+            assert_eq!(move_no_replace(Path::new(""), &dir.join("x.pdf")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(move_no_replace(&dir.join("NEW.pdf"), Path::new("bad\0name.pdf")).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
