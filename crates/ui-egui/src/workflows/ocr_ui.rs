@@ -23,13 +23,19 @@ impl OcrPages {
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, from: &mut usize, to: &mut usize, pages: usize) {
         widgets::radio_value(ui, self, Self::All, tl!("All pages"));
         widgets::radio_value(ui, self, Self::Current, tl!("Current page"));
-        ui.horizontal(|ui| {
+        let mut range = |ui: &mut egui::Ui| {
             let start = widgets::radio_value(ui, self, Self::Range, tl!("From"));
             let enabled = *self == Self::Range;
             ui.add_enabled(enabled, egui::DragValue::new(from).range(1..=pages)).labelled_by(start.id);
             let end = ui.label(tl!("to"));
             ui.add_enabled(enabled, egui::DragValue::new(to).range(1..=pages)).labelled_by(end.id);
-        });
+        };
+        // A row that wraps takes the widgets themselves: a row of their own inside it never wraps.
+        if ui.layout().main_wrap {
+            range(ui);
+        } else {
+            ui.horizontal(range);
+        }
     }
 }
 

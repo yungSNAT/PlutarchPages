@@ -162,8 +162,9 @@ fn review_settings_expose_their_names_and_apply_the_chosen_options() {
 }
 
 fn source_frame(app: &mut PdfCraftApp, ctx: &egui::Context, events: Vec<egui::Event>) -> (Intents, egui::FullOutput) {
-    // The 612 by 792 page fits at half scale with a 50 point margin on each side.
-    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(406.0, 436.0)));
+    // The 612 by 792 page fits at half scale with a 50 point margin on each side, above the 54
+    // points kept for the legend and the message row.
+    let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(406.0, 450.0)));
     let mut intent = Intents::default();
     let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
         source_pane(app, ui, &Tokens::get(ctx), &mut intent);

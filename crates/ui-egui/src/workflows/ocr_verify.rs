@@ -1388,7 +1388,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         },
     );
 
-    egui::Panel::right("ocr-verify-right").resizable(false).default_size(340.0).frame(egui::Frame::new().fill(t.panel).inner_margin(8.0)).show(
+    // Always this wide, so opening a word doesn't move the toolbar under the pointer; at most 2/5
+    // of what the page list leaves, so the page and the toolbar keep their room in a narrow window.
+    let right = 340.0_f32.min(ui.available_width() * 0.4);
+    egui::Panel::right("ocr-verify-right").resizable(false).exact_size(right).frame(egui::Frame::new().fill(t.panel).inner_margin(8.0)).show(
         ui,
         |ui| {
             pane_title(ui, &t, tl!("Recognized text"), app.ocr_verify.focus == Pane::Text);
@@ -1408,11 +1411,13 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         source_pane(app, ui, &t, &mut n);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&app.ocr_verify.message).small().color(if app.ocr_verify.phase == Phase::RecoverableError {
+            let message = egui::RichText::new(&app.ocr_verify.message).small().color(if app.ocr_verify.phase == Phase::RecoverableError {
                 t.danger
             } else {
                 t.text_muted
-            }));
+            });
+            // Truncated, it shows its whole text on hover.
+            ui.add(egui::Label::new(message).truncate());
         });
     });
 
@@ -1457,14 +1462,16 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
     let run_enabled = v.can_run() && v.reread.is_none();
     let accept_enabled = review && v.word_count() + v.review.applied_pages.len() > 0;
 
+    // Both rows wrap in a narrow window. A control wider than the column would widen it under the
+    // right-hand panel, which then takes the clicks.
+
     // Row 1: the settings (each written back into the persisted draft).
     ui.horizontal_wrapped(|ui| {
-        let language =
-            craft_ui::ComboBox::from_id_salt("ocr-verify-language").width(150.0).selected_text(language_name(&d.language)).show_ui(ui, |ui| {
-                for (code, name) in pdfcraft_engine::ocr::LANGUAGES {
-                    ui.selectable_value(&mut d.language, (*code).to_string(), *name);
-                }
-            });
+        let language = setting_combo(ui, "ocr-verify-language", 150.0).selected_text(language_name(&d.language)).show_ui(ui, |ui| {
+            for (code, name) in pdfcraft_engine::ocr::LANGUAGES {
+                ui.selectable_value(&mut d.language, (*code).to_string(), *name);
+            }
+        });
         ui.ctx().accesskit_node_builder(language.response.id, |node| node.set_label(tl!("Document language")));
         engine_combo(ui, &mut d.engine, &mut d.strategy);
         strategy_combo(ui, &mut d.strategy);
@@ -1480,12 +1487,13 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
     });
 
     // Row 2: scope and actions.
+    // `add_enabled`, not `add_enabled_ui`: the first widget in a ui of its own never wraps.
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         d.pages.controls(ui, &mut d.from, &mut d.to, 9999);
 
         ui.separator();
-        if ui.add_enabled_ui(run_enabled, |ui| widgets::pill_button(ui, tl!("Run OCR"), true)).inner.clicked() {
+        if ui.add_enabled(run_enabled, |ui: &mut egui::Ui| widgets::pill_button(ui, tl!("Run OCR"), true)).clicked() {
             n.run = true;
         }
         if v.phase == Phase::Running && widgets::pill_button(ui, tl!("Cancel"), false).clicked() {
@@ -1494,10 +1502,10 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
         if v.reread.is_some() && widgets::pill_button(ui, tl!("Cancel re-read"), false).clicked() {
             n.cancel_reread = true;
         }
-        if ui.add_enabled_ui(accept_enabled, |ui| widgets::pill_button(ui, tl!("Accept"), false)).inner.clicked() {
+        if ui.add_enabled(accept_enabled, |ui: &mut egui::Ui| widgets::pill_button(ui, tl!("Accept"), false)).clicked() {
             n.accept = true;
         }
-        if ui.add_enabled_ui(v.can_reject(), |ui| widgets::pill_button(ui, tl!("Reject"), false)).inner.clicked() {
+        if ui.add_enabled(v.can_reject(), |ui: &mut egui::Ui| widgets::pill_button(ui, tl!("Reject"), false)).clicked() {
             n.reject = true;
         }
         ui.separator();
@@ -1511,16 +1519,14 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
             n.toggle_page_verified = true;
         }
         if ui
-            .add_enabled_ui(review, |ui| widgets::ghost_button(ui, "chevron-right", tl!("Next uncertain")))
-            .inner
+            .add_enabled(review, |ui: &mut egui::Ui| widgets::ghost_button(ui, "chevron-right", tl!("Next uncertain")))
             .on_hover_text(tl!("F8: next word to review; Shift+F8 goes back"))
             .clicked()
         {
             n.next_uncertain = true;
         }
         if ui
-            .add_enabled_ui(review, |ui| widgets::ghost_button(ui, "chevron-left", tl!("Previous uncertain")))
-            .inner
+            .add_enabled(review, |ui: &mut egui::Ui| widgets::ghost_button(ui, "chevron-left", tl!("Previous uncertain")))
             .on_hover_text(tl!("Shift+F8: the previous word to review"))
             .clicked()
         {
@@ -1530,6 +1536,11 @@ fn toolbar(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
             n.exit = true;
         }
     });
+}
+
+/// A settings dropdown `width` wide, or as wide as the column when that is narrower.
+fn setting_combo(ui: &egui::Ui, id: &'static str, width: f32) -> craft_ui::ComboBox<'static> {
+    craft_ui::ComboBox::from_id_salt(id).width(width.min(ui.max_rect().width())).truncate()
 }
 
 /// A language code's dropdown text: its name and its code ("English (en)").
@@ -1561,7 +1572,7 @@ fn strategy_label(strategy: MergeStrategy) -> &'static str {
 /// engine) moves the strategy to Automatic's own default, Confidence weighted.
 fn engine_combo(ui: &mut egui::Ui, engine: &mut EngineChoice, strategy: &mut MergeStrategy) {
     ocr_ui::keep_asking_while_probing(ui.ctx());
-    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-engine").width(120.0).selected_text(engine_label(*engine)).show_ui(ui, |ui| {
+    let combo = setting_combo(ui, "ocr-verify-engine", 120.0).selected_text(engine_label(*engine)).show_ui(ui, |ui| {
         for (choice, label) in [(EngineChoice::Auto, tl!("Automatic")), (EngineChoice::Ocrs, "ocrs"), (EngineChoice::Tesseract, "Tesseract")] {
             let why = pdfcraft_engine::ocr::engine_unavailable_reason(choice);
             let resp = ui.add_enabled(why.is_none(), egui::Button::selectable(*engine == choice, label));
@@ -1593,7 +1604,7 @@ fn engine_combo(ui: &mut egui::Ui, engine: &mut EngineChoice, strategy: &mut Mer
 /// ensemble strategies still run — they just degrade to the primary reading (the tooltip says
 /// so), because only one engine was asked to read.
 fn strategy_combo(ui: &mut egui::Ui, strategy: &mut MergeStrategy) {
-    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-strategy").width(150.0).selected_text(strategy_label(*strategy)).show_ui(ui, |ui| {
+    let combo = setting_combo(ui, "ocr-verify-strategy", 150.0).selected_text(strategy_label(*strategy)).show_ui(ui, |ui| {
         for (s, label, hint) in [
             (MergeStrategy::PrimaryOnly, tl!("Primary only"), tl!("Use the chosen engine's reading alone")),
             (MergeStrategy::ConfidenceWeighted, tl!("Confidence weighted"), tl!("Add a second engine's reading when the first is unsure")),
@@ -1615,7 +1626,7 @@ fn output_combo(ui: &mut egui::Ui, mode: &mut OutputMode) {
         OutputMode::Searchable => tl!("Searchable Image (Exact)"),
         OutputMode::EditableText => tl!("Editable text"),
     };
-    let combo = craft_ui::ComboBox::from_id_salt("ocr-verify-output").width(180.0).selected_text(name).show_ui(ui, |ui| {
+    let combo = setting_combo(ui, "ocr-verify-output", 180.0).selected_text(name).show_ui(ui, |ui| {
         let s = ui
             .selectable_label(*mode == OutputMode::Searchable, tl!("Searchable Image (Exact)"))
             .on_hover_text(tl!("Adds invisible text over each word; the page image is not changed"));
@@ -1648,7 +1659,7 @@ fn info_strip(app: &PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             if read == 0 { "—".into() } else { format!("{} · {}", engine_label(app.ocr_draft.engine), strategy_label(app.ocr_draft.strategy)) },
         ),
     ];
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (k, val) in cells {
             ui.label(egui::RichText::new(k.to_string()).small().color(t.text_faint));
             ui.label(egui::RichText::new(val).small());
@@ -1701,8 +1712,13 @@ fn source_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Int
     let Some(doc) = app.ocr_verify.doc else { return };
     let Some(info) = app.session.get(doc).and_then(|d| d.info.pages.get(page)).cloned() else { return };
     // Reserve the room the confidence legend (at the end of this pane) and the message row
-    // (after it) need, so the page cannot push them off the panel.
-    let size = (ui.available_size() - egui::vec2(0.0, 40.0)).max(egui::vec2(120.0, 160.0));
+    // (after it) need, so the page cannot push them off the panel. In a narrow window the legend
+    // takes more than 1 line: as many as it took last time.
+    let (row, gap) = (ui.spacing().interact_size.y, ui.spacing().item_spacing.y);
+    let legend_id = ui.scope_id().with("legend-height");
+    let last_legend = ui.data(|d| d.get_temp::<f32>(legend_id)).unwrap_or(row);
+    let below = gap + 2.0 + last_legend + gap + 6.0 + row;
+    let size = (ui.available_size() - egui::vec2(0.0, below)).max(egui::vec2(120.0, 160.0));
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     // The page fits the pane; the pasteboard shows around it.
@@ -1813,7 +1829,11 @@ fn source_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Int
         ui.separator();
         ui.label(egui::RichText::new(tl!("Click a word to inspect it; drag a rectangle to re-read part of the page")).small().color(t.text_faint));
     });
-    legend(ui, t);
+    let legend_height = legend(ui, t);
+    if (legend_height - last_legend).abs() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(legend_id, legend_height));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// A region given in view-space points, back into pane pixels on `img_rect` (None when it
@@ -1845,8 +1865,9 @@ fn band_colors(band: ConfidenceBand) -> (egui::Color32, egui::Stroke) {
     (egui::Color32::TRANSPARENT, egui::Stroke::new(1.5, c))
 }
 
-/// The overlay legend: the classifier's bands, with their thresholds spelled out.
-fn legend(ui: &mut egui::Ui, t: &Tokens) {
+/// The overlay legend: the classifier's bands, with their thresholds spelled out. Returns its
+/// height.
+fn legend(ui: &mut egui::Ui, t: &Tokens) -> f32 {
     ui.add_space(2.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(tl!("CONFIDENCE")).small().strong());
@@ -1857,7 +1878,10 @@ fn legend(ui: &mut egui::Ui, t: &Tokens) {
             ui.painter().rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
             ui.label(egui::RichText::new(text).small().color(t.text_muted));
         }
-    });
+    })
+    .response
+    .rect
+    .height()
 }
 
 /// The legend's rows: the same [`ConfidenceBand`] values the overlay, the counts and the
@@ -1992,7 +2016,7 @@ fn inspector(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Inten
     let field = ui.add(egui::TextEdit::singleline(&mut app.ocr_verify.correction).hint_text(tl!("Corrected text (Enter commits)")));
     app.ocr_verify.correction_edited |= field.changed();
     let commit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.add(egui::Button::new(tl!("Remove")).small()).clicked() {
             n.set_removed = Some(true);
         }
@@ -2056,8 +2080,8 @@ fn zoom_crop(app: &PdfCraftApp, ui: &mut egui::Ui, key: (usize, usize), t: &Toke
     if crop.width() < 1.0 || crop.height() < 1.0 {
         return;
     }
-    // At most 300 × 90 points, at most 3× the preview's own resolution.
-    let k = (300.0 / crop.width()).min(90.0 / crop.height()).clamp(0.1, 3.0);
+    // At most 300 × 90 points and the panel's width, at most 3× the preview's own resolution.
+    let k = (300.0_f32.min(ui.available_width()) / crop.width()).min(90.0 / crop.height()).clamp(0.1, 3.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(crop.width() * k, crop.height() * k), egui::Sense::hover());
     let uv = egui::Rect::from_min_max(
         egui::pos2(crop.left() / preview.width as f32, crop.top() / preview.height as f32),

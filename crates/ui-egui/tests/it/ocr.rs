@@ -506,3 +506,60 @@ fn recognize_text_keeps_its_buttons_in_a_short_window() {
         assert!(h.state().dialog.is_none(), "{height}: Cancel closes the dialog");
     }
 }
+
+/// The review's controls wrap inside the middle column down to the smallest window, beside a full
+/// word list and an open word. They used to run on under the right-hand panel, which took the
+/// clicks.
+#[test]
+fn ocr_verify_controls_stay_clear_of_the_right_panel_in_narrow_windows() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("scan.pdf", None, scan()).unwrap();
+        app.run_inline = true;
+        app
+    });
+    h.run_steps(4);
+    assert!(h.state_mut().execute("ocr.correct"));
+    h.run_steps(2);
+    let id = h.state().active_ids().unwrap().1;
+    let app = h.state_mut();
+    let job = app.session.ocr_job(id, &[0], OcrSettings::default()).unwrap();
+    let words = std::iter::once("Helo".to_owned()).chain((0..60).map(|i| format!("word{i}"))).map(|w| placed(&w, 20.0)).collect();
+    app.ocr_verify.load(id, job.guard.clone(), vec![OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() }]);
+    let settings = ["Document language", "Engine", "Combine engines", "Output", "Auto-rotate", "Deskew", "Denoise", "Binarize"];
+    let pages = ["All pages", "Current page", "From", "to"];
+    let actions = ["Run OCR", "Accept", "Reject", "Page verified", "Next uncertain", "Previous uncertain", "Exit"];
+    let strip = ["PAGE", "AVG CONFIDENCE", "LOW-CONFIDENCE WORDS", "VERIFIED %", "ENGINE · STRATEGY"];
+    let word = ["Remove", "Restore", "+ Dictionary", "Verified", "Undo"];
+    let least = pdfcraft_ui_egui::MIN_WINDOW_SIZE[0];
+    for width in (0..=23).map(|i| 1400.0 - 40.0 * i as f32) {
+        assert!(width >= least);
+        h.set_size(egui::vec2(width, 900.0));
+        h.state_mut().ocr_verify.selected = None;
+        h.run_steps(3);
+        // The word list starts at the panel's 8-point margin.
+        let panel = h.get_by_label("Helo").rect().left() - 8.0;
+        h.get_by_label("Next uncertain").click();
+        h.run_steps(3);
+        assert!(h.state().ocr_verify.selected.is_some(), "{width} wide: the pointer reaches Next uncertain");
+        assert_eq!(h.get_by_label("Helo").rect().left() - 8.0, panel, "{width} wide: opening a word leaves the panel where it was");
+        let ends = |labels: &[&'static str], edge: f32| {
+            for label in labels {
+                let right = h.query_all_by_label(label).map(|n| n.rect().right()).fold(f32::NAN, f32::max);
+                assert!(right <= edge, "{width} wide: {label} ends at {right}, past {edge}");
+            }
+        };
+        for labels in [&settings[..], &pages, &actions, &strip] {
+            ends(labels, panel);
+        }
+        ends(&word, width);
+        // The colour key and the message under it stay on the panel, below a page as tall as fits.
+        h.state_mut().ocr_verify.message = "The page could not be read again, so the last reading stays".into();
+        h.run_steps(1);
+        let legend = h.get_by_label("LOW (< 70%)").rect();
+        assert!(legend.right() <= panel && (850.0..=880.0).contains(&legend.bottom()), "{width} wide: the legend ends at {:?}", legend.max);
+        let message = h.get_by_label_contains("The page could not").rect();
+        assert!(message.right() <= panel && message.bottom() <= 892.0, "{width} wide: the message ends at {:?}", message.max);
+    }
+}
