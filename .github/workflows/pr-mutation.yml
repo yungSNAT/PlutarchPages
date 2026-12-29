@@ -4,7 +4,7 @@ name: Pull request mutation
 # src/. The plan job counts discovered candidate mutants per changed package and
 # shards large diffs round-robin across up to 12 parallel 45-minute jobs per
 # package (1 job when a package has 25 or fewer mutants, or 10 for
-# pdfcraft-ui-egui, at most 256 matrix jobs per workflow run). A missed or timed-out mutant fails the run, as does a failing
+# pdfcraft-ui-egui and pdfcraft-automation, at most 256 matrix jobs per workflow run). A missed or timed-out mutant fails the run, as does a failing
 # baseline, a tool error or a run cut off before every mutant was tested.
 # Unviable mutants (ones that do not build) pass. Plain pull_request with
 # read-only contents and no secrets, so pull requests from forks are safe.
@@ -131,7 +131,7 @@ jobs:
               continue
             fi
             per_shard=25
-            if [ "$name" = "pdfcraft-ui-egui" ]; then
+            if [ "$name" = "pdfcraft-ui-egui" ] || [ "$name" = "pdfcraft-automation" ]; then
               per_shard=10
             fi
             shards=$(( (n + per_shard - 1) / per_shard ))
