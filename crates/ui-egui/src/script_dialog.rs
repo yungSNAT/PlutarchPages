@@ -13,6 +13,8 @@ pub(crate) struct Pending {
     text: String,
     focus: bool,
     started: Instant,
+    /// The view the script was started from (`DocView::view_key`) and the page it showed.
+    view: u64,
     page: usize,
     serial: u32,
 }
@@ -20,6 +22,10 @@ impl Pending {
     /// Whether this invocation is waiting for an explicit user reply rather than worker execution.
     pub(crate) fn has_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+    /// Whether this is a question asked from the view with key `view`, waiting for its answer.
+    pub(crate) fn asks_from(&self, view: u64) -> bool {
+        self.has_prompt() && self.view == view
     }
 }
 
@@ -84,12 +90,13 @@ impl PdfCraftApp {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom, view.current, view.highlight_fields);
+        let Some(view) = self.asking_tab(id).and_then(|i| self.views.get(i)) else { return };
+        let (key, zoom, page, highlight) = (view.view_key(), view.zoom, view.current, view.highlight_fields);
         self.session.set_javascript_view(id, zoom as f64 * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), page, serial: 0 })
+                self.script_pending =
+                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), view: key, page, serial: 0 })
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -106,7 +113,11 @@ impl PdfCraftApp {
             && self.session.script_pending_current(&pending.run)
             // Not the zoom, which a fit mode changes when the window is resized. A script that reads
             // `this.zoom` sees the value from when it started.
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.current == pending.page);
+            && self.tab_with_key(pending.view).is_some_and(|i| {
+                // On screen too: the old file's tab of a comparison shows that file alone, and a
+                // split pane can show another tab.
+                self.views.get(i).is_some_and(|v| v.current == pending.page) && self.views_on_screen().contains(&i)
+            });
         if !current {
             self.session.discard_javascript(&pending.run);
             return;
