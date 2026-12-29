@@ -142,16 +142,19 @@ impl PdfCraftApp {
                     pending.prompt = Some((prompt, reply));
                 }
                 Ok(InteractiveEvent::Complete(out)) => {
-                    let id = pending.run.id;
+                    let (id, view) = (pending.run.id, self.tab_with_key(pending.view));
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(&info);
+                            if let Some(doc) = self.session.get(id) {
+                                // Every view of it: `sync_views` leaves out the active one, which need
+                                // not be the one the script was started from.
+                                for v in self.views.iter_mut().filter(|v| v.id == id) {
+                                    v.document_changed(&doc.info);
+                                }
                             }
-                            self.handle_js(
+                            self.handle_js_in(
                                 id,
+                                view,
                                 JsOutput {
                                     alerts: Vec::new(),
                                     console: out.console,

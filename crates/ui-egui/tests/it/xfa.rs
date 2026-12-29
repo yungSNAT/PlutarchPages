@@ -145,6 +145,20 @@ fn xfa_buttons_run_their_scripts_in_the_app() {
     assert!(h.query_by_label_contains("Hello 2").is_some(), "script console: {:?}", h.state().js_console.log);
 }
 
+/// In split view a button's script run from the second pane redraws that pane too.
+#[test]
+fn an_xfa_button_in_the_second_pane_redraws_both_panes() {
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template()));
+    assert!(h.state_mut().execute("view.split"));
+    let drawn = |app: &PdfCraftApp| [0, 1].map(|i| app.views[i].drawn_page_size(0).is_some());
+    crate::support::wait_until(&mut h, "both panes drawn", |app| drawn(app) == [true, true]);
+    assert_eq!(h.state().active, Some(1));
+    let id = h.state().views[1].id;
+    h.state_mut().run_button_script(id, "addRow", "table._row.addInstance(1);");
+    h.run_steps(1);
+    assert_eq!(drawn(h.state()), [false, false], "both are being drawn again");
+}
+
 /// Every way the focus moves (a click, Tab, Shift+Tab, Escape) runs the field it left's exit
 /// script and the field it reached's enter script, changed or not; typing a change and tabbing
 /// out runs the exit once, not twice. A script's message shows as a notice.
@@ -360,4 +374,17 @@ fn a_form_that_turns_field_highlighting_on_gets_it() {
     h.state_mut().open_bytes("next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
     h.run_steps(4);
     assert!(h.state().views[1].highlight_fields, "the next document opens highlighted");
+}
+
+/// It gets it when it opens in the background too, as a startup file does that arrives after
+/// another was opened.
+#[test]
+fn a_form_opened_in_the_background_gets_the_highlight_it_turns_on() {
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1)));
+    h.state_mut().view_defaults.highlight_fields = false;
+    let late = pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::layout_ready_template());
+    h.state().startup_inbox.lock().unwrap().push(("late.pdf".into(), late));
+    h.run_steps(2);
+    assert_eq!((h.state().views.len(), h.state().active), (2, Some(0)), "it opened behind the first");
+    assert!(h.state().views[1].highlight_fields, "its fields are highlighted");
 }

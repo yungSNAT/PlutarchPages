@@ -2336,10 +2336,12 @@ fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old: (f32, f32), asking: 
     if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (zoomed || asking && avail.y != old_height) {
         let prev_viewport = view.viewport_screen;
         if asking && let Some((page, r)) = view.screen_rects.iter().find(|(p, _)| *p == view.current) {
-            // The page's point nearest the middle of the view goes to the middle: the page then shows
-            // whole or fills half of the view, so no page above or below shows more of itself.
+            // The page's point nearest the middle of the view goes to the middle, or the nearest to it
+            // that shows the page whole or fills the view with it: either keeps the page current,
+            // whatever shows above, below or beside it.
             let f = (r.clamp(prev_viewport.center()) - r.min) / r.size().max(Vec2::splat(1.0));
-            view.zoom_anchor = Some((*page, f.x, f.y, avail / 2.0));
+            let half = (avail.y / 2.0 / (r.height() * view.zoom / old_zoom)).min(0.5);
+            view.zoom_anchor = Some((*page, f.x, f.y.clamp(half, 1.0 - half), avail / 2.0));
             return;
         }
         let top_y = prev_viewport.min.y;

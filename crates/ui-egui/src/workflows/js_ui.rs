@@ -46,9 +46,14 @@ pub(crate) fn scripts_off_notice() -> String {
 impl PdfCraftApp {
     /// Act on what scripts produced in document `id`: alerts are shown, console output goes to
     /// the console, print and page requests are carried out, links wait for the user's permission
-    /// (form submissions are reported, never sent).
+    /// (form submissions are reported, never sent). What acts on a view acts on the active tab when
+    /// it shows the document, else on the document's first.
     pub fn handle_js(&mut self, id: DocId, out: JsOutput) {
-        let view = self.views.iter().position(|v| v.id == id);
+        self.handle_js_in(id, self.asking_tab(id), out);
+    }
+
+    /// [`Self::handle_js`] for a script started from tab `view`.
+    pub(crate) fn handle_js_in(&mut self, id: DocId, view: Option<usize>, out: JsOutput) {
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
         // (which keeps saying so) back if it was closed. A message of the form's own, below,
@@ -112,7 +117,7 @@ impl PdfCraftApp {
                         self.views[i].fit = crate::canvas::Fit::None;
                     }
                 }
-                Request::Highlight(on) => self.script_highlight(id, on),
+                Request::Highlight(on) => self.script_highlight(view, on),
                 Request::Focus(name) => self.focus_script_field(id, view, &name, None),
                 Request::FocusField { name, object_id } => self.focus_script_field(id, view, &name, Some(object_id)),
                 // The engine applies these with the script's other changes (resets, templates).
@@ -169,9 +174,9 @@ impl PdfCraftApp {
     }
 
     /// A form's script turned field highlighting on or off (`app.runtimeHighlight`): as the
-    /// Highlight fields button does, for document `id` and the next ones.
-    pub(crate) fn script_highlight(&mut self, id: DocId, on: bool) {
-        if let Some(v) = self.views.iter_mut().find(|v| v.id == id) {
+    /// Highlight fields button does, for tab `view` and the next ones.
+    pub(crate) fn script_highlight(&mut self, view: Option<usize>, on: bool) {
+        if let Some(v) = view.and_then(|i| self.views.get_mut(i)) {
             v.highlight_fields = on;
         }
         self.view_defaults.highlight_fields = on;
@@ -265,7 +270,7 @@ impl PdfCraftApp {
         let before = self.session.get(id).map(|d| d.edit_generation());
         let out = self.session.run_document_actions(id, event);
         if self.session.get(id).map(|d| d.edit_generation()) != before
-            && let Some(i) = self.views.iter().position(|v| v.id == id)
+            && let Some(i) = self.asking_tab(id)
             && let Some(info) = self.session.get(id).map(|d| d.info.clone())
         {
             self.views[i].document_changed(&info);
@@ -292,7 +297,7 @@ impl PdfCraftApp {
         }
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
-                if let Some(i) = self.views.iter().position(|v| v.id == id)
+                if let Some(i) = self.asking_tab(id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
                     self.views[i].document_changed(&info);
@@ -346,14 +351,14 @@ impl PdfCraftApp {
         // Script getters read the clicked view's zoom, page and field highlight, as on the
         // desktop, where starting the script sets them.
         #[cfg(target_arch = "wasm32")]
-        if let Some(view) = self.views.iter().find(|v| v.id == id) {
+        if let Some(view) = self.asking_tab(id).and_then(|i| self.views.get(i)) {
             let (zoom, current, highlight) = (view.zoom, view.current, view.highlight_fields);
             self.session.set_javascript_view(id, zoom as f64 * 100.0, highlight, current);
         }
         #[cfg(target_arch = "wasm32")]
         match self.session.run_link_javascript(id, page, index, &[]) {
             Ok(o) => {
-                if let Some(i) = self.views.iter().position(|v| v.id == id)
+                if let Some(i) = self.asking_tab(id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
                     self.views[i].document_changed(&info);
@@ -534,6 +539,43 @@ pub(crate) use crate::dialogs::preferences::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a form's print script writes shows in both panes when the second one is active.
+    #[test]
+    fn a_print_script_redraws_both_panes() {
+        let form = pdfcraft_testkit::Pdf::new()
+            .objs([
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> \
+                 /AA << /WP << /S /JavaScript /JS (getField\\('log'\\).value = event.name;) >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+                "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            ])
+            .build();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_| {
+            let mut app = PdfCraftApp::new();
+            app.run_inline = true;
+            app.open_bytes("form.pdf", None, form).unwrap();
+            app
+        });
+        h.run_steps(4);
+        assert!(h.state_mut().execute("view.split"));
+        let drawn = |app: &PdfCraftApp| [0, 1].map(|i| app.views[i].drawn_page_size(0).is_some());
+        for _ in 0..200 {
+            h.step();
+            if drawn(h.state()) == [true, true] {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!((drawn(h.state()), h.state().active), ([true, true], Some(1)));
+        let id = h.state().views[1].id;
+        h.state_mut().run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
+        assert_eq!(h.state().session.get(id).unwrap().form[0].value, ["WillPrint"]);
+        h.step();
+        assert_eq!(drawn(h.state()), [false, false], "both are being drawn again");
+    }
 
     #[test]
     fn date_language_names_fall_back_when_the_native_name_cannot_be_drawn() {
