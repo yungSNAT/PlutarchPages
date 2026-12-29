@@ -10,7 +10,7 @@ static site in `pdfcraft-web-<version>/`:
 | `pdfcraft-web-<hash>_bg.wasm` | The app, about 13 MB, or 5 MB with compression |
 | `pdfcraft-ocr-worker-<hash>.js`, `_bg.wasm`, `_loader.js` | The text recognition worker (about 3 MB), started only when OCR runs |
 | `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
-| `models/` | The text recognition (OCR) models, about 12 MB, with their licences (CC-BY-SA-4.0) |
+| `models/` | The ocrs models (about 12 MB, CC-BY-SA-4.0) and PP-OCRv6 Small models and dictionary (31.1 MB, Apache-2.0), with their notices |
 
 There is no server-side code. Upload the folder's contents anywhere that serves static files.
 
@@ -68,8 +68,10 @@ Local test: `python3 -m http.server 8765` inside the folder, then open http://lo
 
 ## Text recognition (OCR)
 
-Scan & OCR ▸ Recognize Text downloads `models/text-detection.onnx` and
-`models/text-recognition.onnx`, relative to the page, the first time it is opened in a visit.
+Scan & OCR ▸ Recognize Text currently defaults to `ocrs` and downloads `models/text-detection.onnx`
+and `models/text-recognition.onnx`, relative to the page, the first time it is opened in a visit.
+`models/` also ships the PP-OCRv6 Small files (`pp-ocrv6_small_det.onnx`, `pp-ocrv6_small_rec.onnx`
+and `ppocrv6_dict.txt`), which the OCR worker supports via `engine: "pp-ocrv6"`.
 Keep `models/` beside `index.html`. The app loads only the files whose SHA-256 matches
 `ATTRIBUTION.toml`, so a wrong file fails like a missing one. Their file names carry no content
 hash, so the app asks the server before using a cached copy (`no-cache`): the server must answer

@@ -55,24 +55,25 @@ fn validate(root: &Path) -> Result<()> {
     let attribution = assets::load(root)?;
     let mut problems = check(root, &docs, &attribution);
     let ocr_source = std::fs::read_to_string(root.join("crates/ocr/src/ocrs.rs")).context("reading OCR model filename constants")?;
-    problems.extend(check_required_ocr_metadata(&ocr_source, &attribution)?);
+    let paddle_source = std::fs::read_to_string(root.join("crates/ocr/src/paddle.rs")).context("reading PP-OCRv6 model filename constants")?;
+    problems.extend(check_required_ocr_metadata(&format!("{ocr_source}\n{paddle_source}"), &attribution)?);
     if !problems.is_empty() {
         bail!("source licensing errors:\n{}", problems.join("\n"));
     }
     Ok(())
 }
 
-/// Read only the two filename constants consumed by the OCR application. Fail closed if their
+/// Read only the filename constants consumed by the OCR application. Fail closed if their
 /// declaration format changes; do not guess filenames or add a dependency on the OCR engine.
 fn check_required_ocr_metadata(source: &str, attribution: &assets::Manifest) -> Result<Vec<String>> {
     let mut problems = Vec::new();
-    for name in ["DETECTION_MODEL", "RECOGNITION_MODEL"] {
+    for name in ["DETECTION_MODEL", "RECOGNITION_MODEL", "PADDLE_DETECTION_MODEL", "PADDLE_RECOGNITION_MODEL", "PADDLE_DICTIONARY"] {
         let prefix = format!("pub const {name}: &str = \"");
         let declarations: Vec<_> = source.lines().map(str::trim).filter_map(|line| line.strip_prefix(&prefix)).collect();
         let file = declarations.first().and_then(|value| value.strip_suffix("\";"));
         let Some(file) = file.filter(|file| declarations.len() == 1 && safe_path(file) && !file.contains('/')) else {
             bail!(
-                "OCR constant {name}: expected one literal filename declaration in crates/ocr/src/ocrs.rs; update the source validator if its syntax changed"
+                "OCR constant {name}: expected one literal filename declaration in the OCR model module; update the source validator if its syntax changed"
             );
         };
         let entries: Vec<_> = attribution.fetched.iter().filter(|f| f.file == file).collect();
@@ -408,9 +409,9 @@ mod tests {
 
     #[test]
     fn required_ocr_models_cannot_be_missing() {
-        let source = include_str!("../../crates/ocr/src/ocrs.rs");
+        let source = concat!(include_str!("../../crates/ocr/src/ocrs.rs"), "\n", include_str!("../../crates/ocr/src/paddle.rs"));
         let original = assets::load(&assets::root()).unwrap();
-        assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 2);
+        assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 5);
         assert!(check_required_ocr_metadata(source, &original).unwrap().is_empty());
         for model in original.fetched.iter().filter(|f| f.kind == "model") {
             let mut m = assets::load(&assets::root()).unwrap();
@@ -421,9 +422,9 @@ mod tests {
 
     #[test]
     fn required_ocr_models_cannot_be_misclassified() {
-        let source = include_str!("../../crates/ocr/src/ocrs.rs");
+        let source = concat!(include_str!("../../crates/ocr/src/ocrs.rs"), "\n", include_str!("../../crates/ocr/src/paddle.rs"));
         let original = assets::load(&assets::root()).unwrap();
-        assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 2);
+        assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 5);
         for model in original.fetched.iter().filter(|f| f.kind == "model") {
             let mut m = assets::load(&assets::root()).unwrap();
             m.fetched.iter_mut().find(|f| f.file == model.file).unwrap().kind = "font".into();
@@ -484,6 +485,7 @@ mod tests {
             "pub const DETECTION_MODEL: &str = \"det.rten\";\npub const RECOGNITION_MODEL: &str = \"rec.rten\";\n",
         )
         .unwrap();
+        std::fs::write(dir.path().join("crates/ocr/src/paddle.rs"), include_str!("../../crates/ocr/src/paddle.rs")).unwrap();
         let err = validate(dir.path()).unwrap_err();
         assert!(err.to_string().contains("source licensing errors"), "{err:#}");
     }
@@ -559,7 +561,8 @@ mod tests {
             sha256: "b".repeat(64),
         };
         let dup = assets::Manifest { fetched: vec![fetched("det.rten"), fetched("det.rten"), fetched("rec.rten")], ..Default::default() };
-        let ocr_probs = check_required_ocr_metadata(ocr_src, &dup).unwrap();
+        let source = format!("{ocr_src}\n{}", include_str!("../../crates/ocr/src/paddle.rs"));
+        let ocr_probs = check_required_ocr_metadata(&source, &dup).unwrap();
         assert!(ocr_probs.iter().any(|p| p.contains("must have exactly one entry")), "{ocr_probs:?}");
     }
 }

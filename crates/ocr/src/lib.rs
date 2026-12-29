@@ -1,8 +1,9 @@
 //! pdfcraft-ocr — Scan & OCR ▸ Recognize text (L4).
 //!
-//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`]. Two
-//! engines exist: the pure-Rust `OcrsRecognizer` (ocrs, MIT/Apache-2.0, with its pre-trained
-//! models, CC-BY-SA-4.0, fetched by `cargo xtask models`; see ATTRIBUTION.toml) and — off the
+//! The caller renders a page to pixels ([`OcrImage`]) and hands it to a [`Recognizer`]. Three
+//! engines exist: the default pure-Rust `OcrsRecognizer` (ocrs, MIT/Apache-2.0, with its
+//! pre-trained models, CC-BY-SA-4.0), [`paddle::PaddleOcr`] (PP-OCRv6 Small, Apache-2.0, for
+//! desktop and web; models fetched by `cargo xtask models`; see ATTRIBUTION.toml) and — off the
 //! web — `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external
 //! process. `merge` combines two engines' readings (ROVER), `preprocess` cleans the raster up
 //! between rendering and recognition, and [`text_layer`] turns words placed in user space into
@@ -25,6 +26,7 @@ mod arabic;
 pub mod confidence;
 pub mod merge;
 mod ocrs;
+pub mod paddle;
 mod pitch;
 pub mod preprocess;
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,7 +155,11 @@ impl OcrImage {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Word {
     pub text: String,
+    /// This token directly follows the previous one in the recognised line.
+    pub joined: bool,
     pub rect: [f32; 4],
+    /// Bottom left, bottom right and top left in reading orientation, when supplied.
+    pub corners: Option<[[f32; 2]; 3]>,
     /// How sure the engine is, 0–100, when it reports a confidence at all (`None`: the ocrs
     /// engine does not).
     pub confidence: Option<f32>,
@@ -164,7 +170,7 @@ pub struct Word {
 
 impl Word {
     pub fn new(text: impl Into<String>, rect: [f32; 4], source: &str) -> Word {
-        Word { text: text.into(), rect, confidence: None, source: source.into() }
+        Word { text: text.into(), joined: false, rect, corners: None, confidence: None, source: source.into() }
     }
 
     /// Set the confidence (builder style), clamped to the documented 0–100 scale (a negative
@@ -182,9 +188,21 @@ pub struct Line {
     pub words: Vec<Word>,
 }
 
+/// Reassemble tokens, retaining spaces recognised between runs of text in different scripts.
+pub fn join_words<'a>(words: impl IntoIterator<Item = (&'a str, bool)>) -> String {
+    let mut text = String::new();
+    for (word, joined) in words {
+        if !text.is_empty() && !joined {
+            text.push(' ');
+        }
+        text.push_str(word);
+    }
+    text
+}
+
 impl Line {
     pub fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        join_words(self.words.iter().map(|w| (w.text.as_str(), w.joined)))
     }
 }
 
@@ -237,9 +255,7 @@ impl PlacedWord {
     /// user space.
     pub fn place(word: &Word, to_user: impl Fn(f32, f32) -> [f64; 2]) -> PlacedWord {
         let [l, t, r, b] = word.rect;
-        let o = to_user(l, b);
-        let br = to_user(r, b);
-        let tl = to_user(l, t);
+        let [o, br, tl] = word.corners.unwrap_or([[l, b], [r, b], [l, t]]).map(|[x, y]| to_user(x, y));
         PlacedWord {
             text: word.text.clone(),
             origin: o,
@@ -471,12 +487,16 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
 }
 
 /// The recognised lines as JSON, `[[["word", left, top, right, bottom], …], …]`, with the
-/// word's confidence as a sixth item when it has one: how the web build's OCR workers send what
-/// they found back to the page.
+/// word's optional confidence and, for positioned tokens, their spacing and oriented corners.
 pub fn lines_to_json(lines: &[Line]) -> String {
     let word = |w: &Word| {
         let mut items = vec![serde_json::json!(w.text), w.rect[0].into(), w.rect[1].into(), w.rect[2].into(), w.rect[3].into()];
-        items.extend(w.confidence.map(serde_json::Value::from));
+        if w.joined || w.corners.is_some() {
+            items.push(w.confidence.into());
+            items.push(serde_json::json!([w.joined, w.corners]));
+        } else {
+            items.extend(w.confidence.map(serde_json::Value::from));
+        }
         serde_json::Value::Array(items)
     };
     serde_json::Value::Array(lines.iter().map(|l| serde_json::Value::Array(l.words.iter().map(word).collect())).collect()).to_string()
@@ -484,6 +504,30 @@ pub fn lines_to_json(lines: &[Line]) -> String {
 
 /// At most this many words come back for one page (a dense page has a few thousand).
 const MAX_JSON_WORDS: usize = 100_000;
+
+type WordGeometry = (bool, Option<[[f32; 2]; 3]>);
+
+fn parse_word_geometry(geometry: &serde_json::Value, rect: [f32; 4]) -> Result<WordGeometry, OcrError> {
+    let bad = |why: &str| OcrError::Recognize(format!("unreadable result: {why}"));
+    let (joined, corners): WordGeometry = serde_json::from_value(geometry.clone()).map_err(|_| bad("invalid word geometry"))?;
+    if let Some([bl, br, tl]) = corners {
+        let across = [br[0] - bl[0], br[1] - bl[1]];
+        let up = [tl[0] - bl[0], tl[1] - bl[1]];
+        let tr = [br[0] + up[0], br[1] + up[1]];
+        let area = across[0] * up[1] - across[1] * up[0];
+        // Independent f32 corner calculations can differ by several ulps on a large page.
+        let eps = 8. * f32::EPSILON * rect.iter().copied().map(f32::abs).fold(1., f32::max);
+        if !area.is_finite()
+            || area == 0.
+            || [bl, br, tl, tr]
+                .into_iter()
+                .any(|[x, y]| !x.is_finite() || !y.is_finite() || x < rect[0] - eps || y < rect[1] - eps || x > rect[2] + eps || y > rect[3] + eps)
+        {
+            return Err(bad("invalid oriented word bounds"));
+        }
+    }
+    Ok((joined, corners))
+}
 
 /// [`lines_to_json`] read back, the words credited to `source` (the engine the worker ran).
 /// Anything else (a word without its box, a box or confidence that isn't a finite number, too
@@ -502,16 +546,22 @@ pub fn lines_from_json(json: &str, source: &str) -> Result<Vec<Line>, OcrError> 
             if count > MAX_JSON_WORDS {
                 return Err(bad("too many words"));
             }
-            let (text, rect, confidence) = match word.as_array().map(Vec::as_slice) {
-                Some([serde_json::Value::String(text), l, t, r, b]) => (text, [l, t, r, b], None),
-                Some([serde_json::Value::String(text), l, t, r, b, c]) => (text, [l, t, r, b], Some(c)),
-                _ => return Err(bad("a word is not [text, left, top, right, bottom, confidence?]")),
+            let (text, rect, confidence, geometry) = match word.as_array().map(Vec::as_slice) {
+                Some([serde_json::Value::String(text), l, t, r, b]) => (text, [l, t, r, b], None, None),
+                Some([serde_json::Value::String(text), l, t, r, b, c]) => (text, [l, t, r, b], Some(c), None),
+                Some([serde_json::Value::String(text), l, t, r, b, c, g]) => (text, [l, t, r, b], (!c.is_null()).then_some(c), Some(g)),
+                _ => return Err(bad("invalid word record")),
             };
             let mut r = [0f32; 4];
             for (slot, v) in r.iter_mut().zip(rect) {
                 *slot = number(v).ok_or_else(|| bad("a word's box is not finite numbers"))?;
             }
             let mut w = Word::new(text.clone(), r, source);
+            if let Some(g) = geometry {
+                let (joined, corners) = parse_word_geometry(g, r)?;
+                w.joined = joined;
+                w.corners = corners;
+            }
             if let Some(c) = confidence {
                 w = w.with_confidence(number(c).ok_or_else(|| bad("a word's confidence is not a finite number"))?);
             }
@@ -1027,7 +1077,7 @@ mod tests {
         }
     }
 
-    mod test_image {
+    pub(super) mod test_image {
         /// "HELLO WORLD" drawn with blocky 5×7 letters, 4 pixels per dot, black on white.
         pub fn hello() -> (u32, u32, Vec<u8>) {
             let (dot, x0, y0) = (4u32, 40u32, 40u32);
