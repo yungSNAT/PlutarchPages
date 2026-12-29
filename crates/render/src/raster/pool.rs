@@ -904,4 +904,19 @@ mod tail_cov_tests {
         let stop2 = Arc::new(AtomicBool::new(true));
         worker(0, bytes, RenderConfig::default(), aborted_shared, wrx2, out2, stop2);
     }
+
+    #[test]
+    fn has_live_worker_reflects_live_and_finished_workers() {
+        let pool = RenderPool::new(Arc::new(b"not a pdf".to_vec()), 1, RenderConfig::default());
+        assert!(pool.has_live_worker());
+        let old = std::mem::take(&mut *lock(&pool._workers));
+        assert!(!pool.has_live_worker());
+        let finished = std::thread::spawn(|| ());
+        while !finished.is_finished() {
+            std::thread::yield_now();
+        }
+        lock(&pool._workers).push(finished);
+        assert!(!pool.has_live_worker());
+        *lock(&pool._workers) = old;
+    }
 }
