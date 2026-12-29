@@ -353,24 +353,28 @@ impl Held {
 /// Indirect objects that hold an owned entry, each with the role it was reached in.
 type Holders = Vec<(ObjRef, Held)>;
 
-/// The objects reachable from the catalog that hold one of `keys` outside a name map, and how
+/// The objects reachable from `root` that hold one of `keys` outside a name map, and how
 /// many dictionaries hold each key. Each object is read at most once per [`Held`] role, so a
 /// shared or cyclic graph costs one step per object.
 fn owners(doc: &Document, keys: &[&[u8]]) -> Result<(Vec<usize>, Holders), RedactError> {
     let mut held = vec![0; keys.len()];
+    let Some(root) = doc.root() else { return Ok((held, Vec::new())) };
+    let holders = owners_from(doc, vec![(root, Held::Owner)], keys, &mut held)?;
+    Ok((held, holders))
+}
+
+fn owners_from(doc: &Document, mut next: Vec<(ObjRef, Held)>, keys: &[&[u8]], held: &mut [usize]) -> Result<Holders, RedactError> {
     let mut holders = Vec::new();
-    let Some(root) = doc.root() else { return Ok((held, holders)) };
-    let mut next = vec![(root, Held::Owner)];
     let mut seen = std::collections::HashSet::new();
     while let Some((r, role)) = next.pop() {
         if !seen.insert((r, role)) {
             continue;
         }
-        if find_owned(&doc.get(r), role, keys, &mut held, &mut next)? {
+        if find_owned(&doc.get(r), role, keys, held, &mut next)? {
             holders.push((r, role));
         }
     }
-    Ok((held, holders))
+    Ok(holders)
 }
 
 /// Counts the dictionaries in `o` (and what it holds in place) that hold one of `keys`, and
@@ -561,6 +565,35 @@ pub(crate) fn owned_values(doc: &Document, key: &[u8]) -> Result<Vec<(ObjRef, bo
         collect_owned(&doc.get(r), role, key, &mut |own, v| out.push((r, own, v.clone())));
     }
     Ok(out)
+}
+
+/// Remove `/PieceInfo` private application data outside name maps across the catalog and any
+/// trailer-reachable objects (failing closed if direct nesting exceeds [`MAX_DIRECT_DEPTH`]),
+/// returning the number of dictionaries that held it.
+pub(crate) fn strip_piece_info(doc: &mut Document) -> Result<usize, RedactError> {
+    let keys: [&[u8]; 1] = [b"PieceInfo"];
+    let mut held = vec![0; keys.len()];
+    let mut next: Vec<(ObjRef, Held)> = doc.root().into_iter().map(|r| (r, Held::Owner)).collect();
+    let trailer_obj = Object::Dict(doc.trailer().clone());
+    let trailer_has = find_owned(&trailer_obj, Held::Owner, &keys, &mut held, &mut next)?;
+    let holders = owners_from(doc, next, &keys, &mut held)?;
+    if trailer_has {
+        let mut trailer = std::mem::take(doc.trailer_mut());
+        trailer.remove(b"PieceInfo");
+        let container_keys: Vec<Vec<u8>> = trailer.iter().filter(|(_, v)| is_owner_container(v)).map(|(k, _)| k.clone()).collect();
+        for k in container_keys {
+            let mut v = trailer.remove(&k).unwrap_or(Object::Null);
+            strip_owned(&mut v, Held::Owner.child(&k), &keys);
+            trailer.set(k, v);
+        }
+        *doc.trailer_mut() = trailer;
+    }
+    for (r, role) in holders {
+        let mut o = (*doc.get(r)).clone();
+        strip_owned(&mut o, role, &keys);
+        doc.set(r, o);
+    }
+    Ok(held[0])
 }
 
 /// Calls `found` with each value of `key` in `o` and what it holds in place, outside name maps
