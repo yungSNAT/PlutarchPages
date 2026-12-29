@@ -152,7 +152,7 @@ fn acro_password_fields_within(doc: &Document, max_bytes: usize) -> Result<Vec<(
 fn has_password_edit(t: &Template) -> bool {
     fn within(nodes: &[Node]) -> bool {
         nodes.iter().any(|n| match n {
-            Node::Subform(s) => within(&s.children),
+            Node::Subform(s) => within(&s.children) || s.page_set.iter().flat_map(|ps| &ps.areas).any(|a| within(&a.items)),
             Node::Area(a) => within(&a.children),
             Node::Field(f) => f.ui == Ui::PasswordEdit,
             _ => false,
@@ -163,8 +163,8 @@ fn has_password_edit(t: &Template) -> bool {
 
 /// Whether the text of a template that can't be read as one names a password field. Reading a
 /// form's template needs every packet, so one damaged datasets packet makes it unreadable.
-fn unread_template_has_password(doc: &Document) -> bool {
-    packet_bytes(doc, "template").ok().flatten().is_some_and(|b| crate::packets::to_text(&b).contains("passwordEdit"))
+fn unread_template_has_password(doc: &Document) -> Result<bool, XfaError> {
+    Ok(packet_bytes(doc, "template").map_err(unread)?.is_some_and(|b| crate::packets::to_text(&b).contains("passwordEdit")))
 }
 
 /// The `Want` entries needed to restore password fields in `doc`'s datasets packet to their
@@ -180,7 +180,10 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     }
     let acro_fields = acro_password_fields(doc)?;
     with_template(doc, None, |tpl| {
-        let in_template = tpl.map_or_else(|| unread_template_has_password(doc), has_password_edit);
+        let in_template = match tpl {
+            Some(t) => has_password_edit(t),
+            None => unread_template_has_password(doc)?,
+        };
         if acro_fields.is_empty() && !in_template {
             return Ok(Vec::new());
         }
@@ -243,6 +246,12 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                                     let som = Self::child_som(parent_som, sf.common.name.as_deref(), sib + k);
                                     self.walk(&sf.children, &som, depth + 1);
                                 }
+                                if let Some(ps) = &sf.page_set {
+                                    for (pi, area) in ps.areas.iter().enumerate() {
+                                        let area_som = area.name.clone().map(|n| format!("{n}[0]")).unwrap_or_else(|| format!("#pageArea[{pi}]"));
+                                        self.walk(&area.items, &area_som, depth + 1);
+                                    }
+                                }
                             }
                             Node::Area(a) => {
                                 let som = Self::child_som(parent_som, a.common.name.as_deref(), sib);
@@ -264,12 +273,6 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
             let root = Node::Subform(Box::new(t.root.clone()));
             let mut w = Walk { tpl: t, data: &data, nodes: 0, overflow: false, seen: &mut seen, out: &mut candidates };
             w.walk(std::slice::from_ref(&root), "", 0);
-            if let Some(ps) = &t.root.page_set {
-                for (i, area) in ps.areas.iter().enumerate() {
-                    let som = area.name.clone().map(|n| format!("{n}[0]")).unwrap_or_else(|| format!("#pageArea[{i}]"));
-                    w.walk(&area.items, &som, 1);
-                }
-            }
             if in_template && w.overflow {
                 return Err(refused("the form has too many objects to find every password field"));
             }
@@ -714,5 +717,46 @@ mod cov_tests {
         assert!(!super::sets_password_flag(&doc, &[Object::Ref(ring)]));
         doc.set(kids, Object::Array(vec![Object::Ref(ring), Object::Ref(by_reference)]));
         assert!(super::sets_password_flag(&doc, &[Object::Ref(ring)]));
+    }
+
+    #[test]
+    fn undecodable_template_and_nested_page_set_fail_closed() {
+        // An undecodable template packet in /XFA array must refuse saving rather than assuming no password fields.
+        let mut bad_tpl_dict = Dict::new();
+        bad_tpl_dict.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+        let mut doc = Document::new_empty();
+        let tpl_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(bad_tpl_dict, b"bad".to_vec())));
+        let ds_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), DATASETS.as_bytes())));
+        let mut af = Dict::new();
+        af.set(
+            b"XFA".to_vec(),
+            Object::Array(vec![
+                Object::String(PdfString::text("template")),
+                Object::Ref(tpl_ref),
+                Object::String(PdfString::text("datasets")),
+                Object::Ref(ds_ref),
+            ]),
+        );
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        assert!(password_dataset_wants(&doc).is_err());
+
+        // A single-stream /XFA that cannot be decoded must also fail closed.
+        let mut single_doc = Document::new_empty();
+        let mut single_bad = Dict::new();
+        single_bad.set(b"Filter".to_vec(), Object::name("UnknownFilter"));
+        let single_ref = single_doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(single_bad, b"bad".to_vec())));
+        let mut single_af = Dict::new();
+        single_af.set(b"XFA".to_vec(), Object::Ref(single_ref));
+        let single_root = single_doc.root().unwrap();
+        single_doc.update_dict(single_root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(single_af))).unwrap();
+        assert!(password_dataset_wants(&single_doc).is_err());
+
+        // A password field inside a nested subform's pageSet must be detected and cleared.
+        let nested_xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.0/"><subform name="form"><subform name="inner"><pageSet><pageArea name="pa"><field name="pin"><ui><passwordEdit/></ui></field></pageArea></pageSet></subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><pa><pin>secret</pin></pa></xfa:data></xfa:datasets></xdp:xdp>"#;
+        let mut nested_doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(nested_xdp))).unwrap();
+        assert!(super::has_password_values(&nested_doc));
+        assert_eq!(super::clear_password_values(&mut nested_doc).unwrap(), 1);
+        assert!(!super::has_password_values(&nested_doc));
     }
 }

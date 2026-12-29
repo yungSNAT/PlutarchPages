@@ -736,7 +736,7 @@ const MAX_RECALCULATIONS: usize = 16;
 fn settle_calculations(doc: &mut Document) {
     let first = doc.clone();
     for _ in 0..MAX_RECALCULATIONS {
-        if matches!(pdfcraft_forms::recalculate(doc), Ok(0)) {
+        if matches!(pdfcraft_forms::recalculate(doc), Ok(0) | Err(_)) {
             return;
         }
     }
@@ -1335,14 +1335,22 @@ pub(crate) fn import_xfdf_with(
             }
             // A pop-up window.
             if let Some(pop) = node.child(craft_xml::Local("popup"))
-                && let Some(mut rect) = pop.attr("rect").map(csv).filter(|r| r.len() == 4)
+                && let Some(rect) = pop.attr("rect").map(csv).filter(|r| r.len() == 4)
             {
-                if let Some([dx, dy]) = offset {
-                    for (i, v) in rect.iter_mut().enumerate() {
-                        *v += if i % 2 == 0 { dx } else { dy };
-                    }
+                let moved = match offset {
+                    Some([dx, dy]) => rect
+                        .iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            let x = v + if i % 2 == 0 { dx } else { dy };
+                            x.is_finite().then_some(x)
+                        })
+                        .collect::<Option<Vec<f64>>>(),
+                    None => Some(rect),
+                };
+                if let Some(rect) = moved {
+                    add_popup_with(doc, page, r, &rect, pop.attr("open") == Some("yes"), &mut page_annots)?;
                 }
-                add_popup_with(doc, page, r, &rect, pop.attr("open") == Some("yes"), &mut page_annots)?;
             }
             report.comments += 1;
         }
@@ -1652,5 +1660,46 @@ mod cov_tests {
         doc.update_dict(input, |d| d.set(b"V".to_vec(), PdfString::text("7"))).unwrap();
         assert_eq!(fill(&mut doc, "pick", "Z").rejected, ["pick"]);
         assert_eq!(value_of(&doc, totals[0]), "0");
+    }
+
+    #[test]
+    fn non_finite_ink_and_popup_offset_overflow_are_dropped() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let mut p = Dict::new();
+        p.set(b"Type".to_vec(), Object::name("Page"));
+        p.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 200.into(), 200.into()]));
+        let page = doc.add(p);
+        doc.update_dict(pages_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+            d.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let ink_xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+            <ink page="0" name="nan-ink" rect="0,0,10,10">
+                <inklist><gesture>1,2;NaN,4;5,6</gesture></inklist>
+            </ink>
+        </annots></xfdf>"#;
+        let pop_xml = r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots>
+            <text page="0" name="ovf-pop" rect="0,0,10,10"><popup rect="1e308,0,1e308,10" open="yes"/></text>
+        </annots></xfdf>"#;
+        assert_eq!(import_xfdf(&mut doc, ink_xml).unwrap().comments, 1);
+        let rep =
+            import_xfdf_with(&mut doc, pop_xml, Some(0), None, Some([f64::MAX, 0.0]), super::super::appearance::MAX_IMPORT_APPEARANCE_BYTES, true)
+                .unwrap();
+        assert_eq!(rep.comments, 1);
+        let page_obj = doc.get(page);
+        let annots = page_obj.as_dict().unwrap().get(b"Annots").unwrap().as_array().unwrap();
+        assert!(
+            annots.iter().filter_map(Object::as_ref).all(|r| doc.get(r).as_dict().and_then(|d| d.name(b"Subtype")) != Some(b"Popup")),
+            "overflowed popup rect must not be written"
+        );
+        let ink = doc.get(find_by_name(&doc, "nan-ink").unwrap()).as_dict().unwrap().clone();
+        let strokes = ink.get(b"InkList").and_then(Object::as_array).cloned().unwrap_or_default();
+        assert_eq!(strokes.len(), 1);
+        let coords: Vec<f64> = strokes[0].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(coords, vec![1.0, 2.0, 5.0, 6.0]);
     }
 }

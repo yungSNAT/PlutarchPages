@@ -255,7 +255,7 @@ mod tests {
         assert!(wraps_into(&prev, &below, [72.0, 540.0]));
         assert!(!wraps_into(&prev, &same_line, [72.0, 540.0]));
 
-        // Zero font size rejected (`size > 0.0` vs `>=`); exact `ONE_LINE * size` height wraps while
+        // Zero font size rejected (via `on_one_line` / height); exact `ONE_LINE * size` height wraps while
         // `+ 0.1` over does not (`>` vs `>=`/`==` and `-` vs `/`).
         let mut zero_prev = mk_block("zero size", [72.0, 700.0, 540.0, 700.0]);
         zero_prev.size = 0.0;

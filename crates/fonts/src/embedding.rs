@@ -110,7 +110,11 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     // table needs fields that Apple's original 68-byte version doesn't have.
     const FS_TYPE: usize = 8;
     let os2 = skrifa::Tag::new(b"OS/2");
-    if font.table_directory().table_records().iter().any(|record| record.tag() == os2) {
+    let os2_count = font.table_directory().table_records().iter().filter(|record| record.tag() == os2).count();
+    if os2_count > 1 {
+        return Err("this font has duplicate OS/2 embedding permissions tables".into());
+    }
+    if os2_count == 1 {
         match font.table_data(os2).and_then(|table| table.read_at::<u16>(FS_TYPE).ok()) {
             Some(fs_type) if fs_type & DISALLOWED_FS_TYPE != 0 => {
                 return Err("this font's embedding permissions prohibit editable outline embedding".into());
@@ -566,5 +570,11 @@ mod tests {
         let mut missing = base.to_vec();
         missing[os2_entry..os2_entry + 4].copy_from_slice(b"XXXX");
         assert!(validate(&missing).is_ok());
+
+        // A second OS/2 table record in the directory is refused rather than trusting the first.
+        let mut dup = base.to_vec();
+        let other = (0..num_tables).map(|i| 12 + i * 16).find(|&off| off != os2_entry).expect("another table");
+        dup[other..other + 4].copy_from_slice(b"OS/2");
+        assert!(validate(&dup).is_err_and(|e| e.contains("duplicate OS/2")));
     }
 }
