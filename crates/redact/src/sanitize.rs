@@ -578,11 +578,15 @@ pub(crate) fn strip_piece_info(doc: &mut Document) -> Result<usize, RedactError>
     let trailer_has = find_owned(&trailer_obj, Held::Owner, &keys, &mut held, &mut next)?;
     let holders = owners_from(doc, next, &keys, &mut held)?;
     if trailer_has {
-        let mut t = trailer_obj;
-        strip_owned(&mut t, Held::Owner, &keys);
-        if let Object::Dict(cleaned) = t {
-            *doc.trailer_mut() = cleaned;
+        let mut trailer = std::mem::take(doc.trailer_mut());
+        trailer.remove(b"PieceInfo");
+        let container_keys: Vec<Vec<u8>> = trailer.iter().filter(|(_, v)| is_owner_container(v)).map(|(k, _)| k.clone()).collect();
+        for k in container_keys {
+            let mut v = trailer.remove(&k).unwrap_or(Object::Null);
+            strip_owned(&mut v, Held::Owner.child(&k), &keys);
+            trailer.set(k, v);
         }
+        *doc.trailer_mut() = trailer;
     }
     for (r, role) in holders {
         let mut o = (*doc.get(r)).clone();

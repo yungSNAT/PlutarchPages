@@ -234,11 +234,20 @@ fn trailer_reachable_piece_info_is_stripped() {
         b"PieceInfo".to_vec(),
         Object::Dict(Dict::from_iter([(b"Private".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(b"DIRECT_TRAILER_PRIVATE".to_vec())))])),
     );
+    doc.trailer_mut().set(
+        b"DirectInfo".to_vec(),
+        Object::Dict(Dict::from_iter([(
+            b"PieceInfo".to_vec(),
+            Object::Dict(Dict::from_iter([(b"Private".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(b"DIRECT_INFO_PRIVATE".to_vec())))])),
+        )])),
+    );
     let r = redact_line(&mut doc);
-    assert_eq!(r.metadata, 5, "{r:?}");
+    assert_eq!(r.metadata, 6, "{r:?}");
     assert!(!doc.trailer().contains(b"PieceInfo"));
     let out = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    for needle in [b"PAGES_PRIVATE".as_slice(), b"RES_PRIVATE", b"INFO_PRIVATE", b"TRAILER_ENTRY_PRIVATE", b"DIRECT_TRAILER_PRIVATE"] {
+    for needle in
+        [b"PAGES_PRIVATE".as_slice(), b"RES_PRIVATE", b"INFO_PRIVATE", b"TRAILER_ENTRY_PRIVATE", b"DIRECT_TRAILER_PRIVATE", b"DIRECT_INFO_PRIVATE"]
+    {
         assert!(!has_bytes(&out, needle), "private data survived: {}", String::from_utf8_lossy(needle));
     }
     assert!(has_bytes(&out, b"MAP_KEPT"), "used /Properties name-map key was dropped");
