@@ -1503,6 +1503,16 @@ fn print_button_waits_for_automatic_paper_detection_before_submission() {
     assert!(h.state().print_draft.papers_loading(), "papers_loading must be true while automatic detection is pending");
     assert!(!h.state_mut().print_now(), "print_now must be refused while paper detection is pending");
 
+    // The dialog says so: beside the paper list, or in it when the window is narrow.
+    let shown_in_list = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|list| list.value().as_deref() == Some("Detecting…"))
+    };
+    h.run_steps(2);
+    assert!(h.query_by_label("Detecting…").is_some() && !shown_in_list(&h));
+    h.set_size(egui::vec2(480.0, 900.0));
+    h.run_steps(4);
+    assert!(h.query_by_label("Detecting…").is_none() && shown_in_list(&h));
+
     // Overriding paper manually resolves the pending state and enables submission immediately
     h.state_mut().print_draft.paper_overridden = true;
     assert!(!h.state().print_draft.papers_loading(), "papers_loading becomes false once paper is overridden");
