@@ -800,10 +800,11 @@ pub(crate) fn hidden_width(h: &Harness<'static, PdfCraftApp>) -> f32 {
 #[test]
 fn other_states_of_crowded_dialogs_fit_the_smallest_window() {
     type Set = fn(&mut PdfCraftApp);
-    let open: [(&str, &str, Set); 7] = [
+    let open: [(&str, &str, Set); 8] = [
         ("Draw", "sign.fill.signature", |app| app.signature_draft.drawing = true),
         ("Image", "sign.fill.signature", |app| app.signature_draft.image_mode = true),
         ("Scan", "sign.fill.signature", |app| app.signature_draft.scan_mode = true),
+        ("no printer", "print.dialog", |app| (app.print_draft.printers, app.print_draft.printers_loading) = (Vec::new(), false)),
         ("a chosen font size", "redact.properties", |app| (app.redact_prefs.use_overlay, app.redact_prefs.look.size) = (true, 12.0)),
         ("a long heading", "bookmark.from_text_styles", |app| {
             app.text_style_draft.styles[0].sample = "A long heading ".repeat(4);

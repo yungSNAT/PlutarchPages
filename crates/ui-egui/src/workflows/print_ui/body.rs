@@ -272,11 +272,8 @@ pub(crate) fn body(
                 // leaving Save as PDF looking like the only thing PdfCraft can do.
                 if !d.printers_loading && d.printers.is_empty() {
                     ui.label("");
-                    ui.label(
-                        egui::RichText::new(tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again."))
-                            .small()
-                            .color(t.text_muted),
-                    );
+                    let none = tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again.");
+                    ui.add(egui::Label::new(egui::RichText::new(none).small().color(t.text_muted)).wrap());
                     ui.end_row();
                 }
                 let copies_label = ui.label(tl!("Copies:"));
