@@ -46,10 +46,10 @@ fn malformed_root_fails_before_a_script_can_overwrite_a_file() {
         (vec!["--root"], "--root needs a directory value"),
         (vec!["--root", ""], "--root needs a directory value"),
         (vec!["--root", "--out", "escaped.png"], "--root needs a directory value"),
-        (vec!["--out", "--root"], "--root needs a directory value"),
+        (vec!["--out", "--root"], "--out needs a value and `--root` is another option; write `./--root` for a file of that name"),
         (vec!["--root", ".", "--root"], "--root may only be supplied once"),
         (vec!["--root", ".", "--root", "."], "--root may only be supplied once"),
-        (vec!["--root", ".", "--out", "--root"], "--root may only be supplied once"),
+        (vec!["--root", ".", "--out", "--root"], "--out needs a value and `--root` is another option; write `./--root` for a file of that name"),
     ] {
         // Both a valid script and a missing one: argument validation precedes script I/O.
         for script_name in ["steps.json", "missing.json"] {
