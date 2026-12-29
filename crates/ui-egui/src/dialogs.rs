@@ -1277,10 +1277,10 @@ fn dialog_duplicate_field(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pe
     widgets::radio_value(ui, &mut d.all, true, tl!("All pages"));
     let typing_to = ui
         .horizontal(|ui| {
-            widgets::radio_value(ui, &mut d.all, false, tl!("From"));
-            ui.add_enabled(!d.all, egui::DragValue::new(&mut d.from).range(1..=n));
-            ui.label(tl!("to"));
-            let typing_to = widgets::typing_into(&ui.add_enabled(!d.all, egui::DragValue::new(&mut d.to).range(1..=n)));
+            let from = widgets::radio_value(ui, &mut d.all, false, tl!("From"));
+            ui.add_enabled(!d.all, egui::DragValue::new(&mut d.from).range(1..=n)).labelled_by(from.id);
+            let to = ui.label(tl!("to"));
+            let typing_to = widgets::typing_into(&ui.add_enabled(!d.all, egui::DragValue::new(&mut d.to).range(1..=n)).labelled_by(to.id));
             ui.label(crate::i18n::fmt(tl!("of {name}"), &[("name", &n.to_string())]));
             typing_to
         })
@@ -1330,12 +1330,16 @@ fn dialog_summarize_comments(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut
     let _ = ui.add(widgets::radio(true, tl!("Comments only")));
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(tl!("Sort comments by:"));
-        craft_ui::ComboBox::from_id_salt("summary-sort").selected_text(tl!(app.summary_sort.name())).show_ui(ui, |ui| {
-            for s in pdfcraft_engine::SummarySort::ALL {
-                ui.selectable_value(&mut app.summary_sort, s, tl!(s.name()));
-            }
-        });
+        let name = ui.label(tl!("Sort comments by:"));
+        craft_ui::ComboBox::from_id_salt("summary-sort")
+            .selected_text(tl!(app.summary_sort.name()))
+            .show_ui(ui, |ui| {
+                for s in pdfcraft_engine::SummarySort::ALL {
+                    ui.selectable_value(&mut app.summary_sort, s, tl!(s.name()));
+                }
+            })
+            .response
+            .labelled_by(name.id);
     });
     ui.add_space(12.0);
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -202,11 +202,12 @@ impl Draft {
     }
 }
 
-fn row<T>(ui: &mut egui::Ui, label: &str, c: &mut Change<T>, edit: impl FnOnce(&mut egui::Ui, &mut T)) {
-    ui.add(widgets::checkbox(&mut c.apply, tl!(label)));
+/// One property: its check box, and its editor, which `edit` draws and names by the check box's id.
+fn row<T>(ui: &mut egui::Ui, label: &str, c: &mut Change<T>, edit: impl FnOnce(&mut egui::Ui, &mut T, egui::Id)) {
+    let name = ui.add(widgets::checkbox(&mut c.apply, tl!(label))).id;
     // Colour swatches contain their own grid; give every property's editor a separate
     // namespace so border and fill controls do not share widget identities.
-    ui.push_id(label, |ui| ui.add_enabled_ui(c.apply, |ui| edit(ui, &mut c.value)));
+    ui.push_id(label, |ui| ui.add_enabled_ui(c.apply, |ui| edit(ui, &mut c.value, name)));
     ui.label(if c.mixed { tl!("Mixed") } else { "" });
     ui.end_row();
 }
@@ -237,16 +238,21 @@ impl crate::PdfCraftApp {
 }
 
 fn bool_row(ui: &mut egui::Ui, label: &str, c: &mut Change<bool>) {
-    row(ui, label, c, |ui, value| {
-        craft_ui::ComboBox::from_id_salt(label).selected_text(tl!(if *value { "Yes" } else { "No" })).show_ui(ui, |ui| {
-            ui.selectable_value(value, true, tl!("Yes"));
-            ui.selectable_value(value, false, tl!("No"));
-        });
+    row(ui, label, c, |ui, value, name| {
+        craft_ui::ComboBox::from_id_salt(label)
+            .selected_text(tl!(if *value { "Yes" } else { "No" }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, true, tl!("Yes"));
+                ui.selectable_value(value, false, tl!("No"));
+            })
+            .response
+            .labelled_by(name);
     });
 }
 
-fn color(ui: &mut egui::Ui, value: &mut Option<[f64; 3]>) {
+fn color(ui: &mut egui::Ui, value: &mut Option<[f64; 3]>, name: egui::Id) {
     ui.horizontal(|ui| {
+        widgets::group_labelled_by(ui, name);
         let mut none = value.is_none();
         if ui.add(widgets::checkbox(&mut none, tl!("No color"))).changed() {
             *value = if none { None } else { Some([0.0; 3]) };
@@ -282,7 +288,7 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut Draft, t: &theme::Tokens) -> (bool
     egui::ScrollArea::vertical().max_height(430.0).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("bulk-field-properties").num_columns(3).spacing([16.0, 10.0]).show(ui, |ui| match d.tab {
             Tab::General => {
-                row(ui, "Tooltip:", &mut d.tooltip, |ui, v| {
+                row(ui, "Tooltip:", &mut d.tooltip, |ui, v, _| {
                     ui.add(egui::TextEdit::singleline(v).desired_width(280.0)).accessible_name(tl!("Tooltip"));
                 });
                 bool_row(ui, "Read Only", &mut d.read_only);
@@ -291,18 +297,22 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut Draft, t: &theme::Tokens) -> (bool
             }
             Tab::Appearance => {
                 if d.text_appearance {
-                    row(ui, "Font Size:", &mut d.font_size, |ui, v| {
-                        ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.25).suffix(" pt"));
+                    row(ui, "Font Size:", &mut d.font_size, |ui, v, name| {
+                        ui.add(egui::DragValue::new(v).range(0.0..=100.0).speed(0.25).suffix(" pt")).labelled_by(name);
                     });
                     let font_label = if d.font.apply { d.font.value.label().to_string() } else { d.font_label.clone() };
-                    row(ui, "Font:", &mut d.font, |ui, v| {
-                        craft_ui::ComboBox::from_id_salt("bulk-font").selected_text(tl!(&font_label)).show_ui(ui, |ui| {
-                            for font in FieldFont::ALL {
-                                ui.selectable_value(v, font, font.label());
-                            }
-                        });
+                    row(ui, "Font:", &mut d.font, |ui, v, name| {
+                        craft_ui::ComboBox::from_id_salt("bulk-font")
+                            .selected_text(tl!(&font_label))
+                            .show_ui(ui, |ui| {
+                                for font in FieldFont::ALL {
+                                    ui.selectable_value(v, font, font.label());
+                                }
+                            })
+                            .response
+                            .labelled_by(name);
                     });
-                    row(ui, "Text Color:", &mut d.text, |ui, v| {
+                    row(ui, "Text Color:", &mut d.text, |ui, v, _| {
                         if let Some(c) = crate::comments::swatch_grid(ui, Some(*v)) {
                             *v = c;
                         }
@@ -310,45 +320,57 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut Draft, t: &theme::Tokens) -> (bool
                 }
                 row(ui, "Border Color:", &mut d.border, color);
                 row(ui, "Fill Color:", &mut d.fill, color);
-                row(ui, "Line Thickness:", &mut d.width, |ui, v| {
-                    ui.add(egui::DragValue::new(v).range(0.0..=12.0).speed(0.25).suffix(" pt"));
+                row(ui, "Line Thickness:", &mut d.width, |ui, v, name| {
+                    ui.add(egui::DragValue::new(v).range(0.0..=12.0).speed(0.25).suffix(" pt")).labelled_by(name);
                 });
-                row(ui, "Line Style:", &mut d.style, |ui, v| {
-                    craft_ui::ComboBox::from_id_salt("bulk-style").selected_text(tl!(v.label())).show_ui(ui, |ui| {
-                        for style in BorderStyle::ALL {
-                            ui.selectable_value(v, style, tl!(style.label()));
-                        }
-                    });
+                row(ui, "Line Style:", &mut d.style, |ui, v, name| {
+                    craft_ui::ComboBox::from_id_salt("bulk-style")
+                        .selected_text(tl!(v.label()))
+                        .show_ui(ui, |ui| {
+                            for style in BorderStyle::ALL {
+                                ui.selectable_value(v, style, tl!(style.label()));
+                            }
+                        })
+                        .response
+                        .labelled_by(name);
                 });
             }
             Tab::Options => {
                 if d.text_fields || d.choice_fields {
-                    row(ui, "Alignment:", &mut d.align, |ui, v| {
+                    row(ui, "Alignment:", &mut d.align, |ui, v, name| {
                         let label = match *v {
                             1 => "Center",
                             2 => "Right",
                             _ => "Left",
                         };
-                        craft_ui::ComboBox::from_id_salt("bulk-align").selected_text(tl!(label)).show_ui(ui, |ui| {
-                            for (value, label) in [(0, "Left"), (1, "Center"), (2, "Right")] {
-                                ui.selectable_value(v, value, tl!(label));
-                            }
-                        });
+                        craft_ui::ComboBox::from_id_salt("bulk-align")
+                            .selected_text(tl!(label))
+                            .show_ui(ui, |ui| {
+                                for (value, label) in [(0, "Left"), (1, "Center"), (2, "Right")] {
+                                    ui.selectable_value(v, value, tl!(label));
+                                }
+                            })
+                            .response
+                            .labelled_by(name);
                     });
                 }
                 if d.text_fields {
                     bool_row(ui, "Multi-line", &mut d.multiline);
-                    row(ui, "Character limit:", &mut d.max_length, |ui, v| {
-                        ui.add(egui::DragValue::new(v).range(0..=1_000_000));
+                    row(ui, "Character limit:", &mut d.max_length, |ui, v, name| {
+                        ui.add(egui::DragValue::new(v).range(0..=1_000_000)).labelled_by(name);
                     });
                 }
                 if d.check_fields {
-                    row(ui, "Button Style:", &mut d.check_style, |ui, v| {
-                        craft_ui::ComboBox::from_id_salt("bulk-check-style").selected_text(tl!(v.label())).show_ui(ui, |ui| {
-                            for style in CheckStyle::ALL {
-                                ui.selectable_value(v, style, tl!(style.label()));
-                            }
-                        });
+                    row(ui, "Button Style:", &mut d.check_style, |ui, v, name| {
+                        craft_ui::ComboBox::from_id_salt("bulk-check-style")
+                            .selected_text(tl!(v.label()))
+                            .show_ui(ui, |ui| {
+                                for style in CheckStyle::ALL {
+                                    ui.selectable_value(v, style, tl!(style.label()));
+                                }
+                            })
+                            .response
+                            .labelled_by(name);
                     });
                 }
                 for (_, label, _, change) in &mut d.flags {

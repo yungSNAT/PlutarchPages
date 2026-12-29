@@ -207,7 +207,7 @@ impl PdfCraftApp {
         let modal = prompt_modal.show(ctx, |ui| {
             crate::widgets::dialog_scroll(ui, egui::Id::unique(prompt_id), false, |ui| {
                 crate::widgets::dialog_width(ui, 360.0);
-                ui.heading(tl!("This document's script is asking"));
+                let heading = ui.heading(tl!("This document's script is asking"));
                 ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
                 ui.separator();
                 match prompt {
@@ -218,14 +218,17 @@ impl PdfCraftApp {
                         if *password {
                             ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
                         }
-                        if !title.is_empty() {
-                            ui.label(title);
+                        // The box is named by the nearest of these that has words.
+                        let mut name = heading.id;
+                        for (text, always) in [(title, false), (question, true), (label, false)] {
+                            if always || !text.is_empty() {
+                                let shown = ui.label(text);
+                                if !text.trim().is_empty() {
+                                    name = shown.id;
+                                }
+                            }
                         }
-                        ui.label(question);
-                        if !label.is_empty() {
-                            ui.label(label);
-                        }
-                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096));
+                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096)).labelled_by(name);
                         if pending.focus {
                             field.request_focus();
                             pending.focus = false;

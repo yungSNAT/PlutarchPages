@@ -31,7 +31,7 @@ fn image_import_dialog_chooses_dpi_and_cancels() {
     h.state_mut().begin_image_import(vec![("scan.png".into(), png())]);
     h.state_mut().image_import.as_mut().unwrap().dpi = 144.0;
     h.run_steps(2);
-    h.get_by_label("Use custom DPI").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Use custom DPI").click();
     h.run_steps(1);
     h.get_by_label("Create").click();
     h.run_steps(3);

@@ -807,7 +807,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
     let mut fit_changed = false;
     let mut zoom_changed = false;
     ui.horizontal(|ui| {
-        ctx.label_primary(ui, tl!("Default zoom"), t);
+        let name = ctx.label_primary(ui, tl!("Default zoom"), t);
         let mut fit = app.view_defaults.fit;
         if ctx.pill_choice(ui, t, &mut fit, &[(Fit::Width, tl!("Fit to width")), (Fit::Page, tl!("Zoom to page level")), (Fit::None, tl!("Custom"))])
         {
@@ -815,7 +815,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
             fit_changed = true;
         }
         let mut percent = app.view_defaults.zoom * 100.0;
-        if ui.add(egui::DragValue::new(&mut percent).range(8.0..=6400.0).max_decimals(0).suffix("%")).changed() {
+        if ui.add(egui::DragValue::new(&mut percent).range(8.0..=6400.0).max_decimals(0).suffix("%")).labelled_by(name.id).changed() {
             (app.view_defaults.fit, app.view_defaults.zoom) = (Fit::None, percent / 100.0);
             zoom_changed = true;
         }

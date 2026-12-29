@@ -557,6 +557,7 @@ fn card(ui: &mut egui::Ui, view: &mut DocView, context: CardContext<'_>) -> Opti
                             .desired_width(f32::INFINITY)
                             .id_salt(("comment-reply", key)),
                     );
+                    let r = r.accessible_name(tl!("Add a reply"));
                     let enter = crate::comments::submit_key(ui, &r, true);
                     let ok = !view.comments.reply.trim().is_empty();
                     let post =
@@ -684,7 +685,7 @@ fn inline_editor(ui: &mut egui::Ui, t: &Tokens, view: &mut DocView, rows: usize)
         egui::TextEdit::store_state(ui.ctx(), id, egui::text_edit::TextEditState::default());
     }
     let (_, _, text) = view.comments.editing.as_mut()?;
-    let r = ui.add(crate::widgets::block(text).desired_rows(rows).desired_width(f32::INFINITY).id(id));
+    let r = ui.add(crate::widgets::block(text).desired_rows(rows).desired_width(f32::INFINITY).id(id)).accessible_name(tl!("Edit comment"));
     match view.comments.editor_focus.take() {
         Some(crate::comments::EditorFocus::Take) => r.request_focus(),
         Some(crate::comments::EditorFocus::Release) => r.surrender_focus(),

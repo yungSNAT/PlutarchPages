@@ -543,7 +543,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                         .labelled_by(label.id);
                 });
                 ui.end_row();
-                ui.label(tl!("Font size:"));
+                let name = ui.label(tl!("Font size:"));
                 ui.add_enabled_ui(on, |ui| {
                     ui.horizontal(|ui| {
                         let mut auto = look.size <= 0.0;
@@ -551,7 +551,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                             look.size = if auto { 0.0 } else { 10.0 };
                         }
                         if !auto {
-                            ui.add(egui::DragValue::new(&mut look.size).range(2.0..=144.0).suffix(" pt"));
+                            ui.add(egui::DragValue::new(&mut look.size).range(2.0..=144.0).suffix(" pt")).labelled_by(name.id);
                         }
                     });
                 });

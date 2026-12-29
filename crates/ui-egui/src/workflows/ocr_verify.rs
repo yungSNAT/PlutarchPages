@@ -1444,7 +1444,9 @@ fn pane_title(ui: &mut egui::Ui, t: &Tokens, name: &str, focused: bool) {
     ui.add_space(2.0);
     let font = theme::semibold(11.5);
     let w = ui.fonts_mut(|f| f.layout_no_wrap(name.to_owned(), font.clone(), t.text).size().x);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::hover());
+    let (rect, title) = ui.allocate_exact_size(egui::vec2(w, 14.0), egui::Sense::hover());
+    // Painted, so a screen reader would not know of it.
+    title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, name));
     ui.painter().text(rect.left_center(), egui::Align2::LEFT_CENTER, name.to_uppercase(), font, t.text_muted);
     if focused {
         let r = egui::Rect::from_min_max(rect.left_bottom() + egui::vec2(0.0, 1.0), rect.right_bottom() + egui::vec2(0.0, 2.0));

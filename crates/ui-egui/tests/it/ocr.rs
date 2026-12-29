@@ -429,6 +429,31 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
     assert!(toast.contains("one undoable step"), "{toast}");
 }
 
+/// Each pane of the OCR review screen has a title that a screen reader can read, in place of the
+/// capitals it is drawn in.
+#[test]
+fn ocr_verify_pane_titles_can_be_read() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
+        let mut app = PdfCraftApp::new();
+        app.set_option("language", "en").unwrap();
+        app.open_bytes("scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.state_mut().execute("ocr.correct"));
+    h.run_steps(3);
+    for title in ["Pages", "Recognized text", "Word", "Source page"] {
+        let node = h.query_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some(title));
+        let rect = node.unwrap_or_else(|| panic!("no text reads {title:?}")).rect();
+        let drawn = h
+            .output()
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == title.to_uppercase() && rect.expand(2.0).contains(t.pos)));
+        assert!(drawn, "{title:?} is read where it is drawn");
+    }
+}
+
 /// Ctrl+Tab moves the pane focus ring, and F8 with nothing to review is a no-op: the walk
 /// never invents a selection. The recognition is loaded directly (no models needed).
 #[test]
