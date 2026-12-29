@@ -584,7 +584,9 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Cr
         suffix = suffix.saturating_add(1);
         name = format!("{prefix}{suffix}");
     }
-    fonts_res.set(name.as_bytes().to_vec(), Object::Dict(font));
+    // Store as an indirect object, matching the other Type 3 writers so reference-based
+    // readers (such as accessibility font checks and redaction's `FontKey::Ref` path) see it.
+    fonts_res.set(name.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(font))));
     name
 }
 
