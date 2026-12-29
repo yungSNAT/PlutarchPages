@@ -10,17 +10,15 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use pdfcraft_cos::{CosError, DECODE_PARMS_KEYS, Dict, Document, ImageBudget, MAX_JBIG2_GLOBALS, Object, Stream, reachable_objects};
+use pdfcraft_cos::{DECODE_PARMS_KEYS, Dict, Document, ImageBudget, MAX_JBIG2_GLOBALS, Object, Stream};
 
 /// The references followed from `/JBIG2Globals` towards a stream, so that a ring of them ends.
 const MAX_HOPS: usize = 32;
 
-/// The objects a full save would keep, by number, as [`reachable_objects`] finds them: a reference
+/// The objects a full save would keep, by number, as [`pdfcraft_cos::reachable_objects`] finds them: a reference
 /// whose generation isn't its object's reads as null there (#1143), so it keeps nothing. Fails only
 /// when a full save couldn't number them all.
-pub(crate) fn kept(doc: &Document) -> Result<HashSet<u32>, CosError> {
-    reachable_objects(doc)
-}
+pub(crate) use pdfcraft_cos::reachable_objects as kept;
 
 /// `o`, or what references lead to from it. A ring of them ends as a reference, which is no dictionary.
 pub(crate) fn followed(doc: &Document, o: &Object) -> Arc<Object> {

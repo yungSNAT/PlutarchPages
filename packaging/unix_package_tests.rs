@@ -12,7 +12,7 @@ use crate::unix_package_flatpak::{normalize_flatpak_arch, parse_flatpak_args};
 use crate::unix_package_freebsd::{is_freebsd_elf_description, resolve_target_and_arch};
 use crate::unix_package_fs::{remove_checked_file, reset_real_dir};
 use crate::unix_package_linux::{has_format, parse_linux_args, resolve_linux_arch};
-use crate::unix_package_macos::{SignCtx, extract_json_string_field, parse_macos_args, targets_for_arch};
+use crate::unix_package_macos::{MacosMode, SignCtx, extract_json_string_field, parse_macos_args, targets_for_arch};
 use crate::unix_package_web::has_root_absolute_url;
 use std::env;
 use std::fs;
@@ -96,6 +96,19 @@ fn parses_notarytool_json_and_find_identity() {
     let ids = "  1) ABC123DEF456 \"Developer ID Application: Example Corp (TEAM123)\"\n     1 valid identities found\n";
     assert_eq!(parse_dev_id_identity(ids).as_deref(), Some("ABC123DEF456"));
     assert!(parse_dev_id_identity("0 valid identities found\n").is_none());
+}
+
+#[test]
+fn macos_build_and_package_stages_are_exclusive() {
+    assert_eq!(parse_macos_args(&[]).ok().flatten(), Some(("universal".into(), MacosMode::Full)));
+    assert_eq!(parse_macos_args(&["--skip-build".into()]).ok().flatten(), Some(("universal".into(), MacosMode::PackageOnly)));
+    for arch in ["aarch64", "x86_64"] {
+        let args = ["--arch".into(), arch.into(), "--build-only".into()];
+        assert_eq!(parse_macos_args(&args).ok().flatten(), Some((arch.into(), MacosMode::BuildOnly)));
+    }
+    for flags in [["--skip-build", "--build-only"], ["--build-only", "--skip-build"]] {
+        assert!(parse_macos_args(&flags.map(String::from)).is_err());
+    }
 }
 
 #[test]

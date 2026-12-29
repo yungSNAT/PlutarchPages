@@ -13,11 +13,6 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
-/// Seconds since 1970 → a DER time.
-fn time(secs: i64) -> sign::Time {
-    sign::Time::from_unix(secs)
-}
-
 /// The longest label `sign_document` takes (characters): a label is a few words.
 const MAX_LABEL_CHARS: usize = 200;
 
@@ -169,7 +164,8 @@ impl Automation {
         let years = a.opt_int("years")?.unwrap_or(5).clamp(1, 50) as u32;
         let now = self.session.now_secs();
         let serial = sign::keys::DigestAlg::Sha256.digest(&[name.as_bytes(), &now.to_be_bytes()])[..8].to_vec();
-        let cert = Certificate::self_signed(&dn, &key, time(now), years, &serial).map_err(failed)?;
+        // Seconds since 1970 to DER time.
+        let cert = Certificate::self_signed(&dn, &key, sign::Time::from_unix(now), years, &serial).map_err(failed)?;
         let id = DigitalId { key, certificate: cert, chain: Vec::new(), friendly_name: Some(name) };
         let p12 = sign::pkcs12::write(&id, password).map_err(failed)?;
         write_atomic(&path, &p12)?;

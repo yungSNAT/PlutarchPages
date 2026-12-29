@@ -508,10 +508,6 @@ pub(crate) fn recount(doc: &mut Document) -> Result<()> {
     Ok(())
 }
 
-fn destination(doc: &Document, page: usize) -> Result<Object> {
-    destination_at(doc, page, None, None)
-}
-
 /// A destination on `page` (0-based) at the user-space point (`left`, `top`), either of which
 /// may be left out to keep the reader's position in that direction.
 fn destination_at(doc: &Document, page: usize, left: Option<f64>, top: Option<f64>) -> Result<Object> {
@@ -675,7 +671,7 @@ pub fn set_bookmark_style(doc: &mut Document, path: &[usize], bold: Option<bool>
 
 /// Point a bookmark at `page` (0-based), replacing its destination or GoTo action.
 pub fn set_bookmark_page(doc: &mut Document, path: &[usize], page: usize) -> Result<()> {
-    let dest = destination(doc, page)?;
+    let dest = destination_at(doc, page, None, None)?;
     let (r, _) = resolve_path(doc, path)?;
     put(doc, r, b"Dest", Some(dest))?;
     put(doc, r, b"A", None) // `/Dest` and `/A` must not both be present (§12.3.3)

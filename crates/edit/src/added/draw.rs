@@ -146,7 +146,6 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             let paragraphs: Vec<usize> = all.iter().map(|(_, _, p)| *p).collect();
             for (i, (line, ..)) in all.iter().enumerate() {
                 let w = latin_width(t, line);
-                // Baseline: 0.8 em below the line top.
                 let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
                 // Justified: word spacing makes every line of a paragraph but its last fill the box.
                 let (x, tw) = placed(t, r, &paragraphs, i, w, line.matches(' ').count(), false);
@@ -326,9 +325,12 @@ mod tests {
     fn draw_covers_courier_ascii_invalid_image_shaped_error_and_char_spacing() {
         let mut doc = Document::new_empty();
         let view = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        let courier = AddedText { rect: [0.0, 0.0, 100.0, 50.0], text: "hi".into(), family: Family::Courier, ..Default::default() };
-        let (_, res) = draw(&mut doc, &Content::Text(courier), view, &Dict::new(), false).expect("courier ascii");
+        let courier = AddedText { rect: [0.0, 0.0, 100.0, 50.0], text: "hi\nnext".into(), family: Family::Courier, size: 20.0, ..Default::default() };
+        let (bytes, res) = draw(&mut doc, &Content::Text(courier), view, &Dict::new(), false).expect("courier ascii");
         assert!(res.get(b"Font").is_some());
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(" 31 Tm 0 Tw (hi) Tj"));
+        assert!(text.contains(" 7 Tm 0 Tw (next) Tj"));
 
         let bad_img = Content::Image(AddedImage::new([0.0, 0.0, 20.0, 20.0], ObjRef::new(999, 0)));
         assert!(draw(&mut doc, &bad_img, view, &Dict::new(), false).is_err());

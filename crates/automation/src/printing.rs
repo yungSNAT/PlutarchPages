@@ -44,7 +44,7 @@ fn printer_in(printers: Vec<spool::Printer>, printer: &str) -> Option<spool::Pri
 }
 
 /// An invalid-arguments error saying `m`.
-fn bad(m: impl Into<String>) -> ToolError {
+pub(super) fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
