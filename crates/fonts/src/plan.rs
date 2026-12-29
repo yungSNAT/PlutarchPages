@@ -75,7 +75,10 @@ impl TextPlan {
     /// characters already planned for an earlier word keep their code. Built without
     /// craft-fonts, the plan reports every non-WinAnsi character as a substitution.
     pub fn for_words<'a>(words: impl IntoIterator<Item = &'a str>) -> TextPlan {
-        let faces = document_faces();
+        Self::for_words_with_faces(words, &document_faces(), MAX_PLAN_GLYPHS)
+    }
+
+    fn for_words_with_faces<'a>(words: impl IntoIterator<Item = &'a str>, faces: &[&'static CraftFont], max_plan_glyphs: usize) -> TextPlan {
         let mut coverage = Coverage::default();
         let mut plan = TextPlan::default();
         for word in words {
@@ -85,7 +88,7 @@ impl TextPlan {
                 plan.words.push(Vec::new());
                 continue;
             }
-            let Some(face) = choose_face(&faces, word, &mut coverage) else {
+            let Some(face) = choose_face(faces, word, &mut coverage) else {
                 // No face for this word's script: the WinAnsi path writes '?' for what it
                 // can't encode.
                 plan.missing += word.chars().filter(|&c| win_ansi_char(c).is_none()).count();
@@ -100,8 +103,8 @@ impl TextPlan {
                     run = Some(where_.0);
                     continue;
                 }
-                if let Ok(glyph) = craft_glyph(face, ch)
-                    && plan.planned_glyphs() < MAX_PLAN_GLYPHS
+                if plan.planned_glyphs() < max_plan_glyphs
+                    && let Ok(glyph) = craft_glyph(face, ch)
                     && let Some((fi, code)) = plan.add_glyph(face, ch, glyph)
                 {
                     plan.index.insert(ch, (fi, code));
@@ -334,5 +337,13 @@ mod tests {
         // The emoji has no glyph in any bundled face; the kana/kanji do.
         assert_eq!(plan.missing(), 1);
         assert_eq!(plan.encoding(0).len(), 4, "the emoji still has an encoding: the font's ?");
+    }
+
+    #[test]
+    fn plan_stops_outlining_at_exact_max_plan_glyphs() {
+        static INTER: CraftFont = CraftFont { family: "Inter", style: "Regular", scripts: &["Grek"], bytes: crate::INTER_REGULAR };
+        let plan = TextPlan::for_words_with_faces(["αβγ"], &[&INTER], 2);
+        assert_eq!(plan.index.len(), 2);
+        assert_eq!(plan.missing(), 1);
     }
 }

@@ -218,9 +218,7 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
             let mut items = items.clone();
-            let at = (0..items.len())
-                .step_by(2)
-                .find(|&i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "datasets") && i + 1 < items.len());
+            let at = packet_index(&items, "datasets");
             match at {
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
@@ -274,6 +272,22 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
     Ok(report)
 }
 
+/// Index of the packet `name`'s entry in an `/XFA` array, when a stream can follow it (matching
+/// `packets::read_packets`, which steps by 1 over bare unnamed streams and by 2 over
+/// `(name, stream)` pairs).
+pub(super) fn packet_index(items: &[Object], name: &str) -> Option<usize> {
+    // The item before was a name, so this one is its stream.
+    let mut named = false;
+    for (i, (item, _)) in items.iter().zip(items.iter().skip(1)).enumerate() {
+        let label = item.as_string().filter(|_| !named).map(PdfString::to_text);
+        if label.as_deref() == Some(name) {
+            return Some(i);
+        }
+        named = label.is_some();
+    }
+    None
+}
+
 /// The datasets stream's object reference in `doc` (the `datasets` item in the `/XFA` array, or
 /// the single `/XFA` stream), when `doc` has one.
 pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
@@ -282,12 +296,7 @@ pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
     let acro = catalog.as_dict()?.get(b"AcroForm").map(|a| doc.resolve(a))?;
     let xfa = acro.as_dict()?.get(b"XFA")?;
     match &*doc.resolve(xfa) {
-        Object::Array(items) => {
-            let at = (0..items.len())
-                .step_by(2)
-                .find(|&i| items.get(i).and_then(|n| n.as_string()).is_some_and(|s| s.to_text() == "datasets") && i + 1 < items.len())?;
-            items.get(at + 1)?.as_ref()
-        }
+        Object::Array(items) => items.get(packet_index(items, "datasets")? + 1)?.as_ref(),
         Object::Stream(_) => xfa.as_ref(),
         _ => None,
     }
@@ -380,5 +389,16 @@ mod cov_tests {
         doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af3))).unwrap();
         let r3 = rewrite(&mut doc, &ops, None).unwrap();
         assert!(!r3.written && !r3.warnings.is_empty());
+
+        // 4. packet_index rejects an odd trailing name, skips a name in a stream slot and steps
+        // over an unnamed stream.
+        let dummy = doc.add(Object::Dict(Dict::new()));
+        let name = |n: &str| Object::String(PdfString::text(n));
+        let index = |items: &[Object]| super::packet_index(items, "datasets");
+        assert_eq!(index(&[name("datasets")]), None);
+        assert_eq!(index(&[name("preamble"), Object::Ref(dummy), name("datasets")]), None);
+        assert_eq!(index(&[name("preamble"), name("datasets"), Object::Ref(dummy)]), None);
+        assert_eq!(index(&[name("preamble"), Object::Ref(dummy), name("datasets"), Object::Ref(ds)]), Some(2));
+        assert_eq!(index(&[Object::Ref(dummy), name("datasets"), Object::Ref(ds)]), Some(1));
     }
 }

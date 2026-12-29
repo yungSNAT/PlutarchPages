@@ -147,11 +147,12 @@ impl PageSetup {
 
 /// An address safe to write as a link annotation: http, https or mailto, printable ASCII only.
 pub(crate) fn safe_uri(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    url.len() <= MAX_URI
-        && url.chars().all(|c| c.is_ascii_graphic())
-        && (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
-        && url.len() > "mailto:".len()
+    let bytes = url.as_bytes();
+    if bytes.len() > MAX_URI || !bytes.iter().all(u8::is_ascii_graphic) {
+        return false;
+    }
+    let has_prefix = |p: &[u8]| bytes.len() > p.len() && bytes[..p.len()].eq_ignore_ascii_case(p);
+    has_prefix(b"https://") || has_prefix(b"http://") || has_prefix(b"mailto:")
 }
 
 /// Lay `blocks` out on pages and return the new document, titled `title`, and how many characters

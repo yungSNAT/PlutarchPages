@@ -19,6 +19,30 @@ pub enum Range {
     Pages(usize, usize),
 }
 
+impl Range {
+    /// The choices of every page and of the current one.
+    pub(crate) fn all_or_current(&mut self, ui: &mut egui::Ui, current: usize) {
+        widgets::radio_value(ui, self, Range::All, tl!("All"));
+        widgets::radio_value(ui, self, Range::Current, crate::i18n::fmt(tl!("Current page ({n})"), &[("n", &(current + 1).to_string())]));
+    }
+
+    /// The choice of a run of pages, of the `count` there are. Editing either end chooses it.
+    pub(crate) fn run_of_pages(&mut self, ui: &mut egui::Ui, count: usize) {
+        let last = count.max(1);
+        let (on, (mut a, mut b)) = match *self {
+            Range::Pages(a, b) => (true, (a, b)),
+            _ => (false, (1, last)),
+        };
+        let from = ui.add(widgets::radio(on, tl!("From")));
+        let first_page = ui.add(egui::DragValue::new(&mut a).range(1..=last)).labelled_by(from.id);
+        let to = ui.label(tl!("to"));
+        let last_page = ui.add(egui::DragValue::new(&mut b).range(1..=last)).labelled_by(to.id);
+        if from.clicked() || first_page.changed() || last_page.changed() {
+            *self = Range::Pages(a.min(b), b.max(a));
+        }
+    }
+}
+
 /// Dialog state. Margins are kept in physical points (1/72 in): left, bottom, right, top. A page with
 /// `/UserUnit` counts each user-space unit as that many points, so they are converted per page.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,30 +197,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                 ui.end_row();
                 ui.label(tl!("Pages"));
                 ui.vertical(|ui| {
-                    widgets::radio_value(ui, &mut d.range, Range::All, tl!("All"));
-                    widgets::radio_value(
-                        ui,
-                        &mut d.range,
-                        Range::Current,
-                        crate::i18n::fmt(tl!("Current page ({n})"), &[("n", &(current + 1).to_string())]),
-                    );
-                    let (mut a, mut b) = match d.range {
-                        Range::Pages(a, b) => (a, b),
-                        _ => (1, count),
-                    };
-                    ui.horizontal(|ui| {
-                        let on = matches!(d.range, Range::Pages(..));
-                        let from = ui.add(widgets::radio(on, tl!("From")));
-                        if from.clicked() {
-                            d.range = Range::Pages(a, b);
-                        }
-                        let ra = ui.add(egui::DragValue::new(&mut a).range(1..=count)).labelled_by(from.id);
-                        let to = ui.label(tl!("to"));
-                        let rb = ui.add(egui::DragValue::new(&mut b).range(1..=count)).labelled_by(to.id);
-                        if ra.changed() || rb.changed() {
-                            d.range = Range::Pages(a.min(b), b.max(a));
-                        }
-                    });
+                    d.range.all_or_current(ui, current);
+                    ui.horizontal(|ui| d.range.run_of_pages(ui, count));
                 });
                 ui.end_row();
             });

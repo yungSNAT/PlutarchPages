@@ -104,8 +104,24 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if (font.glyf().is_err() && font.cff().is_err()) || font.head().is_err() || font.hhea().is_err() || font.hmtx().is_err() {
         return Err("the selected font has no usable TrueType/CFF outlines and metrics".into());
     }
-    if font.os2().is_ok_and(|t| t.fs_type() & (0x0002 | 0x0004 | 0x0200) != 0) {
-        return Err("this font's embedding permissions prohibit editable outline embedding".into());
+    // Restricted (0x0002) | preview/print-only (0x0004) | bitmap-only (0x0200).
+    const DISALLOWED_FS_TYPE: u16 = 0x0206;
+    // `fsType` is at offset 8 in every version of the table. It is read from there because the typed
+    // table needs fields that Apple's original 68-byte version doesn't have.
+    const FS_TYPE: usize = 8;
+    let os2 = skrifa::Tag::new(b"OS/2");
+    let os2_count = font.table_directory().table_records().iter().filter(|record| record.tag() == os2).count();
+    if os2_count > 1 {
+        return Err("this font has duplicate OS/2 embedding permissions tables".into());
+    }
+    if os2_count == 1 {
+        match font.table_data(os2).and_then(|table| table.read_at::<u16>(FS_TYPE).ok()) {
+            Some(fs_type) if fs_type & DISALLOWED_FS_TYPE != 0 => {
+                return Err("this font's embedding permissions prohibit editable outline embedding".into());
+            }
+            Some(_) => {}
+            None => return Err("this font's OS/2 embedding permissions table cannot be read".into()),
+        }
     }
     let m = font.metrics(Size::unscaled(), LocationRef::default());
     if m.units_per_em == 0 || font.charmap().mappings().next().is_none() {
@@ -514,5 +530,51 @@ mod tests {
             assert_eq!(m.cid(code), u32::from(glyph), "cid {cid_code} PCGlyphs mapping");
             assert!((m.width(code) - width / 1000.0).abs() < 1e-8, "cid {cid_code} width");
         }
+    }
+
+    #[test]
+    fn validate_fails_closed_on_unreadable_os2_but_allows_missing_os2() {
+        let base = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+        assert!(validate(base).is_ok());
+
+        let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+        let os2_entry = (0..num_tables).map(|i| 12 + i * 16).find(|&off| &base[off..off + 4] == b"OS/2").expect("OS/2 table");
+
+        // Each prohibited fsType bit (restricted, preview-and-print, bitmap-only) is refused.
+        let os2_offset = u32::from_be_bytes([base[os2_entry + 8], base[os2_entry + 9], base[os2_entry + 10], base[os2_entry + 11]]) as usize;
+        for flag in [0x0002u16, 0x0004, 0x0200] {
+            let mut restricted = base.to_vec();
+            restricted[os2_offset + 8..os2_offset + 10].copy_from_slice(&flag.to_be_bytes());
+            assert!(validate(&restricted).is_err_and(|e| e.contains("prohibit")), "flag={flag:#06x}");
+        }
+
+        // A table long enough for fsType is read, Apple's original 68-byte one included, and its bits
+        // are honoured; a shorter one is unreadable rather than missing -> refused.
+        for (len, readable) in [(68u32, true), (10, true), (9, false), (4, false), (0, false)] {
+            let mut short = base.to_vec();
+            short[os2_entry + 12..os2_entry + 16].copy_from_slice(&len.to_be_bytes());
+            let outcome = validate(&short);
+            assert_eq!(outcome.is_ok(), readable, "len={len}: {outcome:?}");
+            assert!(readable || outcome.is_err_and(|e| e.contains("cannot be read")), "len={len}");
+            short[os2_offset + 8..os2_offset + 10].copy_from_slice(&2u16.to_be_bytes());
+            let restricted = if readable { "prohibit" } else { "cannot be read" };
+            assert!(validate(&short).is_err_and(|e| e.contains(restricted)), "len={len}");
+        }
+
+        // So is one the directory lists but places past the end of the file.
+        let mut outside = base.to_vec();
+        outside[os2_entry + 8..os2_entry + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(validate(&outside).is_err_and(|e| e.contains("cannot be read")));
+
+        // Renaming the OS/2 table tag makes OS/2 genuinely missing -> still permitted.
+        let mut missing = base.to_vec();
+        missing[os2_entry..os2_entry + 4].copy_from_slice(b"XXXX");
+        assert!(validate(&missing).is_ok());
+
+        // A second OS/2 table record in the directory is refused rather than trusting the first.
+        let mut dup = base.to_vec();
+        let other = (0..num_tables).map(|i| 12 + i * 16).find(|&off| off != os2_entry).expect("another table");
+        dup[other..other + 4].copy_from_slice(b"OS/2");
+        assert!(validate(&dup).is_err_and(|e| e.contains("duplicate OS/2")));
     }
 }
