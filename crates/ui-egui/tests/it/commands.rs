@@ -1,6 +1,7 @@
 //! The command registry drives menus, shortcuts and the palette: every registered command must
 //! be implemented, disabled commands must say why, and every surface must reach the same action.
 
+use crate::dropdowns::{choose, dropdowns, try_dropdowns};
 use crate::support;
 
 use egui::accesskit::Role;
@@ -1178,4 +1179,42 @@ fn every_control_beyond_the_commands_has_a_name() {
         faults.extend(names.iter().filter(|name| !found.iter().any(|f| f == *name)).map(|name| format!("{surface}: nothing is named {name:?}")));
     }
     assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// In those, every dropdown takes another choice and shows it.
+#[test]
+fn every_dropdown_beyond_the_commands_takes_a_choice() {
+    let (mut tried, mut faults) = (0, Vec::new());
+    for (surface, open, _) in SURFACES {
+        let mut h = names_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec());
+        let behind = dropdowns(&h);
+        open(&mut h);
+        h.run_ok();
+        // A property shared by several fields can only be chosen once its check box is ticked.
+        let waiting = h.query_all_by(|n| n.role() == Role::ComboBox && n.is_disabled()).filter_map(|n| n.accesskit_node().label());
+        for name in waiting.collect::<Vec<_>>() {
+            if let Some(tick) = h.query_by_role_and_label(Role::CheckBox, &name) {
+                tick.click();
+            }
+            h.run_ok();
+        }
+        let (shown, wrong) = try_dropdowns(&mut h, &behind);
+        tried += shown.len();
+        faults.extend(wrong.into_iter().map(|fault| format!("{surface}: {fault}")));
+    }
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+    assert!(tried > 60, "only {tried} dropdowns");
+}
+
+/// The list beside a new stamp's category fills in one already in use.
+#[test]
+fn a_new_stamp_takes_a_category_in_use() {
+    let mut h = names_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec());
+    let (_, open, _) = SURFACES.iter().find(|(surface, ..)| *surface == "Create Custom Stamp").expect("a surface");
+    open(&mut h);
+    let used = std::mem::replace(&mut h.state_mut().stamp_draft.category, "Another".into());
+    h.run_ok();
+    let list = h.get_by_role_and_label(Role::ComboBox, "All Categories").accesskit_node().id().into();
+    assert_eq!(choose(&mut h, list, |_| true).as_deref(), Some(used.as_str()));
+    assert_eq!(h.state().stamp_draft.category, used);
 }
