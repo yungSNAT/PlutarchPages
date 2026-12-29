@@ -166,8 +166,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// The tab a close question about document `id` is about: the active one when it shows `id`
-    /// (in split view two tabs can), else the document's first.
+    /// The tab a question about document `id` (a close, a script's) is about: the active one when it
+    /// shows `id` (in split view two tabs can), else the document's first.
     pub(crate) fn asking_tab(&self, id: pdfcraft_engine::DocId) -> Option<usize> {
         self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id))
     }
