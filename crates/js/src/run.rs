@@ -32,7 +32,9 @@ const MAX_ARROW_FUNCTIONS: usize = 256;
 /// Bound active chains, rather than the total operators in independent statements.
 const MAX_RIGHT_ASSOCIATIVE_OPERATORS: usize = 4096;
 
-/// The script thread's stack.
+/// Boa recursively parses and compiles nested expressions. The script thread reserves
+/// a large stack, committed as it is used. Nesting limits bound brackets and prefix
+/// operators, and the script byte limit bounds other recursive constructs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const SCRIPT_STACK: usize = 1 << 30;
 
@@ -238,7 +240,9 @@ fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldSta
 /// Drop the host's field snapshot once a job is over, keeping the rest of the retained host.
 pub(crate) fn release_fields(ctx: &Context) {
     if let Ok(h) = host(ctx) {
-        h.borrow_mut().fields = Arc::new(Vec::new());
+        let mut h = h.borrow_mut();
+        h.fields = Arc::new(Vec::new());
+        h.field_index = crate::host::FieldIndex::default();
     }
 }
 
@@ -273,9 +277,11 @@ pub(crate) fn run_in_context(
     let field_keys =
         cached_keys.unwrap_or_else(|| fields.iter().map(|f| crate::host::field_cache_key(&f.name, f.object_id, f.instance_id)).collect());
     objects.retain(|key, _| field_keys.contains(key));
+    let field_index = crate::host::FieldIndex::build(&fields);
     ctx.insert_data(RefCell::new(Host {
         event_name: event.name.clone(),
         fields,
+        field_index,
         icons,
         objects,
         field_keys,

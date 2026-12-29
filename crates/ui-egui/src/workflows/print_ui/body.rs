@@ -39,7 +39,7 @@ fn driver_options_header(ui: &mut egui::Ui, show: &mut bool, can_reset: bool) ->
 /// Only choices away from the printer's defaults are kept, and sent with the job.
 fn driver_options_panel(ui: &mut egui::Ui, d: &mut PrintDraft, t: &Tokens) {
     let PrintDraft { driver_options: Some((_, options)), driver_choices: choices, show_driver_options: show, .. } = d else { return };
-    egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+    t.note_frame(10).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let (_, reset) = driver_options_header(ui, show, !choices.is_empty());
         if reset.clicked() {
@@ -120,7 +120,7 @@ fn printer_picker(ui: &mut egui::Ui, d: &mut PrintDraft) -> egui::Response {
     let height = 420.0_f32.min(screen.height() * 0.6);
     let response = craft_ui::ComboBox::from_id_salt("printer")
         .selected_text(&shown)
-        .width(260.0)
+        .width(if widgets::dialog_fits(ui.ctx(), 470.0) { 260.0 } else { 220.0 })
         .truncate()
         .height(height)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -198,7 +198,7 @@ pub(crate) fn body(
     labels: &[String],
     thumb: &mut dyn FnMut(usize) -> Option<egui::TextureId>,
 ) -> (bool, bool) {
-    ui.set_width(820.0);
+    crate::widgets::dialog_width(ui, 820.0);
     ui.label(egui::RichText::new(tl!("Print")).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     let settings = d.settings(sizes.len(), labels);
@@ -221,10 +221,10 @@ pub(crate) fn body(
     // offers less, which would size this area by the dialog shown before. `auto_shrink` still
     // shrinks it to contents that fit.
     egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-    ui.horizontal_top(|ui| {
+    crate::widgets::dialog_columns(ui, 820.0, |ui| {
         // Settings.
         ui.vertical(|ui| {
-            ui.set_width(470.0);
+            crate::widgets::dialog_width(ui, 470.0);
             egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
@@ -314,10 +314,15 @@ pub(crate) fn body(
                 let before = d.paper;
                 let mut paper_clicked = false;
                 let detecting = d.papers_loading();
+                // Room for the buttons beside it in a narrow window, where the list itself says that
+                // the papers are still being read.
+                let wide = crate::widgets::dialog_fits(ui.ctx(), 470.0);
                 ui.horizontal(|ui| {
                     // A standard size's name is translated; a custom paper keeps the name it was given.
-                    let shown = if d.paper_is_custom() { d.paper_name().to_string() } else { tl!(&d.paper_name()).to_string() };
-                    craft_ui::ComboBox::from_id_salt("paper").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                    let shown = if detecting && !wide {
+                        tl!("Detecting…").to_string()
+                    } else if d.paper_is_custom() { d.paper_name().to_string() } else { tl!(&d.paper_name()).to_string() };
+                    craft_ui::ComboBox::from_id_salt("paper").selected_text(shown).width(if wide { 180.0 } else { 130.0 }).truncate().show_ui(ui, |ui| {
                         if detecting {
                             ui.add_enabled(false, egui::Label::new(tl!("Detecting paper…")));
                         }
@@ -338,7 +343,7 @@ pub(crate) fn body(
                     })
                     .response
                     .labelled_by(paper_label.id);
-                    if detecting {
+                    if detecting && wide {
                         ui.label(egui::RichText::new(tl!("Detecting…")).small().color(t.text_muted));
                     }
                     if ui.button(tl!("Custom…")).on_hover_text(tl!("Add a paper size of your own to the list")).clicked() {
@@ -661,7 +666,7 @@ pub(crate) fn body(
         ui.vertical(|ui| {
             ui.set_width(PREVIEW_W);
             let (area, _) = ui.allocate_exact_size(vec2(PREVIEW_W, PREVIEW_H), egui::Sense::hover());
-            ui.painter().rect_filled(area, 6.0, t.hover);
+            ui.painter().rect_filled(area, 6.0, t.pasteboard);
             match (&settings, sheets.get(d.sheet)) {
                 (Err(e), _) => {
                     ui.put(area.shrink(16.0), egui::Label::new(egui::RichText::new(tl!(e)).color(t.text_muted)).wrap());
@@ -703,8 +708,8 @@ pub(crate) fn body(
                             None => {
                                 painter.add(egui::Shape::convex_polygon(
                                     corners.to_vec(),
-                                    Color32::from_gray(245),
-                                    Stroke::new(0.5, Color32::from_gray(180)),
+                                    Color32::WHITE,
+                                    Stroke::new(0.5, crate::theme::SILVER),
                                 ));
                                 let c = corners.iter().fold(vec2(0.0, 0.0), |a, p| a + p.to_vec2()) / 4.0;
                                 painter.text(
@@ -712,7 +717,7 @@ pub(crate) fn body(
                                     egui::Align2::CENTER_CENTER,
                                     (pl.page + 1).to_string(),
                                     theme::regular(11.0),
-                                    Color32::from_gray(120),
+                                    crate::theme::SLATE,
                                 );
                             }
                         }
@@ -733,7 +738,7 @@ pub(crate) fn body(
             }
             ui.horizontal(|ui| {
                 let n = sheets.len();
-                if ui.add_enabled(d.sheet > 0, egui::Button::new("‹")).on_hover_text(tl!("Previous sheet")).clicked() {
+                if ui.add_enabled(d.sheet > 0, egui::Button::new("‹")).accessible_name(tl!("Previous sheet")).on_hover_text(tl!("Previous sheet")).clicked() {
                     d.sheet -= 1;
                 }
                 ui.label(if n == 0 {
@@ -741,7 +746,7 @@ pub(crate) fn body(
                 } else {
                     crate::i18n::fmt(tl!("Sheet {s} of {n}"), &[("s", &(d.sheet + 1).to_string()), ("n", &n.to_string())])
                 });
-                if ui.add_enabled(d.sheet + 1 < n, egui::Button::new("›")).on_hover_text(tl!("Next sheet")).clicked() {
+                if ui.add_enabled(d.sheet + 1 < n, egui::Button::new("›")).accessible_name(tl!("Next sheet")).on_hover_text(tl!("Next sheet")).clicked() {
                     d.sheet += 1;
                 }
             });

@@ -71,13 +71,7 @@ pub(super) fn jpeg_info(data: &[u8]) -> Option<(u32, u32, u8, bool)> {
     None
 }
 
-/// Format a number for content streams.
-pub(super) fn n(v: f64) -> String {
-    let v = if v.is_finite() { v } else { 0.0 };
-    let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
-}
+pub(super) use pdfcraft_fonts::content_number as n;
 
 pub(super) fn rgb(c: [f64; 3]) -> String {
     format!("{} {} {}", n(c[0]), n(c[1]), n(c[2]))

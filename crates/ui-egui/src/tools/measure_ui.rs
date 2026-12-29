@@ -562,26 +562,44 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
                 None => state.error = Some(tl!("Enter a scale such as 1:50.").into()),
             }
         }
-        craft_ui::ComboBox::from_id_salt("measure-common-scales").selected_text(tl!("Common scales")).width(20.0).show_ui(ui, |ui| {
-            for n in RATIOS {
-                if ui.selectable_label(state.ratio_text == format_ratio(n), format_ratio(n)).clicked() {
-                    chosen = Some(n);
+        craft_ui::ComboBox::from_id_salt("measure-common-scales")
+            .selected_text(tl!("Common scales"))
+            .width(20.0)
+            .show_ui(ui, |ui| {
+                for n in RATIOS {
+                    if ui.selectable_label(state.ratio_text == format_ratio(n), format_ratio(n)).clicked() {
+                        chosen = Some(n);
+                    }
                 }
-            }
-        });
+            })
+            .response
+            .accessible_name(tl!("Common scales"));
     });
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut state.drawing_points).range(0.000001..=1e9));
+        ui.add(egui::DragValue::new(&mut state.drawing_points).range(0.000001..=1e9)).accessible_name(format!(
+            "{}: {}",
+            tl!("Page"),
+            tl!("Distance")
+        ));
         let page_unit = page_unit_of(state.page_unit, &state.unit, units);
-        craft_ui::ComboBox::from_id_salt("measure-page-unit").selected_text(page_unit.label()).width(44.0).show_ui(ui, |ui| {
-            for u in PageUnit::ALL {
-                if ui.selectable_label(u == page_unit, u.label()).clicked() {
-                    state.page_unit = Some(u);
+        craft_ui::ComboBox::from_id_salt("measure-page-unit")
+            .selected_text(page_unit.label())
+            .width(44.0)
+            .show_ui(ui, |ui| {
+                for u in PageUnit::ALL {
+                    if ui.selectable_label(u == page_unit, u.label()).clicked() {
+                        state.page_unit = Some(u);
+                    }
                 }
-            }
-        });
+            })
+            .response
+            .accessible_name(format!("{}: {}", tl!("Page"), tl!("Unit")));
         ui.label("=");
-        ui.add(egui::DragValue::new(&mut state.real_distance).range(0.000001..=1e12));
+        ui.add(egui::DragValue::new(&mut state.real_distance).range(0.000001..=1e12)).accessible_name(format!(
+            "{} ({})",
+            tl!("Distance"),
+            state.unit
+        ));
     });
     ui.horizontal(|ui| {
         let unit = ui.label(tl!("Unit"));
@@ -610,7 +628,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
     });
     let apply = ui.add_enabled(doc.allows_annotation(), egui::Button::new(tl!("Apply scale"))).clicked();
     if let Some(error) = &state.error {
-        ui.colored_label(t.danger, error);
+        crate::widgets::problem(ui, error, 13.0);
     }
     ui.separator();
     let mut select = None;
@@ -633,7 +651,7 @@ fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens) {
             });
         }
         Some(Err(e)) => {
-            ui.colored_label(t.danger, e);
+            crate::widgets::problem(ui, e, 13.0);
         }
     }
     let export = ui.button(tl!("Export measurements as CSV")).clicked();
@@ -989,5 +1007,27 @@ mod tests {
             assert!(!set_ratio(&mut state, n));
         }
         assert_eq!((state.drawing_points, state.real_distance, state.unit.clone(), state.page_unit), before);
+    }
+
+    #[test]
+    fn panel_shows_a_measurement_listing_error() {
+        let mut app = PdfCraftApp::new();
+        let bytes = lined_pdf(1);
+        let id = app.session.open("measure.pdf", None, bytes.into(), None).expect("open");
+        let generation = app.session.get(id).expect("doc").edit_generation();
+        let info = app.session.get(id).expect("doc").info.clone();
+        app.views.push(crate::canvas::DocView::new(id, &info, crate::canvas::ViewDefaults::default()));
+        app.active = Some(0);
+        app.views[0].measure.listing = Some((generation, Err("broken measurements".into())));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(320.0, 500.0)).with_accessibility_check(false).build_ui_state(
+            |ui, app: &mut PdfCraftApp| {
+                egui_extras::install_image_loaders(ui.ctx());
+                let t = Tokens::get(ui.ctx());
+                panel(app, ui, &t);
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(egui_kittest::kittest::Queryable::query_by_label_contains(&h, "broken measurements").is_some());
     }
 }

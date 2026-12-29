@@ -1,5 +1,8 @@
 //! The crate's integration tests, linked into one test binary.
 
+use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest};
+use std::sync::Arc;
+
 mod cid_cff_unusable_font_dict;
 mod cid_fallback_query;
 mod euro_width;
@@ -26,3 +29,14 @@ mod tiling_cell_placement;
 mod type3_text_clip;
 mod widgets_above_annotations;
 mod zero_area_fill_clip;
+
+fn pixels(bytes: Vec<u8>) -> Vec<u8> {
+    let mut renderer = PageRenderer::new(Arc::new(bytes), RenderConfig::default());
+    let image = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(image.error.is_none(), "{:?}", image.error);
+    image.rgba.to_vec()
+}
+
+fn inked(rgba: &[u8]) -> usize {
+    rgba.chunks(4).filter(|p| p.first().is_some_and(|r| *r < 128)).count()
+}

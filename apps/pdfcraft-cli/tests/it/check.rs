@@ -144,3 +144,90 @@ fn a_file_name_cannot_forge_a_stderr_record() {
     assert_eq!(records.len(), 1, "{stderr}");
     assert!(records[0].contains("bad\\n[9] ok forged.pdf"), "{stderr}");
 }
+
+#[test]
+fn check_fail_on_error_exits_nonzero_after_writing_json() {
+    let dir = Workdir::new("fail-on-error");
+    let report = dir.0.join("report.json");
+    let input = dir.0.join("input");
+
+    // All valid PDFs succeed with `--fail-on-error`.
+    let out = Command::new(BIN)
+        .arg("check")
+        .arg(&input)
+        .args(["--dpi", "36", "--timeout", "5", "--fail-on-error", "--json"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let ok_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(ok_results.len(), 2);
+
+    // Add a corrupt PDF: default still exits 0, `--fail-on-error` exits 1 after writing all 3 records.
+    std::fs::write(input.join("corrupt.pdf"), b"not a pdf").unwrap();
+    let out_default = Command::new(BIN).arg("check").arg(&input).args(["--dpi", "36", "--timeout", "5", "--json"]).arg(&report).output().unwrap();
+    assert!(out_default.status.success(), "{}", String::from_utf8_lossy(&out_default.stderr));
+    let def_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+    assert_eq!(def_results.len(), 3);
+
+    let fail_report = dir.0.join("report-fail.json");
+    let out_fail = Command::new(BIN)
+        .arg("check")
+        .arg(&input)
+        .args(["--dpi", "36", "--timeout", "5", "--fail-on-error", "--json"])
+        .arg(&fail_report)
+        .output()
+        .unwrap();
+    assert_eq!(out_fail.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out_fail.stderr);
+    assert!(stderr.contains("check: 1 of 3 file(s) failed"), "{stderr}");
+    let fail_results: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&fail_report).unwrap()).unwrap();
+    assert_eq!(fail_results.len(), 3);
+    assert!(fail_results.iter().any(|r| r["status"].as_str().is_some_and(|s| s.starts_with("open-error"))), "{fail_results:?}");
+}
+
+/// `check --json` for `target`, run in `dir`.
+fn check_to(dir: &Workdir, target: &Path) -> std::process::Output {
+    let out = Command::new(BIN).arg("check").arg(dir.0.join("input/a.pdf")).arg("--json").arg(target).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    out
+}
+
+fn assert_one_ok(report: &[u8]) {
+    let results: Vec<serde_json::Value> = serde_json::from_slice(report).unwrap();
+    assert!(matches!(results.as_slice(), [one] if one["status"] == "ok"), "{results:?}");
+}
+
+/// A regular file at the report's name is replaced by a finished one, so another name for the old
+/// file keeps the old contents.
+#[test]
+fn a_report_replaces_a_regular_file_whole() {
+    let dir = Workdir::new("report-regular");
+    let (report, other) = (dir.0.join("report.json"), dir.0.join("other-name.json"));
+    std::fs::write(&report, "old").unwrap();
+    std::fs::hard_link(&report, &other).unwrap();
+    check_to(&dir, &report);
+    assert_one_ok(&std::fs::read(&report).unwrap());
+    assert_eq!(std::fs::read(&other).unwrap(), b"old");
+}
+
+/// A symbolic link is written through, not replaced by a file.
+#[cfg(unix)]
+#[test]
+fn a_report_is_written_through_a_symbolic_link() {
+    let dir = Workdir::new("report-link");
+    let (link, target) = (dir.0.join("link.json"), dir.0.join("target.json"));
+    std::fs::write(&target, "old").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    check_to(&dir, &link);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_one_ok(&std::fs::read(&target).unwrap());
+}
+
+/// `--json /dev/stdout` (which names this) reaches the pipe or terminal behind it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_can_go_to_standard_output() {
+    let dir = Workdir::new("report-stdout");
+    assert_one_ok(&check_to(&dir, Path::new("/proc/self/fd/1")).stdout);
+}

@@ -37,7 +37,7 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
     let cat = category(&d.format);
     let mut picked = cat;
     ui.horizontal(|ui| {
-        ui.label(tl!("Select format category:"));
+        let name = ui.label(tl!("Select format category:"));
         craft_ui::ComboBox::from_id_salt("format-cat")
             .selected_text(tl!(match cat {
                 Category::None => "None",
@@ -58,7 +58,9 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
                 ] {
                     ui.selectable_value(&mut picked, c, l);
                 }
-            });
+            })
+            .response
+            .labelled_by(name.id);
     });
     if picked != cat {
         d.format = match picked {
@@ -86,17 +88,21 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
         }
         Format::Number { decimals, sep, neg, currency, prepend } => {
             egui::Grid::new("fmt-number").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(tl!("Decimal places:"));
-                ui.add(egui::DragValue::new(decimals).range(0..=10));
+                let name = ui.label(tl!("Decimal places:"));
+                ui.add(egui::DragValue::new(decimals).range(0..=10)).labelled_by(name.id);
                 ui.end_row();
-                ui.label(tl!("Separator style:"));
-                craft_ui::ComboBox::from_id_salt("fmt-sep").selected_text(SEPARATORS[(*sep).min(4) as usize]).show_ui(ui, |ui| {
-                    for (i, s) in SEPARATORS.iter().enumerate() {
-                        ui.selectable_value(sep, i as u8, *s);
-                    }
-                });
+                let name = ui.label(tl!("Separator style:"));
+                craft_ui::ComboBox::from_id_salt("fmt-sep")
+                    .selected_text(SEPARATORS[(*sep).min(4) as usize])
+                    .show_ui(ui, |ui| {
+                        for (i, s) in SEPARATORS.iter().enumerate() {
+                            ui.selectable_value(sep, i as u8, *s);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 ui.end_row();
-                ui.label(tl!("Currency symbol:"));
+                let name = ui.label(tl!("Currency symbol:"));
                 ui.horizontal(|ui| {
                     craft_ui::ComboBox::from_id_salt("fmt-cur")
                         .selected_text(if currency.is_empty() { tl!("None") } else { currency.as_str() })
@@ -105,30 +111,40 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
                             for c in ["", "$", "€", "£", "¥", "CHF "] {
                                 ui.selectable_value(currency, c.to_string(), if c.is_empty() { tl!("None") } else { c });
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(name.id);
                     ui.add(widgets::checkbox(prepend, tl!("Before the number")));
                 });
                 ui.end_row();
-                ui.label(tl!("Negative number style:"));
-                craft_ui::ComboBox::from_id_salt("fmt-neg").selected_text(NEGATIVES[(*neg).min(3) as usize]).show_ui(ui, |ui| {
-                    for (i, s) in NEGATIVES.iter().enumerate() {
-                        ui.selectable_value(neg, i as u8, *s);
-                    }
-                });
+                let name = ui.label(tl!("Negative number style:"));
+                craft_ui::ComboBox::from_id_salt("fmt-neg")
+                    .selected_text(NEGATIVES[(*neg).min(3) as usize])
+                    .show_ui(ui, |ui| {
+                        for (i, s) in NEGATIVES.iter().enumerate() {
+                            ui.selectable_value(neg, i as u8, *s);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 ui.end_row();
             });
         }
         Format::Percent { decimals, sep } => {
             egui::Grid::new("fmt-pct").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(tl!("Decimal places:"));
-                ui.add(egui::DragValue::new(decimals).range(0..=10));
+                let name = ui.label(tl!("Decimal places:"));
+                ui.add(egui::DragValue::new(decimals).range(0..=10)).labelled_by(name.id);
                 ui.end_row();
-                ui.label(tl!("Separator style:"));
-                craft_ui::ComboBox::from_id_salt("fmt-psep").selected_text(SEPARATORS[(*sep).min(4) as usize]).show_ui(ui, |ui| {
-                    for (i, s) in SEPARATORS.iter().enumerate() {
-                        ui.selectable_value(sep, i as u8, *s);
-                    }
-                });
+                let name = ui.label(tl!("Separator style:"));
+                craft_ui::ComboBox::from_id_salt("fmt-psep")
+                    .selected_text(SEPARATORS[(*sep).min(4) as usize])
+                    .show_ui(ui, |ui| {
+                        for (i, s) in SEPARATORS.iter().enumerate() {
+                            ui.selectable_value(sep, i as u8, *s);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 ui.end_row();
             });
         }
@@ -139,23 +155,32 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
                 DATE_PRESETS.iter().copied().chain(["m/d/yyyy", "mm/dd/yyyy", "yyyy-mm-dd", "dd/mm/yyyy"]).collect()
             };
             ui.horizontal(|ui| {
-                ui.label(tl!("Format:"));
-                craft_ui::ComboBox::from_id_salt("fmt-date").selected_text(p.as_str()).width(170.0).show_ui(ui, |ui| {
-                    for pr in presets {
-                        ui.selectable_value(p, pr.to_string(), pr);
-                    }
-                });
+                let name = ui.label(tl!("Format:"));
+                craft_ui::ComboBox::from_id_salt("fmt-date")
+                    .selected_text(p.as_str())
+                    .width(170.0)
+                    .show_ui(ui, |ui| {
+                        for pr in presets {
+                            ui.selectable_value(p, pr.to_string(), pr);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 let custom = ui.label(tl!("Custom:"));
                 ui.add(crate::widgets::line(p).desired_width(120.0)).labelled_by(custom.id);
             });
         }
         Format::Special(n) => {
             let mut idx = *n as usize;
-            craft_ui::ComboBox::from_id_salt("fmt-special").selected_text(tl!(SPECIALS[idx.min(4)])).show_ui(ui, |ui| {
-                for (i, s) in SPECIALS.iter().enumerate() {
-                    ui.selectable_value(&mut idx, i, tl!(s));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("fmt-special")
+                .selected_text(tl!(SPECIALS[idx.min(4)]))
+                .show_ui(ui, |ui| {
+                    for (i, s) in SPECIALS.iter().enumerate() {
+                        ui.selectable_value(&mut idx, i, tl!(s));
+                    }
+                })
+                .response
+                .accessible_name(tl!("Special"));
             if idx == 4 {
                 d.format = Format::Mask("999-999".into());
             } else {
@@ -164,11 +189,15 @@ pub(super) fn format_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::theme
         }
         Format::Mask(m) => {
             let mut idx = 4usize;
-            craft_ui::ComboBox::from_id_salt("fmt-special").selected_text(tl!(SPECIALS[4])).show_ui(ui, |ui| {
-                for (i, s) in SPECIALS.iter().enumerate() {
-                    ui.selectable_value(&mut idx, i, tl!(s));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("fmt-special")
+                .selected_text(tl!(SPECIALS[4]))
+                .show_ui(ui, |ui| {
+                    for (i, s) in SPECIALS.iter().enumerate() {
+                        ui.selectable_value(&mut idx, i, tl!(s));
+                    }
+                })
+                .response
+                .accessible_name(tl!("Special"));
             ui.horizontal(|ui| {
                 let mask = ui.label(tl!("Mask:"));
                 ui.add(crate::widgets::line(m).desired_width(160.0)).labelled_by(mask.id);
@@ -201,14 +230,14 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     if let Validate::Range { min, max } = &mut d.validate {
         ui.horizontal(|ui| {
             let mut has = min.is_some();
-            ui.add(widgets::checkbox(&mut has, tl!("From:")));
+            let name = ui.add(widgets::checkbox(&mut has, tl!("From:")));
             let mut v = min.unwrap_or(0.0);
-            ui.add_enabled(has, egui::DragValue::new(&mut v).speed(1.0));
+            ui.add_enabled(has, egui::DragValue::new(&mut v).speed(1.0)).labelled_by(name.id);
             *min = has.then_some(v);
             let mut has = max.is_some();
-            ui.add(widgets::checkbox(&mut has, tl!("To:")));
+            let name = ui.add(widgets::checkbox(&mut has, tl!("To:")));
             let mut v = max.unwrap_or(100.0);
-            ui.add_enabled(has, egui::DragValue::new(&mut v).speed(1.0));
+            ui.add_enabled(has, egui::DragValue::new(&mut v).speed(1.0)).labelled_by(name.id);
             *max = has.then_some(v);
         });
     }
@@ -220,23 +249,33 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::them
     ui.label(egui::RichText::new(if editing { tl!("Edit Action") } else { tl!("Add an Action") }).font(theme::semibold(13.0)));
     let a = &mut d.new_action;
     egui::Grid::new("field-actions-add").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tl!("Select Trigger:"));
+        let name = ui.label(tl!("Select Trigger:"));
         // Editing changes the script of one trigger's action: its trigger and kind stay.
         ui.add_enabled_ui(!editing, |ui| {
-            craft_ui::ComboBox::from_id_salt("action-trigger").selected_text(tl!(a.trigger.label())).width(220.0).show_ui(ui, |ui| {
-                for tr in T::ALL {
-                    ui.selectable_value(&mut a.trigger, tr, tl!(tr.label()));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("action-trigger")
+                .selected_text(tl!(a.trigger.label()))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for tr in T::ALL {
+                        ui.selectable_value(&mut a.trigger, tr, tl!(tr.label()));
+                    }
+                })
+                .response
+                .labelled_by(name.id);
         });
         ui.end_row();
-        ui.label(tl!("Select Action:"));
+        let name = ui.label(tl!("Select Action:"));
         ui.add_enabled_ui(!editing, |ui| {
-            craft_ui::ComboBox::from_id_salt("action-kind").selected_text(tl!(ACTION_KINDS[a.kind])).width(220.0).show_ui(ui, |ui| {
-                for (i, k) in ACTION_KINDS.iter().enumerate() {
-                    ui.selectable_value(&mut a.kind, i, tl!(k));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("action-kind")
+                .selected_text(tl!(ACTION_KINDS[a.kind]))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (i, k) in ACTION_KINDS.iter().enumerate() {
+                        ui.selectable_value(&mut a.kind, i, tl!(k));
+                    }
+                })
+                .response
+                .labelled_by(name.id);
         });
         ui.end_row();
         let hint = match a.kind {
@@ -248,11 +287,12 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::them
             5 | 6 => tl!("Field names (comma-separated)"),
             _ => tl!("URL to submit to"),
         };
-        ui.label(if a.kind == 0 { tl!("Script:") } else { tl!("Value:") });
+        let name = ui.label(if a.kind == 0 { tl!("Script:") } else { tl!("Value:") });
         if a.kind == 0 {
-            ui.add(crate::widgets::block(&mut a.text).code_editor().desired_rows(3).desired_width(340.0).hint_text(hint).id_salt("action-text"));
+            ui.add(crate::widgets::block(&mut a.text).code_editor().desired_rows(3).desired_width(340.0).hint_text(hint).id_salt("action-text"))
+                .labelled_by(name.id);
         } else {
-            ui.add(crate::widgets::line(&mut a.text).desired_width(340.0).hint_text(hint).id_salt("action-text"));
+            ui.add(crate::widgets::line(&mut a.text).desired_width(340.0).hint_text(hint).id_salt("action-text")).labelled_by(name.id);
         }
         ui.end_row();
     });
@@ -284,7 +324,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::them
     }
     ui.add_space(8.0);
     ui.label(egui::RichText::new(tl!("Actions")).font(theme::semibold(13.0)));
-    egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+    t.note_frame(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if d.actions.is_empty() {
             ui.label(egui::RichText::new(tl!("No actions")).color(t.text_muted));
@@ -355,7 +395,7 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::th
     };
     let mut m = mode;
     widgets::radio_value(ui, &mut m, Mode::None, tl!("Value is not calculated"));
-    widgets::radio_value(ui, &mut m, Mode::Simple, tl!("Value is the"));
+    let simple = widgets::radio_value(ui, &mut m, Mode::Simple, tl!("Value is the"));
     if m != mode {
         d.calculate = match m {
             Mode::None => Calculate::None,
@@ -367,11 +407,15 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::th
     if let Calculate::Simple { op, fields } = &mut d.calculate {
         ui.horizontal(|ui| {
             ui.add_space(24.0);
-            craft_ui::ComboBox::from_id_salt("calc-op").selected_text(tl!(op.label())).show_ui(ui, |ui| {
-                for o in CalcOp::ALL {
-                    ui.selectable_value(op, o, tl!(o.label()));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("calc-op")
+                .selected_text(tl!(op.label()))
+                .show_ui(ui, |ui| {
+                    for o in CalcOp::ALL {
+                        ui.selectable_value(op, o, tl!(o.label()));
+                    }
+                })
+                .response
+                .labelled_by(simple.id);
             ui.label(tl!("of the following fields:"));
         });
         egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
@@ -391,13 +435,12 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft, t: &crate::th
         Calculate::Notation(_) => Mode::Notation,
         _ => m,
     };
-    if widgets::radio_value(ui, &mut m2, Mode::Notation, tl!("Simplified field notation:")).clicked()
-        && !matches!(d.calculate, Calculate::Notation(_))
-    {
+    let notation = widgets::radio_value(ui, &mut m2, Mode::Notation, tl!("Simplified field notation:"));
+    if notation.clicked() && !matches!(d.calculate, Calculate::Notation(_)) {
         d.calculate = Calculate::Notation(String::new());
     }
     if let Calculate::Notation(expr) = &mut d.calculate {
-        ui.add(crate::widgets::block(expr).hint_text("Price * Quantity").desired_rows(2).desired_width(420.0));
+        ui.add(crate::widgets::block(expr).hint_text("Price * Quantity").desired_rows(2).desired_width(420.0)).labelled_by(notation.id);
         ui.label(egui::RichText::new(tl!("Field names with + - * / and parentheses; put \\ before spaces in names.")).small().color(t.text_faint));
     }
     let mut m3 = match d.calculate {

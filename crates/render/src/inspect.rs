@@ -29,7 +29,7 @@ mod resources;
 #[cfg(test)]
 use annotations::{MAX_ANNOTATION_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES, MAX_REMOTE_FILE_SPEC_BYTES, retained};
 use core::Inspector;
-pub use core::{check_pages, inspect, pretty_date};
+pub use core::{CUSTOM_INFO_LIMIT, check_pages, inspect, pretty_date};
 #[cfg(test)]
 use core::{inspect_structure, spend};
 pub use model::{
@@ -55,7 +55,8 @@ pub struct DocInfo {
     pub creator: Option<String>,
     pub producer: Option<String>,
     /// Custom document properties: `/Info` entries with a key the spec does not name and a text
-    /// value, as (name, text), in the dictionary's order (at most 256).
+    /// value, as (name, text), in the dictionary's order (at most 256, holding 1 MiB together;
+    /// `warnings` has [`crate::CUSTOM_INFO_LIMIT`] when that leaves any out).
     pub custom: Vec<(String, String)>,
     pub pdf_version: String,
     pub file_size: usize,

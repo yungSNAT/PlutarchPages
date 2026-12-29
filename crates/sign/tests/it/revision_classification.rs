@@ -2,35 +2,9 @@
 //! revisions appended by hand that reach back to an older generation, or that replace a signed
 //! form field in place, are refused.
 
-use std::sync::Arc;
-
-use pdfcraft_cos::{Document, Object};
+use super::{data, open, write_pdf};
+use pdfcraft_cos::Object;
 use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, pkcs12, signatures};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-fn open(b: &[u8]) -> Document {
-    Document::open(Arc::new(b.to_vec())).unwrap()
-}
-
-/// A classic-xref PDF of `objs`, numbered from 1, with object 1 as the catalog.
-fn write_pdf(objs: &[&str]) -> Vec<u8> {
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
-}
 
 /// One row of a hand-written revision: `num header obj body` under row generation `row`, or a
 /// free row with its next generation.

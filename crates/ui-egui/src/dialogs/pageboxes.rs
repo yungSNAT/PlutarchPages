@@ -19,6 +19,30 @@ pub enum Range {
     Pages(usize, usize),
 }
 
+impl Range {
+    /// The choices of every page and of the current one.
+    pub(crate) fn all_or_current(&mut self, ui: &mut egui::Ui, current: usize) {
+        widgets::radio_value(ui, self, Range::All, tl!("All"));
+        widgets::radio_value(ui, self, Range::Current, crate::i18n::fmt(tl!("Current page ({n})"), &[("n", &(current + 1).to_string())]));
+    }
+
+    /// The choice of a run of pages, of the `count` there are. Editing either end chooses it.
+    pub(crate) fn run_of_pages(&mut self, ui: &mut egui::Ui, count: usize) {
+        let last = count.max(1);
+        let (on, (mut a, mut b)) = match *self {
+            Range::Pages(a, b) => (true, (a, b)),
+            _ => (false, (1, last)),
+        };
+        let from = ui.add(widgets::radio(on, tl!("From")));
+        let first_page = ui.add(egui::DragValue::new(&mut a).range(1..=last)).labelled_by(from.id);
+        let to = ui.label(tl!("to"));
+        let last_page = ui.add(egui::DragValue::new(&mut b).range(1..=last)).labelled_by(to.id);
+        if from.clicked() || first_page.changed() || last_page.changed() {
+            *self = Range::Pages(a.min(b), b.max(a));
+        }
+    }
+}
+
 /// Dialog state. Margins are kept in physical points (1/72 in): left, bottom, right, top. A page with
 /// `/UserUnit` counts each user-space unit as that many points, so they are converted per page.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,7 +147,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             egui::Grid::new("boxes-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(tl!("Box"));
+                let label = ui.label(tl!("Box"));
                 let names = [
                     (PageBox::Crop, "CropBox"),
                     (PageBox::Trim, "TrimBox"),
@@ -132,18 +156,26 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                     (PageBox::Media, "MediaBox"),
                 ];
                 let cur = names.iter().find(|(b, _)| *b == d.which).map_or("CropBox", |(_, l)| *l);
-                craft_ui::ComboBox::from_id_salt("boxes-which").selected_text(cur).show_ui(ui, |ui| {
-                    for (b, l) in names {
-                        ui.selectable_value(&mut d.which, b, l);
-                    }
-                });
+                craft_ui::ComboBox::from_id_salt("boxes-which")
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        for (b, l) in names {
+                            ui.selectable_value(&mut d.which, b, l);
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
                 ui.end_row();
-                ui.label(tl!("Units"));
-                craft_ui::ComboBox::from_id_salt("boxes-unit").selected_text(d.unit.label()).show_ui(ui, |ui| {
-                    for u in Unit::ALL {
-                        ui.selectable_value(&mut d.unit, u, u.label());
-                    }
-                });
+                let label = ui.label(tl!("Units"));
+                craft_ui::ComboBox::from_id_salt("boxes-unit")
+                    .selected_text(d.unit.label())
+                    .show_ui(ui, |ui| {
+                        for u in Unit::ALL {
+                            ui.selectable_value(&mut d.unit, u, u.label());
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
                 ui.end_row();
                 let k = d.unit.per_point();
                 for (label, idx) in [(tl!("Top"), 3), (tl!("Bottom"), 1), (tl!("Left"), 0), (tl!("Right"), 2)] {
@@ -165,29 +197,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                 ui.end_row();
                 ui.label(tl!("Pages"));
                 ui.vertical(|ui| {
-                    widgets::radio_value(ui, &mut d.range, Range::All, tl!("All"));
-                    widgets::radio_value(
-                        ui,
-                        &mut d.range,
-                        Range::Current,
-                        crate::i18n::fmt(tl!("Current page ({n})"), &[("n", &(current + 1).to_string())]),
-                    );
-                    let (mut a, mut b) = match d.range {
-                        Range::Pages(a, b) => (a, b),
-                        _ => (1, count),
-                    };
-                    ui.horizontal(|ui| {
-                        let on = matches!(d.range, Range::Pages(..));
-                        if ui.add(widgets::radio(on, tl!("From"))).clicked() {
-                            d.range = Range::Pages(a, b);
-                        }
-                        let ra = ui.add(egui::DragValue::new(&mut a).range(1..=count));
-                        ui.label(tl!("to"));
-                        let rb = ui.add(egui::DragValue::new(&mut b).range(1..=count));
-                        if ra.changed() || rb.changed() {
-                            d.range = Range::Pages(a.min(b), b.max(a));
-                        }
-                    });
+                    d.range.all_or_current(ui, current);
+                    ui.horizontal(|ui| d.range.run_of_pages(ui, count));
                 });
                 ui.end_row();
             });

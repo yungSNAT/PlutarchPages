@@ -416,6 +416,8 @@ fn rgba_index(x: u32, y: u32, w: u32) -> usize {
     usize::try_from((u128::from(y) * u128::from(w) + u128::from(x)) * 4).unwrap_or(usize::MAX)
 }
 
+const CELL: u32 = 8;
+
 /// Visual compare: the regions where two renderings of a page differ, as pixel boxes
 /// `[x0, y0, x1, y1]` (y down) in `a`'s image. Both images are RGBA; `b` is sampled at the
 /// same relative position when sizes differ. Pixels count as different when a channel differs
@@ -431,7 +433,6 @@ pub fn visual_regions(a: (&[u8], u32, u32), b: (&[u8], u32, u32), tolerance: u8)
     if !holds(pa, wa, ha) || !holds(pb, wb, hb) {
         return Vec::new();
     }
-    const CELL: u32 = 8;
     let (gw, gh) = (wa.div_ceil(CELL), ha.div_ceil(CELL));
     let mut grid = vec![false; (gw * gh) as usize];
     for y in 0..ha {
@@ -475,9 +476,13 @@ pub fn visual_regions(a: (&[u8], u32, u32), b: (&[u8], u32, u32), tolerance: u8)
                 }
             }
         }
-        out.push([x0 * CELL, y0 * CELL, ((x1 + 1) * CELL).min(wa), ((y1 + 1) * CELL).min(ha)]);
+        out.push([x0 * CELL, y0 * CELL, cell_end(x1, wa), cell_end(y1, ha)]);
     }
     out
+}
+
+fn cell_end(max_cell: u32, limit: u32) -> u32 {
+    max_cell.saturating_add(1).saturating_mul(CELL).min(limit)
 }
 
 #[cfg(test)]
@@ -534,5 +539,13 @@ mod visual_hostile_tests {
         assert_eq!(rgba_index(0, 0, w), 0);
         // Out of range for any buffer: saturates instead of overflowing.
         assert_eq!(rgba_index(u32::MAX, u32::MAX, u32::MAX), usize::MAX);
+    }
+
+    #[test]
+    fn cell_end_saturates_instead_of_overflowing_at_max_width() {
+        assert_eq!(cell_end(u32::MAX / CELL, u32::MAX), u32::MAX);
+        assert_eq!(cell_end(u32::MAX, u32::MAX), u32::MAX);
+        assert_eq!(cell_end(0, 100), CELL);
+        assert_eq!(cell_end(12, 100), 100);
     }
 }

@@ -148,6 +148,7 @@ impl Children {
 struct PageTree<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
+    seen_kids: std::collections::HashSet<ObjRef>,
     // One cursor per ancestor, never one entry per child. This also preserves the first
     // depth-first occurrence's attributes when malformed trees share a child.
     pending: Vec<Children>,
@@ -155,6 +156,7 @@ struct PageTree<'a> {
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
     max_nodes: usize,
+    remaining_edges: usize,
 }
 
 impl<'a> PageTree<'a> {
@@ -168,7 +170,7 @@ impl<'a> PageTree<'a> {
             .into_iter()
             .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget, max_nodes: 1_000_000 }
+        Self { doc, seen: Default::default(), seen_kids: Default::default(), pending, budget, max_nodes: 1_000_000, remaining_edges: 2_000_000 }
     }
 }
 
@@ -181,6 +183,11 @@ impl Iterator for PageTree<'_> {
                 self.pending.pop();
                 continue;
             };
+            if self.remaining_edges == 0 {
+                self.pending.clear();
+                return None;
+            }
+            self.remaining_edges -= 1;
             let node = child.as_ref();
             // A successful get means next is strictly below the allocated array length.
             parent.next += 1;
@@ -194,23 +201,28 @@ impl Iterator for PageTree<'_> {
             }
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
-            let mut inherited = parent.inherited.clone();
-            for (key, owner) in INHERITABLE.iter().zip(&mut inherited) {
-                if let Some(value) = d.get(key) {
-                    *owner = Some((obj.clone(), weight(value, 0)));
-                }
-            }
             let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
             if is_pages {
                 let owner = match d.get(b"Kids") {
-                    Some(Object::Ref(r)) => self.doc.get(*r),
+                    Some(Object::Ref(r)) => {
+                        if !self.seen_kids.insert(*r) {
+                            continue;
+                        }
+                        self.doc.get(*r)
+                    }
                     Some(Object::Array(_)) => obj.clone(),
                     _ => continue,
                 };
+                let mut inherited = parent.inherited.clone();
+                for (key, slot) in INHERITABLE.iter().zip(&mut inherited) {
+                    if let Some(value) = d.get(key) {
+                        *slot = Some((obj.clone(), weight(value, 0)));
+                    }
+                }
                 self.pending.push(Children { owner, next: 0, inherited });
             } else {
                 let mut dict = d.clone();
-                for (key, owner) in INHERITABLE.iter().zip(&inherited) {
+                for (key, owner) in INHERITABLE.iter().zip(&parent.inherited) {
                     if !dict.contains(key)
                         && let Some((owner, weight)) = owner
                         && let Some(value) = owner.as_dict().and_then(|d| d.get(key))
@@ -532,5 +544,37 @@ mod tests {
         walk.max_nodes = 1;
         assert!(walk.next().is_none());
         assert!(walk.pending.is_empty());
+    }
+
+    #[test]
+    fn shared_indirect_kids_and_edge_budget_bound_page_tree_work() {
+        let nulls = ["null"; 10].join(" ");
+        // Three /Pages nodes share indirect /Kids array (8 0 R): with seen_kids, 8 0 R is walked
+        // once (1 + 4 + 10 + 1 = 16 edges); if `!` were deleted, it would be walked twice (26).
+        let shared = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Pages /Kids 8 0 R /Count 0 >>".to_string(),
+            "<< /Type /Pages /Kids 8 0 R /Count 0 >>".to_string(),
+            "<< /Type /Pages /Kids 8 0 R /Count 0 >>".to_string(),
+            "<< /Type /Pages /Kids [7 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 6 0 R /MediaBox [0 0 100 100] >>".to_string(),
+            format!("[{nulls}]"),
+        ]);
+        let mut walk = PageTree::new(&shared);
+        walk.remaining_edges = 16;
+        assert_eq!(walk.count(), 1);
+        let mut tighter = PageTree::new(&shared);
+        tighter.remaining_edges = 15;
+        assert_eq!(tighter.next(), None);
+        assert!(tighter.pending.is_empty());
+
+        // A leaf /Page carrying a stray /Kids entry is still a leaf page, not an intermediate node.
+        let leaf_with_kids = doc_from(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Kids [] /MediaBox [0 0 100 100] >>".to_string(),
+        ]);
+        assert_eq!(pages(&leaf_with_kids).len(), 1);
     }
 }

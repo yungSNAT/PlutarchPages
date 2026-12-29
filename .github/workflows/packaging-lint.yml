@@ -20,7 +20,7 @@ concurrency:
 jobs:
   lint:
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@ab33d09eb84e3925c847087eb9a1cfb592f94da3 # main, 15 December 2026
+    uses: storytold/craft-common-actions/.github/workflows/packaging-lint.yml@fe4810d8e74961e09a50bc9af3f962cdb8502035 # main, 15 December 2026
 
   windows-install-policy:
     timeout-minutes: 10
@@ -28,7 +28,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -29,24 +29,44 @@ pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<Stri
     }
 }
 
-/// Namespace scope tracking for `craft_xml::El` trees.
+/// Persistent namespace-scope chain over `craft_xml::El` trees.
+///
+/// Cloning a scope or descending into an element without `xmlns` declarations shares the parent
+/// frame in O(1) without cloning ancestor bindings.
 #[derive(Clone)]
-pub(crate) struct NsScope<'a>(Vec<(&'a str, &'a str)>);
+pub(crate) struct NsScope<'a>(Option<std::rc::Rc<NsFrame<'a>>>);
+
+struct NsFrame<'a> {
+    parent: Option<std::rc::Rc<NsFrame<'a>>>,
+    decls: Vec<(&'a str, &'a str)>,
+}
 
 impl<'a> NsScope<'a> {
     pub(crate) fn root() -> Self {
-        Self(vec![("xml", "http://www.w3.org/XML/1998/namespace")])
+        Self(None)
     }
 
     pub(crate) fn child(&self, el: &'a craft_xml::El) -> Self {
-        let mut next = self.0.clone();
-        next.extend(el.ns_decls());
-        Self(next)
+        let decls: Vec<(&'a str, &'a str)> = el.ns_decls().collect();
+        if decls.is_empty() {
+            return self.clone();
+        }
+        Self(Some(std::rc::Rc::new(NsFrame { parent: self.0.clone(), decls })))
+    }
+
+    fn resolve(&self, prefix: &str) -> Option<&'a str> {
+        let mut cur = self.0.as_deref();
+        while let Some(frame) = cur {
+            if let Some((_, uri)) = frame.decls.iter().rfind(|(p, _)| *p == prefix) {
+                return (!uri.is_empty()).then_some(*uri);
+            }
+            cur = frame.parent.as_deref();
+        }
+        (prefix == "xml").then_some("http://www.w3.org/XML/1998/namespace")
     }
 
     pub(crate) fn el_ns(&self, el: &craft_xml::El) -> Option<&'a str> {
-        let prefix = el.prefix();
-        self.0.iter().rfind(|(p, _)| *p == prefix).map(|(_, u)| *u).filter(|u| !u.is_empty())
+        self.resolve(el.prefix())
     }
 
     pub(crate) fn attr_ns(&self, attr_name: &str) -> Option<&'a str> {
@@ -54,7 +74,7 @@ impl<'a> NsScope<'a> {
         if prefix == "xmlns" {
             return None;
         }
-        self.0.iter().rfind(|(p, _)| *p == prefix).map(|(_, u)| *u).filter(|u| !u.is_empty())
+        self.resolve(prefix)
     }
 
     pub(crate) fn attr(&self, el: &'a craft_xml::El, ns: &str, local: &str) -> Option<&'a str> {
@@ -206,6 +226,88 @@ pub(crate) fn title_x_default(xmp: &str) -> Option<String> {
     walk(&root, &NsScope::root())
 }
 
+fn is_xml_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn trim_xml_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Splits a processing instruction body from what follows its closing `?>` outside quotes.
+fn split_pi_end(s: &str) -> Option<(&str, &str)> {
+    let mut quote = 0u8;
+    for (i, b) in s.bytes().enumerate() {
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if let Some((head, tail)) = s.split_at_checked(i)
+            && let Some(rest) = tail.strip_prefix("?>")
+        {
+            return Some((head, rest));
+        }
+    }
+    None
+}
+
+/// ISO 19005-1 6.7.5: whether the opening `<?xpacket ...?>` header carries a forbidden `bytes`
+/// or `encoding` attribute.
+pub(crate) fn packet_header_has_forbidden_attr(xmp: &str) -> bool {
+    let mut rest = xmp.trim_start_matches('\u{feff}');
+    loop {
+        rest = trim_xml_ws(rest);
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let Some((_, tail)) = after.split_once("-->") else { return false };
+            rest = tail;
+            continue;
+        }
+        let Some(after) = rest.strip_prefix("<?") else { return false };
+        let Some((pi, tail)) = split_pi_end(after) else { return false };
+        if let Some(body) = pi.strip_prefix("xpacket")
+            && body.as_bytes().first().is_none_or(|&b| is_xml_ws(b))
+        {
+            return pi_has_forbidden_attr(body);
+        }
+        rest = tail;
+    }
+}
+
+fn pi_has_forbidden_attr(mut s: &str) -> bool {
+    loop {
+        s = trim_xml_ws(s);
+        if s.is_empty() {
+            return false;
+        }
+        let (name, rest) = match s.find([' ', '\t', '\r', '\n', '=', '"', '\'']) {
+            Some(0) => {
+                s = s.get(1..).unwrap_or("");
+                continue;
+            }
+            Some(n) => s.split_at(n),
+            None => (s, ""),
+        };
+        let after_ws = trim_xml_ws(rest);
+        let Some(after_eq) = after_ws.strip_prefix('=') else {
+            s = after_ws;
+            continue;
+        };
+        let val = trim_xml_ws(after_eq);
+        let quoted = val.strip_prefix('"').map(|r| ('"', r)).or_else(|| val.strip_prefix('\'').map(|r| ('\'', r)));
+        let Some((quote, after_open)) = quoted else {
+            s = val.split_once([' ', '\t', '\r', '\n']).map_or("", |(_, tail)| tail);
+            continue;
+        };
+        let Some((_, tail)) = after_open.split_once(quote) else { return false };
+        if matches!(name, "bytes" | "encoding") {
+            return true;
+        }
+        s = tail;
+    }
+}
+
 /// The value of a simple XMP property, written either as an attribute (`pdfaid:part="2"`) or
 /// as an element (`<pdfaid:part>2</pdfaid:part>`, or inside an `rdf:Alt`/`rdf:Seq`).
 pub fn value(xmp: &str, key: &str) -> Option<String> {
@@ -345,6 +447,8 @@ mod tests {
         assert_eq!(identifier(r#"<root foo:bar="1"/>"#, PDFA_ID, "part"), None);
         // `xml_limits_ok` skips CDATA and `<!...>` declarations.
         assert!(xml_limits_ok("<!DOCTYPE root><root><![CDATA[x]]></root>"));
+        // Trailing bare token in `<?xpacket ...?>` hits the no-separator arm cleanly.
+        assert!(!packet_header_has_forbidden_attr(r#"<?xpacket begin="" stray?>"#));
 
         // `packet` emits Author, Subject, Keywords and Creator from trailer /Info.
         let mut out = b"%PDF-1.7\n".to_vec();
@@ -396,5 +500,71 @@ mod limit_tests {
         assert_eq!(identifier(undeclared, PDFA_ID, "conformance").as_deref(), Some("u"));
         let over_bytes = format!("<root>{}</root>", " ".repeat(8 * 1024 * 1024));
         assert_eq!(identifier(&over_bytes, PDFA_ID, "part"), None);
+    }
+
+    #[test]
+    fn ns_scope_shares_parent_frame_and_handles_shadowing_and_unbinding() {
+        let xml =
+            r#"<r xmlns="urn:def" xmlns:p="urn:outer"><a xmlns:p="urn:inner"><b xmlns:p="" xmlns=""><p:x/><y/></b><c/></a><d xml:lang="en"/></r>"#;
+        let root = parse(xml).unwrap();
+        let s_root = NsScope::root().child(&root);
+        let a = root.elements().next().unwrap();
+        let d = root.elements().nth(1).unwrap();
+        let s_a = s_root.child(a);
+        let s_d = s_root.child(d);
+        // `d` declares no namespaces, so it reuses `s_root`'s frame without allocating a new one.
+        assert!(std::rc::Rc::ptr_eq(s_root.0.as_ref().unwrap(), s_d.0.as_ref().unwrap()));
+        assert_eq!(s_d.attr(d, "http://www.w3.org/XML/1998/namespace", "lang"), Some("en"));
+        assert_eq!(s_a.resolve("p"), Some("urn:inner"));
+
+        let b = a.elements().next().unwrap();
+        let c = a.elements().nth(1).unwrap();
+        let s_b = s_a.child(b);
+        let s_c = s_a.child(c);
+        assert!(std::rc::Rc::ptr_eq(s_a.0.as_ref().unwrap(), s_c.0.as_ref().unwrap()));
+        // Empty-URI bindings unbind instead of falling through to ancestor frames.
+        assert_eq!(s_b.resolve("p"), None);
+        assert_eq!(s_b.resolve(""), None);
+        assert_eq!(s_c.resolve(""), Some("urn:def"));
+
+        // 16 nested elements * 64 xmlns decls (1,024 active bindings) + 5,000 empty siblings parses and stays tiny.
+        let mut wide = String::new();
+        for lvl in 0..16 {
+            wide.push_str("<n");
+            for j in 0..64 {
+                wide.push_str(&format!(" xmlns:n{lvl}_{j}=\"urn:{lvl}:{j}\""));
+            }
+            wide.push('>');
+        }
+        wide.push_str(&"<e/>".repeat(5_000));
+        for _ in 0..16 {
+            wide.push_str("</n>");
+        }
+        assert_eq!(parsed_identifier(&wide, PDFA_ID, "part"), Ok(None));
+
+        // Iterative Drop unwinds deep unique chains without stack recursion and stops at shared frames.
+        let mut deep_xml = String::new();
+        for i in 0..1_000 {
+            deep_xml.push_str(&format!("<n xmlns:p{i}=\"urn:{i}\">"));
+        }
+        for _ in 0..1_000 {
+            deep_xml.push_str("</n>");
+        }
+        let deep = parse(&deep_xml).unwrap();
+        let mut scope = NsScope::root();
+        let mut cur = &deep;
+        let mut held = None;
+        for i in 0..1_000 {
+            scope = scope.child(cur);
+            if i == 500 {
+                held = Some(scope.clone());
+            }
+            if let Some(next) = cur.elements().next() {
+                cur = next;
+            }
+        }
+        drop(scope);
+        assert_eq!(held.as_ref().unwrap().resolve("p500"), Some("urn:500"));
+        drop(held);
     }
 }

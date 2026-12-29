@@ -69,6 +69,7 @@ pub(crate) fn bare_host() -> Host {
     Host {
         event_name: String::new(),
         fields: Arc::new(Vec::new()),
+        field_index: Default::default(),
         icons: Vec::new(),
         objects: std::collections::HashMap::new(),
         field_keys: std::collections::HashSet::new(),

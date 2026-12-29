@@ -11,6 +11,7 @@ mod form;
 mod pdf;
 mod postprocess;
 mod raster;
+mod viewers;
 
 use std::fs;
 use std::path::{Path, PathBuf};

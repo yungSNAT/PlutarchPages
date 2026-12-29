@@ -521,7 +521,7 @@ pub fn stamp_with_fonts(
 /// Draw the content `make` builds on top of `page` (see [`stamp_with_fonts`]), reusing an
 /// already-resolved [`pdfcraft_model::Page`]. `page.dict` must reflect the page's current
 /// `/Resources`.
-pub fn stamp_page_with_fonts(
+fn stamp_page_with_fonts(
     doc: &mut Document,
     page: &pdfcraft_model::Page,
     tag: &str,
@@ -684,7 +684,7 @@ mod cov_tests {
     }
 
     #[test]
-    fn stamp_page_and_stamp_page_with_fonts_preserve_resources_and_match_stamp() {
+    fn stamp_page_and_stamp_page_with_fonts_preserve_resources() {
         let mut doc = doc_with_contents(Object::Stream(Stream::flate(Dict::new(), b"q Q\n")));
         let mut p1_dict = Dict::new();
         p1_dict.set(b"Type".to_vec(), Object::name("Page"));

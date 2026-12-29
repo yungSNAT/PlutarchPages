@@ -88,10 +88,17 @@ fn scan<'a, 'b>(doc: &'a Document, on_state: Option<&'b mut dyn FnMut(&Dict)>) -
     scan
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum Role {
+    Resources,
+    StateMap,
+    State,
+}
+
 struct Scan<'a, 'b> {
     doc: &'a Document,
     /// Resource dictionaries, `/ExtGState` maps and graphics states read so far, by object number.
-    read: HashSet<u32>,
+    read: HashSet<(u32, Role)>,
     /// Object numbers reached so far, queued or walked. Both sets go by number, as
     /// [`Document::get`] does: references differing only in generation reach the same object.
     reached: HashSet<u32>,
@@ -131,9 +138,9 @@ impl Scan<'_, '_> {
         }
     }
 
-    /// Whether `o` is a reference read before; marks it read.
-    fn read_before(&mut self, o: &Object) -> bool {
-        matches!(o, Object::Ref(r) if !self.read.insert(r.num))
+    /// Mark a reference read in this role and report whether it was already read in that role.
+    fn read_before(&mut self, o: &Object, role: Role) -> bool {
+        matches!(o, Object::Ref(r) if !self.read.insert((r.num, role)))
     }
 
     /// A dictionary that holds graphics states: through its resources, or as a shading pattern.
@@ -145,7 +152,7 @@ impl Scan<'_, '_> {
         }
         if d.get(b"PatternType").is_some()
             && let Some(gs) = d.get(b"ExtGState")
-            && !self.read_before(gs)
+            && !self.read_before(gs, Role::State)
             && let Some(gs) = self.doc.resolve(gs).as_dict()
         {
             self.gstate(gs);
@@ -153,18 +160,18 @@ impl Scan<'_, '_> {
     }
 
     fn resources(&mut self, resources: &Object) {
-        if self.read_before(resources) {
+        if self.read_before(resources, Role::Resources) {
             return;
         }
         let resources = self.doc.resolve(resources);
         let Some(states) = resources.as_dict().and_then(|r| r.get(b"ExtGState")) else { return };
-        if self.read_before(states) {
+        if self.read_before(states, Role::StateMap) {
             return;
         }
         let states = self.doc.resolve(states);
         let Some(states) = states.as_dict() else { return };
         for (_, gs) in states.iter() {
-            if !self.read_before(gs)
+            if !self.read_before(gs, Role::State)
                 && let Some(gs) = self.doc.resolve(gs).as_dict()
             {
                 self.gstate(gs);
@@ -276,6 +283,24 @@ mod tests {
         let id = "/ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]";
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {id} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn content_aliases_are_checked_once_in_each_graphics_state_role() {
+        // Object 6 serves as resources on page 1, a state map on page 2 and a state on page 3.
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState 6 0 R >> >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << /A 6 0 R /B 6 0 R >> >> >>",
+            "<< /G 7 0 R /TR /Identity >>",
+            "<< /HTP [1 1] >>",
+        ]);
+        let mut visited = 0;
+        let found = super::check_with(&doc, |_| visited += 1);
+        assert_eq!(found, Findings { transfer: true, phase: true, ..Findings::default() });
+        assert_eq!(visited, 2);
     }
 
     #[test]

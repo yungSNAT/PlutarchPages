@@ -199,65 +199,71 @@ impl PdfCraftApp {
             .collect();
         let mut answer = None;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let prompt_modal = crate::widgets::modal(ctx, ("document-script-prompt", pending.run.id.0, pending.serial));
+        let prompt_id = ("document-script-prompt", pending.run.id.0, pending.serial);
+        let prompt_modal = crate::widgets::modal(ctx, prompt_id);
         // A different dialog may have been opened after this prompt. Drawing last alone
         // does not reorder retained egui areas, so explicitly retain modal input priority.
         ctx.move_to_top(prompt_modal.area.layer());
         let modal = prompt_modal.show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.heading(tl!("This document's script is asking"));
-            ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
-            ui.separator();
-            match prompt {
-                Prompt::Menu(items) => {
-                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| menu(ui, items, &mut answer));
-                }
-                Prompt::Text { title, question, password, label, .. } => {
-                    if *password {
-                        ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
+            crate::widgets::dialog_scroll(ui, egui::Id::unique(prompt_id), false, |ui| {
+                crate::widgets::dialog_width(ui, 360.0);
+                let heading = ui.heading(tl!("This document's script is asking"));
+                ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
+                ui.separator();
+                match prompt {
+                    Prompt::Menu(items) => {
+                        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| menu(ui, items, &mut answer));
                     }
-                    if !title.is_empty() {
-                        ui.label(title);
-                    }
-                    ui.label(question);
-                    if !label.is_empty() {
-                        ui.label(label);
-                    }
-                    let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096));
-                    if pending.focus {
-                        field.request_focus();
-                        pending.focus = false;
-                    }
-                    if ui.add_enabled(pending.text.len() <= 4096, egui::Button::new(tl!("OK"))).clicked() {
-                        answer = Some(pending.text.clone());
-                    }
-                }
-                Prompt::Alert(message) => {
-                    if let Some(title) = &message.title {
-                        ui.label(title);
-                    }
-                    ui.label(&message.text);
-                    use pdfcraft_engine::js::MessageButtons as B;
-                    ui.horizontal(|ui| match message.buttons {
-                        B::Ok | B::OkCancel => {
-                            if ui.button(tl!("OK")).clicked() {
-                                answer = Some("1".into());
+                    Prompt::Text { title, question, password, label, .. } => {
+                        if *password {
+                            ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
+                        }
+                        // The box is named by the nearest of these that has words.
+                        let mut name = heading.id;
+                        for (text, always) in [(title, false), (question, true), (label, false)] {
+                            if always || !text.is_empty() {
+                                let shown = ui.label(text);
+                                if !text.trim().is_empty() {
+                                    name = shown.id;
+                                }
                             }
                         }
-                        B::YesNo | B::YesNoCancel => {
-                            if ui.button(tl!("Yes")).clicked() {
-                                answer = Some("4".into());
-                            }
-                            if ui.button(tl!("No")).clicked() {
-                                answer = Some("3".into());
-                            }
+                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096)).labelled_by(name);
+                        if pending.focus {
+                            field.request_focus();
+                            pending.focus = false;
                         }
-                    });
+                        if ui.add_enabled(pending.text.len() <= 4096, egui::Button::new(tl!("OK"))).clicked() {
+                            answer = Some(pending.text.clone());
+                        }
+                    }
+                    Prompt::Alert(message) => {
+                        if let Some(title) = &message.title {
+                            ui.label(title);
+                        }
+                        ui.label(&message.text);
+                        use pdfcraft_engine::js::MessageButtons as B;
+                        ui.horizontal(|ui| match message.buttons {
+                            B::Ok | B::OkCancel => {
+                                if ui.button(tl!("OK")).clicked() {
+                                    answer = Some("1".into());
+                                }
+                            }
+                            B::YesNo | B::YesNoCancel => {
+                                if ui.button(tl!("Yes")).clicked() {
+                                    answer = Some("4".into());
+                                }
+                                if ui.button(tl!("No")).clicked() {
+                                    answer = Some("3".into());
+                                }
+                            }
+                        });
+                    }
                 }
-            }
-            if ui.button(tl!("Cancel")).clicked() {
-                cancel = true;
-            }
+                if ui.button(tl!("Cancel")).clicked() {
+                    cancel = true;
+                }
+            })
         });
         cancel |= answer.is_none() && modal.should_close();
         if answer.is_some() || cancel {

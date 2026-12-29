@@ -518,7 +518,10 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(hint) = app.panes.drop_hint.take() {
         let t = Tokens::get(ui.ctx());
         let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("pane-drop-hint")));
-        painter.rect(hint.shrink(4.0), 6.0, t.accent.gamma_multiply(0.12), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+        if t.dark() {
+            painter.rect_stroke(hint.shrink(4.0), 6.0, Stroke::new(5.0, egui::Color32::BLACK), egui::StrokeKind::Inside);
+        }
+        painter.rect(hint.shrink(4.0), 6.0, egui::Color32::TRANSPARENT, Stroke::new(3.0, t.mark), egui::StrokeKind::Inside);
     }
     let main = app.pane_front(Place::Main);
     match app.panes.split.and_then(|s| Some((s, app.pane_front(Place::Second)?))) {
@@ -586,7 +589,7 @@ fn split_area(app: &mut PdfCraftApp, split: Split, main: Option<usize>, second: 
             s.fraction = f.clamp(*FRACTION.start(), *FRACTION.end());
         }
     }
-    ui.painter().rect_filled(divider, 0.0, if response.dragged() || response.hovered() { t.accent } else { t.divider });
+    ui.painter().rect_filled(divider, 0.0, if response.dragged() || response.hovered() { t.mark } else { t.divider });
     let active = app.active.and_then(|i| app.views.get(i)).map(|v| v.pane.place);
     pane(app, ui, first, Place::Main, main, active == Some(Place::Main));
     pane(app, ui, other, Place::Second, Some(second), active == Some(Place::Second));
@@ -622,7 +625,7 @@ fn pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, rect: Rect, place: Place, fron
     // area owns, is drawn after every area of its order, so the line crossed open menus.
     if active {
         let edge = Rect::from_min_size(rect.min, vec2(rect.width(), 2.0));
-        child.painter().rect_filled(edge, 0.0, t.accent);
+        child.painter().rect_filled(edge, 0.0, t.mark);
     }
 }
 
@@ -641,5 +644,63 @@ mod tests {
         assert!(a.height() <= 600.0 * 0.85 + 1.0 && b.height() > 0.0, "a fraction past the end is held back");
         let (a, _, _) = layout(area, Split { down: false, fraction: f32::NAN });
         assert_eq!(a.width(), 500.0, "a fraction that isn't a number shares evenly");
+    }
+
+    #[test]
+    fn dark_drop_hint_draws_a_black_outer_stroke() {
+        let app = PdfCraftApp::new();
+        let hint = Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(200.0, 150.0));
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 300.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                crate::theme::apply(ui.ctx(), crate::theme::ThemeKind::Dark);
+                app.panes.drop_hint = Some(hint);
+                page_area(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let halo = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke == Stroke::new(5.0, egui::Color32::BLACK)));
+        assert!(halo, "the dark drop hint draws a black outer stroke for contrast over white paper");
+    }
+
+    #[test]
+    fn hovering_the_split_divider_highlights_it_with_mark() {
+        let mut app = PdfCraftApp::new();
+        let bytes = app.session.create_blank(200.0, 200.0, 1).expect("blank");
+        app.open_bytes("a.pdf", None, bytes.as_ref().clone()).expect("open");
+        let split = Split { down: false, fraction: 0.5 };
+        app.panes.split = Some(split);
+        let area = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(400.0, 300.0));
+        let div_out = std::sync::Arc::new(std::sync::Mutex::new(Rect::NOTHING));
+        let div_slot = div_out.clone();
+        let mut ready = false;
+        let mut h = egui_kittest::Harness::builder().with_size(area.size()).with_accessibility_check(false).build_ui_state(
+            move |ui, app: &mut PdfCraftApp| {
+                if !ready {
+                    egui_extras::install_image_loaders(ui.ctx());
+                    crate::theme::install_fonts(ui.ctx());
+                    ready = true;
+                    return;
+                }
+                let (_, div, _) = layout(ui.max_rect(), split);
+                *div_slot.lock().expect("divider") = div;
+                split_area(app, split, None, 0, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        let divider = *div_out.lock().expect("divider");
+        h.hover_at(divider.center());
+        h.run_steps(2);
+        let mark = Tokens::get(&h.ctx).mark;
+        let lit = h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == divider && r.fill == mark));
+        assert!(lit, "hovering the split divider paints it with Tokens::mark");
     }
 }

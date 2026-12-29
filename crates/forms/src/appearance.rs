@@ -22,18 +22,12 @@
 //! rotation 0 leaves `/Matrix` off.
 
 use pdfcraft_cos::{Dict, Document, Object, Stream};
+use pdfcraft_fonts::content_number as n;
 use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{UnicodeCMap, cjk_width, helvetica_width, literal, win_ansi, wrap_with};
 
 use crate::{Field, FieldKind, Widget, acroform, flags};
-
-/// Format a number for content streams.
-fn n(v: f64) -> String {
-    let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
-}
 
 /// Format a number for content streams (up to three decimals).
 pub fn fmt(v: f64) -> String {
@@ -425,6 +419,9 @@ fn color_array(doc: &Document, mk: Option<&Dict>, key: &[u8]) -> Option<String> 
     } else {
         a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()
     };
+    if !v.iter().all(|x| x.is_finite()) {
+        return None;
+    }
     match v.as_slice() {
         [g] => Some(format!("{} g", n(*g))),
         [r, g, b] => Some(format!("{} {} {} rg", n(*r), n(*g), n(*b))),
@@ -446,19 +443,19 @@ fn stroke_op(fill: &str) -> String {
 /// check button's ([`is_round`]) are a circle inside the widget instead of its rectangle.
 fn frame(doc: &Document, wd: &Dict, w: f64, h: f64) -> (String, f64) {
     let mk = wd.get(b"MK").map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned());
+    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
+    let bw = line_width(doc, wd);
+    let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
     let mut c = String::new();
     if is_round(doc, wd) {
-        return round_frame(doc, wd, mk.as_ref(), w, h);
+        return round_frame(doc, mk.as_ref(), bw, &style, w, h);
     }
     if let Some(bg) = color_array(doc, mk.as_ref(), b"BG") {
         c.push_str(&format!("{bg}\n0 0 {} {} re f\n", n(w), n(h)));
     }
-    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
     if let Some(bc) = color_array(doc, mk.as_ref(), b"BC")
         && bw > 0.0
     {
-        let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
         if style == b"U" {
             // Underline: only the bottom edge.
             c.push_str(&format!("{}\n{} w\n0 {} m {} {} l S\n", stroke_op(&bc), n(bw), n(bw / 2.0), n(w), n(bw / 2.0)));
@@ -525,15 +522,12 @@ pub(crate) fn is_round(doc: &Document, wd: &Dict) -> bool {
 /// border as a circle, both centred in the `w` × `h` box and as wide as its shorter side. A
 /// dashed border stays dashed and an underline stays an underline; any other style is drawn
 /// solid, and a border as wide as the circle fills it. Returns the border width.
-fn round_frame(doc: &Document, wd: &Dict, mk: Option<&Dict>, w: f64, h: f64) -> (String, f64) {
+fn round_frame(doc: &Document, mk: Option<&Dict>, bw: f64, style: &[u8], w: f64, h: f64) -> (String, f64) {
     let mut c = String::new();
     let (cx, cy, r) = (w / 2.0, h / 2.0, w.min(h).max(0.0) / 2.0);
     if let Some(bg) = color_array(doc, mk, b"BG") {
         c.push_str(&format!("{bg}\n{}f\n", circle_path(cx, cy, r)));
     }
-    let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    let bw = bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0);
-    let style = bs.as_ref().and_then(|b| b.name(b"S").map(<[u8]>::to_vec)).unwrap_or_default();
     match color_array(doc, mk, b"BC") {
         // An underline stays one: only the bottom edge, as for any widget.
         Some(bc) if bw > 0.0 && style == b"U" => {
@@ -608,8 +602,8 @@ fn border_width(doc: &Document, wd: &Dict) -> f64 {
 /// The widget's border line width, `/BS /W` (default 1, Table 168), as [`frame`] strokes it.
 fn line_width(doc: &Document, wd: &Dict) -> f64 {
     let bs = wd.get(b"BS").map(|b| doc.resolve(b)).and_then(|b| b.as_dict().cloned());
-    // `f64::max` turns NaN into 0, as it does a negative width.
-    bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).unwrap_or(1.0).max(0.0)
+    // Non-finite or negative widths become 0.
+    bs.as_ref().and_then(|b| b.get(b"W")).and_then(|x| doc.resolve(x).as_f64()).map_or(1.0, |w| if w.is_finite() { w.max(0.0) } else { 0.0 })
 }
 
 /// Comb fields stop drawing their cells past this many; they would be a solid block anyway.
@@ -1124,37 +1118,7 @@ fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color:
             polygon(&pts)
         }
         CheckStyle::Circle => {
-            let r = s * 0.25;
-            let k = 0.5523 * r;
-            format!(
-                "{fill}\n{} {} m {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c {} {} {} {} {} {} c f\n",
-                n(cx + r),
-                n(cy),
-                n(cx + r),
-                n(cy + k),
-                n(cx + k),
-                n(cy + r),
-                n(cx),
-                n(cy + r),
-                n(cx - k),
-                n(cy + r),
-                n(cx - r),
-                n(cy + k),
-                n(cx - r),
-                n(cy),
-                n(cx - r),
-                n(cy - k),
-                n(cx - k),
-                n(cy - r),
-                n(cx),
-                n(cy - r),
-                n(cx + k),
-                n(cy - r),
-                n(cx + r),
-                n(cy - k),
-                n(cx + r),
-                n(cy)
-            )
+            format!("{fill}\n{}f\n", circle_path(cx, cy, s * 0.25))
         }
     }
 }
@@ -1337,5 +1301,37 @@ mod tests {
             comb: false,
         };
         assert_eq!(fit.font_switch(&['\u{3a9}'], &['a'], &[]), None);
+
+        // Non-finite numbers never leak into content streams, colour operators or border widths.
+        assert_eq!(fmt(f64::NAN), "0");
+        assert_eq!(fmt(f64::INFINITY), "0");
+        assert_eq!(fmt(f64::NEG_INFINITY), "0");
+        assert_eq!(fmt(1.25), "1.25");
+
+        let mut mk_bad = Dict::new();
+        mk_bad.set(b"BC".to_vec(), Object::Array(vec![Object::Real(f64::NAN), Object::Real(0.0), Object::Real(0.0)]));
+        mk_bad.set(b"BG".to_vec(), Object::Array(vec![Object::Real(f64::INFINITY)]));
+        assert_eq!(color_array(&doc, Some(&mk_bad), b"BC"), None);
+        assert_eq!(color_array(&doc, Some(&mk_bad), b"BG"), None);
+
+        let mut wd_inf = Dict::new();
+        let mut bs_inf = Dict::new();
+        bs_inf.set(b"W".to_vec(), Object::Real(f64::INFINITY));
+        let mut mk_bc = Dict::new();
+        mk_bc.set(b"BC".to_vec(), Object::Array(vec![Object::Real(0.0)]));
+        wd_inf.set(b"BS".to_vec(), Object::Dict(bs_inf));
+        wd_inf.set(b"MK".to_vec(), Object::Dict(mk_bc));
+        assert_eq!(line_width(&doc, &wd_inf), 0.0);
+        assert_eq!(frame(&doc, &wd_inf, 100.0, 20.0), (String::new(), 0.0));
+        let mut wd_nan = Dict::new();
+        let mut bs_nan = Dict::new();
+        bs_nan.set(b"W".to_vec(), Object::Real(f64::NAN));
+        wd_nan.set(b"BS".to_vec(), Object::Dict(bs_nan));
+        assert_eq!(line_width(&doc, &wd_nan), 0.0);
+        let mut wd_ok = Dict::new();
+        let mut bs_ok = Dict::new();
+        bs_ok.set(b"W".to_vec(), Object::Real(2.5));
+        wd_ok.set(b"BS".to_vec(), Object::Dict(bs_ok));
+        assert_eq!(line_width(&doc, &wd_ok), 2.5);
     }
 }

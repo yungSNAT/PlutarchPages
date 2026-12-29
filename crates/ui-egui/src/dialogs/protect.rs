@@ -2,7 +2,7 @@
 //! Password Security settings behind "Advanced Options" (compatibility, what to encrypt,
 //! printing, changes, copying, screen readers). Execution plan M8.1.
 
-use egui::{Align, Color32, Layout};
+use egui::{Align, Layout};
 use pdfcraft_engine::{Changes, Edit, Printing, Protection};
 
 use crate::theme::{self, Tokens};
@@ -68,7 +68,7 @@ impl ProtectDraft {
 }
 
 /// A rough password strength, as Acrobat's meter shows (Weak / Medium / Strong).
-pub fn strength(t: &Tokens, pw: &str) -> (&'static str, Color32) {
+pub fn strength(pw: &str) -> (&'static str, &'static str) {
     let classes = [
         pw.chars().any(char::is_lowercase),
         pw.chars().any(char::is_uppercase),
@@ -80,11 +80,11 @@ pub fn strength(t: &Tokens, pw: &str) -> (&'static str, Color32) {
     .count();
     let n = pw.chars().count();
     if n >= 12 && classes >= 3 {
-        ("Strong", t.success)
+        ("Strong", "circle-check")
     } else if n >= 8 && classes >= 2 {
-        ("Medium", t.warning)
+        ("Medium", "triangle-alert")
     } else {
-        ("Weak", t.danger)
+        ("Weak", "circle-x")
     }
 }
 
@@ -127,9 +127,12 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     };
     let r = field(ui, "Type Password", &mut d.password, "protect-pw");
     if r.changed() || !d.password.is_empty() {
-        let (s, c) = strength(t, &d.password);
+        let (s, icon) = strength(&d.password);
         if !d.password.is_empty() {
-            ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Strength: {s}"), &[("s", tl!(s))])).font(theme::medium(11.5)).color(c));
+            ui.horizontal(|ui| {
+                crate::icons::status(ui, icon, 15.0, t.text);
+                ui.label(egui::RichText::new(crate::i18n::fmt(tl!("Strength: {s}"), &[("s", tl!(s))])).font(theme::medium(11.5)).color(t.text));
+            });
         }
     }
     ui.add_space(6.0);
@@ -150,7 +153,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     if d.advanced {
         let p = &mut d.protection;
         egui::Grid::new("protect-advanced").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            ui.label(tl!("Compatibility"));
+            let name = ui.label(tl!("Compatibility"));
             let algos = [
                 (A::Aes256, tl!("Acrobat X and later (256-bit AES)")),
                 (A::Aes128, tl!("Acrobat 7.0 and later (128-bit AES)")),
@@ -158,11 +161,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                 (A::Rc4_40, tl!("Acrobat 3.0 and later (40-bit RC4)")),
             ];
             let cur = algos.iter().find(|(a, _)| *a == p.algorithm).map_or(algos[0].1, |(_, l)| *l);
-            craft_ui::ComboBox::from_id_salt("protect-algo").width(300.0).selected_text(cur).show_ui(ui, |ui| {
-                for (a, l) in algos {
-                    ui.selectable_value(&mut p.algorithm, a, l);
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("protect-algo")
+                .width(300.0)
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (a, l) in algos {
+                        ui.selectable_value(&mut p.algorithm, a, l);
+                    }
+                })
+                .response
+                .labelled_by(name.id);
             ui.end_row();
             ui.label(tl!("Encrypt"));
             ui.vertical(|ui| {
@@ -174,17 +182,22 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
             });
             ui.end_row();
             if !d.viewing {
-                ui.label(tl!("Printing allowed"));
+                let name = ui.label(tl!("Printing allowed"));
                 let opts =
                     [(Printing::None, tl!("None")), (Printing::Low, tl!("Low Resolution (150 dpi)")), (Printing::High, tl!("High Resolution"))];
                 let cur = opts.iter().find(|(o, _)| *o == p.printing).map_or(tl!("High Resolution"), |(_, l)| *l);
-                craft_ui::ComboBox::from_id_salt("protect-print").width(300.0).selected_text(cur).show_ui(ui, |ui| {
-                    for (o, l) in opts {
-                        ui.selectable_value(&mut p.printing, o, l);
-                    }
-                });
+                craft_ui::ComboBox::from_id_salt("protect-print")
+                    .width(300.0)
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        for (o, l) in opts {
+                            ui.selectable_value(&mut p.printing, o, l);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 ui.end_row();
-                ui.label(tl!("Changes allowed"));
+                let name = ui.label(tl!("Changes allowed"));
                 let opts = [
                     (Changes::None, tl!("None")),
                     (Changes::Pages, tl!("Inserting, deleting, and rotating pages")),
@@ -193,11 +206,16 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
                     (Changes::AnyExceptExtract, tl!("Any except extracting pages")),
                 ];
                 let cur = opts.iter().find(|(o, _)| *o == p.changes).map_or(tl!("None"), |(_, l)| *l);
-                craft_ui::ComboBox::from_id_salt("protect-changes").width(300.0).selected_text(cur).show_ui(ui, |ui| {
-                    for (o, l) in opts {
-                        ui.selectable_value(&mut p.changes, o, l);
-                    }
-                });
+                craft_ui::ComboBox::from_id_salt("protect-changes")
+                    .width(300.0)
+                    .selected_text(cur)
+                    .show_ui(ui, |ui| {
+                        for (o, l) in opts {
+                            ui.selectable_value(&mut p.changes, o, l);
+                        }
+                    })
+                    .response
+                    .labelled_by(name.id);
                 ui.end_row();
                 ui.label("");
                 ui.vertical(|ui| {
@@ -261,10 +279,9 @@ mod tests {
             Edit::Protect(p) => assert_eq!((p.open_password, p.permissions_password.as_deref()), (None, Some("abc"))),
             other => panic!("{other:?}"),
         }
-        let t = Tokens::for_kind(crate::theme::ThemeKind::Light);
-        assert_eq!(strength(&t, "abc").0, "Weak");
-        assert_eq!(strength(&t, "Abcdefg1").0, "Medium");
-        assert_eq!(strength(&t, "Correct-Horse-9").0, "Strong");
+        assert_eq!(strength("abc"), ("Weak", "circle-x"));
+        assert_eq!(strength("Abcdefg1"), ("Medium", "triangle-alert"));
+        assert_eq!(strength("Correct-Horse-9"), ("Strong", "circle-check"));
     }
 
     #[test]

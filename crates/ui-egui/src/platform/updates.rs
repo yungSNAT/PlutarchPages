@@ -189,7 +189,7 @@ pub(crate) fn dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     let mut restart = false;
     let modal = crate::widgets::show_modal(ctx, "updates", |ui| {
-        ui.set_width(420.0);
+        crate::widgets::dialog_width(ui, 420.0);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("cloud", 22.0, t.accent_text));
             ui.label(egui::RichText::new(tl!("Check for updates")).font(theme::semibold(16.0)));

@@ -1645,6 +1645,8 @@ fn combine_of(names: &[(&str, usize)]) -> Harness<'static, PdfCraftApp> {
 #[test]
 fn column_headings_sort_the_list_and_flip_on_the_second_click() {
     let mut h = combine_of(&[("scan10.pdf", 1), ("Scan2.pdf", 3), ("a.pdf", 2)]);
+    // Each row's page range says whose pages they are.
+    h.get_by_role_and_label(Role::TextInput, "a.pdf: Pages");
     h.get_by_label("File name").click();
     h.run_steps(2);
     assert_eq!(combine_names(&h), ["a.pdf", "Scan2.pdf", "scan10.pdf"], "case-insensitive, numbers by value");
@@ -1875,6 +1877,20 @@ fn files_that_cannot_be_read_are_listed_and_left_out_once_the_user_agrees() {
     h.get_by_label("Combine the rest").click();
     h.run_steps(3);
     assert_eq!(texts_of(h.state(), 1), ["Page 1", "Page 2", "Page 1"]);
+}
+
+/// The prompt names 8 files at most and counts the others.
+#[test]
+fn a_long_list_of_files_left_out_is_cut_short() {
+    let mut h = combine_of(&[("one.pdf", 2), ("two.pdf", 1)]);
+    let bad = (1..=10).map(|i| (format!("bad{i}.zip"), b"PK\x03\x04".to_vec())).collect();
+    h.state_mut().use_files(pdfcraft_ui_egui::FilePurpose::Combine, bad);
+    h.run_steps(3);
+    h.get_by_label("Combine").click();
+    h.run_steps(3);
+    h.get_by_label("• bad8.zip");
+    assert!(h.query_by_label("• bad9.zip").is_none());
+    h.get_by_label("and 2 more");
 }
 
 fn type_password(h: &mut Harness<'static, PdfCraftApp>, password: &str) {
@@ -3609,6 +3625,7 @@ fn switching_from_a_narrow_editor_keeps_one_frame_and_a_wide_heading_on_one_line
         .filter(|shape| {
             matches!(&shape.shape,
                 egui::Shape::Rect(rect) if rect.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT
+                    && rect.stroke.width > 1.0
                     && rect.rect.width() > 100.0 && page.contains(rect.rect.center())
             )
         })
@@ -6435,7 +6452,9 @@ fn one_editor_contains_mixed_styles_and_visual_rows() {
         .shapes
         .iter()
         .find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 50.0 => Some(r.rect),
+            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 50.0 => {
+                Some(r.rect)
+            }
             _ => None,
         })
         .unwrap();
@@ -6792,7 +6811,11 @@ fn inline_editor_preserves_source_font_and_previews_live_bounds() {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 100.0 => Some(r.rect),
+                egui::Shape::Rect(r)
+                    if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 100.0 =>
+                {
+                    Some(r.rect)
+                }
                 _ => None,
             })
             .unwrap()
@@ -6924,6 +6947,7 @@ fn cropped_images_do_not_intercept_text_and_stay_inside_each_page() {
         for shape in &h.output().shapes {
             if let egui::Shape::Rect(rect) = &shape.shape
                 && rect.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT
+                && rect.stroke.width > 1.0
                 && rect.rect.width() > 50.0
             {
                 assert!(r.expand(3.0).contains_rect(rect.rect), "no image frame escapes its own page");
@@ -7035,7 +7059,9 @@ fn image_pixels_follow_the_frame_while_a_corner_is_dragged() {
     assert!(h.state().views[0].image_selection.is_some());
     let frame = |h: &Harness<'static, PdfCraftApp>| {
         h.output().shapes.iter().find_map(|s| match &s.shape {
-            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.rect.width() > 20.0 => Some(r.rect),
+            egui::Shape::Rect(r) if r.stroke.color == pdfcraft_ui_egui::theme::ON_PAGE_SELECT && r.stroke.width > 1.0 && r.rect.width() > 20.0 => {
+                Some(r.rect)
+            }
             _ => None,
         })
     };

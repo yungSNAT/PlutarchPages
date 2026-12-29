@@ -106,6 +106,16 @@ fn image_resolution_override_changes_size_without_resampling() {
 }
 
 #[test]
+fn an_image_larger_than_a_pdf_page_is_scaled_down_in_proportion() {
+    let img = craft_image_codecs::Image::from_u8(400, 100, craft_image_codecs::ChannelLayout::Rgb, vec![200; 400 * 100 * 3]).unwrap();
+    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    // 400×100 px at 1 dpi is 28,800×7,200 pt: halved, its width is the largest a page allows.
+    let doc = reopen(&from_images_with_resolution(&[("wide.png".into(), png)], ImageResolution::Dpi(1.0)).unwrap());
+    let m = media(&pages(&doc)[0]);
+    assert!((m[2] - MAX_SIDE).abs() < 0.001 && (m[3] - MAX_SIDE / 4.0).abs() < 0.001, "{m:?}");
+}
+
+#[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
     let doc = reopen(&from_text("notes", &format!("{long}\u{c}After a form feed"), LETTER, 11.0).unwrap());
@@ -3340,4 +3350,64 @@ fn pages_from_contents_icc_bilevel_png_pcx_and_tiff_edge_paths() {
     let pages = tiff_pages("thumb.tif", &tiff, 4).unwrap();
     assert_eq!(pages.len(), 1);
     assert_eq!(pages[0].data, vec![99]);
+}
+
+#[test]
+fn from_images_within_and_set_text_within_enforce_page_cap() {
+    let assert_too_many = |res: Result<Document, CreateError>| {
+        assert!(matches!(res, Err(CreateError::Invalid(ref m)) if m.contains("too many pages")), "{res:?}");
+    };
+    let img = ("a.png".to_string(), png_bytes(false));
+    let two = vec![img.clone(), img.clone()];
+    // A corrupt third image proves the cap trips before decoding past max_pages.
+    let three = vec![img.clone(), img.clone(), ("bad.png".to_string(), Vec::new())];
+    assert_eq!(pdfcraft_model::pages(&from_images_within(&two, ImageResolution::Embedded, 2).unwrap()).len(), 2);
+    assert_too_many(from_images_within(&three, ImageResolution::Embedded, 2));
+
+    // A 2-page TIFF exceeding max_pages=1 triggers the post-embed batch check (`pages_added + batch.len() > max_pages`).
+    let mut tiff2 = b"II\x2A\x00\x08\x00\x00\x00".to_vec();
+    let write_entry = |buf: &mut Vec<u8>, tag: u16, ty: u16, count: u32, val: u32| {
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&count.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+    for (p, next, pix_off) in [(0, 112u32, 110u32), (1, 0u32, 214u32)] {
+        tiff2.extend_from_slice(&8u16.to_le_bytes());
+        write_entry(&mut tiff2, 256, 4, 1, 1);
+        write_entry(&mut tiff2, 257, 4, 1, 1);
+        write_entry(&mut tiff2, 258, 3, 1, 8);
+        write_entry(&mut tiff2, 259, 3, 1, 1);
+        write_entry(&mut tiff2, 262, 3, 1, 1);
+        write_entry(&mut tiff2, 273, 4, 1, pix_off);
+        write_entry(&mut tiff2, 277, 3, 1, 1);
+        write_entry(&mut tiff2, 279, 4, 1, 1);
+        tiff2.extend_from_slice(&next.to_le_bytes());
+        tiff2.push(p as u8);
+        if p == 0 {
+            tiff2.push(0);
+        }
+    }
+    let tiff_input = vec![("two.tif".to_string(), tiff2)];
+    assert_eq!(pdfcraft_model::pages(&from_images_within(&tiff_input, ImageResolution::Embedded, 2).unwrap()).len(), 2);
+    assert_too_many(from_images_within(&tiff_input, ImageResolution::Embedded, 1));
+
+    // set_text_within enforces max_pages on both explicit form-feeds and automatic line wrapping.
+    assert_eq!(pdfcraft_model::pages(&set_text_within("t", "a\u{c}b", LETTER, 12.0, false, 2).unwrap()).len(), 2);
+    assert_too_many(set_text_within("t", "a\u{c}b\u{c}c", LETTER, 12.0, false, 2));
+    // Tiny page height holds 1 line per page: 2 lines fit max_pages=2, 3 lines fail.
+    let small = (300.0, 160.0);
+    assert_eq!(pdfcraft_model::pages(&set_text_within("t", "l1\nl2", small, 12.0, false, 2).unwrap()).len(), 2);
+    assert_too_many(set_text_within("t", "l1\nl2\nl3", small, 12.0, false, 2));
+
+    // safe_uri exact bounds (<= MAX_URI, non-empty payload past prefix, graphic ASCII, case-insensitive schemes).
+    assert!(crate::flow::safe_uri(&format!("https://{}", "a".repeat(2040))));
+    assert!(!crate::flow::safe_uri(&format!("https://{}", "a".repeat(2041))));
+    assert!(!crate::flow::safe_uri("https://"));
+    assert!(crate::flow::safe_uri("HTTPS://a"));
+    assert!(!crate::flow::safe_uri("http://"));
+    assert!(crate::flow::safe_uri("http://a"));
+    assert!(!crate::flow::safe_uri("mailto:"));
+    assert!(crate::flow::safe_uri("mailto:a"));
+    assert!(!crate::flow::safe_uri("https://ex ample.com"));
 }

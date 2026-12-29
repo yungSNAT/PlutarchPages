@@ -74,18 +74,22 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
     ui.add_space(6.0);
     let before = app.pdfa.level;
     ui.horizontal(|ui| {
-        ui.label(tl!("Conformance level:"));
-        craft_ui::ComboBox::from_id_salt("pdfa-level").selected_text(app.pdfa.level.label()).show_ui(ui, |ui| {
-            for l in [Level::A2b, Level::A3b] {
-                ui.selectable_value(&mut app.pdfa.level, l, l.label());
-            }
-        });
+        let label = ui.label(tl!("Conformance level:"));
+        craft_ui::ComboBox::from_id_salt("pdfa-level")
+            .selected_text(app.pdfa.level.label())
+            .show_ui(ui, |ui| {
+                for l in [Level::A2b, Level::A3b] {
+                    ui.selectable_value(&mut app.pdfa.level, l, l.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
     });
     if app.pdfa.level != before {
         app.pdfa.issues = None;
     }
     ui.add_space(6.0);
-    egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+    t.note_frame(8).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             ui.set_min_height(120.0);

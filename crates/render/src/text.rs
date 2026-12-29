@@ -792,7 +792,9 @@ mod order;
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]
 use device::{MAX_REDRAW_TEXT, REDRAW_TEXT_BYTES, Replaced, TextDevice, ligature_letters};
+#[cfg(test)]
 pub(crate) use device::{extract_page, extract_page_filtered, extract_page_hidden};
+pub(crate) use device::{extract_page_cached, extract_page_filtered_cached, extract_page_hidden_cached};
 pub use hidden::{HiddenReason, character_reason, is_tiny, paints_nothing};
 pub use layout::layout;
 #[cfg(test)]

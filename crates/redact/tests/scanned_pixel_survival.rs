@@ -18,9 +18,7 @@ fn image_pdf(img_dict: &str, img_bytes: &[u8]) -> Document {
     img_obj.extend_from_slice(b"\nendstream");
 
     let content = b"q 80 0 0 80 0 0 cm /Im0 Do Q\n";
-    let mut content_obj = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
-    content_obj.extend_from_slice(content);
-    content_obj.extend_from_slice(b"\nendstream");
+    let content_obj = pdfcraft_testkit::stream_obj("", content);
 
     let objs = vec![
         common::catalog(),

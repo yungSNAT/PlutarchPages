@@ -1,5 +1,5 @@
-use super::commands::{parse_dpi, read};
-use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag, positional, validate_options};
+use super::commands::{parse_dpi, read, write_report};
+use super::options::{CHECK_ONE_OPTIONS, CHECK_OPTIONS, flag_for, has_flag_for, positional, validate_options};
 use super::{
     Arc, CliError, Command, Duration, Instant, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Stdio, inspect, stdout_line,
 };
@@ -8,7 +8,7 @@ use super::{
 pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     validate_options("check-one", args, CHECK_ONE_OPTIONS)?;
     let path = *positional(args, CHECK_ONE_OPTIONS).first().ok_or("check-one: missing file")?;
-    let dpi = parse_dpi(flag(args, "--dpi").unwrap_or("36"))?;
+    let dpi = parse_dpi(flag_for(args, CHECK_ONE_OPTIONS, "--dpi").unwrap_or("36"))?;
     let start = Instant::now();
     // A file that can't be read (past the input cap, say) is this file's record, not a crash of the child.
     let bytes = match read(path) {
@@ -32,7 +32,7 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     let (status, pages, failed, detail, warnings) = match opened {
         Err(e) => (format!("open-error:{}", short(&e)), 0, 0, e, 0),
         Ok(info) => {
-            let mut r = PageRenderer::new(bytes, RenderConfig::default());
+            let mut r = PageRenderer::new(bytes.clone(), RenderConfig::default());
             let mut failed = Vec::new();
             for i in 0..info.pages.len().min(500) {
                 let p = r.render(RenderRequest { page: i, kind: RequestKind::Pixels, tile: None, scale: dpi / 72.0, tag: 0, preview: false });
@@ -49,8 +49,8 @@ pub(crate) fn check_one(args: &[String]) -> Result<(), CliError> {
     };
     // `--edit` (fuzzing): also run our own object layer end to end, with no panic safety net,
     // so a panic in cos shows up as a crash of this process.
-    if args.iter().any(|a| a == "--edit") {
-        edit_round_trip(&read(path)?);
+    if has_flag_for(args, CHECK_ONE_OPTIONS, "--edit") {
+        edit_round_trip(&bytes);
     }
     let line = serde_json::json!({ "file": path, "status": status, "pages": pages, "failed_pages": failed, "warnings": warnings,
         "ms": start.elapsed().as_millis() as u64, "detail": detail.chars().take(400).collect::<String>() });
@@ -130,11 +130,16 @@ where
 }
 
 pub(crate) fn check(args: &[String]) -> Result<(), CliError> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    check_with_exe(args, &exe)
+}
+
+fn check_with_exe(args: &[String], exe: &Path) -> Result<(), CliError> {
     validate_options("check", args, CHECK_OPTIONS)?;
     // Every option is checked before the inputs are scanned, so a bad value is one message,
     // not one problem per file: a zero timeout used to make every file time out, and a bad
     // dpi used to reach each child, which printed nothing and was reported as a crash.
-    let timeout_value = flag(args, "--timeout").unwrap_or("20");
+    let timeout_value = flag_for(args, CHECK_OPTIONS, "--timeout").unwrap_or("20");
     let timeout = Duration::from_secs(
         timeout_value
             .parse::<u64>()
@@ -142,20 +147,21 @@ pub(crate) fn check(args: &[String]) -> Result<(), CliError> {
             .filter(|secs| *secs > 0)
             .ok_or_else(|| format!("bad --timeout: expected a positive whole number of seconds, got {timeout_value:?}"))?,
     );
-    let dpi = flag(args, "--dpi").unwrap_or("36").to_string();
+    let dpi = flag_for(args, CHECK_OPTIONS, "--dpi").unwrap_or("36").to_string();
     parse_dpi(&dpi)?;
     let files = collect(&positional(args, CHECK_OPTIONS));
     if files.is_empty() {
         return Err("check: no PDF files found".into());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut results = Vec::new();
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut failed = 0usize;
     for (n, f) in files.iter().enumerate() {
-        let r = run_child(&exe, f, &dpi, timeout);
+        let r = run_child(exe, f, &dpi, timeout);
         let status = r["status"].as_str().unwrap_or("?").to_string();
         *counts.entry(status.split(':').next().unwrap_or("?").to_string()).or_default() += 1;
         if status != "ok" {
+            failed += 1;
             // One record per line: a file name or detail with a line break or a terminal control in
             // it is written escaped, so it can't forge another record (the JSON report keeps both).
             let detail: String = r["detail"].as_str().unwrap_or("").chars().take(160).collect();
@@ -171,8 +177,12 @@ pub(crate) fn check(args: &[String]) -> Result<(), CliError> {
         results.push(r);
     }
     eprintln!("\nchecked {} files: {:?}", files.len(), counts);
-    if let Some(out) = flag(args, "--json") {
-        std::fs::write(out, serde_json::to_string_pretty(&results).unwrap_or_default()).map_err(|e| e.to_string())?;
+    if let Some(out) = flag_for(args, CHECK_OPTIONS, "--json") {
+        let body = serde_json::to_string_pretty(&results).unwrap_or_default();
+        write_report(Path::new(out), body.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    if has_flag_for(args, CHECK_OPTIONS, "--fail-on-error") && failed > 0 {
+        return Err(format!("check: {failed} of {} file(s) failed", files.len()).into());
     }
     Ok(())
 }
@@ -210,8 +220,12 @@ fn run_child(exe: &Path, file: &Path, dpi: &str, timeout: Duration) -> serde_jso
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn tiny_pdf_bytes() -> Vec<u8> {
+        tiny_pdf()
+    }
 
     /// A one-page PDF with a content stream, its cross-reference table at the right offsets.
     fn tiny_pdf() -> Vec<u8> {
@@ -296,6 +310,33 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         let r = run_child(&fake("record", r#"echo '{"file": "a.pdf", "status": "ok"}'"#), file, "36", Duration::from_secs(20));
         assert_eq!(r, serde_json::json!({ "file": "a.pdf", "status": "ok" }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_fail_on_error_handles_crash_and_timeout_after_writing_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("a.pdf");
+        std::fs::write(&pdf, tiny_pdf()).unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        for (name, body, status) in [("crash", "echo boom; exit 3", "crash"), ("hang", "sleep 30", "timeout")] {
+            let report = dir.path().join(format!("{name}.json"));
+            let args: Vec<String> = [pdf.to_str().unwrap(), "--timeout", "1", "--fail-on-error", "--json", report.to_str().unwrap()]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let err = check_with_exe(&args, &fake(name, body)).unwrap_err().to_string();
+            assert_eq!(err, "check: 1 of 1 file(s) failed", "{name}");
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            assert_eq!(rows.len(), 1, "{name}");
+            assert_eq!(rows[0]["status"], status, "{name}: {rows:?}");
+        }
     }
 
     #[test]

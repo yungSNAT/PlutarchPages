@@ -7,7 +7,7 @@
 //! thin zones along the window's edges resize it. Desktops with server-side decorations (KDE,
 //! Sway, Hyprland, X11) keep their own frame and never get here.
 
-use crate::theme::Tokens;
+use crate::theme::{self, Tokens};
 use egui::viewport::ResizeDirection;
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
@@ -113,20 +113,13 @@ pub fn buttons(ui: &mut egui::Ui, buttons: &[Button]) {
     }
 }
 
-/// Adwaita's look: a round wash of the text colour, stronger on hover and press, and a 16-point
-/// symbolic glyph drawn with lines (no icon files).
+/// Adwaita's shape: a round button, outlined under the pointer and filled darker on a press, with
+/// a 16-point symbolic glyph drawn with lines (no icon files).
 fn paint(painter: &egui::Painter, rect: Rect, button: Button, maximized: bool, t: &Tokens, response: &egui::Response) {
-    let alpha = if response.is_pointer_button_down_on() {
-        0.28
-    } else if response.hovered() {
-        0.16
-    } else {
-        0.10
-    };
-    painter.circle_filled(rect.center(), BUTTON / 2.0, t.text.gamma_multiply(alpha));
-    if response.has_focus() {
-        painter.circle_stroke(rect.center(), BUTTON / 2.0 - 0.5, Stroke::new(1.0, t.accent_text));
-    }
+    let down = response.is_pointer_button_down_on();
+    let press = theme::Press { hover: f32::from(u8::from(response.hovered())), down: f32::from(u8::from(down)), focus: response.has_focus() };
+    let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
+    painter.circle(rect.center(), BUTTON / 2.0 - 1.0, fill, press.edge(t, Stroke::NONE));
     let stroke = Stroke::new(1.25, t.text);
     // The glyph's 16-point square, its corners on pixel centres so lines stay crisp.
     let c = rect.center();
@@ -222,12 +215,7 @@ pub fn resize_edges(ctx: &egui::Context) {
             }
             // Without the desktop's frame or shadow, a hairline keeps the window apart from
             // what's behind it.
-            ui.painter().rect_stroke(
-                screen,
-                0.0,
-                Stroke::new(1.0, Color32::from_black_alpha(if t.dark() { 160 } else { 60 })),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter().rect_stroke(screen, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
         });
 }
 

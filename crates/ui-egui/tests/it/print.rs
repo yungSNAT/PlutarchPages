@@ -313,7 +313,7 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     h.run_steps(2);
     h.get_by_label("Sheet 1 of 3");
     h.get_by_label_contains("Keep the sheets in order");
-    h.get_by_label("›").click();
+    h.get_by_label("Next sheet").click();
     h.run_steps(2);
     h.get_by_label("Sheet 2 of 3");
     h.state_mut().print_draft.duplex = Some(Duplex::LongEdge);
@@ -1502,6 +1502,16 @@ fn print_button_waits_for_automatic_paper_detection_before_submission() {
     // While background read is pending and paper is not manually overridden:
     assert!(h.state().print_draft.papers_loading(), "papers_loading must be true while automatic detection is pending");
     assert!(!h.state_mut().print_now(), "print_now must be refused while paper detection is pending");
+
+    // The dialog says so: beside the paper list, or in it when the window is narrow.
+    let shown_in_list = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|list| list.value().as_deref() == Some("Detecting…"))
+    };
+    h.run_steps(2);
+    assert!(h.query_by_label("Detecting…").is_some() && !shown_in_list(&h));
+    h.set_size(egui::vec2(480.0, 900.0));
+    h.run_steps(4);
+    assert!(h.query_by_label("Detecting…").is_none() && shown_in_list(&h));
 
     // Overriding paper manually resolves the pending state and enables submission immediately
     h.state_mut().print_draft.paper_overridden = true;

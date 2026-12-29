@@ -147,11 +147,12 @@ impl PageSetup {
 
 /// An address safe to write as a link annotation: http, https or mailto, printable ASCII only.
 pub(crate) fn safe_uri(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    url.len() <= MAX_URI
-        && url.chars().all(|c| c.is_ascii_graphic())
-        && (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
-        && url.len() > "mailto:".len()
+    let bytes = url.as_bytes();
+    if bytes.len() > MAX_URI || !bytes.iter().all(u8::is_ascii_graphic) {
+        return false;
+    }
+    let has_prefix = |p: &[u8]| bytes.len() > p.len() && bytes[..p.len()].eq_ignore_ascii_case(p);
+    has_prefix(b"https://") || has_prefix(b"http://") || has_prefix(b"mailto:")
 }
 
 /// Lay `blocks` out on pages and return the new document, titled `title`, and how many characters
@@ -265,10 +266,11 @@ fn lines_of(spans: &[Span], size: f64, width: f64) -> Vec<Vec<Piece>> {
                     continue;
                 }
                 let mut part = String::new();
+                let mut part_w = 0.0;
+                let mut buf = [0u8; 4];
                 for ch in word.chars() {
-                    let mut candidate = part.clone();
-                    candidate.push(ch);
-                    if x + s.face.width(&candidate, size) > width && !(part.is_empty() && line.is_empty()) {
+                    let ch_w = s.face.width(ch.encode_utf8(&mut buf), size);
+                    if x + part_w + ch_w > width && !(part.is_empty() && line.is_empty()) {
                         if !part.is_empty() {
                             push_piece(&mut line, &part, s, size);
                         }
@@ -276,8 +278,10 @@ fn lines_of(spans: &[Span], size: f64, width: f64) -> Vec<Vec<Piece>> {
                         lines.push(std::mem::take(&mut line));
                         x = 0.0;
                         part.clear();
+                        part_w = 0.0;
                     }
                     part.push(ch);
+                    part_w += ch_w;
                 }
                 x += push_piece(&mut line, &part, s, size);
             }
@@ -621,6 +625,12 @@ mod tests {
         let spans = vec![Span::new(" a", Face::Bold), Span::new(" ", Face::Regular), Span::new("WWW", Face::Mono)];
         let lines = text_of(&spans, 10.0, 2.0);
         assert_eq!(lines, vec!["a", "W", "W", "W"]);
+
+        // Long word wraps cleanly in O(L) across multiple lines.
+        assert_eq!(wrap_plain(&"a".repeat(25), Face::Mono, 10.0, 60.0), vec!["a".repeat(10), "a".repeat(10), "a".repeat(5)]);
+        let long = wrap_plain(&"a".repeat(10_000), Face::Mono, 10.0, 60.0);
+        assert_eq!(long.len(), 1_000);
+        assert!(long.iter().all(|l| l.len() == 10));
 
         // Empty table is a no-op; multi-page headerless table skips repeating a header; tall cell truncates with ellipsis.
         let tall_cell = (0..MAX_CELL_LINES + 5).map(|i| format!("cell{i}")).collect::<Vec<_>>().join("\n");

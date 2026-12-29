@@ -571,6 +571,15 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
     import_pages(doc, &src, &order, at.unwrap_or(last + 1)).map(|_| ())
 }
 
+/// Indexes each page reference to its first inherited dictionary in `all` (matching `find`).
+fn first_page_dicts(all: &[(ObjRef, Dict)]) -> std::collections::HashMap<ObjRef, &Dict> {
+    let mut by_ref = std::collections::HashMap::with_capacity(all.len());
+    for (r, d) in all {
+        by_ref.entry(*r).or_insert(d);
+    }
+    by_ref
+}
+
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
 /// `src`. As in Acrobat, only what the page shows changes (contents, resources and page boxes);
 /// the original pages' links, comments, form widgets and the bookmarks pointing at them stay.
@@ -582,15 +591,16 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     }
     let imported = import_pages(doc, src, src_pages, n)?;
     let all = walk(doc)?;
+    let by_ref = first_page_dicts(&all);
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
     for (t, new) in targets.iter().zip(&imported) {
         // The imported page with its inherited attributes resolved.
-        let (_, inherited) = all.iter().find(|(r, _)| r == new).cloned().unwrap_or((*new, Dict::new()));
+        let inherited = by_ref.get(new).copied();
         let src_dict = doc.get(*new).as_dict().cloned().unwrap_or_default();
         let target = all[*t].0;
         doc.update_dict(target, |d| {
             for k in SHOWN {
-                match src_dict.get(k).or_else(|| inherited.get(k)) {
+                match src_dict.get(k).or_else(|| inherited.and_then(|inh| inh.get(k))) {
                     Some(v) => d.set(k.to_vec(), v.clone()),
                     None => {
                         d.remove(k);
@@ -630,24 +640,49 @@ pub const STANDARD_INFO_KEYS: [&str; 9] = ["Title", "Author", "Subject", "Keywor
 /// accept (§7.3.5, Annex C).
 pub const MAX_CUSTOM_KEY_LEN: usize = 127;
 
+/// Most raw key and value bytes [`custom_info`] reads: many entries can share one long string.
+/// Keep in step with the list `pdfcraft_render::inspect` makes when a file opens.
+const MAX_CUSTOM_INFO_BYTES: usize = 1 << 20;
+
 /// The custom document properties: every `/Info` entry whose key the spec does not name and whose
 /// value is text, in the dictionary's order, as (name, text), the text without NUL or whitespace
-/// padding and entries that are only padding left out. At most 256 are listed.
+/// padding and entries that are only padding left out. At most 256 are listed, holding 1 MiB
+/// together ([`custom_info_within_limits`] tells whether any was left out).
 pub fn custom_info(doc: &Document) -> Vec<(String, String)> {
-    let Some(info) = doc.trailer().get(b"Info").map(|o| doc.resolve(o)) else { return Vec::new() };
-    let Some(d) = info.as_dict() else { return Vec::new() };
-    d.iter()
-        .filter(|(k, _)| !STANDARD_INFO_KEYS.iter().any(|s| s.as_bytes() == k.as_slice()))
-        .filter_map(|(k, v)| {
-            // Padding (\0s and whitespace, in any mix) is not part of the value, and a value that
-            // is only padding is no property. Filtered before the cap, so blank entries can't
-            // crowd real ones out.
-            let text = doc.resolve(v).as_string()?.to_text();
-            let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-            (!text.is_empty()).then(|| (String::from_utf8_lossy(k).into_owned(), text.to_owned()))
-        })
-        .take(256)
-        .collect()
+    custom_info_within_limits(doc).0
+}
+
+/// [`custom_info`], and whether the limits left a property out.
+pub fn custom_info_within_limits(doc: &Document) -> (Vec<(String, String)>, bool) {
+    let mut listed = Vec::new();
+    let mut more = false;
+    let Some(info) = doc.trailer().get(b"Info").map(|o| doc.resolve(o)) else { return (listed, more) };
+    let Some(d) = info.as_dict() else { return (listed, more) };
+    let mut budget = MAX_CUSTOM_INFO_BYTES;
+    for (k, v) in d.iter().filter(|(k, _)| !STANDARD_INFO_KEYS.iter().any(|s| s.as_bytes() == k.as_slice())) {
+        let value = doc.resolve(v);
+        let Some(value) = value.as_string() else { continue };
+        // Only a property that doesn't fit is left out, not the ones after it.
+        let Some(left) = budget.checked_sub(k.len().saturating_add(value.bytes.len())) else {
+            more = true;
+            continue;
+        };
+        budget = left;
+        // Padding (\0s and whitespace, in any mix) is not part of the value, and a value that
+        // is only padding is no property. Filtered before the cap, so blank entries can't
+        // crowd real ones out.
+        let text = value.to_text();
+        let text = text.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if text.is_empty() {
+            continue;
+        }
+        if listed.len() >= 256 {
+            more = true;
+            break;
+        }
+        listed.push((String::from_utf8_lossy(k).into_owned(), text.to_owned()));
+    }
+    (listed, more)
 }
 
 /// Whether `name` may be a custom property's key: not one the spec names (those are the

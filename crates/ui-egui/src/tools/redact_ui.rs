@@ -399,7 +399,7 @@ pub(crate) fn pages_body(ui: &mut egui::Ui, d: &mut PagesDraft, pages: usize, _t
 
 /// Find text and redact. Returns (search, cancel, import a word list).
 pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) -> (bool, bool, bool) {
-    ui.set_width(420.0);
+    crate::widgets::dialog_width(ui, 420.0);
     ui.label(egui::RichText::new(tl!("Find text and redact")).font(crate::theme::semibold(18.0)));
     ui.add_space(8.0);
     widgets::radio_value(ui, &mut d.mode, SearchMode::Phrase, tl!("Single word or phrase"));
@@ -427,13 +427,18 @@ pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) ->
         ui.add(widgets::checkbox(&mut d.case_sensitive, tl!("Case-sensitive")));
     });
     ui.add_space(6.0);
-    widgets::radio_value(ui, &mut d.mode, SearchMode::Patterns, tl!("Patterns"));
+    let label = widgets::radio_value(ui, &mut d.mode, SearchMode::Patterns, tl!("Patterns"));
     ui.add_enabled_ui(d.mode == SearchMode::Patterns, |ui| {
-        craft_ui::ComboBox::from_id_salt("redact-pattern").selected_text(tl!(d.pattern.label())).width(240.0).show_ui(ui, |ui| {
-            for p in REDACT_PATTERNS {
-                ui.selectable_value(&mut d.pattern, p, tl!(p.label()));
-            }
-        });
+        craft_ui::ComboBox::from_id_salt("redact-pattern")
+            .selected_text(tl!(d.pattern.label()))
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for p in REDACT_PATTERNS {
+                    ui.selectable_value(&mut d.pattern, p, tl!(p.label()));
+                }
+            })
+            .response
+            .labelled_by(label.id);
     });
     ui.add_space(6.0);
     ui.label(egui::RichText::new(tl!("Text in images isn't found; recognise text (OCR) first.")).small().color(t.text_faint));
@@ -454,13 +459,13 @@ pub(crate) fn search_body(ui: &mut egui::Ui, d: &mut SearchDraft, t: &Tokens) ->
 
 /// Redaction Tool Properties. Returns (apply, cancel).
 pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) -> (bool, bool) {
-    ui.set_width(780.0);
+    crate::widgets::dialog_width(ui, 780.0);
     ui.label(egui::RichText::new(tl!("Redaction Tool Properties")).font(crate::theme::semibold(18.0)));
     ui.add_space(8.0);
     // Two columns, so three colour grids fit a short window: the redacted result and its
     // overlay text on the left, the mark's own look (Acrobat's third group) on
     // the right.
-    ui.horizontal_top(|ui| {
+    crate::widgets::dialog_columns(ui, 780.0, |ui| {
         ui.vertical(|ui| {
             ui.set_width(380.0);
             egui::Grid::new("redact-props").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
@@ -487,19 +492,24 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                 }
                 ui.add_enabled(on && !d.use_code, crate::widgets::line(&mut d.overlay).desired_width(220.0)).labelled_by(l.id);
                 ui.end_row();
-                if ui.add_enabled(on, widgets::radio(d.use_code, tl!("Redaction code:"))).clicked() {
+                let label = ui.add_enabled(on, widgets::radio(d.use_code, tl!("Redaction code:")));
+                if label.clicked() {
                     d.use_code = true;
                 }
                 let codes_on = on && d.use_code;
                 ui.add_enabled_ui(codes_on, |ui| {
-                    craft_ui::ComboBox::from_id_salt("redaction-code-set").selected_text(d.code_set.name).show_ui(ui, |ui| {
-                        for set in REDACTION_CODE_SETS {
-                            if ui.selectable_label(d.code_set == set, set.name).clicked() && d.code_set != set {
-                                d.code_set = set;
-                                d.codes.clear();
+                    craft_ui::ComboBox::from_id_salt("redaction-code-set")
+                        .selected_text(d.code_set.name)
+                        .show_ui(ui, |ui| {
+                            for set in REDACTION_CODE_SETS {
+                                if ui.selectable_label(d.code_set == set, set.name).clicked() && d.code_set != set {
+                                    d.code_set = set;
+                                    d.codes.clear();
+                                }
                             }
-                        }
-                    });
+                        })
+                        .response
+                        .labelled_by(label.id);
                 });
                 ui.end_row();
                 for row in d.code_set.codes.chunks(4) {
@@ -520,16 +530,20 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                     ui.end_row();
                 }
                 let look = &mut d.look;
-                ui.label(tl!("Font:"));
+                let label = ui.label(tl!("Font:"));
                 ui.add_enabled_ui(on, |ui| {
-                    craft_ui::ComboBox::from_id_salt("overlay-font").selected_text(look.font.name()).show_ui(ui, |ui| {
-                        for f in pdfcraft_engine::OverlayFont::ALL {
-                            ui.selectable_value(&mut look.font, f, f.name());
-                        }
-                    });
+                    craft_ui::ComboBox::from_id_salt("overlay-font")
+                        .selected_text(look.font.name())
+                        .show_ui(ui, |ui| {
+                            for f in pdfcraft_engine::OverlayFont::ALL {
+                                ui.selectable_value(&mut look.font, f, f.name());
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
                 });
                 ui.end_row();
-                ui.label(tl!("Font size:"));
+                let name = ui.label(tl!("Font size:"));
                 ui.add_enabled_ui(on, |ui| {
                     ui.horizontal(|ui| {
                         let mut auto = look.size <= 0.0;
@@ -537,7 +551,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                             look.size = if auto { 0.0 } else { 10.0 };
                         }
                         if !auto {
-                            ui.add(egui::DragValue::new(&mut look.size).range(2.0..=144.0).suffix(" pt"));
+                            ui.add(egui::DragValue::new(&mut look.size).range(2.0..=144.0).suffix(" pt")).labelled_by(name.id);
                         }
                     });
                 });
@@ -583,9 +597,9 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                     ui.label(egui::RichText::new(tl!("Shown while the pointer is over a mark.")).weak().size(11.5));
                 });
                 ui.end_row();
-                ui.label(tl!("Opacity:"));
+                let label = ui.label(tl!("Opacity:"));
                 let mut pct = d.opacity * 100.0;
-                if ui.add(egui::Slider::new(&mut pct, 10.0..=100.0).suffix("%")).changed() {
+                if ui.add(egui::Slider::new(&mut pct, 10.0..=100.0).suffix("%")).labelled_by(label.id).changed() {
                     d.opacity = (pct / 100.0).clamp(0.1, 1.0);
                 }
                 ui.end_row();
@@ -601,7 +615,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
 
 /// Apply redactions confirmation. Returns (apply, cancel).
 pub(crate) fn apply_body(ui: &mut egui::Ui, marks: usize, t: &Tokens) -> (bool, bool) {
-    ui.set_width(420.0);
+    crate::widgets::dialog_width(ui, 420.0);
     ui.label(egui::RichText::new(tl!("Apply redactions")).font(crate::theme::semibold(18.0)));
     ui.add_space(8.0);
     ui.label(if marks == 1 {
@@ -651,7 +665,7 @@ impl PdfCraftApp {
 
 /// Returns (remove, cancel).
 pub(crate) fn hidden_body(ui: &mut egui::Ui, d: &mut HiddenDraft, t: &Tokens) -> (bool, bool) {
-    ui.set_width(440.0);
+    crate::widgets::dialog_width(ui, 440.0);
     ui.label(egui::RichText::new(tl!("Remove hidden information")).font(crate::theme::semibold(18.0)));
     ui.add_space(4.0);
     ui.label(egui::RichText::new(tl!("Select the items to remove from this document.")).color(t.text_muted));
@@ -687,7 +701,7 @@ pub(crate) fn hidden_body(ui: &mut egui::Ui, d: &mut HiddenDraft, t: &Tokens) ->
 
 /// Sanitize Document confirmation. Returns (sanitize, cancel).
 pub(crate) fn sanitize_body(ui: &mut egui::Ui, t: &Tokens) -> (bool, bool) {
-    ui.set_width(440.0);
+    crate::widgets::dialog_width(ui, 440.0);
     ui.label(egui::RichText::new(tl!("Sanitize document")).font(crate::theme::semibold(18.0)));
     ui.add_space(8.0);
     ui.label(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."));

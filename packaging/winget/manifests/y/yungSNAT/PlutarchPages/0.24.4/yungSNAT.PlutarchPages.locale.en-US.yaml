@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: yungSNAT.PlutarchPages
+PackageVersion: 0.24.4
+PackageLocale: en-US
+Publisher: PlutarchPages contributors
+PublisherUrl: https://github.com/yungSNAT/PlutarchPages
+PublisherSupportUrl: https://github.com/yungSNAT/PlutarchPages/issues
+PackageName: PlutarchPages
+PackageUrl: https://github.com/yungSNAT/PlutarchPages
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/yungSNAT/PlutarchPages/blob/v0.24.4/LICENSE
+ShortDescription: Open-source PDF reader, editor and redaction workbench built in pure Rust.
+Description: >-
+  PlutarchPages is an open-source PDF reader, editor and redaction workbench built in pure Rust.
+  It reads, organizes, combines, splits, annotates, OCRs, verifies and redacts PDFs offline,
+  shipping both the desktop application and pdfcraft-cli.
+Moniker: plutarchpages
+Tags:
+- pdf
+- pdf-editor
+- pdf-reader
+- pdf-redaction
+- rust
+ReleaseNotesUrl: https://github.com/yungSNAT/PlutarchPages/releases/tag/v0.24.4
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

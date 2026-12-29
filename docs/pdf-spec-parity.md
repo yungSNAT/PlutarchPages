@@ -2,7 +2,7 @@
 
 > Integration update 2026-10-30: lossless JBIG2 generic and exact-copy symbol coding are included; no lossy substitution. Combined tests passed at bdf5620; the subsequent review fixes require fresh CI.
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-05 · **Change:** minor (subset standards: the PDF/A rows name 2b and 3b only, and the PDF/X row says what is there — the identification is carried through Combine and can be removed; no verifier, no converter) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-26 · **Change:** minor (subset standards: document shipped PDF/A-1b, PDF/A-2b/3b and PDF/UA-1/2 verification coverage in `pdfcraft-preflight`) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 How much of ISO 32000-2 (PDF 2.0) and the PDF subset standards PdfCraft implements, set against
 what Acrobat Pro implements. This is PdfCraft's equivalent of a "geometry" or "codec" checklist:
@@ -118,11 +118,11 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 | Standard | Acrobat | PdfCraft | Hours |
 |---|---|---|---|
-| PDF/A-1a/b (ISO 19005-1) | verify, convert | none | |
-| PDF/A-2a/b/u, PDF/A-3a/b/u | verify, convert | **partial**: 2b and 3b structural rules and conversion (sRGB intent; not CMYK) | |
+| PDF/A-1a/b (ISO 19005-1) | verify, convert | **partial**: 1b structural verification (`pdfcraft-preflight`, `Level::A1b`: header, trailer, encryption, external streams, LZW, embedded files, PDF 1.4 limits, optional content, output intents, device colour, images, XObjects, graphics states, rendering intents, font embedding, transparency, annotations, actions, XMP metadata/types/extensions and forms); no converter and no 1a checks | |
+| PDF/A-2a/b/u, PDF/A-3a/b/u | verify, convert | **partial**: 2b and 3b structural verification (including XFA, `NeedsRendering`, `Requirements`, PDF 1.7 limits and XMP types/extensions) and conversion (sRGB intent; not CMYK); no 2a/2u/3a/3u checks | |
 | PDF/A-4, 4e, 4f | verify, convert | none | |
 | PDF/X-1a, X-3, X-4 (ISO 15930) | verify, convert | **partial**: PDF/X declarations are carried through Combine and can be removed (`standards_remove_id`, which matches the `pdfxid:` prefix only); no verifier, no converter | |
-| PDF/UA-1, PDF/UA-2 (ISO 14289) | verify (Preflight), checker | Accessibility Checker (32 rules, Acrobat's own), no PDF/UA verification | |
+| PDF/UA-1, PDF/UA-2 (ISO 14289) | verify (Preflight), checker | **partial**: PDF/UA-1 and PDF/UA-2 object-graph verification (`verify_ua1`, `verify_ua2`: PDF version, XMP `pdfuaid` identification, title, `DisplayDocTitle`, `/Lang`, `/MarkInfo`, `/NeedsRendering`, `/StructTreeRoot`, `/Figure` alt text, heading hierarchy and `/Tabs /S`) plus Accessibility Checker (32 rules); reading order and alternative-text quality still require human review | |
 | PDF/E, PDF/VT | verify, convert | none | |
 | Preflight (profiles, fixups, reports) | hundreds of profiles | none | |
 | Factur-X / ZUGFeRD (e-invoice in PDF/A-3) | Preflight checks | none | |
@@ -132,6 +132,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Subset standards: update PDF/A-1b, PDF/A-2b/3b and PDF/UA-1/2 rows to reflect shipped structural verification in `pdfcraft-preflight` (Factur-X / ZUGFeRD remains unimplemented) |
 | 2026-11-05 | minor | Subset standards: the PDF/A rows name 2b and 3b only, and the PDF/X row says what is there — the identification is carried through Combine and can be removed; no verifier, no converter. No feature status changed |
 | 2026-10-30 | minor | §7.4: JBIG2 decoding (`hayro-jbig2`) in `pdfcraft-filters`, which `Document::decoded_image` uses with the image's `/JBIG2Globals`: export reads JBIG2 behind other filters too, and redaction clears pixels in JBIG2 images instead of removing them whole (one whose page isn't its size still is) |
 | 2026-10-26 | minor | §7.4: redaction clears pixels in CCITT fax images through the CCITT decoder, instead of removing them whole (Group 4 and Group 3 off bytes; Group 3 on bytes is still removed whole, as the bootstrap renderer may draw it as other rows than the decoder reads) |

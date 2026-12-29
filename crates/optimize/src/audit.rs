@@ -632,10 +632,14 @@ mod tests {
             Object::Stream(Stream::from_raw(stale_dict, vec![b'x'; 2048])),
         ];
         let mut scratch = Vec::new();
+        let mut doc = Document::new_empty();
         for obj in &objs {
             let mut exact = Vec::new();
             pdfcraft_cos::serialize(obj, &mut exact);
             assert_eq!(object_serialized_len(obj, &mut scratch), exact.len() as u64, "{obj:?}");
+            let r = doc.add(obj.clone());
+            assert_eq!(size(&doc, r.num, &mut scratch), exact.len() as u64 + 40, "{obj:?}");
         }
+        assert_eq!(size(&doc, 999_999, &mut scratch), 0);
     }
 }

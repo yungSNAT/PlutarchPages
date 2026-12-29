@@ -52,7 +52,7 @@ fn choose(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
             };
             ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
             // An unusable ID is greyed, with the reason where the issuer would be.
-            let (icon, name_color) = if usable { (t.accent, t.text) } else { (t.text_muted, t.text_muted) };
+            let (icon, name_color) = if usable { (t.accent_text, t.text) } else { (t.text_muted, t.text_muted) };
             icons::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 15.0), vec2(20.0, 20.0)), "badge-check", 18.0, icon);
             // Certificate names can be any length: cut both lines with "…" at the row's edge
             // and show them whole on hover.
@@ -167,12 +167,16 @@ fn configure(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
             let l = ui.label(tl!("Country/Region"));
             ui.add(crate::widgets::line(&mut n.country).hint_text("US").char_limit(2).desired_width(60.0)).labelled_by(l.id);
             ui.end_row();
-            ui.label(tl!("Key Algorithm"));
-            craft_ui::ComboBox::from_id_salt("key-alg").selected_text(KEY_ALGORITHMS[n.key].0).show_ui(ui, |ui| {
-                for (i, (label, _)) in KEY_ALGORITHMS.iter().enumerate() {
-                    ui.selectable_value(&mut n.key, i, *label);
-                }
-            });
+            let label = ui.label(tl!("Key Algorithm"));
+            craft_ui::ComboBox::from_id_salt("key-alg")
+                .selected_text(KEY_ALGORITHMS[n.key].0)
+                .show_ui(ui, |ui| {
+                    for (i, (label, _)) in KEY_ALGORITHMS.iter().enumerate() {
+                        ui.selectable_value(&mut n.key, i, *label);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
             ui.end_row();
             let l = ui.label(tl!("Password"));
             ui.add(crate::widgets::line(&mut n.password).password(true).desired_width(200.0)).labelled_by(l.id);
@@ -340,8 +344,7 @@ fn preview(
     cache: &mut Option<(SavedSig, egui::TextureHandle)>,
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), egui::Sense::hover());
-    let bg = if t.dark() { Color32::from_gray(0xF4) } else { Color32::WHITE };
-    ui.painter().rect(rect, CornerRadius::same(4), bg, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(4), Color32::WHITE, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let inner = rect.shrink(10.0);
     // As in the signature itself: a graphic with no details beside it fills the box.
     let alone = graphic.is_some() && lines.is_empty();
@@ -353,7 +356,7 @@ fn preview(
         ui.painter().galley(half.left_center() - vec2(0.0, galley.size().y / 2.0), galley, Color32::BLACK);
     }
     let x = if (a.name || graphic.is_some()) && !alone { inner.center().x + 6.0 } else { inner.left() };
-    let galley = ui.painter().layout(lines.join("\n"), theme::regular(11.0), Color32::from_gray(0x20), inner.right() - x);
+    let galley = ui.painter().layout(lines.join("\n"), theme::regular(11.0), Color32::BLACK, inner.right() - x);
     ui.painter().galley(egui::pos2(x, inner.center().y - galley.size().y / 2.0), galley, Color32::BLACK);
 }
 
@@ -427,18 +430,23 @@ fn sign_as(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
     }
     egui::Grid::new("sign-as").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         if d.certify.is_some() {
-            ui.label(tl!("Permitted actions after certifying"));
+            let name = ui.label(tl!("Permitted actions after certifying"));
             let mut p = d.certify.unwrap_or(2);
             let label = |p: u8| match p {
                 1 => tl!("No changes allowed"),
                 3 => tl!("Annotations, form fill-in, and digital signatures"),
                 _ => tl!("Form fill-in and digital signatures"),
             };
-            craft_ui::ComboBox::from_id_salt("certify-p").selected_text(label(p)).width(300.0).show_ui(ui, |ui| {
-                for v in [1u8, 2, 3] {
-                    ui.selectable_value(&mut p, v, label(v));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("certify-p")
+                .selected_text(label(p))
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for v in [1u8, 2, 3] {
+                        ui.selectable_value(&mut p, v, label(v));
+                    }
+                })
+                .response
+                .labelled_by(name.id);
             d.certify = Some(p);
             ui.end_row();
         }

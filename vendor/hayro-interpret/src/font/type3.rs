@@ -24,7 +24,7 @@ use hayro_syntax::object::dict::keys::{CHAR_PROCS, FONT_BBOX, FONT_MATRIX, RESOU
 use hayro_syntax::page::Resources;
 use kurbo::{Affine, BezPath, Rect};
 use skrifa::GlyphId;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -49,10 +49,29 @@ pub(crate) struct Type3<'a> {
     /// thousands of times) isn't inflated again for every copy. Only procedures of at most
     /// [`MAX_CACHED_PROC`] bytes are kept, and the fonts of one interpreter cache keep at most
     /// `context::MAX_CACHED_TYPE3_PROCS` bytes together.
-    decoded_procs: RefCell<HashMap<String, Rc<[u8]>>>,
+    decoded_procs: CachedType3Procs,
     /// PdfCraft patch: whether the font's numbered glyph names all name their own codes
     /// (`numbered_names_name_their_codes`), worked out on first use.
     own_code_names: OnceLock<bool>,
+}
+
+/// PdfCraft patch (87): decoded Type 3 procedure cache kept in a lifetime-free wrapper so its
+/// `Drop` releases the shared budget without making [`Type3`] dropck-bound to `'a`.
+#[derive(Debug, Default)]
+struct CachedType3Procs {
+    entries: RefCell<HashMap<String, Rc<[u8]>>>,
+    bytes: Cell<usize>,
+    budget: RefCell<Option<Rc<Type3Procs>>>,
+}
+
+impl Drop for CachedType3Procs {
+    fn drop(&mut self) {
+        if let Some(procs) = self.budget.get_mut().as_ref() {
+            procs
+                .held
+                .set(procs.held.get().saturating_sub(self.bytes.get()));
+        }
+    }
 }
 
 /// PdfCraft patch (87): the largest decoded glyph procedure [`Type3`] keeps.
@@ -102,7 +121,7 @@ impl<'a> Type3<'a> {
             matrix,
             dict: dict.clone(),
             to_unicode,
-            decoded_procs: RefCell::new(HashMap::new()),
+            decoded_procs: CachedType3Procs::default(),
             own_code_names: OnceLock::new(),
         })
     }
@@ -117,9 +136,9 @@ impl<'a> Type3<'a> {
         &self,
         name: &str,
         program: &Stream<'a>,
-        procs: &Type3Procs,
+        procs: &Rc<Type3Procs>,
     ) -> Option<(Rc<[u8]>, HeldContent)> {
-        let kept = self.decoded_procs.borrow().get(name).cloned();
+        let kept = self.decoded_procs.entries.borrow().get(name).cloned();
         if let Some(bytes) = kept {
             let held = hold_content(bytes.len())?;
             return Some((bytes, held));
@@ -140,10 +159,18 @@ impl<'a> Type3<'a> {
             && bytes.len() <= MAX_CACHED_PROC
             && total <= MAX_CACHED_TYPE3_PROCS
         {
-            procs.held.set(total);
-            self.decoded_procs
-                .borrow_mut()
-                .insert(name.to_string(), bytes.clone());
+            let mut cache = self.decoded_procs.entries.borrow_mut();
+            if !cache.contains_key(name) {
+                procs.held.set(total);
+                self.decoded_procs
+                    .bytes
+                    .set(self.decoded_procs.bytes.get().saturating_add(cost));
+                self.decoded_procs
+                    .budget
+                    .borrow_mut()
+                    .get_or_insert_with(|| Rc::clone(procs));
+                cache.insert(name.to_string(), bytes.clone());
+            }
         }
         Some((bytes, held))
     }

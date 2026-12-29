@@ -10,6 +10,7 @@ on:
   # The crates and vendored crates these targets build. Each fuzz workspace keeps its own
   # lockfile, so the root Cargo.lock is not listed; Cargo.toml is, for inherited versions.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/cargo-fuzz.yml'
       - 'Cargo.toml'
@@ -37,6 +38,7 @@ concurrency:
 
 jobs:
   fuzz:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: ${{ matrix.crate }} ${{ matrix.target }}
     timeout-minutes: 30
     strategy:

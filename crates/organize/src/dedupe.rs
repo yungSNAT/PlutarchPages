@@ -273,12 +273,9 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
         all.into_iter().filter(|(r, o)| is_resource(o) || (listed.contains(r) && !matches!(**o, Object::Null))).collect();
 
     // Raw stream bytes never mutate during the fixpoint loop: hash them once up front.
-    let raw_hashes: Vec<Option<u64>> = universe
+    let raw_hashes: Vec<u64> = universe
         .iter()
-        .map(|(_, o)| match &**o {
-            Object::Stream(s) => Some(hash_raw(&s.raw)),
-            _ => None,
-        })
+        .map(|(_, o)| if let Object::Stream(s) = &**o { hash_raw(&s.raw) } else { 0 })
         .collect();
     let mut map: HashMap<ObjRef, ObjRef> = HashMap::new();
     // A fixpoint: each round can make referring objects equal. Depth is small in practice.
@@ -290,16 +287,16 @@ pub fn dedupe_resources(doc: &mut Document, candidates: &[ObjRef], index_existin
                 continue;
             }
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            match (&**o, raw_hash) {
-                (Object::Stream(s), Some(rh)) => hash_stream(s, rh, doc, &map, &mut h),
-                _ => hash_obj(o, doc, &map, &mut h),
+            if let Object::Stream(s) = &**o {
+                hash_stream(s, raw_hash, doc, &map, &mut h);
+            } else {
+                hash_obj(o, doc, &map, &mut h);
             }
             let bucket = buckets.entry(h.finish()).or_default();
             let target = bucket
                 .iter()
                 .copied()
-                .find(|&j| universe.get(j).is_some_and(|(_, other)| eq_obj(o, other, doc, &map)))
-                .and_then(|j| universe.get(j).map(|(t, _)| *t));
+                .find_map(|&j| universe.get(j).filter(|(_, other)| eq_obj(o, other, doc, &map)).map(|(t, _)| *t));
             match target {
                 Some(t) if cand.contains(r) => {
                     map.insert(*r, t);
@@ -599,6 +596,7 @@ mod tests {
         assert_ne!(hash_of_dict(&d_a), hash_of_dict(&empty));
         assert_eq!(hash_of_dict(&d_a), hash_of_dict(&d_b));
         assert_ne!(hash_of_dict(&d_a), hash_of_dict(&d_diff_val));
+        assert_ne!(hash_of_dict(&d_a), hash_of_dict(&d_diff_key));
         assert!(eq_dict(&d_a, &d_b, &doc, &map));
         assert!(!eq_dict(&d_a, &empty, &doc, &map));
         assert!(!eq_dict(&d_a, &d_diff_val, &doc, &map));

@@ -88,6 +88,50 @@ fn button_scripts_run_and_alert() {
     wait_value(&mut h, "greeting", "Hello from JavaScript");
 }
 
+/// A message longer than the window scrolls, so its buttons can still be reached.
+#[test]
+fn a_long_script_message_scrolls_to_its_buttons() {
+    let mut h = harness();
+    let window = egui::vec2(480.0, 520.0);
+    h.set_size(window);
+    // A script is dropped when the zoom changes under it: let the page fit the new width first.
+    h.run_steps(4);
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().run_button_script(id, "hello", "var s = ''; for (var i = 0; i < 80; i++) s += 'Line ' + i + '\\n'; app.alert(s);");
+    wait_for(&mut h, "OK");
+    h.run_steps(4);
+    assert!(h.get_by_label("OK").rect().top() > window.y, "the buttons start below the window");
+    h.event(egui::Event::PointerMoved((window / 2.0).to_pos2()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -9000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+    assert!(h.get_by_label("Cancel").rect().bottom() < window.y, "the last button is in the window");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("OK").is_none(), "the click reaches OK");
+}
+
+#[test]
+fn a_script_shows_its_label_and_gets_the_button_pressed() {
+    let mut h = harness();
+    let id = h.state().active_ids().unwrap().1;
+    // The numbers are the ones `app.alert` returns for each button.
+    for (button, answer) in [("Yes", "4"), ("No", "3")] {
+        h.state_mut().run_button_script(id, "hello", "getField('greeting').value = String(app.alert('Go on?', 2, 2));");
+        wait_for(&mut h, button);
+        h.get_by_label(button).click();
+        wait_value(&mut h, "greeting", answer);
+    }
+    h.state_mut().run_button_script(id, "hello", "app.response({cQuestion: 'How many?', cLabel: 'Copies'});");
+    wait_for(&mut h, "How many?");
+    h.get_by_label("Copies");
+}
+
 #[test]
 fn text_widget_mouse_up_runs_its_menu_and_keeps_the_result() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
@@ -311,6 +355,29 @@ fn native_script_prompts_show_an_app_owned_caption() {
         if let Some(title) = title {
             assert!(h.query_by_label(title).is_some(), "{script}");
         }
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+    }
+}
+
+/// The box of a script's question is named by its label, or else the question, or else the
+/// prompt's heading, so a screen reader can say what it is for.
+#[test]
+fn a_script_prompts_box_has_a_name() {
+    use egui::accesskit::Role;
+    let heading = "This document's script is asking";
+    for (script, role, name) in [
+        ("app.response({cQuestion:'Who are you?',cLabel:'Name'});", Role::TextInput, "Name"),
+        ("app.response({cQuestion:'Type a value'});", Role::TextInput, "Type a value"),
+        ("app.response({cQuestion:'Type a secret',bPassword:true});", Role::PasswordInput, "Type a secret"),
+        ("app.response({cQuestion:'',cTitle:'Log in'});", Role::TextInput, "Log in"),
+        ("app.response({cQuestion:' '});", Role::TextInput, heading),
+    ] {
+        let mut h = harness();
+        let id = h.state().active_ids().unwrap().1;
+        h.state_mut().run_button_script(id, "hello", script);
+        assert!(crate::support::step_until(&mut h, |h| h.query_by_label("Document: form.pdf").is_some()), "{script}");
+        assert!(h.query_by_role_and_label(role, name).is_some(), "{script}: no box is named {name:?}");
         h.get_by_label("Cancel").click();
         h.run_steps(2);
     }

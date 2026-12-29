@@ -151,7 +151,10 @@ pub use pdfcraft_redact::patterns::{
 pub use pdfcraft_redact::redacted_file_name;
 pub use pdfcraft_redact::sanitize::{HIDDEN, Hidden};
 pub use pdfcraft_redact::user_regex::{UserRegex as RedactRegex, VALIDATORS as REDACT_VALIDATORS, Validator as RedactValidator};
-pub use pdfcraft_redact::{Claim as RedactionClaim, Identification as RedactionIdentification};
+pub use pdfcraft_redact::{
+    Claim as RedactionClaim, Identification as RedactionIdentification, Place as RedactionPlace, Survivor as RedactionSurvivor,
+    Survivors as RedactionSurvivors, forbid_survivors,
+};
 pub use pdfcraft_sign as sign;
 pub use pdfcraft_sign::{SignOptions, SignatureInfo, Status as SignatureStatus, StatusCaptions, TrustStore};
 pub use pdfcraft_xfdf::Format as DataFormat;

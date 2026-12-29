@@ -1,190 +1,284 @@
-use super::import::datasets_packet;
+use super::import::packet_bytes;
 use super::merge::Op;
 use super::path::{data_path, parse_datasets_packet};
 use super::values::{Want, path_of, text_of, with_template};
 use super::write::{datasets_stream_ref, rewrite};
-use super::{DataNode, DataPath, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
+use super::{DataNode, DataPath, Dict, Document, MAX_DEPTH, Node, ObjRef, Object, SomIndices, Template, Ui, XfaError};
+use std::rc::Rc;
 
 /// How deep the AcroForm field tree is walked for password fields: as deep as the form's own
 /// field walk (`pdfcraft_forms::fields`), which is what editing and dataset synchronization see.
 const MAX_ACRO_DEPTH: usize = 64;
+/// Most bytes the walk may spend on the names and defaults fields are reached with, and on
+/// [`VISIT_BYTES`] for each visit: several hundred thousand fields with ordinary names.
+const MAX_ACRO_BYTES: usize = 128 << 20;
+/// What one visit counts for besides its names: about what the walk keeps for it.
+const VISIT_BYTES: usize = 64;
+/// The Password flag of a text field (bit 14).
+const PASSWORD_FLAG: u32 = 1 << 13;
 
-/// The SOM path and default value of every AcroForm text field with the Password flag (bit 14,
-/// `1 << 13`) in `doc`, for static XFA forms whose password fields set the flag in the AcroForm
-/// dictionary. `None` when the walk was cut short at [`MAX_ACRO_DEPTH`]: which branch is cut
-/// depends on the order the tree is visited in, so a field the form's own walk reaches may have
-/// been missed, and the caller can't tell that no password field is left.
-fn acro_password_fields(doc: &Document) -> Option<Vec<(String, String)>> {
-    const PASSWORD_FLAG: i64 = 1 << 13;
-    let Some(root) = doc.root() else { return Some(Vec::new()) };
+fn refused(why: impl std::fmt::Display) -> XfaError {
+    XfaError::Passwords(why.to_string())
+}
+
+fn unread(why: impl std::fmt::Display) -> XfaError {
+    refused(format!("the data could not be read ({why})"))
+}
+
+/// A field's own flags as editing reads them (`pdfcraft_forms`): through a reference, and none
+/// when they are not an unsigned 32-bit number.
+fn own_flags(doc: &Document, d: &Dict) -> Option<u32> {
+    d.get(b"Ff").and_then(|f| doc.resolve(f).as_int()).and_then(|f| u32::try_from(f).ok())
+}
+
+/// Whether anything in the field tree below `top` sets the Password flag, which a field without
+/// its own inherits. Each object is read once, however deep it is or often it is listed, so this
+/// needs no limit: a form with no password field is never refused for its size or shape.
+fn sets_password_flag(doc: &Document, top: &[Object]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = top.to_vec();
+    while let Some(o) = todo.pop() {
+        match &o {
+            Object::Ref(r) => {
+                if seen.insert(*r) {
+                    todo.push(Object::clone(&doc.get(*r)));
+                }
+            }
+            Object::Array(items) => todo.extend(items.iter().cloned()),
+            _ => {
+                let Some(d) = o.as_dict() else { continue };
+                if own_flags(doc, d).is_some_and(|f| f & PASSWORD_FLAG != 0) {
+                    return true;
+                }
+                todo.extend(d.get(b"Kids").cloned());
+            }
+        }
+    }
+    false
+}
+
+/// The SOM path and default value of every AcroForm text field with the Password flag in `doc`,
+/// for static XFA forms whose password fields set the flag in the AcroForm dictionary. An error
+/// when a form that has the flag is past [`MAX_ACRO_DEPTH`] or [`MAX_ACRO_BYTES`]: a field the
+/// form's own walk reaches may have been missed.
+fn acro_password_fields(doc: &Document) -> Result<Vec<(String, String)>, XfaError> {
+    acro_password_fields_within(doc, MAX_ACRO_BYTES)
+}
+
+fn acro_password_fields_within(doc: &Document, max_bytes: usize) -> Result<Vec<(String, String)>, XfaError> {
+    let Some(root) = doc.root() else { return Ok(Vec::new()) };
     let catalog = doc.get(root);
-    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Some(Vec::new()) };
+    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return Ok(Vec::new()) };
     let Some(top) = acro.as_dict().and_then(|a| a.get(b"Fields")).map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()) else {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     };
+    if !sets_password_flag(doc, &top) {
+        return Ok(Vec::new());
+    }
     struct AcroWalk<'a> {
         doc: &'a Document,
-        /// Each field reached, with what it was reached with: its parent's name, type, flags and
-        /// default, which decide what it classifies as.
-        seen: std::collections::HashMap<ObjRef, Reach>,
+        /// Each `(field, inherited reach)` already classified, so a field linked under both a
+        /// plain parent and a password parent is classified under each inherited context.
+        seen: std::collections::HashSet<(ObjRef, Reach)>,
         /// Fields past the depth limit, with what they were reached with. One reached again from
         /// another root in the same way was classified there; any other is not fully read.
         cut: Vec<(ObjRef, Reach)>,
+        spent: usize,
+        max_bytes: usize,
         out: Vec<(String, String)>,
     }
-    type Reach = (String, Option<Vec<u8>>, i64, Option<String>);
+    /// The name, whether it is a text field, the flags and the default a field inherits.
+    type Reach = (Rc<str>, bool, u32, Option<Rc<str>>);
     impl AcroWalk<'_> {
-        fn walk(
-            &mut self,
-            items: &[Object],
-            parent_name: &str,
-            inherited_ft: Option<&[u8]>,
-            inherited_ff: i64,
-            inherited_dv: Option<&str>,
-            depth: usize,
-        ) {
-            if depth > MAX_ACRO_DEPTH {
-                let reach: Reach = (parent_name.to_string(), inherited_ft.map(<[u8]>::to_vec), inherited_ff, inherited_dv.map(str::to_string));
-                self.cut.extend(items.iter().filter_map(Object::as_ref).map(|r| (r, reach.clone())));
-                return;
+        fn charge(&mut self, bytes: usize) -> Result<(), XfaError> {
+            self.spent = self.spent.saturating_add(bytes);
+            if self.spent <= self.max_bytes {
+                return Ok(());
             }
-            for item in items {
-                let Some(r) = item.as_ref() else { continue };
-                let reach: Reach = (parent_name.to_string(), inherited_ft.map(<[u8]>::to_vec), inherited_ff, inherited_dv.map(str::to_string));
-                // The reach a field was classified with stays: a later visit that skips it classified
-                // nothing, so it must not stand in for the cut-off one.
-                if let std::collections::hash_map::Entry::Vacant(slot) = self.seen.entry(r) {
-                    slot.insert(reach);
-                } else {
+            Err(refused("it has too many fields, or field names that are too long, to find every password field"))
+        }
+
+        fn walk(&mut self, items: &[Object], inherited: &Reach, depth: usize) -> Result<(), XfaError> {
+            let (parent_name, inherited_text, inherited_ff, inherited_dv) = inherited;
+            let size = |name: &Rc<str>, dv: Option<&Rc<str>>| name.len().saturating_add(dv.map_or(0, |v| v.len()));
+            for r in items.iter().filter_map(Object::as_ref) {
+                // Charged each time a field is listed, seen before or not: comparing what it was
+                // reached with takes that long too.
+                self.charge(VISIT_BYTES)?;
+                self.charge(size(parent_name, inherited_dv.as_ref()))?;
+                if depth > MAX_ACRO_DEPTH {
+                    self.cut.push((r, inherited.clone()));
+                    continue;
+                }
+                if !self.seen.insert((r, inherited.clone())) {
                     continue;
                 }
                 let obj = self.doc.get(r);
                 let Some(d) = obj.as_dict() else { continue };
-                let ft = d.name(b"FT").or(inherited_ft);
-                let ff = d.int(b"Ff").unwrap_or(inherited_ff);
-                let dv_own = text_of(self.doc, d, b"DV");
-                let dv = dv_own.as_deref().or(inherited_dv);
-                let t = text_of(self.doc, d, b"T");
-                let full_name = match (&t, parent_name.is_empty()) {
-                    (Some(seg), true) => seg.clone(),
-                    (Some(seg), false) => format!("{parent_name}.{seg}"),
-                    (None, _) => parent_name.to_string(),
+                let text = d.name(b"FT").map_or(*inherited_text, |ft| ft == b"Tx");
+                let ff = own_flags(self.doc, d).unwrap_or(*inherited_ff);
+                let dv: Option<Rc<str>> = text_of(self.doc, d, b"DV").map(Rc::from).or_else(|| inherited_dv.clone());
+                let full_name: Rc<str> = match (text_of(self.doc, d, b"T"), parent_name.is_empty()) {
+                    (Some(seg), true) => Rc::from(seg),
+                    (Some(seg), false) => Rc::from(format!("{parent_name}.{seg}")),
+                    (None, _) => parent_name.clone(),
                 };
+                self.charge(size(&full_name, dv.as_ref()))?;
                 let kids = d.get(b"Kids").map(|k| self.doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
                 let has_named_kid = kids.iter().filter_map(Object::as_ref).any(|kr| self.doc.get(kr).as_dict().is_some_and(|kd| kd.contains(b"T")));
-                if !has_named_kid && ft == Some(b"Tx") && (ff & PASSWORD_FLAG) != 0 {
-                    let som = text_of(self.doc, d, crate::pdf::SOM_KEY).unwrap_or_else(|| full_name.clone());
+                if !has_named_kid && text && (ff & PASSWORD_FLAG) != 0 {
+                    let som = text_of(self.doc, d, crate::pdf::SOM_KEY).unwrap_or_else(|| full_name.to_string());
+                    self.charge(som.len())?;
                     if !som.is_empty() {
-                        self.out.push((som, dv.unwrap_or_default().to_string()));
+                        self.out.push((som, dv.as_deref().unwrap_or_default().to_string()));
                     }
                 }
-                if !kids.is_empty() {
-                    self.walk(&kids, &full_name, ft, ff, dv, depth + 1);
+                self.walk(&kids, &(full_name, text, ff, dv), depth + 1)?;
+            }
+            Ok(())
+        }
+    }
+    let mut w = AcroWalk { doc, seen: std::collections::HashSet::new(), cut: Vec::new(), spent: 0, max_bytes, out: Vec::new() };
+    w.walk(&top, &(Rc::from(""), false, 0, None), 0)?;
+    // Decided once every root has been visited: a branch cut deep down may be reached shallower
+    // from a later root, and is then read in full.
+    if w.cut.iter().any(|key| !w.seen.contains(key)) {
+        return Err(refused("its fields nest too deeply to find every password field"));
+    }
+    Ok(w.out)
+}
+
+/// Whether the template has a password field. It nests no deeper than the parser reads.
+fn has_password_edit(t: &Template) -> bool {
+    fn within(nodes: &[Node]) -> bool {
+        nodes.iter().any(|n| match n {
+            Node::Subform(s) => within(&s.children) || s.page_set.iter().flat_map(|ps| &ps.areas).any(|a| within(&a.items)),
+            Node::Area(a) => within(&a.children),
+            Node::Field(f) => f.ui == Ui::PasswordEdit,
+            _ => false,
+        })
+    }
+    within(&t.root.children) || t.root.page_set.iter().flat_map(|ps| &ps.areas).any(|a| within(&a.items))
+}
+
+/// Whether the text of a template that can't be read as one names a password field. Reading a
+/// form's template needs every packet, so one damaged datasets packet makes it unreadable.
+fn unread_template_has_password(doc: &Document) -> Result<bool, XfaError> {
+    Ok(packet_bytes(doc, "template").map_err(unread)?.is_some_and(|b| crate::packets::to_text(&b).contains("passwordEdit")))
+}
+
+/// Walks a template collecting password fields and flagging limit overflows.
+struct TemplateWalk<'a> {
+    tpl: &'a Template,
+    data: &'a DataNode,
+    nodes: usize,
+    /// Objects were left out at a limit, so a password field may be among them.
+    overflow: bool,
+    seen: &'a mut std::collections::HashSet<DataPath>,
+    out: &'a mut Vec<(String, DataPath, String)>,
+}
+
+impl TemplateWalk<'_> {
+    fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
+        match name {
+            Some(n) if !parent.is_empty() => format!("{parent}.{n}[{index}]"),
+            Some(n) => format!("{n}[{index}]"),
+            None => parent.to_string(),
+        }
+    }
+
+    fn walk(&mut self, children: &[Node], parent_som: &str, depth: usize) {
+        if depth > MAX_DEPTH || self.nodes >= crate::script::MAX_FORM_NODES {
+            if !children.is_empty() {
+                self.overflow = true;
+            }
+            return;
+        }
+        let sibs = SomIndices::of(children);
+        for (i, n) in children.iter().enumerate() {
+            if self.nodes >= crate::script::MAX_FORM_NODES {
+                self.overflow = true;
+                break;
+            }
+            self.nodes += 1;
+            let sib = sibs.at(i);
+            match n {
+                Node::Subform(sf) => {
+                    let from_data = match &sf.common.name {
+                        Some(name) if sf.occur.max != Some(1) => self.data.count(&data_path(self.tpl, parent_som), name),
+                        _ => 0,
+                    };
+                    let instances = crate::layout::instance_count(&sf.occur, from_data).max(from_data);
+                    for k in 0..instances {
+                        if k > 0 {
+                            if self.nodes >= crate::script::MAX_FORM_NODES {
+                                self.overflow = true;
+                                break;
+                            }
+                            self.nodes += 1;
+                        }
+                        let som = Self::child_som(parent_som, sf.common.name.as_deref(), sib + k);
+                        self.walk(&sf.children, &som, depth + 1);
+                    }
+                    if let Some(ps) = &sf.page_set {
+                        for (pi, area) in ps.areas.iter().enumerate() {
+                            let area_som = area.name.clone().map(|n| format!("{n}[0]")).unwrap_or_else(|| format!("#pageArea[{pi}]"));
+                            self.walk(&area.items, &area_som, depth + 1);
+                        }
+                    }
                 }
+                Node::Area(a) => {
+                    let som = Self::child_som(parent_som, a.common.name.as_deref(), sib);
+                    self.walk(&a.children, &som, depth + 1);
+                }
+                Node::Field(f) if f.ui == Ui::PasswordEdit => {
+                    let som = Self::child_som(parent_som, f.common.name.as_deref().or(Some("field")), sib);
+                    let path = data_path(self.tpl, &som);
+                    if !path.is_empty() && self.seen.insert(path.clone()) {
+                        let default = f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default();
+                        self.out.push((som, path, default));
+                    }
+                }
+                _ => {}
             }
         }
     }
-    let mut w = AcroWalk { doc, seen: std::collections::HashMap::new(), cut: Vec::new(), out: Vec::new() };
-    w.walk(&top, "", None, 0, None, 0);
-    // Decided once every root has been visited: a branch cut deep down may be reached shallower
-    // from a later root, and is then read in full.
-    let incomplete = w.cut.iter().any(|(r, reach)| w.seen.get(r) != Some(reach));
-    (!incomplete).then_some(w.out)
 }
 
 /// The `Want` entries needed to restore password fields in `doc`'s datasets packet to their
 /// defaults (or empty when they have no default).
 ///
-/// The packet is read as the datasets writer reads it ([`parse_datasets_packet`]): a packet the
-/// writer can't read holds no value it wrote, so there is nothing typed in it to clear. An error
-/// when the password fields can't all be found (a field tree deeper than the field walk reaches):
-/// the save is refused rather than written with a typed password left in the data.
+/// A form with no password field has none, whatever state its data is in. For one that has, the
+/// packet is read as the datasets writer reads it ([`parse_datasets_packet`]), and it is an error
+/// when the password fields can't all be found or their values can't be read: the save is refused
+/// rather than written with a typed password left in the data.
 fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     if datasets_stream_ref(doc).is_none() {
         return Ok(Vec::new());
     }
-    // Checked before the packet is read: a packet that can't be parsed leaves nothing to clear, but
-    // a form whose fields can't all be found is refused whatever the packet holds.
-    let Some(acro_fields) = acro_password_fields(doc) else {
-        return Err(XfaError::Malformed(
-            "the form's fields nest too deeply to find every password field, so typed passwords could not be removed from its XFA data".into(),
-        ));
-    };
-    let Ok(Some(packet)) = datasets_packet(doc) else { return Ok(Vec::new()) };
-    let Some(data) = parse_datasets_packet(&packet) else { return Ok(Vec::new()) };
-    Ok(with_template(doc, None, |tpl| {
+    let acro_fields = acro_password_fields(doc)?;
+    with_template(doc, None, |tpl| {
+        let in_template = match tpl {
+            Some(t) => has_password_edit(t),
+            None => unread_template_has_password(doc)?,
+        };
+        if acro_fields.is_empty() && !in_template {
+            return Ok(Vec::new());
+        }
+        let Some(packet) = packet_bytes(doc, "datasets").map_err(unread)? else { return Ok(Vec::new()) };
+        let Some((packet, _)) = crate::packets::decode(&packet) else { return Err(refused("the data is not UTF-8 or UTF-16 text")) };
+        let Some(data) = parse_datasets_packet(&packet).map_err(unread)? else { return Ok(Vec::new()) };
+        if in_template && tpl.is_none() {
+            return Err(refused("the form's template could not be read to find its password fields"));
+        }
         let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(t) = tpl {
-            struct Walk<'a> {
-                tpl: &'a Template,
-                data: &'a DataNode,
-                nodes: usize,
-                seen: &'a mut std::collections::HashSet<DataPath>,
-                out: &'a mut Vec<(String, DataPath, String)>,
-            }
-            impl Walk<'_> {
-                fn child_som(parent: &str, name: Option<&str>, index: usize) -> String {
-                    match name {
-                        Some(n) if !parent.is_empty() => format!("{parent}.{n}[{index}]"),
-                        Some(n) => format!("{n}[{index}]"),
-                        None => parent.to_string(),
-                    }
-                }
-                fn walk(&mut self, children: &[Node], parent_som: &str, depth: usize) {
-                    if depth > MAX_DEPTH || self.nodes >= crate::script::MAX_FORM_NODES {
-                        return;
-                    }
-                    let sibs = SomIndices::of(children);
-                    for (i, n) in children.iter().enumerate() {
-                        if self.nodes >= crate::script::MAX_FORM_NODES {
-                            break;
-                        }
-                        self.nodes += 1;
-                        let sib = sibs.at(i);
-                        match n {
-                            Node::Subform(sf) => {
-                                let from_data = match &sf.common.name {
-                                    Some(name) if sf.occur.max != Some(1) => self.data.count(&data_path(self.tpl, parent_som), name),
-                                    _ => 0,
-                                };
-                                let instances = crate::layout::instance_count(&sf.occur, from_data).max(from_data);
-                                for k in 0..instances {
-                                    if k > 0 {
-                                        if self.nodes >= crate::script::MAX_FORM_NODES {
-                                            break;
-                                        }
-                                        self.nodes += 1;
-                                    }
-                                    let som = Self::child_som(parent_som, sf.common.name.as_deref(), sib + k);
-                                    self.walk(&sf.children, &som, depth + 1);
-                                }
-                            }
-                            Node::Area(a) => {
-                                let som = Self::child_som(parent_som, a.common.name.as_deref(), sib);
-                                self.walk(&a.children, &som, depth + 1);
-                            }
-                            Node::Field(f) if f.ui == Ui::PasswordEdit => {
-                                let som = Self::child_som(parent_som, f.common.name.as_deref().or(Some("field")), sib);
-                                let path = data_path(self.tpl, &som);
-                                if !path.is_empty() && self.seen.insert(path.clone()) {
-                                    let default = f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default();
-                                    self.out.push((som, path, default));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
             let root = Node::Subform(Box::new(t.root.clone()));
-            let mut w = Walk { tpl: t, data: &data, nodes: 0, seen: &mut seen, out: &mut candidates };
+            let mut w = TemplateWalk { tpl: t, data: &data, nodes: 0, overflow: false, seen: &mut seen, out: &mut candidates };
             w.walk(std::slice::from_ref(&root), "", 0);
-            if let Some(ps) = &t.root.page_set {
-                for (i, area) in ps.areas.iter().enumerate() {
-                    let som = area.name.clone().map(|n| format!("{n}[0]")).unwrap_or_else(|| format!("#pageArea[{i}]"));
-                    w.walk(&area.items, &som, 1);
-                }
+            if in_template && w.overflow {
+                return Err(refused("the form has too many objects to find every password field"));
             }
         }
         for (som, default) in acro_fields {
@@ -193,19 +287,24 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
                 candidates.push((som, path, default));
             }
         }
-        candidates
+        // The data is read this deep: a value below it would be missed.
+        if candidates.iter().any(|(_, path, _)| path.len() > MAX_DEPTH) {
+            return Err(refused("a password field is nested too deeply to read its value"));
+        }
+        let wants = candidates
             .into_iter()
             .filter_map(|(som, path, default)| {
                 let cur = data.value_at(&path)?;
                 (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false })
             })
-            .collect()
-    }))
+            .collect();
+        Ok(wants)
+    })
 }
 
 /// Whether any XFA password field (`<passwordEdit/>` or an AcroForm text field with the Password
 /// flag) holds a value in `doc`'s datasets packet beyond its default (#3944). A form whose
-/// password fields can't all be found counts as holding some, so that clearing them
+/// password fields can't all be found or read counts as holding some, so that clearing them
 /// ([`clear_password_values`]) reports why the document can't be written without them.
 pub fn has_password_values(doc: &Document) -> bool {
     !password_dataset_wants(doc).is_ok_and(|w| w.is_empty())
@@ -223,118 +322,10 @@ pub fn clear_password_values(doc: &mut Document) -> Result<usize, XfaError> {
     let reuse = datasets_stream_ref(doc);
     let report = rewrite(doc, &[Op::Values(&wants)], reuse)?;
     if !report.written || !password_dataset_wants(doc)?.is_empty() {
-        let reason = report.warnings.first().map_or("the XFA datasets password values could not be cleared", String::as_str);
-        return Err(XfaError::Malformed(reason.to_string()));
+        return Err(refused(report.warnings.first().map_or("the new data could not be written", String::as_str)));
     }
     Ok(count)
 }
 
 #[cfg(test)]
-mod cov_tests {
-    use super::{acro_password_fields, password_dataset_wants};
-    use pdfcraft_cos::{Dict, Document, Object, PdfString};
-
-    #[test]
-    fn acro_password_fields_missing_fields_cycle_and_empty_name() {
-        let mut doc = Document::new_empty();
-        let root = doc.root().unwrap();
-        // /AcroForm without /Fields returns Some([]).
-        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(Dict::new()))).unwrap();
-        assert_eq!(acro_password_fields(&doc), Some(Vec::new()));
-
-        // Duplicate/cyclic ref and unnamed password field (empty som).
-        let mut pw = Dict::new();
-        pw.set(b"FT".to_vec(), Object::name("Tx"));
-        pw.set(b"Ff".to_vec(), Object::Int(1 << 13));
-        pw.set(b"T".to_vec(), PdfString::text(""));
-        let pw_ref = doc.add(Object::Dict(pw));
-        let mut af = Dict::new();
-        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(pw_ref), Object::Ref(pw_ref)]));
-        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
-        assert_eq!(acro_password_fields(&doc), Some(Vec::new()));
-
-        // password_dataset_wants on a doc without XFA returns empty.
-        assert!(password_dataset_wants(&doc).unwrap().is_empty());
-    }
-
-    #[test]
-    fn passwords_in_areas_and_unnamed_subforms_are_cleared_from_the_data() {
-        let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
-<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-<subform name="form" layout="tb">
- <pageSet><pageArea name="front"><contentArea w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
- <area name="box"><field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></area>
- <subform layout="tb"><field name="code" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></subform>
-</subform>
-</template>
-<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pin>hunter2</pin><code>sesame</code></form></xfa:data></xfa:datasets>
-</xdp:xdp>"#;
-        let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(xdp))).unwrap();
-        assert!(super::has_password_values(&doc));
-        assert_eq!(super::clear_password_values(&mut doc).unwrap(), 2);
-        assert!(!super::has_password_values(&doc));
-        let saved = crate::read_packets(&doc).unwrap().unwrap().xdp;
-        // The typed passwords are gone from the data, not just hidden.
-        assert!(!saved.contains("hunter2") && !saved.contains("sesame"), "{saved}");
-    }
-
-    #[test]
-    fn password_walk_depth_budget_duplicate_path_no_pageset_and_structured_clear_error() {
-        // Template without <pageSet>, deep nesting > MAX_DEPTH, duplicate data path for password fields,
-        // and value-group password element with all 16 pcxfa..pcxfa15 prefixes taken so clearing fails cleanly.
-        let deep = format!("{}{}", "<subform>".repeat(66), "</subform>".repeat(66));
-        let taken_ns: String = (0..16)
-            .map(|i| if i == 0 { " xmlns:pcxfa=\"http://example.com/0\"".to_string() } else { format!(" xmlns:pcxfa{i}=\"http://example.com/{i}\"") })
-            .collect();
-        let xdp = format!(
-            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
-                <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-                    <subform name="form">
-                        {deep}
-                        <area name="a"><field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field></area>
-                        <field name="pin" w="2in" h="0.3in"><ui><passwordEdit/></ui></field>
-                    </subform>
-                </template>
-                <datasets><data><form><pin{taken_ns}><value>secret</value></pin></form></data></datasets>
-            </xdp:xdp>"#
-        );
-        let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(&xdp))).unwrap();
-        let err = super::clear_password_values(&mut doc).unwrap_err();
-        assert!(matches!(err, crate::XfaError::Malformed(_)));
-
-        // Nested repeating subforms exhaust MAX_FORM_NODES across both instance and child loops.
-        let big_xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
-            <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
-                <subform name="form">
-                    <subform name="a"><occur initial="500" max="500"/>
-                        <subform name="b"><occur initial="500" max="500"/>
-                            <field name="p" w="10pt" h="10pt"><ui><passwordEdit/></ui></field>
-                        </subform>
-                    </subform>
-                    <field name="after" w="10pt" h="10pt"><ui><passwordEdit/></ui></field>
-                </subform>
-            </template>
-            <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets>
-        </xdp:xdp>"#;
-        let big_doc = Document::open(std::sync::Arc::new(crate::fixtures::shell(big_xdp))).unwrap();
-        assert!(password_dataset_wants(&big_doc).unwrap().is_empty());
-
-        // Datasets packet without a template packet exercises password_dataset_wants with no parsed template.
-        let mut no_tpl = Document::new_empty();
-        let ds_ref = no_tpl.add(Object::Stream(pdfcraft_cos::Stream::flate(
-            Dict::new(),
-            b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><pin>pw</pin></xfa:data></xfa:datasets>",
-        )));
-        let mut pw = Dict::new();
-        pw.set(b"FT".to_vec(), Object::name("Tx"));
-        pw.set(b"Ff".to_vec(), Object::Int(1 << 13));
-        pw.set(b"T".to_vec(), PdfString::text("pin"));
-        let pw_ref = no_tpl.add(Object::Dict(pw));
-        let mut af = Dict::new();
-        af.set(b"XFA".to_vec(), Object::Array(vec![Object::String(PdfString::text("datasets")), Object::Ref(ds_ref)]));
-        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(pw_ref)]));
-        let root = no_tpl.root().unwrap();
-        no_tpl.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
-        assert_eq!(password_dataset_wants(&no_tpl).unwrap().len(), 1);
-    }
-}
+mod cov_tests;

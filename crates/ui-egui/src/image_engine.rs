@@ -249,7 +249,7 @@ pub fn draw_handle(painter: &egui::Painter, center: Pos2, is_active: bool, is_ho
     let fill_color = if crop_mode {
         if is_active || is_hovered { crate::theme::BRIGHT_GOLD } else { crate::theme::PLATINUM }
     } else if is_active || is_hovered {
-        crate::theme::PLATINUM.lerp_to_gamma(Color32::BLACK, 0.1)
+        crate::theme::SILVER
     } else {
         crate::theme::PLATINUM
     };
@@ -573,6 +573,30 @@ mod tests {
             let zero_quad = [pos2(0.0, 0.0), pos2(0.0, 0.0), pos2(0.0, 0.0), pos2(0.0, 0.0)];
             assert!(!crate::edit_text_ui::quad_contains(zero_quad, pos2(10.0, 10.0)));
             assert!(!crate::edit_text_ui::quad_contains(zero_quad, pos2(0.0, 0.0)));
+        }
+    }
+
+    #[test]
+    fn draw_handle_paints_palette_colours_and_radius_for_each_state() {
+        let cases = [
+            (false, false, false, 6.5_f32, crate::theme::PLATINUM),
+            (true, false, false, 8.5, crate::theme::SILVER),
+            (false, true, false, 7.7, crate::theme::SILVER),
+            (false, false, true, 6.5, crate::theme::PLATINUM),
+            (true, false, true, 8.5, crate::theme::BRIGHT_GOLD),
+            (false, true, true, 7.7, crate::theme::BRIGHT_GOLD),
+        ];
+        for (active, hovered, crop, radius, fill) in cases {
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(60.0, 60.0)).with_accessibility_check(false).build_ui(|ui| {
+                draw_handle(ui.painter(), pos2(30.0, 30.0), active, hovered, crop, crate::theme::CRIMSON);
+            });
+            h.run_steps(1);
+            let shapes = &h.output().shapes;
+            let has_fill = shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == radius && c.fill == fill));
+            let has_stroke = shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == radius && c.stroke == Stroke::new(1.8, crate::theme::CRIMSON)));
+            assert!(has_fill && has_stroke, "active={active} hovered={hovered} crop={crop} fill={has_fill} stroke={has_stroke}");
         }
     }
 }

@@ -23,18 +23,16 @@ use crate::{guard, print_layer_states};
 /// `src`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints with
 /// the Print event's layer states over `layers` (the document's, as shown).
-/// Pages too large for the renderer at `raster.dpi` render at the largest resolution it allows.
+/// Every page renders and stamps at `raster.dpi`, or at the lowest resolution any page in `pages`
+/// needs to stay within the renderer's pixel limits, so all pages keep their source sizes.
 pub fn rasterize(src: &ExportSource, layers: &[Layer], pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
-    let dpi = raster.dpi.clamp(72.0, 600.0);
+    let requested_dpi = raster.dpi.clamp(72.0, 600.0);
     let (bytes, printing) = printed(src, layers, content)?;
+    let dpi = shared_dpi(src, pages, requested_dpi)?;
     let mut renderer = renderer(src, bytes, printing.as_deref());
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    let mut used: Option<f64> = None;
     for &page in pages {
         let mut picture = render(&mut renderer, src, page, dpi, raster.grayscale)?;
-        // Every page of the image document shares one resolution, so its pages keep the
-        // source's sizes; the lowest a page needed is used for all.
-        used = Some(used.map_or(picture.dpi, |u: f64| u.min(picture.dpi)));
         // App-managed colour: the picture's values become the printer's, so it is placed as
         // device colour the driver passes on unconverted.
         if let Some(colour) = &raster.colour {
@@ -42,7 +40,6 @@ pub fn rasterize(src: &ExportSource, layers: &[Layer], pages: &[usize], raster: 
         }
         images.push((format!("page-{}.png", page.saturating_add(1)), encode_png(picture.width, picture.height, &picture.rgba)?));
     }
-    let dpi = used.unwrap_or(dpi);
     let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
@@ -86,13 +83,24 @@ pub fn pictures(
     Ok(out)
 }
 
-/// A page rendered for printing: opaque RGBA (over white, grey when asked) and the resolution
-/// it was drawn at.
+/// A page rendered for printing: opaque RGBA (over white, grey when asked).
 struct Picture {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
-    dpi: f64,
+}
+
+/// The highest resolution at or below `dpi` that fits every page in `pages` within the renderer's
+/// pixel limits, so all pages of the image-only PDF render and stamp at one consistent DPI.
+fn shared_dpi(src: &ExportSource, pages: &[usize], dpi: f64) -> Result<f64, String> {
+    let requested = (dpi / 72.0) as f32;
+    let mut scale = requested;
+    for &page in pages {
+        let number = page.saturating_add(1);
+        let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {number} does not exist"))?;
+        scale = scale.min(pdfcraft_render::effective_scale(w, h, requested));
+    }
+    Ok(f64::from(scale) * 72.0)
 }
 
 /// The layers as the vector print sets them, or `None` when the document has no Print entries.
@@ -139,7 +147,7 @@ fn render(renderer: &mut PageRenderer, src: &ExportSource, page: usize, dpi: f64
     }
     let mut rgba = r.rgba.to_vec();
     over_white(&mut rgba, grayscale);
-    Ok(Picture { width: r.width, height: r.height, rgba, dpi: f64::from(scale) * 72.0 })
+    Ok(Picture { width: r.width, height: r.height, rgba })
 }
 
 /// Premultiplied RGBA composed over white paper (opaque), in grey when asked (Rec. 601 luma).
@@ -165,7 +173,27 @@ mod fork_tests;
 
 #[cfg(test)]
 mod coverage_tests {
-    use super::{Arc, ExportSource, Raster, pictures};
+    use super::{Arc, Content, ExportSource, Object, Raster, pictures, rasterize};
+
+    fn page_box_and_image_px(bytes: &[u8]) -> Vec<((f64, f64), (u32, u32))> {
+        let cos = pdfcraft_cos::Document::open(Arc::new(bytes.to_vec())).unwrap();
+        pdfcraft_model::pages(&cos)
+            .into_iter()
+            .map(|p| {
+                let mb = cos.resolve(p.dict.get(b"MediaBox").unwrap());
+                let arr = mb.as_array().unwrap();
+                let w = cos.resolve(&arr[2]).as_f64().unwrap() - cos.resolve(&arr[0]).as_f64().unwrap();
+                let h = cos.resolve(&arr[3]).as_f64().unwrap() - cos.resolve(&arr[1]).as_f64().unwrap();
+                let res = cos.resolve(p.dict.get(b"Resources").unwrap());
+                let xobj = cos.resolve(res.as_dict().unwrap().get(b"XObject").unwrap());
+                let im = cos.resolve(xobj.as_dict().unwrap().get(b"Im0").unwrap());
+                let Object::Stream(s) = &*im else { panic!("expected image XObject") };
+                let px_w = u32::try_from(s.dict.int(b"Width").unwrap()).unwrap();
+                let px_h = u32::try_from(s.dict.int(b"Height").unwrap()).unwrap();
+                ((w, h), (px_w, px_h))
+            })
+            .collect()
+    }
 
     #[test]
     fn pictures_handles_empty_and_duplicate_pages() {
@@ -183,5 +211,64 @@ mod coverage_tests {
         assert!(empty.is_empty());
         let deduped = pictures(&src, &[], &cos, &[0, 0], &raster).unwrap();
         assert_eq!(deduped.len(), 1);
+    }
+
+    #[test]
+    fn rasterize_mixed_size_pages_render_and_stamp_at_shared_dpi() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 20] >>")
+                .build(),
+        );
+        let src = ExportSource { bytes, config: Default::default(), pages: 2, sizes: vec![(200.0, 300.0), (14_400.0, 20.0)] };
+        let raster = Raster { dpi: 300.0, grayscale: false, colour: None };
+        let expected_scale = pdfcraft_render::effective_scale(14_400.0, 20.0, (300.0 / 72.0) as f32);
+        let expected_dpi = f64::from(expected_scale) * 72.0;
+        assert!(expected_dpi < 72.0, "the poster page must clamp below 300 dpi: {expected_dpi}");
+        let px_pt = 72.0 / expected_dpi;
+
+        let expected_normal_px = (pdfcraft_render::device_pixels(200.0, expected_scale), pdfcraft_render::device_pixels(300.0, expected_scale));
+        let expected_poster_px = (pdfcraft_render::device_pixels(14_400.0, expected_scale), pdfcraft_render::device_pixels(20.0, expected_scale));
+
+        for (order, expected) in [
+            ([0usize, 1], [((200.0, 300.0), expected_normal_px), ((14_400.0, 20.0), expected_poster_px)]),
+            ([1, 0], [((14_400.0, 20.0), expected_poster_px), ((200.0, 300.0), expected_normal_px)]),
+        ] {
+            let out = rasterize(&src, &[], &order, &raster, Content::Document).unwrap();
+            let got = page_box_and_image_px(&out);
+            assert_eq!(got.len(), 2);
+            for (idx, (((w, h), px), ((src_w, src_h), exp_px))) in got.into_iter().zip(expected).enumerate() {
+                assert_eq!(px, exp_px, "order {order:?} page {idx} pixel dimensions");
+                let stamped_w = f64::from(px.0) * px_pt;
+                let stamped_h = f64::from(px.1) * px_pt;
+                assert!((w - stamped_w).abs() < 1e-2 && (h - stamped_h).abs() < 1e-2, "stamped box ({w}, {h}) vs ({stamped_w}, {stamped_h})");
+                assert!((w - src_w).abs() <= px_pt && (h - src_h).abs() <= px_pt, "source ({src_w}, {src_h}) vs ({w}, {h})");
+            }
+        }
+    }
+
+    #[test]
+    fn rasterize_single_page_empty_and_out_of_range_pages() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let src = ExportSource { bytes, config: Default::default(), pages: 1, sizes: vec![(200.0, 300.0)] };
+        let raster = Raster { dpi: 144.0, grayscale: false, colour: None };
+        let out = rasterize(&src, &[], &[0], &raster, Content::Document).unwrap();
+        let got = page_box_and_image_px(&out);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, (400, 600));
+        assert!((got[0].0.0 - 200.0).abs() < 1e-2 && (got[0].0.1 - 300.0).abs() < 1e-2);
+
+        assert!(rasterize(&src, &[], &[], &raster, Content::Document).is_err());
+        let err = rasterize(&src, &[], &[5], &raster, Content::Document).unwrap_err();
+        assert_eq!(err, "page 6 does not exist");
     }
 }

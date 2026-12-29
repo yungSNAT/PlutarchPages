@@ -1,5 +1,5 @@
 use super::common::{MAX_DEPTH, rect_strict, text_of};
-use super::xfdf::{add_popup, apply_values, find_by_name, place};
+use super::xfdf::{PageAnnots, add_popup_with, apply_values, index_by_name, place_with};
 use super::*;
 use craft_xfdf::grammar::fdf_annot_skip_key;
 
@@ -103,7 +103,7 @@ impl<'a> FdfCopy<'a> {
     /// The dictionary and every retained entry are charged before any owned copy is made.
     fn annotation_dict(&mut self, dict: &Dict) -> Result<Dict, DataError> {
         self.charge_value(0)?;
-        let stamp = dict.name(b"Subtype") == Some(b"Stamp".as_slice());
+        let stamp = dict.get(b"Subtype").is_some_and(|s| self.doc.resolve(s).as_name() == Some(b"Stamp".as_slice()));
         let mut out = Dict::new();
         for (key, value) in dict.iter() {
             if fdf_annot_skip_key(key.as_slice(), stamp) {
@@ -273,7 +273,9 @@ pub fn export_fdf(doc: &Document, comments: bool, fields: bool, file: &str) -> R
                 for (ai, a) in values.iter().enumerate() {
                     let value = FdfValue::resolve(doc, a);
                     let Some(d) = value.object().as_dict() else { continue };
-                    if d.name(b"Subtype").is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub)) {
+                    if d.get(b"Subtype").is_some_and(|s| {
+                        FdfValue::resolve(doc, s).object().as_name().is_some_and(|sub| SUBTYPES.iter().any(|(s, _)| s.as_bytes() == sub))
+                    }) {
                         if picked.len() >= MAX_FDF_OBJECTS {
                             return Err(DataError::ExportLimit("100,000 comments"));
                         }
@@ -390,7 +392,7 @@ fn deep(
     dst: &mut DeepTarget,
     o: &Object,
     depth: usize,
-    path: &mut Vec<ObjRef>,
+    path: &mut HashSet<ObjRef>,
     budget: &mut ImportBudget,
 ) -> Result<Object, DataError> {
     budget.spend(1, 0)?;
@@ -408,18 +410,18 @@ fn deep(
             let target = src.get(*r);
             if let Object::Stream(stream) = target.as_ref() {
                 budget.spend(0, stream.raw.len())?;
-                path.push(*r);
+                path.insert(*r);
                 let dict = deep(src, dst, &Object::Dict(stream.dict.clone()), depth + 1, path, budget);
-                path.pop();
+                path.remove(r);
                 let Object::Dict(mut dict) = dict? else { return Ok(Object::Null) };
                 dict.remove(b"Length");
                 let copied = dst.doc.add(Object::Stream(pdfcraft_cos::Stream { dict, raw: stream.raw.clone() }));
                 dst.streams.insert(*r, copied);
                 return Ok(Object::Ref(copied));
             }
-            path.push(*r);
+            path.insert(*r);
             let copy = deep(src, dst, &target, depth + 1, path, budget);
-            path.pop();
+            path.remove(r);
             copy?
         }
         Object::Array(a) => Object::Array(a.iter().map(|x| deep(src, dst, x, depth + 1, path, budget)).collect::<Result<_, _>>()?),
@@ -452,7 +454,7 @@ pub(crate) fn walk_fdf(
     prefix: &str,
     out: &mut Vec<(String, Vec<String>)>,
     depth: usize,
-    path: &mut Vec<ObjRef>,
+    path: &mut HashSet<ObjRef>,
     budget: &mut ImportBudget,
 ) -> Result<(), DataError> {
     if depth > 32 {
@@ -500,10 +502,13 @@ pub(crate) fn walk_fdf(
         if let Some(kids) = d.get(b"Kids").map(|k| fdf.resolve(k))
             && let Some(kids) = kids.as_array()
         {
-            let entered = f.as_ref().map(|r| path.push(r)).is_some();
+            let entered = f.as_ref();
+            if let Some(r) = entered {
+                path.insert(r);
+            }
             let walked = walk_fdf(fdf, kids, &full, out, depth + 1, path, budget);
-            if entered {
-                path.pop();
+            if let Some(r) = entered {
+                path.remove(&r);
             }
             walked?;
         }
@@ -529,13 +534,14 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
     // Fields (with /Kids for hierarchical names).
     let mut values = Vec::new();
     if let Some(list) = body.get(b"Fields").map(|f| fdf.resolve(f)).and_then(|f| f.as_array().cloned()) {
-        walk_fdf(&fdf, &list, "", &mut values, 0, &mut Vec::new(), &mut budget)?;
+        walk_fdf(&fdf, &list, "", &mut values, 0, &mut HashSet::new(), &mut budget)?;
     }
     // Comments: parents first, then replies (whose /IRT needs the parent's new reference).
     let pages: Vec<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
     let mut placed: HashMap<ObjRef, ObjRef> = HashMap::new();
     let mut later: HashMap<ObjRef, (Option<ObjRef>, Option<String>)> = HashMap::new();
     let mut copied_streams: HashMap<ObjRef, ObjRef> = HashMap::new();
+    let mut page_annots = PageAnnots::default();
     for a in body.get(b"Annots").map(|a| fdf.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
         let Some(mut src) = fdf.resolve(&a).as_dict().cloned() else { continue };
         // Only a comment of a known type on a page of this document is copied in: its streams
@@ -562,22 +568,27 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         // anyway points into the file and is replaced below, so it is not copied (nor what it
         // reaches).
         src.remove(b"P");
+        // Strip actions and form-field linkage from imported comments so an FDF annotation cannot
+        // inject /AA or /A scripts or masquerade as a form field/widget.
+        for key in [&b"AA"[..], b"A", b"Parent", b"FT"] {
+            src.remove(key);
+        }
         // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
         if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
-        let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
+        let mut path: HashSet<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
         let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
         copied_streams = target.streams;
         let Object::Dict(mut d) = copy? else { continue };
         d.remove(b"Page");
         d.set(b"P".to_vec(), Object::Ref(page));
-        let r = place(doc, page, d)?;
+        let r = place_with(doc, page, d, &mut page_annots)?;
         later.remove(&r);
         if let Some(rect) = popup.as_ref().and_then(|p| rect_strict(&fdf, p.get(b"Rect"))) {
             let open = popup.as_ref().and_then(|p| p.get(b"Open")).is_some_and(|o| matches!(&*fdf.resolve(o), Object::Bool(true)));
-            add_popup(doc, page, r, &rect, open)?;
+            add_popup_with(doc, page, r, &rect, open, &mut page_annots)?;
         }
         if let Some(fr) = a.as_ref() {
             placed.insert(fr, r);
@@ -588,9 +599,13 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         }
         report.comments += 1;
     }
+    page_annots.flush(doc)?;
+    let mut existing: Option<HashMap<String, ObjRef>> = None;
     for (r, (parent_obj, parent_name)) in later {
         // The parent imported from this file, else one already in the document with its name.
-        let parent = parent_obj.and_then(|p| placed.get(&p).copied()).or_else(|| parent_name.and_then(|nm| find_by_name(doc, &nm)));
+        let parent = parent_obj
+            .and_then(|p| placed.get(&p).copied())
+            .or_else(|| parent_name.and_then(|nm| existing.get_or_insert_with(|| index_by_name(doc)).get(&nm).copied()));
         if let Some(parent) = parent.filter(|p| *p != r) {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
@@ -685,17 +700,26 @@ mod cov_tests {
         let _ = copy.copy(&Object::Ref(ObjRef::new(4, 0)), 0).unwrap();
         assert!(copy.finish(&broken).is_err());
 
-        // deep() with shared stream (line 409) and direct stream (line 438)
+        // deep() with shared stream, shared non-cyclic sibling and direct stream
         let mut src = minimal_doc();
         let sref = src.add(Object::Stream(pdfcraft_cos::Stream { dict: Dict::new(), raw: b"hi".to_vec().into() }));
+        let leaf = src.add(Object::Int(7));
         let mut dst = minimal_doc();
         let mut target = DeepTarget { doc: &mut dst, streams: HashMap::new() };
         let mut budget = ImportBudget::new();
-        let arr = Object::Array(vec![Object::Ref(sref), Object::Ref(sref), stream]);
-        let copied = deep(&src, &mut target, &arr, 0, &mut Vec::new(), &mut budget).unwrap();
+        let arr = Object::Array(vec![Object::Ref(sref), Object::Ref(sref), stream, Object::Ref(leaf), Object::Ref(leaf)]);
+        let copied = deep(&src, &mut target, &arr, 0, &mut HashSet::new(), &mut budget).unwrap();
         let items = copied.as_array().unwrap();
         assert_eq!(items[0], items[1]);
         assert_eq!(items[2], Object::Null);
+        assert_eq!(items[3], Object::Int(7));
+        assert_eq!(items[4], Object::Int(7));
+
+        let mut chain = src.add(Object::Int(7));
+        for _ in 0..=MAX_COPY_DEPTH {
+            chain = src.add(Object::Ref(chain));
+        }
+        assert!(matches!(deep(&src, &mut target, &Object::Ref(chain), 0, &mut HashSet::new(), &mut budget), Err(DataError::Malformed(_))));
     }
 
     #[test]
@@ -745,5 +769,82 @@ mod cov_tests {
         assert!(vals.iter().any(|(k, v)| k == "arr" && v == &vec!["a".to_string()]));
         assert!(vals.iter().any(|(k, v)| k == "num" && v.is_empty()));
         assert!(!vals.iter().any(|(k, _)| k.contains("leaf")));
+    }
+
+    #[test]
+    fn fdf_import_resolves_existing_reply_parent_and_breaks_indirect_cycles() {
+        let mut doc = minimal_doc();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let mut parent = Dict::new();
+        parent.set(b"Type".to_vec(), Object::name("Annot"));
+        parent.set(b"Subtype".to_vec(), Object::name("Text"));
+        parent.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 10.into(), 10.into()]));
+        parent.set(b"NM".to_vec(), PdfString::text("existing"));
+        let parent_ref = doc.add(Object::Dict(parent));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(parent_ref)]))).unwrap();
+
+        let fdf_src = concat!(
+            "%FDF-1.2\n",
+            "1 0 obj\n<< /FDF << /Annots [2 0 R 3 0 R] >> >>\nendobj\n",
+            "2 0 obj\n<< /Subtype /Text /Page 0 /Rect [0 0 10 10] /NM (reply1) /IRT 6 0 R /PCStream 4 0 R /PCArray 5 0 R >>\nendobj\n",
+            "3 0 obj\n<< /Subtype /Text /Page 0 /Rect [10 10 20 20] /NM (reply2) /IRT 6 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Self 4 0 R /Length 1 >>\nstream\nx\nendstream\nendobj\n",
+            "5 0 obj\n[5 0 R]\nendobj\n",
+            "6 0 obj\n<< /NM (existing) >>\nendobj\n",
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let report = import_fdf(&mut doc, fdf_src.as_bytes()).unwrap();
+        assert_eq!(report.comments, 2);
+        let r1 = find_by_name(&doc, "reply1").unwrap();
+        let r2 = find_by_name(&doc, "reply2").unwrap();
+        let d1 = doc.get(r1).as_dict().unwrap().clone();
+        let d2 = doc.get(r2).as_dict().unwrap().clone();
+        assert_eq!(d1.reference(b"IRT"), Some(parent_ref));
+        assert_eq!(d2.reference(b"IRT"), Some(parent_ref));
+        let stream_ref = d1.reference(b"PCStream").unwrap();
+        let copied_stream = doc.get(stream_ref);
+        let Object::Stream(s) = &*copied_stream else { panic!("expected stream") };
+        assert_eq!(s.dict.get(b"Self"), Some(&Object::Null));
+        assert_eq!(d1.get(b"PCArray"), Some(&Object::Array(vec![Object::Null])));
+
+        // FDF import strips /AA, /A, /Parent and /FT from comments.
+        let hostile_fdf = concat!(
+            "%FDF-1.2\n",
+            "1 0 obj\n<< /FDF << /Annots [2 0 R] >> >>\nendobj\n",
+            "2 0 obj\n<< /Subtype /Text /Page 0 /Rect [0 0 10 10] /NM (sanitised) /AA << /E << /S /JavaScript /JS (alert(1)) >> >> /A << /S /URI /URI (https://example.com) >> /Parent 1 0 R /FT /Tx >>\nendobj\n",
+            "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        );
+        let rep = import_fdf(&mut doc, hostile_fdf.as_bytes()).unwrap();
+        assert_eq!(rep.comments, 1);
+        let san = doc.get(find_by_name(&doc, "sanitised").unwrap()).as_dict().unwrap().clone();
+        for stripped in [&b"AA"[..], b"A", b"Parent", b"FT"] {
+            assert!(san.get(stripped).is_none(), "expected {stripped:?} to be stripped");
+        }
+
+        // FDF export resolves indirect /Subtype when deciding whether to keep a stamp's /AP.
+        let sub_ref = doc.add(Object::name("Stamp"));
+        let ap_stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"q Q")));
+        let mut ap = Dict::new();
+        ap.set(b"N".to_vec(), Object::Ref(ap_stream));
+        let mut stamp = Dict::new();
+        stamp.set(b"Type".to_vec(), Object::name("Annot"));
+        stamp.set(b"Subtype".to_vec(), Object::Ref(sub_ref));
+        stamp.set(b"Rect".to_vec(), Object::Array(vec![0.into(), 0.into(), 20.into(), 20.into()]));
+        stamp.set(b"AP".to_vec(), Object::Dict(ap));
+        let stamp_ref = doc.add(Object::Dict(stamp));
+        // An annotation of a kind that is no comment stays out, its /Subtype indirect or not.
+        let kind = doc.add(Object::name("Widget"));
+        let mut widgets = Vec::new();
+        for subtype in [Object::Ref(kind), Object::name("Widget")] {
+            let mut widget = Dict::new();
+            widget.set(b"Subtype".to_vec(), subtype);
+            widget.set(b"NM".to_vec(), PdfString::text("no comment"));
+            widgets.push(Object::Ref(doc.add(Object::Dict(widget))));
+        }
+        widgets.push(Object::Ref(stamp_ref));
+        doc.update_dict(page, |p| p.set(b"Annots".to_vec(), Object::Array(widgets))).unwrap();
+        let exported = export_fdf(&doc, true, false, "a.pdf").unwrap();
+        let exported = String::from_utf8_lossy(&exported);
+        assert!(exported.contains("/AP") && !exported.contains("no comment"), "{exported}");
     }
 }
