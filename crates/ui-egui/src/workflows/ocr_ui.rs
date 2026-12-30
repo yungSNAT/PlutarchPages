@@ -9,6 +9,7 @@ use pdfcraft_engine::DocId;
 use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrPage, OcrSettings, OutputMode};
 
 use crate::theme::{self, Tokens};
+use crate::widgets::DialogArea as _;
 use crate::{PdfCraftApp, widgets};
 
 /// Which pages to read.
@@ -288,7 +289,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         // instead of growing frame by frame, as Preferences does.
         .min_scrolled_height(max)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_beside(ui, |ui| {
             group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
             group(ui, "Settings", &mut |ui| {
                 widgets::fitting_grid(ui, (), egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]), |ui| {
