@@ -248,6 +248,8 @@ pub struct OcrVerify {
     /// What applying the results still expects of the document.
     pub guard: Option<OcrGuard>,
     pub review: Review,
+    /// The native picker owns these bytes. A review edit invalidates its pending write.
+    pending_save: std::sync::Weak<Vec<u8>>,
     /// The selected word (page, index) and the page the source pane shows.
     pub selected: Option<(usize, usize)>,
     pub current: usize,
@@ -310,6 +312,7 @@ impl Default for OcrVerify {
             pages: Vec::new(),
             guard: None,
             review: Review::default(),
+            pending_save: Default::default(),
             selected: None,
             current: 0,
             region: None,
@@ -339,6 +342,7 @@ impl OcrVerify {
         self.guard = Some(guard);
         self.pages = found;
         self.review = Review::default();
+        self.pending_save = Default::default();
         self.selected = None;
         self.region = None;
         self.show_a_read_page();
@@ -472,6 +476,11 @@ impl OcrVerify {
         self.in_review() || (self.phase == Phase::RecoverableError && !self.pages.is_empty())
     }
 
+    fn record(&mut self, op: Op) {
+        self.pending_save = Default::default();
+        self.review.history.push(op);
+    }
+
     /// Commit the correction field for `key`. An empty (after trim) commit removes the word;
     /// the box never moves. Only in ReviewReady.
     pub fn correct(&mut self, key: (usize, usize), text: &str) -> bool {
@@ -487,7 +496,7 @@ impl OcrVerify {
             return false;
         }
         w.text = text.to_string();
-        self.review.history.push(Op::Corrected { key, before, after: text.to_string() });
+        self.record(Op::Corrected { key, before, after: text.to_string() });
         true
     }
 
@@ -499,10 +508,10 @@ impl OcrVerify {
         }
         if removed {
             self.review.removed.insert(key);
-            self.review.history.push(Op::Removed { key });
+            self.record(Op::Removed { key });
         } else {
             self.review.removed.remove(&key);
-            self.review.history.push(Op::Restored { key });
+            self.record(Op::Restored { key });
         }
         true
     }
@@ -517,7 +526,7 @@ impl OcrVerify {
         } else {
             self.review.verified.remove(&key);
         }
-        self.review.history.push(Op::WordVerified { key, on });
+        self.record(Op::WordVerified { key, on });
         true
     }
 
@@ -531,7 +540,7 @@ impl OcrVerify {
         } else {
             self.review.verified_pages.remove(&page);
         }
-        self.review.history.push(Op::PageVerified { page, on });
+        self.record(Op::PageVerified { page, on });
         true
     }
 
@@ -558,7 +567,7 @@ impl OcrVerify {
                 if !changed {
                     return false;
                 }
-                self.review.history.push(Op::Dictionary { word: lower });
+                self.record(Op::Dictionary { word: lower });
                 true
             }
             Err(why) => {
@@ -609,6 +618,7 @@ impl OcrVerify {
             return false;
         }
         let Some(op) = self.review.history.pop() else { return false };
+        self.pending_save = Default::default();
         match op {
             Op::Corrected { key, before, after } => {
                 // A draft can match an older correction as the user walks back through history.
@@ -729,6 +739,7 @@ impl OcrVerify {
         match session.apply_ocr_checked(doc, &[pg], &guard) {
             Ok(n) => {
                 self.review.applied_pages.insert(page);
+                self.pending_save = Default::default();
                 // This apply is now the document's newest edit: the next page (or the final
                 // Accept) checks against the document as it stands after it, so only an edit
                 // made elsewhere in between makes it stale.
@@ -755,7 +766,7 @@ impl OcrVerify {
         }
         let before = std::mem::take(&mut pg.words);
         let keys = self.take_page_keys(page);
-        self.review.history.push(Op::PageCleared { page, before, keys });
+        self.record(Op::PageCleared { page, before, keys });
         self.clear_page_selection(page);
         true
     }
@@ -770,7 +781,7 @@ impl OcrVerify {
         let Some(pg) = self.page_mut(page) else { return false };
         let before = std::mem::replace(&mut pg.words, words);
         let keys = self.take_page_keys(page);
-        self.review.history.push(Op::Region { page, before, keys });
+        self.record(Op::Region { page, before, keys });
         self.clear_page_selection(page);
         true
     }
@@ -1148,7 +1159,7 @@ impl OcrVerify {
         let remap = |old: &[usize]| old.iter().filter_map(|i| moved.get(i).map(|&j| (page, j))).collect::<Vec<_>>();
         self.review.removed.extend(remap(&keys.removed));
         self.review.verified.extend(remap(&keys.verified));
-        self.review.history.push(Op::Region { page, before, keys });
+        self.record(Op::Region { page, before, keys });
         self.select((page, first_new));
         Ok(())
     }
@@ -1160,6 +1171,7 @@ impl OcrVerify {
         let found_words: usize = found.iter().map(|p| p.words.len()).sum();
         self.pages = found;
         self.review = Review::default();
+        self.pending_save = Default::default();
         self.selected = None;
         self.region = None;
         self.show_a_read_page();
@@ -1219,6 +1231,11 @@ impl OcrVerify {
             return;
         }
         let Some(job) = app.session.ocr_job(id, &pages, settings.clone()) else { return };
+        // A range entirely beyond the document would finish with no pages and erase the review.
+        if job.pages.is_empty() {
+            self.message = tl!("No pages selected").to_string();
+            return;
+        }
         let language = job.settings.language.clone();
         let guard = job.guard.clone();
         // The source pane shows the first page this run reads (the current page, for that scope).
@@ -2001,7 +2018,10 @@ fn inspector(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, n: &mut Inten
     // The correction field: Enter commits, an empty commit removes, the box never moves.
     let verified = app.ocr_verify.is_verified(key);
     let field = ui.add(egui::TextEdit::singleline(&mut app.ocr_verify.correction).hint_text(tl!("Corrected text (Enter commits)")));
-    app.ocr_verify.correction_edited |= field.changed();
+    if field.changed() {
+        app.ocr_verify.correction_edited = true;
+        app.ocr_verify.pending_save = Default::default();
+    }
     let commit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.horizontal_wrapped(|ui| {
         if ui.add(egui::Button::new(tl!("Remove")).small()).clicked() {
@@ -2243,7 +2263,18 @@ fn save_editable(v: &mut OcrVerify, app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, 
     #[cfg(not(target_arch = "wasm32"))]
     {
         let dialog = rfd::AsyncFileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(&name);
+        v.pending_save = Arc::downgrade(&bytes);
         app.ask_one(crate::pickers::Ask::Save(dialog), None, move |app, picked: std::path::PathBuf| {
+            // A re-read can land before this callback, even when the picker blocks input.
+            let review = &app.ocr_verify;
+            if !review.in_review() || !review.pending_save.ptr_eq(&Arc::downgrade(&bytes)) {
+                app.notify_tr("The document changed while you were choosing a file, so nothing was changed.");
+                return;
+            }
+            if let Some(why) = review.guard.as_ref().and_then(|g| app.session.stale_reason(g)) {
+                app.notify_error(why);
+                return;
+            }
             if is_source(&picked, &source) {
                 app.notify_tr("That is the source file; choose another destination");
                 return;
@@ -2864,6 +2895,59 @@ mod tests {
         assert!(err.contains("changed since recognition started"), "{err}");
     }
 
+    fn editable_pick(name: &str) -> (PdfCraftApp, DocId, PathBuf) {
+        let (mut app, id) = app_review(vec![vec![word("first", Some(95.0))]]);
+        app.ocr_draft.output_mode = OutputMode::EditableText;
+        let target = std::env::temp_dir().join(format!("pdfcraft-ocr-{name}-{}.pdf", std::process::id()));
+        assert!(!target.exists());
+        app.pick_override = Some(vec![target.to_string_lossy().into_owned()]);
+        (app, id, target)
+    }
+
+    #[test]
+    fn delayed_editable_save_keeps_a_reread_that_lands_before_the_pick() {
+        let (mut app, _, target) = editable_pick("reread");
+        app.ocr_verify.reread = Some(finished_reread(None, Ok(vec![word("second", Some(95.0))])));
+        with_state(&mut app, do_accept);
+        assert!(app.pickers.pending());
+        // The frame polls the worker before consuming the chosen path.
+        with_state(&mut app, OcrVerify::poll_reread);
+        app.process_picked();
+        assert!(!target.exists());
+        assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("second"));
+        assert_eq!(toast(&mut app), tl!("The document changed while you were choosing a file, so nothing was changed."));
+        with_state(&mut app, do_accept);
+        app.process_picked();
+        assert!(target.is_file());
+        std::fs::remove_file(target).expect("clean up");
+        assert_eq!(app.ocr_verify.phase, Phase::Idle);
+    }
+
+    #[test]
+    fn delayed_editable_save_keeps_a_new_correction_at_the_same_undo_depth() {
+        let (mut app, _, target) = editable_pick("correct");
+        assert!(app.ocr_verify.correct((0, 0), "second"));
+        with_state(&mut app, do_accept);
+        assert!(app.pickers.pending());
+        assert!(app.ocr_verify.undo());
+        assert!(app.ocr_verify.correct((0, 0), "third"));
+        app.process_picked();
+        assert!(!target.exists());
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("third"));
+    }
+
+    #[test]
+    fn delayed_editable_save_rechecks_the_source_document() {
+        let (mut app, id, target) = editable_pick("source");
+        with_state(&mut app, do_accept);
+        app.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("an edit");
+        app.process_picked();
+        assert!(!target.exists());
+        assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
+        assert!(toast(&mut app).contains("changed since recognition started"));
+    }
+
     #[test]
     fn immediate_editable_save_finishes_the_owning_review() {
         let (mut app, _) = app_review(vec![vec![word("read", Some(95.0))]]);
@@ -3021,6 +3105,22 @@ mod tests {
         assert!(suggestions("xyzzyx", &dictionary, &page_words).is_empty(), "nothing within distance 2");
         assert!(edit_distance_within_2("kitten", "sitting", 2).is_none(), "distance 3 is out");
         assert_eq!(edit_distance_within_2("kitten", "mitten", 2), Some(1));
+    }
+
+    #[test]
+    fn a_range_beyond_the_document_keeps_review_corrections() {
+        let (mut app, _) = app_review(vec![vec![word("read", Some(40.0))]]);
+        assert!(app.ocr_verify.correct((0, 0), "corrected"));
+        app.ocr_draft.pages = ocr_ui::OcrPages::Range;
+        app.ocr_draft.from = 2;
+        app.ocr_draft.to = 3;
+        with_state(&mut app, OcrVerify::start_run);
+        assert_eq!(app.ocr_verify.message, tl!("No pages selected"));
+        assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("corrected"));
+        app.start_ocr();
+        assert_eq!(toast(&mut app), tl!("No pages selected"));
+        assert!(app.ocr_run.is_none());
     }
 
     #[test]

@@ -592,6 +592,10 @@ impl PdfCraftApp {
             None
         };
         let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        if job.pages.is_empty() {
+            self.notify_tr("No pages selected");
+            return;
+        }
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
         let progress = Arc::new(Mutex::new(OcrProgress { total: job.pages.len(), ..Default::default() }));
