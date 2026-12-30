@@ -355,13 +355,13 @@ fn shading(s: &CompareState, old: bool) -> Vec<(usize, [f32; 4], Color32)> {
     out
 }
 
-/// The two halves of a side-by-side comparison, as view indexes (old, new), when the active
-/// document is the new file of a comparison shown side by side and the old file is open too.
+/// The two halves of a side-by-side comparison, as view indexes (old, `index`), when tab `index`
+/// shows the new file of a comparison shown side by side and the old file is open too.
 pub(crate) fn side_by_side(app: &PdfCraftApp, index: usize) -> Option<(usize, usize)> {
     let c = app.compare.as_ref().filter(|c| c.side_by_side)?;
-    let new = app.views.get(index).filter(|v| v.id == c.new)?;
+    app.views.get(index).filter(|v| v.id == c.new)?;
     let old = app.views.iter().position(|v| v.id == c.old)?;
-    (old != index).then_some((old, app.views.iter().position(|v| v.id == new.id)?))
+    (old != index).then_some((old, index))
 }
 
 /// Side by side: the old file on the left, the new on the right, each a page view of its own
@@ -386,6 +386,10 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
         }
     }
     let leader = app.compare.as_ref().map_or(1, |c| c.leader);
+    // Whilst a script's question waits, the half it was asked from leads: following the other's zoom
+    // and scroll in a resize could change its page, and the question goes away with that.
+    #[cfg(not(target_arch = "wasm32"))]
+    let leader = app.script_pending.as_ref().and_then(|p| [old, new].iter().position(|&i| p.asks_from(app.views[i].view_key()))).unwrap_or(leader);
     let (lead, follow) = if leader == 0 { (old, new) } else { (new, old) };
     // The follower takes the leader's zoom and layout before either is drawn.
     let (zoom, fit, layout, continuous, page_gaps, rotation) = {
@@ -411,13 +415,12 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
     }
     let names = [old, new].map(|i| app.session.get(app.views[i].id).map(|d| d.name.clone()).unwrap_or_default());
     // Drawing a half can close its own tab (its snapshot bar's Close, #3915), which shifts or
-    // removes the indexes below. Each half is found again by id, and the frame stops when one is gone.
-    let ids = [app.views[old].id, app.views[new].id];
-    let find = |app: &PdfCraftApp, id| app.views.iter().position(|v| v.id == id);
+    // removes the indexes below. Each half is found again by its key, and the frame stops when one is gone.
+    let keys = [app.views[old].view_key(), app.views[new].view_key()];
     ui.painter().vline(rect.min.x + half_w, rect.y_range(), egui::Stroke::new(gap, t.border));
     for (k, r) in [left, right].into_iter().enumerate() {
         // Both halves must still be open: once either has closed, the pair is over.
-        let (Some(old_index), Some(new_index)) = (find(app, ids[0]), find(app, ids[1])) else { return };
+        let (Some(old_index), Some(new_index)) = (app.tab_with_key(keys[0]), app.tab_with_key(keys[1])) else { return };
         let index = if k == 0 { old_index } else { new_index };
         let caption = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), caption_h));
         ui.painter().rect_filled(caption, 0.0, t.panel);
@@ -435,7 +438,7 @@ pub(crate) fn compare_area(app: &mut PdfCraftApp, old: usize, new: usize, ui: &m
         crate::canvas::document_area(app, index, &mut child);
     }
     // After both drew: the leader's scroll, when it moved, is the follower's next offset.
-    let (Some(old), Some(new)) = (find(app, ids[0]), find(app, ids[1])) else { return };
+    let (Some(old), Some(new)) = (app.tab_with_key(keys[0]), app.tab_with_key(keys[1])) else { return };
     let follow = if leader == 0 { new } else { old };
     let offsets = [app.views[old].last_scroll, app.views[new].last_scroll];
     if let Some(c) = app.compare.as_mut() {

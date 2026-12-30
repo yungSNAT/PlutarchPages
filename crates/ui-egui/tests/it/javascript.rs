@@ -3,6 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use pdfcraft_ui_egui::canvas::Fit;
 use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
 
 mod fork_tests;
@@ -94,8 +95,6 @@ fn a_long_script_message_scrolls_to_its_buttons() {
     let mut h = harness();
     let window = egui::vec2(480.0, 520.0);
     h.set_size(window);
-    // A script is dropped when the zoom changes under it: let the page fit the new width first.
-    h.run_steps(4);
     let id = h.state().active_ids().unwrap().1;
     h.state_mut().run_button_script(id, "hello", "var s = ''; for (var i = 0; i < 80; i++) s += 'Line ' + i + '\\n'; app.alert(s);");
     wait_for(&mut h, "OK");
@@ -523,6 +522,71 @@ fn native_popup_keeps_undo_shortcuts_out_of_the_document() {
     assert!(h.query_by_label("Wait").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(5);
+}
+
+/// Opens form.pdf with 2 more pages, shows page 2, and has a script ask a question whose answer goes
+/// into a field.
+fn asking(fit: Fit) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness();
+    for at in [1, 2] {
+        assert!(h.state_mut().apply_edit(pdfcraft_engine::Edit::InsertBlankPage { at, width: 300.0, height: 300.0 }));
+    }
+    h.state_mut().views[0].set_fit(fit);
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(20);
+    assert_eq!(h.state().views[0].current, 1);
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().run_button_script(id, "hello", "getField('greeting').value=String(app.response({cQuestion:'Your name?'}));");
+    wait_for(&mut h, "Your name?");
+    h.run_steps(3);
+    h
+}
+
+/// Resizing the window changes the zoom under a fit mode. The question a script is asking stays,
+/// with what is typed so far, and the script gets the answer.
+#[test]
+fn a_script_keeps_asking_while_the_window_is_resized() {
+    for fit in [Fit::Width, Fit::Page, Fit::Height] {
+        let mut h = asking(fit);
+        h.event(egui::Event::Text("Ada ".into()));
+        h.run_steps(2);
+        for size in
+            [egui::vec2(900.0, 700.0), egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(1400.0, 900.0), egui::vec2(700.0, 600.0)]
+        {
+            let zoom = h.state().views[0].zoom;
+            h.set_size(size);
+            h.run_steps(6);
+            assert_ne!(h.state().views[0].zoom, zoom, "{fit:?} at {size:?} zooms the page");
+            assert!(h.query_by_label("Your name?").is_some(), "{fit:?} at {size:?}: the script still asks");
+        }
+        h.event(egui::Event::Text("Lovelace".into()));
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        wait_value(&mut h, "greeting", "Ada Lovelace");
+    }
+}
+
+/// A question from a script goes away with what it was asked about: when another document is shown,
+/// its document is closed, or another page is shown. (An edit is
+/// `native_popup_completion_is_discarded_after_the_document_is_edited`.)
+#[test]
+fn a_script_stops_asking_when_its_document_or_page_is_left() {
+    type Leave = fn(&mut PdfCraftApp);
+    let leave: [(&str, Leave); 3] = [
+        ("another document", |app| app.open_bytes("other.pdf", None, form()).unwrap()),
+        ("a closed document", |app| app.close_tab(0)),
+        ("another page", |app| app.views[0].go_to_page(2)),
+    ];
+    for (what, leave) in leave {
+        let mut h = asking(Fit::Width);
+        leave(h.state_mut());
+        h.run_steps(20);
+        assert!(h.query_by_label("Your name?").is_none(), "{what} drops the question");
+        if let Some(view) = h.state().views.first() {
+            let form = &h.state().session.get(view.id).unwrap().form;
+            assert_eq!(form.iter().find(|f| f.name == "greeting").unwrap().value.concat(), "", "{what}: the script changed nothing");
+        }
+    }
 }
 
 /// A script response stays clickable while another modal remains open underneath it.
