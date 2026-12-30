@@ -1,10 +1,12 @@
 use super::{
-    Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageRenderer, Pdf, Pixels, RenderCache, RenderConfig,
-    RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page, take_warnings, warning_settings,
+    Arc, AtomicRenderStats, JoinHandle, Mutex, PageRenderer, Pixels, RenderConfig, RenderRequest, RenderStats, RenderedPage, RequestFailureKey,
+    ResultReceiver, SyncSender, WorkQueue,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use super::{AtomicBool, Receiver, sync_channel};
+use super::{
+    AssertUnwindSafe, AtomicBool, InterpreterSettings, Ordering, PageCaches, Pdf, Receiver, RequestKind, Stopwatch, catch_unwind, finish,
+    panic_message, parse, render_page_with_caches, sync_channel, take_warnings, warning_settings,
+};
 
 /// How long one page may render before the pool gives up on it (the watchdog).
 pub const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
@@ -39,21 +41,52 @@ pub(super) struct BusyPublishGate {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) struct TestBarrier {
+    state: Mutex<(usize, usize)>,
+    cv: std::sync::Condvar,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl TestBarrier {
+    pub(super) fn new() -> Self {
+        Self { state: Mutex::new((0, 0)), cv: std::sync::Condvar::new() }
+    }
+
+    pub(super) fn wait(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+        let mut state = lock(&self.state);
+        let epoch = state.0;
+        state.1 += 1;
+        if state.1 == 2 {
+            state.0 = epoch.wrapping_add(1);
+            state.1 = 0;
+            self.cv.notify_all();
+            return;
+        }
+        while state.0 == epoch {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "test barrier timed out");
+            state = self.cv.wait_timeout(state, remaining).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(super) struct RenderGate {
     pub(super) page: usize,
     pub(super) shared_generation: bool,
     pub(super) claimed: Arc<std::sync::atomic::AtomicBool>,
-    pub(super) entered: Arc<std::sync::Barrier>,
-    pub(super) release: Arc<std::sync::Barrier>,
-    pub(super) finished: Arc<std::sync::Barrier>,
+    pub(super) entered: Arc<TestBarrier>,
+    pub(super) release: Arc<TestBarrier>,
+    pub(super) finished: Arc<TestBarrier>,
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[derive(Clone)]
 pub(super) struct ParseGate {
-    pub(super) entered: Arc<std::sync::Barrier>,
-    pub(super) release: Arc<std::sync::Barrier>,
+    pub(super) entered: Arc<TestBarrier>,
+    pub(super) release: Arc<TestBarrier>,
 }
 
 /// State shared by the pool and its workers.
@@ -282,7 +315,7 @@ impl RenderPool {
             pool.spawn_worker();
         }
         if lock(&pool._workers).is_empty() {
-            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new(bytes, config)));
+            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new_inline(bytes, config)));
         }
         pool
     }
@@ -395,6 +428,11 @@ impl RenderPool {
     }
 
     /// Give up on renders that exceeded `stuck_after` (see the type docs).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn has_live_worker(&self) -> bool {
+        self.inline.is_some() || lock(&self._workers).iter().any(|h| !h.is_finished())
+    }
+
     pub(super) fn watchdog(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -531,7 +569,7 @@ pub(super) fn worker(
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) {
     let warnings = Arc::new(Mutex::new(Vec::new()));
-    // A local cell keeps Pdf borrows used by RenderCache stable. Drop both on an
+    // A local cell keeps Pdf borrows used by PageCaches stable. Drop both on an
     // epoch change/panic before publishing an error or taking another request.
     loop {
         let reset_result = {
@@ -629,7 +667,7 @@ pub(super) fn worker(
                         }) {
                             Some(pdf) => {
                                 let shared_generation = pdf.is_some();
-                                (pdf, RenderCache::new(), shared_generation)
+                                (pdf, PageCaches::default(), shared_generation)
                             }
                             None => {
                                 let pdf = if !request_cancelled.load(Ordering::Acquire)
@@ -640,7 +678,7 @@ pub(super) fn worker(
                                 } else {
                                     None
                                 };
-                                (pdf, RenderCache::new(), false)
+                                (pdf, PageCaches::default(), false)
                             }
                         }
                     };
@@ -712,7 +750,7 @@ pub(super) fn worker(
                         panic!("injected page panic");
                     }
                     match pdf {
-                        Some(pdf) => render_page(pdf, cache, &settings, &config, req),
+                        Some(pdf) => render_page_with_caches(pdf, cache, &settings, &config, req),
                         None => Err(("the document could not be parsed".into(), false)),
                     }
                 }))
@@ -787,9 +825,11 @@ mod cov_tests {
         pool.set_queue(vec![RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false }]);
         let start = std::time::Instant::now();
         let page = loop {
+            let alive = pool.has_live_worker();
             if let Some(p) = pool.try_recv() {
                 break p;
             }
+            assert!(alive, "all render workers exited");
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "timed out waiting for unparsable error");
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
@@ -863,5 +903,20 @@ mod tail_cov_tests {
         let out2 = aborted_shared.queue.clone();
         let stop2 = Arc::new(AtomicBool::new(true));
         worker(0, bytes, RenderConfig::default(), aborted_shared, wrx2, out2, stop2);
+    }
+
+    #[test]
+    fn has_live_worker_reflects_live_and_finished_workers() {
+        let pool = RenderPool::new(Arc::new(b"not a pdf".to_vec()), 1, RenderConfig::default());
+        assert!(pool.has_live_worker());
+        let old = std::mem::take(&mut *lock(&pool._workers));
+        assert!(!pool.has_live_worker());
+        let finished = std::thread::spawn(|| ());
+        while !finished.is_finished() {
+            std::thread::yield_now();
+        }
+        lock(&pool._workers).push(finished);
+        assert!(!pool.has_live_worker());
+        *lock(&pool._workers) = old;
     }
 }

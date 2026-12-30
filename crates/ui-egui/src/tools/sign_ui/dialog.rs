@@ -167,12 +167,16 @@ fn configure(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
             let l = ui.label(tl!("Country/Region"));
             ui.add(crate::widgets::line(&mut n.country).hint_text("US").char_limit(2).desired_width(60.0)).labelled_by(l.id);
             ui.end_row();
-            ui.label(tl!("Key Algorithm"));
-            craft_ui::ComboBox::from_id_salt("key-alg").selected_text(KEY_ALGORITHMS[n.key].0).show_ui(ui, |ui| {
-                for (i, (label, _)) in KEY_ALGORITHMS.iter().enumerate() {
-                    ui.selectable_value(&mut n.key, i, *label);
-                }
-            });
+            let label = ui.label(tl!("Key Algorithm"));
+            craft_ui::ComboBox::from_id_salt("key-alg")
+                .selected_text(KEY_ALGORITHMS[n.key].0)
+                .show_ui(ui, |ui| {
+                    for (i, (label, _)) in KEY_ALGORITHMS.iter().enumerate() {
+                        ui.selectable_value(&mut n.key, i, *label);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
             ui.end_row();
             let l = ui.label(tl!("Password"));
             ui.add(crate::widgets::line(&mut n.password).password(true).desired_width(200.0)).labelled_by(l.id);
@@ -426,18 +430,23 @@ fn sign_as(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool {
     }
     egui::Grid::new("sign-as").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         if d.certify.is_some() {
-            ui.label(tl!("Permitted actions after certifying"));
+            let name = ui.label(tl!("Permitted actions after certifying"));
             let mut p = d.certify.unwrap_or(2);
             let label = |p: u8| match p {
                 1 => tl!("No changes allowed"),
                 3 => tl!("Annotations, form fill-in, and digital signatures"),
                 _ => tl!("Form fill-in and digital signatures"),
             };
-            craft_ui::ComboBox::from_id_salt("certify-p").selected_text(label(p)).width(300.0).show_ui(ui, |ui| {
-                for v in [1u8, 2, 3] {
-                    ui.selectable_value(&mut p, v, label(v));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("certify-p")
+                .selected_text(label(p))
+                .width(300.0)
+                .show_ui(ui, |ui| {
+                    for v in [1u8, 2, 3] {
+                        ui.selectable_value(&mut p, v, label(v));
+                    }
+                })
+                .response
+                .labelled_by(name.id);
             d.certify = Some(p);
             ui.end_row();
         }

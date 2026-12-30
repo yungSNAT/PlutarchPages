@@ -9,28 +9,35 @@
 
 <div align="center">
 
-[![tests](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml) [![Codecov](https://codecov.io/gh/yungSNAT/PlutarchPages/graph/badge.svg)](https://codecov.io/gh/yungSNAT/PlutarchPages) [![Mutation score (PDF collection)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FPlutarchPages%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_PlutarchPages&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_PlutarchPages) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard) [![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml) [![OSV-Scanner](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml) [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)<br>
-[![VirusTotal release reports](https://github.com/yungSNAT/PlutarchPages/actions/workflows/virustotal.yml/badge.svg)](https://github.com/yungSNAT/PlutarchPages/releases/latest) [![dependency status](https://deps.rs/repo/github/yungSNAT/PlutarchPages/status.svg)](https://deps.rs/repo/github/yungSNAT/PlutarchPages) [![release](https://badgen.net/github/release/yungSNAT/PlutarchPages/stable?label=release&color=66023C&labelColor=000000)](https://github.com/yungSNAT/PlutarchPages/releases/latest) [![licence: MIT OR Apache-2.0](.github/assets/badges/licence.svg)](#licence) [![rust: 1.95+](.github/assets/badges/rust.svg)](Cargo.toml)
+[![tests](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/yungSNAT/PlutarchPages/graph/badge.svg)](https://codecov.io/gh/yungSNAT/PlutarchPages)
+[![Mutation score (PDF collection)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FPlutarchPages%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)<br>
+[![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_PlutarchPages&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_PlutarchPages)
+[![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard)
+[![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml)
+[![dependency status](https://deps.rs/repo/github/yungSNAT/PlutarchPages/status.svg)](https://deps.rs/repo/github/yungSNAT/PlutarchPages)<br>
+[![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/yungSNAT/PlutarchPages/attestations)
+[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)
+[![OSV-Scanner](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml)
+[![VirusTotal release reports](https://github.com/yungSNAT/PlutarchPages/actions/workflows/virustotal.yml/badge.svg)](https://github.com/yungSNAT/PlutarchPages/releases/latest)<br>
+[![release](https://badgen.net/github/release/yungSNAT/PlutarchPages/stable?label=release&color=66023C&labelColor=000000)](https://github.com/yungSNAT/PlutarchPages/releases/latest)
+[![rust: 1.95+](.github/assets/badges/rust.svg)](Cargo.toml)
+[![licence: MIT OR Apache-2.0](.github/assets/badges/licence.svg)](#licence)
 
-[Downloads](#downloads) · [Install and use](#install-and-use) · [Fork changes](#fork-changes) · [Alternatives](#when-to-choose-something-else) · [Community](#community) · [Development](#development) · [Credits](#credits) · [Licence](#licence)<br>
+[Downloads](#downloads) · [Install and use](#install-and-use) · [Fork changes](#fork-changes) · [Alternatives](#when-to-choose-something-else) · [FAQ](#frequently-asked-questions) · [Community](#community) · [Development](#development) · [Credits](#credits) · [Licence](#licence)<br>
 [Inherited from PdfCraft](#inherited-from-pdfcraft): [Highlights](#highlights) · [Read](#read-anything-beautifully) · [Find](#find-it-select-it-copy-it) · [Organize](#organize-pages-like-cards-on-a-table) · [Combine &amp; split](#combine-and-split-without-losing-a-thing) · [Protect](#open-protected-documents-and-respect-their-rules) · [Forms &amp; layers](#comments-forms-layers-and-attachments) · [Scan &amp; OCR](#scan-pages-then-read-the-words-back-before-trusting-them) · [Everywhere](#runs-everywhere-stays-yours) · [Agents](#built-for-agents-too) · [How it's built](#how-its-built) · [What's next](#whats-next)
 
 </div>
 
-<p align="center">
-  <b>The PDF workbench; an open-source, modern PDF reader and editor, built in pure Rust.</b><br>
-  Read, organize, combine, split and secure PDFs in a fast, native app, written in Rust from the ground up.<br>
-  macOS · Windows · Linux · FreeBSD · the web
-</p>
+PlutarchPages is a free, open source PDF reader and editor for Windows, macOS, Linux, FreeBSD and the web, built in Rust. It is for people who want to read, organise, combine, split, redact and password-protect PDFs on their own computer, with no account, telemetry or cloud processing.
 
-> [!NOTE]
-> **PlutarchPages is a fork of [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team.** It adds
-> the fixes and converters listed under [Fork changes](#fork-changes). The
-> ArtCraft name and logos have been removed, as the upstream brand licence requires for modified versions.
-> Report problems at [yungSNAT/PlutarchPages](https://github.com/yungSNAT/PlutarchPages/issues). [Inherited from
-> PdfCraft](#inherited-from-pdfcraft) describes the upstream app; the program, crates and binaries keep their `pdfcraft` names.
+- Its redaction audit finds text left behind in a redacted PDF. In a [26-file benchmark](docs/redaction-audit-benchmark.md) on 12 December 2026, a source build flagged all 19 unsafe PDFs and passed all 7 safe ones.
+- It creates PDFs from CSV, Markdown and email files, exports detected tables to Excel and reads pages aloud.
+- The `pdfcraft-cli` command line and an opt-in MCP server give scripts and AI agents the same engine.
+- It is licensed under MIT or Apache-2.0, at your option.
 
-<br>
+**PlutarchPages is alpha software and its packages are unsigned**, so read [Downloads](#downloads) and [When to choose something else](#when-to-choose-something-else) first. It is a fork of [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team, maintained separately; [Fork changes](#fork-changes) lists what it adds.
 
 <p align="center">
   <img src="docs/images/pdfcraft-viewer.png" alt="PlutarchPages with the PlutarchPages Showcase cover page open, the All tools panel on the left and 20 threaded comments on the right" width="100%">
@@ -103,7 +110,10 @@ can't read only gives a warning ('building without craft-fonts').
 
 ## Fork changes
 
-Changes in PlutarchPages, on top of upstream PdfCraft. The feature list follows a comparable commercial
+**PlutarchPages is a fork of [PdfCraft](https://github.com/storytold/pdfcraft) by the ArtCraft team.** [Inherited from
+PdfCraft](#inherited-from-pdfcraft) describes the upstream app, and this section lists the changes on top of it. The program,
+crates and binaries keep their `pdfcraft` names. Report problems at
+[yungSNAT/PlutarchPages](https://github.com/yungSNAT/PlutarchPages/issues). The feature list follows a comparable commercial
 editor's published components (names and descriptions only; nothing from its program code), implemented
 from public specifications like the rest of PdfCraft.
 
@@ -181,13 +191,38 @@ pictures), enhanced OCR clean-up, an AI assistant and an Explorer 'Combine' menu
 
 ## When to choose something else
 
-PlutarchPages is alpha, like PdfCraft (see [What's next](#whats-next)). Another tool fits better when:
+PlutarchPages suits you if you want one local app for viewing, commenting, forms, page work and redaction, or a PDF engine that scripts and AI agents can drive. It is alpha, like PdfCraft (see [What's next](#whats-next)). Another tool fits better when:
 
 - **You need to edit existing text today, or a wider toolset:** an open source PDF toolkit with a text editor and 60 or more tools, as a desktop app, in the browser or on your own server, fits better. PlutarchPages reads Latin-script scans ([Scan &amp; OCR](#scan-pages-then-read-the-words-back-before-trusting-them)) and converts Office files through an installed LibreOffice ([Fork changes](#fork-changes)), so those alone are no reason to switch.
 - **You only merge, split, rotate or extract pages:** a mature desktop app made for exactly that fits better.
 - **You want one viewer for PDF, EPUB, DjVu and comic books:** a multi-format document viewer reads them all and annotates PDFs.
 - **You transform PDFs in scripts:** a mature command line tool encrypts, linearises, selects pages and repairs files without changing their content. `pdfcraft-cli` covers PlutarchPages's own engine.
+- **You need signed installers or a finished product:** a mature or commercial editor fits better until PlutarchPages leaves alpha.
 - **You want the upstream app:** [PdfCraft](https://github.com/storytold/pdfcraft), without this fork's [changes](#fork-changes). Both are MIT or Apache-2.0.
+
+---
+
+## Frequently asked questions
+
+### Is there a free PDF editor that works offline?
+
+Yes, PlutarchPages is free, open source and works offline on Windows, macOS, Linux and FreeBSD. It is alpha software, and editing the existing text of a page is still limited.
+
+### How do I check that a PDF is properly redacted?
+
+Run `pdfcraft-cli audit file.pdf`, which fails when it finds text left under a redaction. It also fails on text it cannot read, such as text in a tiling pattern, rather than report the page clean.
+
+### Can Claude Code or another AI agent edit PDFs with it?
+
+Yes, through the MCP server that `pdfcraft-cli mcp` starts. It opens no network port, runs only whilst the agent uses it, and `--root` confines it to one folder. [Built for agents, too](#built-for-agents-too) has the configuration.
+
+### Can it convert Word or Excel files to PDF?
+
+Yes, if you install LibreOffice 26.2.5 or later and turn on external converters, which are off by default. The converters are not sandboxed, so use them only on files you trust.
+
+### How is PlutarchPages different from PdfCraft?
+
+PlutarchPages is a fork that adds security fixes, a stricter redaction audit, new converters and other [changes](#fork-changes). It keeps the `pdfcraft` program names, and installing both on Windows is not supported.
 
 ---
 

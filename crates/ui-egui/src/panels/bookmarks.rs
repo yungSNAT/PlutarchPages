@@ -135,7 +135,7 @@ pub(crate) fn ellipsized_prefix(text: &str, mut fits: impl FnMut(&str) -> bool) 
 /// alone. Same pattern as the zoom box in `chrome.rs`.
 fn rename_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id) -> egui::Response {
     let first_frame = !ui.memory(|m| m.has_focus(id));
-    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id));
+    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id)).accessible_name(tl!("Title"));
     if !resp.has_focus() && !resp.lost_focus() {
         if first_frame {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -286,7 +286,9 @@ pub(super) fn outline_item(
                         styled = Some(BmAction::SetStyle(path.to_vec(), None, Some(italic)));
                     }
                 });
-                ui.menu_button(tl!("Colour"), |ui| {
+                // The colour picker is used over several clicks, so a click inside keeps this menu open.
+                let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let _ = egui::containers::menu::SubMenuButton::new(tl!("Colour")).config(keep_open).ui(ui, |ui| {
                     let current = item.color.map_or([0.0; 3], |c| c.map(f64::from));
                     if let Some(c) = crate::comments::swatch_grid(ui, Some(current)) {
                         styled = Some(BmAction::SetColor(path.to_vec(), c));

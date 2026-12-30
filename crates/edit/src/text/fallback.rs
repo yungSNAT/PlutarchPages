@@ -584,7 +584,9 @@ pub(super) fn add_type3_font(doc: &mut Document, fonts_res: &mut Dict, face: &Cr
         suffix = suffix.saturating_add(1);
         name = format!("{prefix}{suffix}");
     }
-    fonts_res.set(name.as_bytes().to_vec(), Object::Dict(font));
+    // Store as an indirect object, matching the other Type 3 writers so reference-based
+    // readers (such as accessibility font checks and redaction's `FontKey::Ref` path) see it.
+    fonts_res.set(name.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(font))));
     name
 }
 
@@ -872,5 +874,64 @@ mod tests {
         assert_eq!(runs[1], Type3Run { name: "PCLat".into(), bytes: vec![2], spacing: Some(0.0) }, "the selector draws at spacing zero");
         let runs = type3_encode(&fallback, "\u{FE0F}").expect("a lone selector keeps its empty glyph rather than failing");
         assert_eq!(runs, vec![Type3Run { name: "PCLat".into(), bytes: vec![2], spacing: Some(0.0) }]);
+    }
+
+    #[test]
+    fn fallback_errors_and_fonts_shown_edge_cases() {
+        assert_eq!(source_family("Courier New"), crate::added::Family::Courier);
+        assert_eq!(source_family("Times New Roman"), crate::added::Family::Times);
+        assert_eq!(source_family("Arial"), crate::added::Family::Helvetica);
+
+        // Fallback error messages return the Japanese fallback message for Japanese or WinAnsi-only
+        // input, and name the missing character for other non-WinAnsi input.
+        assert_eq!(no_fallback_font("あ").to_string(), no_japanese_font().to_string());
+        assert!(no_fallback_font("қ").to_string().contains("U+049B"));
+        assert_eq!(no_fallback_font("abc").to_string(), no_japanese_font().to_string());
+        assert!(no_japanese_font().to_string().contains("Japanese fallback font"));
+        assert!(no_hebrew_font().to_string().contains("Hebrew fallback font"));
+
+        let face = pdfcraft_fonts::document_latin_fonts(false).first().copied().expect("bundled Latin face is always present");
+        assert_eq!(type3_glyph(face, '\u{FE0F}').unwrap(), Some((b"0 0 0 0 0 0 d1\n".to_vec(), 0.0)));
+        assert!(no_glyph_for(face, 'қ').to_string().contains("fallback font has no glyph"));
+
+        // Empty and variation-selector-only replacement text are refused before touching the PDF.
+        let mut doc = Document::new_empty();
+        let mut fonts_res = Dict::new();
+        let before_objects = doc.object_numbers().len();
+        for bad in ["", "\u{FE0F}"] {
+            let err = type3_font(&mut doc, &mut fonts_res, bad, crate::added::Family::Helvetica, false, false, MAX_TYPE3_GLYPHS)
+                .err()
+                .expect("empty or variation-selector-only replacement text must fail");
+            assert!(matches!(&err, EditError::Invalid(msg) if msg == "replacement text is empty"), "{bad:?}: {err}");
+            assert_eq!(doc.object_numbers().len(), before_objects, "{bad:?} must not add PDF objects");
+            assert!(fonts_res.is_empty(), "{bad:?} must not add font resources");
+        }
+
+        // `fonts_shown` handles missing `/Contents`, single-ref `/Contents`, non-ref/non-Form XObjects,
+        // accepts 4,096 distinct XObject references (including `Im1`) and refuses 4,097.
+        let mut page = Dict::new();
+        assert_eq!(fonts_shown(&doc, &page, &Dict::new()), Some(std::collections::HashSet::new()));
+        let content_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"BT /F1 12 Tf (hi) Tj ET")));
+        page.set(b"Contents".to_vec(), Object::Ref(content_ref));
+        let mut resources = Dict::new();
+        let mut xobjects = Dict::new();
+        xobjects.set(b"Direct".to_vec(), Object::Int(1));
+        let mut img_dict = Dict::new();
+        img_dict.set(b"Subtype".to_vec(), Object::name("Image"));
+        let img_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(img_dict, b"")));
+        xobjects.set(b"Im1".to_vec(), Object::Ref(img_ref));
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects.clone()));
+        let expected = Some(std::collections::HashSet::from([b"F1".to_vec()]));
+        assert_eq!(fonts_shown(&doc, &page, &resources), expected);
+        for i in 0..4_095 {
+            let r = doc.add(Object::Null);
+            xobjects.set(format!("X{i}").into_bytes(), Object::Ref(r));
+        }
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects.clone()));
+        assert_eq!(fonts_shown(&doc, &page, &resources), expected);
+        let extra_ref = doc.add(Object::Null);
+        xobjects.set(b"X4095".to_vec(), Object::Ref(extra_ref));
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        assert_eq!(fonts_shown(&doc, &page, &resources), None);
     }
 }

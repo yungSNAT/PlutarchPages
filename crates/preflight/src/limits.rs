@@ -5,7 +5,8 @@
 //! The values are read from the trailer, the indirect objects and the content streams, as parsed:
 //! a name written with `#xx` escapes counts its decoded bytes. A page's `/Contents` streams are read
 //! joined, as one content stream (an operator's operands may end one stream and the operator start
-//! the next, ISO 32000-1 7.8.2). Content is decoded within one allowance for the whole document.
+//! the next, ISO 32000-1 7.8.2). Content is decoded within one allowance for the whole document,
+//! and what a limit of this scan leaves unread is reported ([`Exceeded::unread`]), never passed.
 //! Real numbers beyond ±3.403 × 10³⁸ are reported, and so are nonzero ones nearer zero than
 //! ±1.175 × 10⁻³⁸ (ISO 32000-1 Table C.1 lets a reader round them to zero; PDF/A-2 does not allow
 //! them, PDF Association TechNote 0010 A018), and so is an embedded CMap of a Type 0 font
@@ -27,22 +28,26 @@ const MIN_REAL: f64 = 1.175e-38;
 const MAX_CID: u64 = 65535;
 /// The decoded CMap data, across all the document's embedded CMaps, the scan reads.
 const MAX_CMAP_BYTES: usize = 16 << 20;
-/// How many CMaps a `/UseCMap` chain is followed through.
-const MAX_CMAP_CHAIN: usize = 8;
 /// Table C.1: the longest string, in bytes.
 const MAX_STRING: usize = 32767;
 /// Table C.1: the longest name, in bytes.
 const MAX_NAME: usize = 127;
 /// PDF Reference 1.4 Table C.1: the deepest `q`/`Q` graphics state nesting (ISO 19005-1 6.1.12).
 const MAX_Q_DEPTH: usize = 28;
+/// Deepest Form XObject `/Do` chain followed when measuring cumulative `q`/`Q` depth.
+const MAX_FORM_DEPTH: usize = 64;
+/// Most times one document scan reads Form XObjects again, under other resources or after a cut. A
+/// form's first read isn't counted: the file's own size bounds those.
+const MAX_FORM_VISITS: usize = 50_000;
 /// The smallest and largest page boundary, in default user space units.
 const MIN_PAGE: f64 = 3.0;
 const MAX_PAGE: f64 = 14400.0;
 /// How deep a direct object is followed (arrays and dictionaries inside one another): as deep as
 /// the parser nests them.
 const MAX_DEPTH: u8 = 128;
-/// The decoded content, across all the document's content streams, the scan reads.
-const MAX_CONTENT_BYTES: usize = 256 << 20;
+/// The decoded content, across all the document's content streams, the scan reads: as much as the
+/// device colour check does, so that a file one can finish the other can too.
+const MAX_CONTENT_BYTES: usize = crate::MAX_COLOUR_DECODED;
 /// The page boundaries, of which only the media and crop boxes are inherited.
 const BOXES: [&[u8]; 5] = [b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox"];
 
@@ -79,6 +84,11 @@ pub(crate) struct Exceeded {
     pub(crate) string: bool,
     pub(crate) name: bool,
     pub(crate) q_depth: bool,
+    /// Some content couldn't be read, so what it goes past is not known.
+    pub(crate) unread: bool,
+    /// Some content draws forms whose `q`/`Q` depth wasn't measured: nested past [`MAX_FORM_DEPTH`],
+    /// drawing themselves, read again past [`MAX_FORM_VISITS`] or unreadable.
+    pub(crate) q_depth_cut: bool,
     table: Table,
 }
 
@@ -123,23 +133,31 @@ impl Exceeded {
     }
 }
 
+/// Effective `/Resources` scope governing a Form XObject that inherits its caller's resources.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ResourceScope {
+    Page(usize),
+    Form(ObjRef),
+}
+
 /// Scans content streams for limits, rendering intents and cumulative `q`/`Q` depth across
-/// referenced Form XObjects (each Form XObject is decoded and measured at most once).
+/// referenced Form XObjects, memoising un-truncated results per `(form, effective resource scope)`.
 struct ContentScanner<'a> {
     doc: &'a Document,
     found: &'a mut Exceeded,
     budget: &'a mut DecodeBudget,
     read: HashSet<ObjRef>,
-    form_peak: HashMap<ObjRef, usize>,
+    form_peak: HashMap<(ObjRef, ResourceScope), usize>,
     visiting: HashSet<ObjRef>,
 }
 
 impl ContentScanner<'_> {
-    fn scan(&mut self, data: &[u8], resources: Option<&Object>) -> usize {
+    fn scan(&mut self, data: &[u8], resources: Option<&Object>, scope: ResourceScope, form_depth: usize) -> (usize, bool) {
         let xobjects =
             resources.map(|r| self.doc.resolve(r)).and_then(|r| r.as_dict().and_then(|d| d.get(b"XObject")).cloned()).map(|x| self.doc.resolve(&x));
         let mut depth = 0usize;
         let mut peak = 0usize;
+        let mut cut = false;
         for op in pdfcraft_content::ops(data) {
             if op.is("q") {
                 depth = depth.saturating_add(1);
@@ -153,7 +171,8 @@ impl ContentScanner<'_> {
                 && let Some(name) = op.operands.first().and_then(Object::as_name)
                 && let Some(r) = xobjects.as_deref().and_then(Object::as_dict).and_then(|x| x.get(name)).and_then(Object::as_ref)
             {
-                let nested = self.form_depth(crate::font_object(self.doc, r), resources);
+                let (nested, nested_cut) = self.form_depth(crate::font_object(self.doc, r), resources, scope, form_depth + 1);
+                cut |= nested_cut;
                 let combined = depth.saturating_add(nested);
                 peak = peak.max(combined);
                 self.found.q_depth |= combined > MAX_Q_DEPTH;
@@ -166,27 +185,45 @@ impl ContentScanner<'_> {
                 self.found.dict(image, 0);
             }
         }
-        peak
+        (peak, cut)
     }
 
-    fn form_depth(&mut self, form: ObjRef, fallback_resources: Option<&Object>) -> usize {
-        if let Some(&peak) = self.form_peak.get(&form) {
-            return peak;
+    fn form_depth(&mut self, form: ObjRef, fallback_resources: Option<&Object>, scope: ResourceScope, form_depth: usize) -> (usize, bool) {
+        if form_depth > MAX_FORM_DEPTH {
+            return (0, true);
         }
-        if !self.visiting.insert(form) {
-            return 0;
+        let obj = self.doc.get(form);
+        let Object::Stream(s) = &*obj else { return (0, false) };
+        if s.dict.name(b"Subtype") != Some(b"Form") {
+            return (0, false);
         }
-        let mut peak = 0;
-        if let Object::Stream(s) = &*self.doc.get(form)
-            && s.dict.name(b"Subtype") == Some(b"Form")
-            && let Ok((data, _)) = self.budget.decode_with_damage(self.doc, s, usize::MAX)
-        {
-            self.read.insert(form);
-            peak = self.scan(&data, s.dict.get(b"Resources").or(fallback_resources));
+        let own = s.dict.get(b"Resources");
+        let effective_scope = if own.is_some() { ResourceScope::Form(form) } else { scope };
+        if let Some(&peak) = self.form_peak.get(&(form, effective_scope)) {
+            return (peak, false);
         }
+        if self.visiting.contains(&form) || (!self.read.insert(form) && !self.budget.enter_form()) {
+            return (0, true);
+        }
+        self.visiting.insert(form);
+        let (peak, cut) = match self.budget.decode_with_damage(self.doc, s, crate::MAX_STREAM_DECODED) {
+            Ok((data, damaged)) => {
+                if damaged {
+                    self.found.unread = true;
+                }
+                let (peak, scan_cut) = self.scan(&data, own.or(fallback_resources), effective_scope, form_depth);
+                (peak, scan_cut || damaged)
+            }
+            Err(_) => {
+                self.found.unread = true;
+                (0, true)
+            }
+        };
         self.visiting.remove(&form);
-        self.form_peak.insert(form, peak);
-        peak
+        if !cut {
+            self.form_peak.insert((form, effective_scope), peak);
+        }
+        (peak, cut)
     }
 }
 
@@ -195,6 +232,17 @@ impl ContentScanner<'_> {
 /// `content` holds the content streams only a reference identifies (a page's `/Contents`, Type 3
 /// glyph procedures), besides form XObjects and appearance streams, which say so themselves.
 pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)], content: &HashSet<ObjRef>, table: Table) -> Exceeded {
+    exceeded_within(doc, objs, content, table, DecodeBudget::new(MAX_CONTENT_BYTES, MAX_FORM_VISITS))
+}
+
+/// [`exceeded`] within `budget`: the bytes content may decode to, and how often forms are read again.
+fn exceeded_within(
+    doc: &Document,
+    objs: &[(ObjRef, std::sync::Arc<Object>)],
+    content: &HashSet<ObjRef>,
+    table: Table,
+    mut budget: DecodeBudget,
+) -> Exceeded {
     let mut found = Exceeded { table, ..Exceeded::default() };
     found.dict(doc.trailer(), 0);
     for (_, o) in objs {
@@ -206,37 +254,46 @@ pub(crate) fn exceeded(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]
         }
         found.value(o, 0);
     }
-    let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
     let mut scanner =
         ContentScanner { doc, found: &mut found, budget: &mut budget, read: HashSet::new(), form_peak: HashMap::new(), visiting: HashSet::new() };
-    for page in pdfcraft_model::pages(doc) {
-        if scanner.budget.remaining() == 0 {
-            return found;
-        }
+    for (page_idx, page) in pdfcraft_model::pages(doc).into_iter().enumerate() {
         let refs = crate::page_contents(doc, &page.dict);
         let mut joined = Vec::new();
         for r in &refs {
-            if let Object::Stream(s) = &*doc.get(*r)
-                && let Ok((data, _)) = scanner.budget.decode_with_damage(doc, s, usize::MAX)
-            {
-                joined.extend_from_slice(&data);
-                joined.push(b' ');
+            if let Object::Stream(s) = &*doc.get(*r) {
+                match scanner.budget.decode_with_damage(doc, s, crate::MAX_STREAM_DECODED.saturating_sub(joined.len())) {
+                    Ok((data, damaged)) => {
+                        if damaged {
+                            scanner.found.unread = true;
+                        }
+                        joined.extend_from_slice(&data);
+                        joined.push(b' ');
+                    }
+                    Err(_) => scanner.found.unread = true,
+                }
             }
         }
         scanner.read.extend(refs);
-        scanner.scan(&joined, page.dict.get(b"Resources"));
+        if scanner.scan(&joined, page.dict.get(b"Resources"), ResourceScope::Page(page_idx), 0).1 {
+            scanner.found.q_depth_cut = true;
+        }
     }
     for (r, o) in objs {
-        if scanner.budget.remaining() == 0 {
-            break;
-        }
         if let Object::Stream(s) = &**o
-            && !scanner.read.contains(r)
             && (content.contains(r) || crate::is_content(&s.dict))
-            && let Ok((data, _)) = scanner.budget.decode_with_damage(doc, s, usize::MAX)
+            && scanner.read.insert(*r)
         {
-            scanner.read.insert(*r);
-            scanner.scan(&data, s.dict.get(b"Resources"));
+            match scanner.budget.decode_with_damage(doc, s, crate::MAX_STREAM_DECODED) {
+                Ok((data, damaged)) => {
+                    if damaged {
+                        scanner.found.unread = true;
+                    }
+                    if scanner.scan(&data, s.dict.get(b"Resources"), ResourceScope::Form(*r), 0).1 {
+                        scanner.found.q_depth_cut = true;
+                    }
+                }
+                Err(_) => scanner.found.unread = true,
+            }
         }
     }
     found
@@ -259,9 +316,10 @@ pub(crate) fn page_box_out_of_range(doc: &Document, page: &Dict) -> bool {
 /// a code to a CID above 65535: a `begincidrange` entry `<low> <high> cid` reaches
 /// `cid + high − low`, a `begincidchar` entry `<code> cid` reaches `cid` (ISO 32000-1 9.7.5.4). A
 /// CMap named rather than embedded is a predefined one, within the limit. The CMaps are decoded
-/// within one allowance for the document.
-pub(crate) fn cid_over_limit(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]) -> bool {
+/// within one allowance for the document; `None` when none read does and some couldn't be read.
+pub(crate) fn cid_over_limit(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]) -> Option<bool> {
     let mut budget = DecodeBudget::new(MAX_CMAP_BYTES, 0);
+    let mut unread = false;
     let mut read: HashSet<ObjRef> = HashSet::new();
     for (_, o) in objs {
         let Some(d) = o.as_dict() else { continue };
@@ -269,19 +327,19 @@ pub(crate) fn cid_over_limit(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Obj
             continue;
         }
         let mut next = d.get(b"Encoding").and_then(Object::as_ref);
-        for _ in 0..MAX_CMAP_CHAIN {
-            let Some(r) = next.filter(|r| read.insert(*r)) else { break };
-            if budget.remaining() == 0 {
-                return false;
-            }
+        // Each CMap is read once, so a chain ends however its `/UseCMap` entries are linked.
+        while let Some(r) = next.filter(|r| read.insert(*r)) {
             let Object::Stream(cmap) = &*doc.get(r) else { break };
-            if budget.decode(cmap).is_ok_and(|data| maps_past_limit(&data)) {
-                return true;
+            match budget.decode_with_damage(doc, cmap, usize::MAX) {
+                Ok((data, _)) if maps_past_limit(&data) => return Some(true),
+                Ok((_, true)) => unread = true,
+                Ok((_, false)) => {}
+                Err(_) => unread = true,
             }
             next = cmap.dict.get(b"UseCMap").and_then(Object::as_ref);
         }
     }
-    false
+    (!unread).then_some(false)
 }
 
 /// Whether the CMap program `data` maps a code to a CID above [`MAX_CID`]. The entries of a
@@ -305,133 +363,4 @@ fn maps_past_limit(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashSet;
-    use std::sync::Arc;
-
-    use pdfcraft_cos::{Dict, Document, Object, Stream};
-
-    use super::*;
-
-    fn build(objs: &[&str], trailer_extra: &str) -> Document {
-        let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {trailer_extra} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-        Document::open(Arc::new(out)).unwrap()
-    }
-
-    fn all_four_ops() -> Vec<u8> {
-        let long_str = "a".repeat(MAX_STRING + 1);
-        let long_name = "n".repeat(MAX_NAME + 1);
-        format!("9999999999 1e39 ({long_str}) /{long_name} op 0 0 m").into_bytes()
-    }
-
-    #[test]
-    fn limits_short_circuits_and_cmap_edge_cases() {
-        // A later intent must still be checked after all four limits are exceeded.
-        let mut ex = Exceeded { table: PDF_1_7, ..Exceeded::default() };
-        let empty_doc = Document::new_empty();
-        let mut budget = DecodeBudget::new(MAX_CONTENT_BYTES, 0);
-        let mut scanner = ContentScanner {
-            doc: &empty_doc,
-            found: &mut ex,
-            budget: &mut budget,
-            read: HashSet::new(),
-            form_peak: HashMap::new(),
-            visiting: HashSet::new(),
-        };
-        scanner.scan(&[all_four_ops(), b" /Later ri".to_vec()].concat(), None);
-        assert!(ex.intents.content.contains("Later"));
-        assert!(ex.all());
-
-        // The trailer alone can exceed all four limits.
-        let long_str = "a".repeat(MAX_STRING + 1);
-        let long_name = "n".repeat(MAX_NAME + 1);
-        let trailer = format!("/I 9999999999 /R 1e39 /S ({long_str}) /{long_name} 1");
-        let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], &trailer);
-        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
-
-        // The first page alone can exceed all four limits.
-        let mut doc = build(
-            &[
-                "<< /Type /Catalog /Pages 2 0 R >>",
-                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
-                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
-                "<< /Type /Page /Parent 2 0 R >>",
-            ],
-            "",
-        );
-        doc.add(Object::Stream(Stream::flate(Dict::new(), &all_four_ops())));
-        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
-
-        // Check non-page content streams too.
-        let mut doc = build(
-            &[
-                "<< /Type /Catalog /Pages 2 0 R >>",
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
-                "<< /Type /Page /Parent 2 0 R >>",
-            ],
-            "",
-        );
-        let mut form = Dict::new();
-        form.set(b"Subtype".to_vec(), Object::name("Form"));
-        doc.add(Object::Stream(Stream::flate(form.clone(), &all_four_ops())));
-        doc.add(Object::Stream(Stream::flate(form, b"0 0 m")));
-        assert!(exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
-
-        // `maps_past_limit`: non-string/non-int operand in `endcidrange`.
-        assert!(!maps_past_limit(b"1 begincidrange\n<00> <01> /Bad\nendcidrange"));
-
-        // `cid_over_limit`: exhausting `MAX_CMAP_BYTES` stops before decoding the next CMap.
-        let mut doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "");
-        let cmap2 = doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 begincidchar\n<00> 70000\nendcidchar")));
-        let mut cmap1_dict = Dict::new();
-        cmap1_dict.set(b"UseCMap".to_vec(), Object::Ref(cmap2));
-        let cmap1 = doc.add(Object::Stream(Stream::flate(cmap1_dict, &vec![b' '; MAX_CMAP_BYTES])));
-        let mut font = Dict::new();
-        font.set(b"Type".to_vec(), Object::name("Font"));
-        font.set(b"Subtype".to_vec(), Object::name("Type0"));
-        font.set(b"Encoding".to_vec(), Object::Ref(cmap1));
-        doc.add(Object::Dict(font));
-        assert!(!cid_over_limit(&doc, &crate::objects(&doc)));
-
-        // Exhausting `MAX_CONTENT_BYTES` on page 1 stops before page 2 and before trailing objects.
-        let full_budget_stream = Stream::flate(Dict::new(), &vec![b' '; MAX_CONTENT_BYTES]);
-        let mut doc = build(
-            &[
-                "<< /Type /Catalog /Pages 2 0 R >>",
-                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
-                "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
-                "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
-            ],
-            "",
-        );
-        doc.add(Object::Stream(full_budget_stream.clone()));
-        doc.add(Object::Stream(Stream::flate(Dict::new(), &all_four_ops())));
-        assert!(!exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
-
-        // Exhausting `MAX_CONTENT_BYTES` on the sole page stops before the second-pass object scan.
-        let mut doc = build(
-            &[
-                "<< /Type /Catalog /Pages 2 0 R >>",
-                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
-                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
-            ],
-            "",
-        );
-        doc.add(Object::Stream(full_budget_stream));
-        let mut form = Dict::new();
-        form.set(b"Subtype".to_vec(), Object::name("Form"));
-        doc.add(Object::Stream(Stream::flate(form, &all_four_ops())));
-        assert!(!exceeded(&doc, &crate::objects(&doc), &HashSet::new(), PDF_1_7).all());
-    }
-}
+mod tests;

@@ -12,6 +12,9 @@ use crate::theme::{self, Tokens};
 use crate::units::Unit;
 use crate::widgets::{self, icons};
 
+/// The width of the Preferences dialog where the window has room for it.
+pub(crate) const PREFERENCES_WIDTH: f32 = 610.0;
+
 /// The height the Preferences dialog keeps below its scrolling settings for the buttons row.
 pub(crate) const PREFERENCES_BUTTON_ROW: f32 = 52.0;
 
@@ -50,7 +53,7 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
         .inner_margin(Margin::symmetric(2, 2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(|ui| {
+            let pills = |ui: &mut egui::Ui| {
                 for &(value, label, a11y_label) in options {
                     let is_active = *current == value;
                     let font = theme::medium(12.0);
@@ -82,7 +85,8 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                         changed = true;
                     }
                 }
-            });
+            };
+            widgets::dialog_fit(ui, (), |ui, narrow| if narrow { ui.horizontal_wrapped(pills) } else { ui.horizontal(pills) });
         });
     (changed, first_match_resp)
 }
@@ -335,6 +339,7 @@ impl<'a> PrefSearchContext<'a> {
     pub fn problem(&mut self, ui: &mut egui::Ui, text: &str, t: &Tokens) {
         ui.horizontal_top(|ui| {
             icons::status(ui, "circle-x", 16.0, t.danger);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             self.label(ui, text, theme::regular(13.0), t.danger);
         });
     }
@@ -570,7 +575,7 @@ pub(crate) fn preferences_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tok
 
 /// Content for Card 1: General & Interface
 fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         let label = ctx.label_primary(ui, tl!("Interface language"), t);
         let (selected, picker) = {
             let drawable = |text: &str| picker_text_is_drawable(ui, text);
@@ -630,7 +635,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     ctx.label_secondary(ui, tl!("Auto follows the system's text size. Pages always render at the display's full resolution."), t);
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         ctx.label_primary(ui, tl!("Tools panel side"), t);
         let right = app.side_panels.tools_on_right();
         let mut side = if right { ToolsSide::Right } else { ToolsSide::Left };
@@ -650,7 +655,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     });
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ctx.label_primary(ui, tl!("Animation effects"), t);
         ctx.pill_choice(
             ui,
@@ -677,7 +682,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             let label = ctx.label_primary(ui, tl!("Recent files to keep"), t);
             ui.add(egui::DragValue::new(&mut app.recent_limit).range(0..=crate::RECENT_FILES_MAX)).labelled_by(label.id);
         });
@@ -759,7 +764,7 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
 
 /// Content for Card 3: Documents and View
 fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         ctx.label_primary(ui, tl!("Default workspace mode"), t);
         ctx.pill_choice(
             ui,
@@ -781,7 +786,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
     let mut continuous = app.view_defaults.continuous;
     let mut layout_changed = false;
     let mut continuous_changed = false;
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         ctx.label_primary(ui, tl!("Default page display"), t);
         if ctx.pill_choice(ui, t, &mut layout_choice, &[(PageLayout::Single, tl!("Single page")), (PageLayout::TwoUp, tl!("Two-page view"))]) {
             app.view_defaults.layout = layout_choice;
@@ -806,8 +811,8 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
 
     let mut fit_changed = false;
     let mut zoom_changed = false;
-    ui.horizontal(|ui| {
-        ctx.label_primary(ui, tl!("Default zoom"), t);
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
+        let name = ctx.label_primary(ui, tl!("Default zoom"), t);
         let mut fit = app.view_defaults.fit;
         if ctx.pill_choice(ui, t, &mut fit, &[(Fit::Width, tl!("Fit to width")), (Fit::Page, tl!("Zoom to page level")), (Fit::None, tl!("Custom"))])
         {
@@ -815,7 +820,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
             fit_changed = true;
         }
         let mut percent = app.view_defaults.zoom * 100.0;
-        if ui.add(egui::DragValue::new(&mut percent).range(8.0..=6400.0).max_decimals(0).suffix("%")).changed() {
+        if ui.add(egui::DragValue::new(&mut percent).range(8.0..=6400.0).max_decimals(0).suffix("%")).labelled_by(name.id).changed() {
             (app.view_defaults.fit, app.view_defaults.zoom) = (Fit::None, percent / 100.0);
             zoom_changed = true;
         }
@@ -844,7 +849,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
     ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links."), t);
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ctx.label_primary(ui, tl!("Units"), t);
         ctx.pill_choice(
             ui,
@@ -865,7 +870,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
 
 /// The scroll speed and the middle button's direction, in Card 3.
 fn scrolling(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         ctx.label_primary(ui, tl!("Scroll speed (mouse wheel and arrow keys)"), t);
         ctx.pill_choice(
             ui,
@@ -885,7 +890,7 @@ fn scrolling(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut Pre
 
 /// Content for Card 4: Identity
 fn card_identity(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         let label = ctx.label_primary(ui, tl!("Name on new comments"), t);
         ui.add(crate::widgets::line(&mut app.comment_prefs.author).desired_width(240.0).char_limit(crate::MAX_AUTHOR_CHARS)).labelled_by(label.id);
     });
@@ -952,7 +957,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
     use pdfcraft_engine::dates::{DATE_FORMATS, DATE_LANGUAGES, MAX_DATE_FORMAT_CHARS};
     ctx.label(ui, tl!("Date format"), theme::semibold(12.5), t.text);
     let sample = |app: &PdfCraftApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         let label = ctx.label_primary(ui, tl!("Fill & Sign dates"), t);
         let current = app.session.date_format().to_string();
         let selected = if DATE_FORMATS.contains(&current.as_str()) { sample(app, &current) } else { tl!("Custom").to_string() };
@@ -970,7 +975,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
             .response
             .labelled_by(label.id);
     });
-    ui.horizontal(|ui| {
+    widgets::dialog_row(ui, PREFERENCES_WIDTH, |ui| {
         let label = ctx.label_primary(ui, tl!("Pattern"), t);
         let mut text = app.date_format_draft.clone().unwrap_or_else(|| app.session.date_format().to_string());
         let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0).char_limit(MAX_DATE_FORMAT_CHARS)).labelled_by(label.id);
@@ -999,7 +1004,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
         );
         ctx.problem(ui, &bad_msg, t);
     }
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         let label = ctx.label_primary(ui, tl!("Language"), t);
         let (follow, selected, current, names) = {
             let drawable = |text: &str| picker_text_is_drawable(ui, text);
@@ -1043,6 +1048,8 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
 fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut PrefSearchContext) {
     ctx.label(ui, tl!("Reading colours"), theme::semibold(13.0), t.text);
     let mode = app.reading_colors.mode_name();
+    // In a narrow window the samples are narrower and their names take 2 lines.
+    let width = if widgets::dialog_fits(ui.ctx(), PREFERENCES_WIDTH) { 100.0 } else { 66.0 };
     ui.horizontal_wrapped(|ui| {
         for (name, label, colors) in [
             ("off", "Off", pdfcraft_render::ReadingColors::default()),
@@ -1058,11 +1065,11 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
                 line_art: true,
             });
             ui.vertical(|ui| {
-                ui.set_width(100.0);
+                ui.set_width(width);
                 let sample = RichText::new("Aa").size(20.0).color(Color32::from_rgb(params.text[0], params.text[1], params.text[2]));
                 let button = egui::Button::new(sample)
                     .fill(Color32::from_rgb(params.background[0], params.background[1], params.background[2]))
-                    .min_size(vec2(90.0, 40.0))
+                    .min_size(vec2(width - 10.0, 40.0))
                     .stroke(Stroke::new(if mode == name { 2.0 } else { 1.0 }, if mode == name { t.mark } else { t.border }));
                 let response = ui.add(button);
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, mode == name, tl!(label)));
@@ -1089,7 +1096,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
         let mut colors = if app.reading_colors.params.is_some() { app.reading_colors } else { pdfcraft_render::ReadingColors::BLACK_ON_WHITE };
         let mut changed = false;
         if let Some(params) = colors.params.as_mut() {
-            ui.horizontal(|ui| {
+            widgets::fitting_row(ui, |ui| {
                 let text = ctx.label_primary(ui, tl!("Text"), t);
                 changed |= ui.color_edit_button_srgb(&mut params.text).labelled_by(text.id).changed();
                 let background = ctx.label_primary(ui, tl!("Page background"), t);

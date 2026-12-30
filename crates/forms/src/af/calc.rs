@@ -623,10 +623,6 @@ pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<
     match c {
         // A custom script is the JavaScript engine's to run.
         Calculate::None | Calculate::Custom(_) => None,
-        // A product of no values is 0, as an empty sum, average, minimum or maximum is, not the
-        // empty product 1: a blank quantity × price row reads 0, and a total over the rows
-        // doesn't count it as 1. (The form's `values` leaves out a field that has no value.)
-        Calculate::Simple { op: CalcOp::Product, fields } if fields.iter().all(|f| values(f).is_empty()) => Some("0".into()),
         Calculate::Simple { op, fields } => {
             // The values are folded as they are read, never collected: a group name listed many
             // times would otherwise be held once per listing. A list that expands past
@@ -642,7 +638,12 @@ pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<
             if n > MAX_EXPANDED_VALUES {
                 return None;
             }
-            let v = if *op == CalcOp::Average { if n == 0 { 0.0 } else { v / n as f64 } } else { v };
+            // A product or average of no values is 0 (not the empty product 1).
+            let v = match op {
+                CalcOp::Average | CalcOp::Product if n == 0 => 0.0,
+                CalcOp::Average => v / n as f64,
+                _ => v,
+            };
             Some(if v.is_finite() { js_number(v) } else { "0".into() })
         }
         Calculate::Notation(expr) => {
@@ -689,5 +690,19 @@ mod tests {
         assert_eq!(calculation_reads("async function f() { return await (1); } event.value = this.getField(\"q\").value;"), vec!["q".to_owned()]);
         // Invalid notation token (e.g. `*` in primary position) returns None.
         assert_eq!(calculate(&Calculate::Notation("*".to_owned()), &|_| Vec::new()), None);
+
+        // Product evaluates each field once and returns 0 when no values exist.
+        let calls = std::cell::Cell::new(0usize);
+        let prod = Calculate::Simple { op: CalcOp::Product, fields: vec!["a".into(), "b".into()] };
+        assert_eq!(
+            calculate(&prod, &|name| {
+                calls.set(calls.get() + 1);
+                if name == "a" { vec!["2".into()] } else { vec!["3".into()] }
+            })
+            .as_deref(),
+            Some("6")
+        );
+        assert_eq!(calls.get(), 2);
+        assert_eq!(calculate(&prod, &|_| Vec::new()).as_deref(), Some("0"));
     }
 }

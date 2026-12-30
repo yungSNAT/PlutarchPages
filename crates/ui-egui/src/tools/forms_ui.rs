@@ -783,7 +783,7 @@ fn calendar(ctx: &egui::Context, view: &mut DocView, field: egui::Rect, fmt: &st
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.small_button("‹").on_hover_text(tl!("Previous month")).clicked() {
+                    if ui.small_button("‹").accessible_name(tl!("Previous month")).on_hover_text(tl!("Previous month")).clicked() {
                         (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
                     }
                     ui.label(
@@ -793,7 +793,7 @@ fn calendar(ctx: &egui::Context, view: &mut DocView, field: egui::Rect, fmt: &st
                         ))
                         .strong(),
                     );
-                    if ui.small_button("›").on_hover_text(tl!("Next month")).clicked() {
+                    if ui.small_button("›").accessible_name(tl!("Next month")).on_hover_text(tl!("Next month")).clicked() {
                         // `y + 1` would overflow at `i32::MAX` (a date parsed or persisted with
                         // that year); stay put on December of the last year instead of panicking.
                         (y, m) = if m == 12 { y.checked_add(1).map_or((y, m), |next| (next, 1)) } else { (y, m + 1) };

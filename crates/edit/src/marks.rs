@@ -309,11 +309,7 @@ pub(crate) fn matrix_number(value: f64) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-pub(crate) fn n(v: f64) -> String {
-    let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
-}
+pub(crate) use pdfcraft_fonts::content_number as n;
 
 pub(crate) fn rgb(c: Rgb) -> String {
     let c = c.map(|x| x.clamp(0.0, 1.0));

@@ -65,7 +65,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     };
     group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
     group(ui, "Filters", &mut |ui| {
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             let label = ui.label(tl!("Background removal"));
             ui.spacing_mut().slider_width = 220.0;
             ui.add(egui::Slider::new(&mut d.settings.level, 0..=pdfcraft_engine::camera_clean::MAX_LEVEL).trailing_fill(true))

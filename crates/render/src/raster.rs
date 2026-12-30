@@ -25,7 +25,7 @@ use work_queue::{ResultReceiver, WorkQueue};
 
 use craft_pdf::interpret::font::{FontData, FontQuery};
 use craft_pdf::interpret::hayro_cmap::CidFamily;
-use craft_pdf::interpret::{ExtendedWarning, InterpreterSettings, InterpreterWarning};
+use craft_pdf::interpret::{ExtendedWarning, InterpreterCache, InterpreterSettings, InterpreterWarning};
 use craft_pdf::raster::{self as shared_raster, Options as RasterOptions, RenderCache};
 use craft_pdf::syntax::Pdf;
 #[cfg(test)]
@@ -377,10 +377,36 @@ pub fn device_pixels(pt: f32, scale: f32) -> u32 {
     if px.is_finite() { px.ceil().max(1.0) as u32 } else { 1 }
 }
 
-/// Render one page with a caller-owned parser and cache. Panics inside the renderer are caught
+#[derive(Default)]
+struct ModeCaches<'a> {
+    pixels: std::cell::Cell<Option<(u8, RenderCache<'a>)>>,
+    text: InterpreterCache<'a>,
+}
+
+impl<'a> ModeCaches<'a> {
+    // Hayro keeps a private glyph outline map. Drop it after 64 raster requests.
+    fn raster(&self) -> RenderCache<'a> {
+        let (remaining, cache) = self.pixels.take().unwrap_or_else(|| (64, RenderCache::new()));
+        if remaining > 1 {
+            self.pixels.set(Some((remaining - 1, cache.clone())));
+        }
+        cache
+    }
+}
+
+/// Per-document caches bound to one parsed [`Pdf`], isolating print-preview settings from
+/// screen renders and text extraction.
+#[derive(Default)]
+struct PageCaches<'a> {
+    screen: ModeCaches<'a>,
+    print: std::cell::OnceCell<(craft_pdf::interpret::FontResolverFn, ModeCaches<'a>)>,
+}
+
+/// Render one page with a caller-owned parser and caches. Panics inside the renderer are caught
 /// and reported as `Err((message, panicked))`.
 type Output = (u32, u32, Pixels, Option<Arc<crate::text::PageText>>);
 
+#[cfg(test)]
 fn render_page<'a>(
     pdf: &'a Pdf,
     cache: &RenderCache<'a>,
@@ -388,34 +414,46 @@ fn render_page<'a>(
     config: &RenderConfig,
     req: RenderRequest,
 ) -> Result<Output, (String, bool)> {
+    let caches = PageCaches::default();
+    caches.screen.pixels.set(Some((1, cache.clone())));
+    render_page_with_caches(pdf, &caches, settings, config, req)
+}
+
+fn render_page_with_caches<'a>(
+    pdf: &'a Pdf,
+    caches: &PageCaches<'a>,
+    settings: &InterpreterSettings,
+    config: &RenderConfig,
+    req: RenderRequest,
+) -> Result<Output, (String, bool)> {
     // Print previews share the viewer pool, but must use the output font policy and the layers
     // as they print (`print_layers`). Keep the caller's cancellation/warning hooks and annotation
     // settings, except what a document's scripts show while it is read (`annotations`,
-    // `appearances`), which never prints. A fresh cache is essential: hayro keys cached fonts by PDF dictionary, not by the
-    // font resolver, so the viewer cache could supply an installed face even after changing the
-    // resolver (and a cached missing font from print preview could blank the viewer on switching
-    // back); nothing drawn with the viewer's layers is reused either.
+    // `appearances`), which never prints. Dedicated print caches are essential: hayro keys cached
+    // fonts by PDF dictionary, not by the font resolver, so the viewer cache could supply an
+    // installed face even after changing the resolver (and a cached missing font from print
+    // preview could blank the viewer on switching back); nothing drawn with the viewer's layers
+    // is reused either.
     let print_settings;
-    let print_cache;
     let print = req.tag & PRINT_TAG != 0;
     let print_layers = config.print_layers.as_ref().filter(|_| print);
     let live = !settings.annotation_overrides.is_empty() || !settings.appearance_overrides.is_empty();
-    let (settings, cache) = if print && (config.system_fonts || print_layers.is_some() || live) {
+    let (settings, mode) = if print && (config.system_fonts || print_layers.is_some() || live) {
+        let (font_resolver, mode) = caches.print.get_or_init(|| (RenderConfig::default().settings().font_resolver, ModeCaches::default()));
         print_settings = InterpreterSettings {
-            font_resolver: RenderConfig { system_fonts: false, ..config.clone() }.settings().font_resolver,
+            font_resolver: font_resolver.clone(),
             ocg_overrides: print_layers.cloned().unwrap_or_else(|| settings.ocg_overrides.clone()),
             annotation_overrides: Arc::default(),
             appearance_overrides: Arc::default(),
             ..settings.clone()
         };
-        print_cache = RenderCache::new();
-        (&print_settings, &print_cache)
+        (&print_settings, mode)
     } else {
-        (settings, cache)
+        (settings, &caches.screen)
     };
     let reading = request_reading(config, &req);
     if req.kind == RequestKind::Text {
-        return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page(pdf, req.page, settings))) {
+        return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_cached(pdf, &mode.text, req.page, settings))) {
             Ok(Some(t)) => Ok((0, 0, Pixels::default(), Some(Arc::new(t)))),
             Ok(None) => Err((format!("page {} does not exist", req.page.saturating_add(1)), false)),
             Err(panic) => Err((format!("text extraction crashed on page {}: {}", req.page.saturating_add(1), panic_message(&panic)), true)),
@@ -492,7 +530,7 @@ fn render_page<'a>(
         preview_settings.preview = req.preview;
         // A print preview shows what prints, and printing is not the View event.
         preview_settings.view_auto_state &= req.tag & PRINT_TAG == 0;
-        shared_raster::render_into(page, cache, &preview_settings, &options, pixels.bytes_mut()).map_err(|error| match error {
+        shared_raster::render_into(page, &mode.raster(), &preview_settings, &options, pixels.bytes_mut()).map_err(|error| match error {
             shared_raster::Error::BackendPanic => (format!("renderer crashed on page {}", req.page.saturating_add(1)), true),
             other => (other.to_string(), false),
         })?;
@@ -550,24 +588,261 @@ fn take_warnings(warnings: &Mutex<Vec<RenderWarning>>) -> Vec<RenderWarning> {
     std::mem::take(&mut *lock(warnings))
 }
 
-/// A single-threaded renderer over one parsed document (used by the CLI and tests).
-pub struct PageRenderer {
+#[cfg(not(target_arch = "wasm32"))]
+type HiddenTextResult = Result<(crate::PageText, Vec<Option<crate::HiddenReason>>), String>;
+
+#[cfg(not(target_arch = "wasm32"))]
+enum Rebuild {
+    Unchanged,
+    Rebuilt(Option<usize>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum SessionCmd {
+    Render {
+        req: RenderRequest,
+        reply: SyncSender<(RenderedPage, Rebuild)>,
+    },
+    FilteredText {
+        page: usize,
+        filter: crate::text::TextFilter,
+        reply: SyncSender<(Result<crate::PageText, String>, Rebuild)>,
+    },
+    TextWithHidden {
+        page: usize,
+        reply: SyncSender<(HiddenTextResult, Rebuild)>,
+    },
+    #[cfg(test)]
+    InjectPanic {
+        fail_reparse: bool,
+        reply: SyncSender<((), Rebuild)>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct NativeSession {
+    tx: Option<SyncSender<SessionCmd>>,
+    handle: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    exited: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+struct WorkerExitFlag(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+impl Drop for WorkerExitFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NativeSession {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        let _ = self.handle.take().map(JoinHandle::join);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PendingRebuild {
+    send: Box<dyn FnOnce(Rebuild)>,
+    fail_reparse: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reply_or_rebuild<T: Send + 'static>(reply: SyncSender<(T, Rebuild)>, value: T, panicked: bool) -> Option<PendingRebuild> {
+    if panicked {
+        return Some(PendingRebuild {
+            send: Box::new(move |rebuild| {
+                let _ = reply.send((value, rebuild));
+            }),
+            fail_reparse: false,
+        });
+    }
+    let _ = reply.send((value, Rebuild::Unchanged));
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn handle_session_cmd<'a>(
+    pdf: &'a Pdf,
+    caches: &PageCaches<'a>,
+    settings: &InterpreterSettings,
+    config: &RenderConfig,
+    cmd: SessionCmd,
+) -> Option<PendingRebuild> {
+    match cmd {
+        SessionCmd::Render { req, reply } => {
+            let start = Stopwatch::start();
+            let warnings = Arc::new(Mutex::new(Vec::new()));
+            let req_settings = warning_settings(settings, warnings.clone());
+            let r = render_page_with_caches(pdf, caches, &req_settings, config, req);
+            let warnings = take_warnings(&warnings);
+            let panicked = matches!(r, Err((_, true)));
+            reply_or_rebuild(reply, finish(req, start, r, warnings), panicked)
+        }
+        SessionCmd::FilteredText { page, filter, reply } => {
+            let (res, panicked) = match catch_unwind(AssertUnwindSafe(|| {
+                crate::text::extract_page_filtered_cached(pdf, &caches.screen.text, page, settings, filter)
+            })) {
+                Ok(r) => (r, false),
+                Err(e) => (Err(format!("text extraction failed: {}", panic_message(&e))), true),
+            };
+            reply_or_rebuild(reply, res, panicked)
+        }
+        SessionCmd::TextWithHidden { page, reply } => {
+            let number = page.saturating_add(1);
+            let (res, panicked) =
+                match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_hidden_cached(pdf, &caches.screen.text, page, settings))) {
+                    Ok(Some(text)) => (Ok(text), false),
+                    Ok(None) => (Err(format!("page {number} does not exist")), false),
+                    Err(panic) => (Err(format!("text extraction crashed on page {number}: {}", panic_message(&panic))), true),
+                };
+            reply_or_rebuild(reply, res, panicked)
+        }
+        #[cfg(test)]
+        SessionCmd::InjectPanic { fail_reparse, reply } => Some(PendingRebuild {
+            send: Box::new(move |rebuild| {
+                let _ = reply.send(((), rebuild));
+            }),
+            fail_reparse,
+        }),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_worker(
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
-    pdf: Option<Pdf>,
+    init_tx: SyncSender<Option<usize>>,
+    rx: Receiver<SessionCmd>,
+    #[cfg(test)] exited: Arc<std::sync::atomic::AtomicBool>,
+) {
+    #[cfg(test)]
+    let _exit_flag = WorkerExitFlag(exited);
+    let settings = config.settings();
+    let mut parsed = parse(&bytes, config.password.as_deref());
+    let _ = init_tx.send(parsed.as_ref().map(|p| p.pages().len()));
+    loop {
+        let Some(pdf) = parsed.take() else {
+            return;
+        };
+        let caches = PageCaches::default();
+        let pending = loop {
+            let Ok(cmd) = rx.recv() else {
+                return;
+            };
+            if let Some(pending) = handle_session_cmd(&pdf, &caches, &settings, &config, cmd) {
+                break pending;
+            }
+        };
+        // Drop `caches` and `pdf` before re-parsing so no state from the failed page survives.
+        drop(caches);
+        drop(pdf);
+        parsed = if pending.fail_reparse { None } else { parse(&bytes, config.password.as_deref()) };
+        (pending.send)(Rebuild::Rebuilt(parsed.as_ref().map(|p| p.pages().len())));
+    }
+}
+
+struct InlineRenderer {
+    pdf: Pdf,
     settings: InterpreterSettings,
+    bytes: Arc<Vec<u8>>,
+    config: RenderConfig,
+}
+
+enum RendererBackend {
+    Unparsed,
+    #[cfg(not(target_arch = "wasm32"))]
+    Session(NativeSession),
+    Inline(Box<InlineRenderer>),
+}
+
+/// A single-threaded renderer over one parsed document (used by the CLI and tests).
+///
+/// On native targets a dedicated session thread holds the parsed `Pdf` alongside persistent
+/// render and text interpreter caches so fonts, decoded images, ICC profiles, `/Indexed` lookups
+/// and Type 3 glyph procedures are parsed once per document instead of once per page.
+pub struct PageRenderer {
+    backend: RendererBackend,
+    page_count: usize,
     stats: RenderStats,
 }
 
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self::new_with_spawn(bytes, config, |f| {
+                std::thread::Builder::new().name("pdfcraft-render-session".into()).stack_size(8 * 1024 * 1024).spawn(f)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Self::new_inline(bytes, config)
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new_with_spawn(
+        bytes: Arc<Vec<u8>>,
+        config: RenderConfig,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>>,
+    ) -> Self {
+        let (tx, rx) = sync_channel(1);
+        let (init_tx, init_rx) = sync_channel(1);
+        let (worker_bytes, worker_config) = (bytes.clone(), config.clone());
+        #[cfg(test)]
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(test)]
+        let worker_exited = exited.clone();
+        if let Ok(handle) = spawn(Box::new(move || {
+            session_worker(
+                worker_bytes,
+                worker_config,
+                init_tx,
+                rx,
+                #[cfg(test)]
+                worker_exited,
+            )
+        })) {
+            if let Ok(initial) = init_rx.recv() {
+                let (backend, page_count) = match initial {
+                    Some(count) => (
+                        RendererBackend::Session(NativeSession {
+                            tx: Some(tx),
+                            handle: Some(handle),
+                            #[cfg(test)]
+                            exited,
+                        }),
+                        count,
+                    ),
+                    None => {
+                        let _ = handle.join();
+                        (RendererBackend::Unparsed, 0)
+                    }
+                };
+                return Self { backend, page_count, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } };
+            }
+            let _ = handle.join();
+        }
+        Self::new_inline(bytes, config)
+    }
+
+    pub(crate) fn new_inline(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         let pdf = parse(&bytes, config.password.as_deref());
-        let settings = config.settings();
-        Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
+        let page_count = pdf.as_ref().map(|p| p.pages().len()).unwrap_or(0);
+        let backend = match pdf {
+            Some(pdf) => RendererBackend::Inline(Box::new(InlineRenderer { pdf, settings: config.settings(), bytes, config })),
+            None => RendererBackend::Unparsed,
+        };
+        Self { backend, page_count, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
     }
 
     pub fn page_count(&self) -> usize {
-        self.pdf.as_ref().map(|p| p.pages().len()).unwrap_or(0)
+        self.page_count
     }
 
     /// Snapshot the work counters collected by this renderer.
@@ -575,62 +850,131 @@ impl PageRenderer {
         self.stats
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn call_session<T>(&mut self, make: impl FnOnce(SyncSender<(T, Rebuild)>) -> SessionCmd) -> Option<T> {
+        let RendererBackend::Session(session) = &self.backend else {
+            return None;
+        };
+        let (reply_tx, reply_rx) = sync_channel(1);
+        session.tx.as_ref()?.send(make(reply_tx)).ok()?;
+        let (res, rebuild) = reply_rx.recv().ok()?;
+        if let Rebuild::Rebuilt(count) = rebuild {
+            self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
+            self.page_count = count.unwrap_or(0);
+            if count.is_none() {
+                self.backend = RendererBackend::Unparsed;
+            }
+        }
+        Some(res)
+    }
+
+    fn reparse_inline(&mut self) {
+        let RendererBackend::Inline(inline) = &mut self.backend else {
+            return;
+        };
+        let next = parse(&inline.bytes, inline.config.password.as_deref());
+        self.page_count = next.as_ref().map(|p| p.pages().len()).unwrap_or(0);
+        self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
+        match next {
+            Some(next_pdf) => inline.pdf = next_pdf,
+            None => self.backend = RendererBackend::Unparsed,
+        }
+    }
+
     /// Extract one page for statistics, with semantic exclusions. Never rasterizes or panics.
     pub fn filtered_text(&mut self, page: usize, filter: crate::text::TextFilter) -> Result<crate::PageText, String> {
-        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
-        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
-        catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_filtered(pdf, page, &self.settings, filter)))
-            .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+        match &mut self.backend {
+            RendererBackend::Unparsed => Err("the document could not be parsed".into()),
+            #[cfg(not(target_arch = "wasm32"))]
+            RendererBackend::Session(_) => {
+                self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+                self.call_session(|reply| SessionCmd::FilteredText { page, filter, reply })
+                    .unwrap_or_else(|| Err("the document could not be parsed".into()))
+            }
+            RendererBackend::Inline(inline) => {
+                self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+                let cache = InterpreterCache::new();
+                match catch_unwind(AssertUnwindSafe(|| {
+                    crate::text::extract_page_filtered_cached(&inline.pdf, &cache, page, &inline.settings, filter)
+                })) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        self.reparse_inline();
+                        Err(format!("text extraction failed: {}", panic_message(&e)))
+                    }
+                }
+            }
+        }
     }
 
     /// The text of one page, as [`PageRenderer::render`] extracts it, with each glyph's
     /// [`crate::HiddenReason`] when it paints nothing: one entry per glyph. Never panics.
     pub fn text_with_hidden(&mut self, page: usize) -> Result<(crate::PageText, Vec<Option<crate::HiddenReason>>), String> {
-        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
-        self.stats.render_requests = self.stats.render_requests.saturating_add(1);
-        self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
-        let number = page.saturating_add(1);
-        match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_hidden(pdf, page, &self.settings))) {
-            Ok(Some(text)) => Ok(text),
-            Ok(None) => Err(format!("page {number} does not exist")),
-            Err(panic) => {
-                // As after a crash in `render`: the parser may hold state from the failed page.
-                self.pdf = parse(&self.bytes, self.config.password.as_deref());
-                self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
-                Err(format!("text extraction crashed on page {number}: {}", panic_message(&panic)))
+        match &mut self.backend {
+            RendererBackend::Unparsed => Err("the document could not be parsed".into()),
+            #[cfg(not(target_arch = "wasm32"))]
+            RendererBackend::Session(_) => {
+                self.stats.render_requests = self.stats.render_requests.saturating_add(1);
+                self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+                self.call_session(|reply| SessionCmd::TextWithHidden { page, reply })
+                    .unwrap_or_else(|| Err("the document could not be parsed".into()))
             }
+            RendererBackend::Inline(inline) => {
+                self.stats.render_requests = self.stats.render_requests.saturating_add(1);
+                self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
+                let number = page.saturating_add(1);
+                let cache = InterpreterCache::new();
+                match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_hidden_cached(&inline.pdf, &cache, page, &inline.settings))) {
+                    Ok(Some(text)) => Ok(text),
+                    Ok(None) => Err(format!("page {number} does not exist")),
+                    Err(panic) => {
+                        // As after a crash in `render`: the parser may hold state from the failed page.
+                        self.reparse_inline();
+                        Err(format!("text extraction crashed on page {number}: {}", panic_message(&panic)))
+                    }
+                }
+            }
+        }
+    }
+
+    fn record_render_stats(&mut self, req: RenderRequest) {
+        self.stats.render_requests += 1;
+        if req.tile.is_some() {
+            self.stats.tile_requests += 1;
+        }
+        match req.kind {
+            RequestKind::Pixels => {
+                self.stats.page_interpretations += 1;
+                self.stats.rasterizations += 1;
+            }
+            RequestKind::Text => self.stats.text_interpretations += 1,
         }
     }
 
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
         let start = Stopwatch::start();
-        if self.pdf.is_some() {
-            self.stats.render_requests += 1;
-            if req.tile.is_some() {
-                self.stats.tile_requests += 1;
+        match &mut self.backend {
+            RendererBackend::Unparsed => finish(req, start, Err(("the document could not be parsed".into(), false)), Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
+            RendererBackend::Session(_) => {
+                self.record_render_stats(req);
+                self.call_session(|reply| SessionCmd::Render { req, reply })
+                    .unwrap_or_else(|| finish(req, start, Err(("the document could not be parsed".into(), false)), Vec::new()))
             }
-            match req.kind {
-                RequestKind::Pixels => {
-                    self.stats.page_interpretations += 1;
-                    self.stats.rasterizations += 1;
+            RendererBackend::Inline(inline) => {
+                let caches = PageCaches::default();
+                let warnings = Arc::new(Mutex::new(Vec::new()));
+                let req_settings = warning_settings(&inline.settings, warnings.clone());
+                let r = render_page_with_caches(&inline.pdf, &caches, &req_settings, &inline.config, req);
+                let warnings = take_warnings(&warnings);
+                if matches!(r, Err((_, true))) {
+                    self.reparse_inline();
                 }
-                RequestKind::Text => self.stats.text_interpretations += 1,
+                self.record_render_stats(req);
+                finish(req, start, r, warnings)
             }
         }
-        let Some(pdf) = self.pdf.as_ref() else {
-            return finish(req, start, Err(("the document could not be parsed".into(), false)), Vec::new());
-        };
-        let cache = RenderCache::new();
-        let warnings = Arc::new(Mutex::new(Vec::new()));
-        let settings = warning_settings(&self.settings, warnings.clone());
-        let r = render_page(pdf, &cache, &settings, &self.config, req);
-        let warnings = take_warnings(&warnings);
-        if matches!(r, Err((_, true))) {
-            self.pdf = parse(&self.bytes, self.config.password.as_deref());
-            self.stats.parser_builds += 1;
-        }
-        finish(req, start, r, warnings)
     }
 }
 
@@ -642,6 +986,10 @@ pub(crate) fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {
     p.downcast_ref::<&str>().map(ToString::to_string).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown panic".into())
 }
 
+#[cfg(test)]
+mod cache_tests;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 

@@ -66,6 +66,47 @@ fn header_and_footer_dialog_inserts_tokens_and_applies_to_a_subset() {
 }
 
 #[test]
+fn header_and_footer_dialog_takes_the_chosen_formats_and_margin() {
+    use egui::accesskit::Role;
+    fn choose(h: &mut Harness<'static, PdfCraftApp>, shown: &str, format: &str) {
+        h.query_all_by_role(Role::ComboBox).find(|list| list.value().as_deref() == Some(shown)).expect(shown).click();
+        h.run_steps(3);
+        h.get_by_label(format).click();
+        h.run_steps(3);
+    }
+    let mut h = harness();
+    assert!(h.state_mut().execute("edit.header_footer"));
+    h.run_steps(3);
+    choose(&mut h, "1", "Page 1 of n");
+    choose(&mut h, "m/d/yyyy", "yyyy-mm-dd");
+    h.state_mut().marks_draft.focused_box = 4;
+    h.get_by_label("Insert Page Number").click();
+    h.run_steps(2);
+    h.state_mut().marks_draft.focused_box = 0;
+    h.get_by_label("Insert Date").click();
+    h.run_steps(2);
+    let text = &h.state().marks_draft.hf.text;
+    assert_eq!((text[4].as_str(), text[0].as_str()), ("<<Page 1 of n>>", "<<yyyy-mm-dd>>"));
+
+    // The number box after 'Top' sets that margin and no other.
+    let before = h.state().marks_draft.hf.margins;
+    let top = h.get_by_role_and_label(Role::Label, "Top").rect();
+    h.query_all_by_role(Role::SpinButton)
+        .filter(|n| n.rect().left() >= top.right() && n.rect().y_range().contains(top.center().y))
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("a number box beside Top")
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("1".into()));
+    // As an event, not `key_press`: its `run` checks the dialog's unnamed lists.
+    h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    let after = h.state().marks_draft.hf.margins;
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1..], before[1..]);
+}
+
+#[test]
 fn header_and_footer_dialog_draws_in_the_chosen_face() {
     // #3754: the dialog offers Helvetica, Times and Courier (it only said "Font: Helvetica"),
     // and the face chosen is the one the page's header is drawn in.
@@ -138,7 +179,7 @@ fn backgrounds_and_watermarks_from_a_file() {
     h.state_mut().marks_draft.file = Some(("letterhead.pdf".into(), std::sync::Arc::new(FIXTURE.to_vec())));
     h.run_steps(2);
     h.get_by_label("Page number");
-    h.get_by_label("Scale relative to target page");
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Scale relative to target page");
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(marks(&h), vec![MarkKind::Background]);
@@ -607,7 +648,7 @@ fn page_range_from_one_to_one_selects_only_the_first_page() {
     h.state_mut().execute("edit.background");
     h.run_steps(2);
     assert_eq!(h.state().marks_draft.range.pages(3), [0, 1, 2]);
-    h.get_by_label("Pages from").click();
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Pages from").click();
     h.run_steps(2);
     let range = h.state().marks_draft.range;
     assert_eq!((range.from, range.to), (1, 3), "from the first page to the last");

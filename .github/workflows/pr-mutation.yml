@@ -2,9 +2,9 @@ name: Pull request mutation
 
 # Mutation tests the lines a pull request changes in each workspace package's
 # src/. The plan job counts discovered candidate mutants per changed package and
-# shards large diffs round-robin across up to 12 parallel 45-minute jobs per
-# package (1 job when a package has 25 or fewer mutants, or 10 for
-# pdfcraft-ui-egui, at most 256 matrix jobs per workflow run). A missed or timed-out mutant fails the run, as does a failing
+# shards large diffs round-robin. UI shards get at most 2 mutants each. Other
+# packages get up to 12 shards, aiming for 10 mutants per automation shard
+# and 25 elsewhere. A missed or timed-out mutant fails the run, as does a failing
 # baseline, a tool error or a run cut off before every mutant was tested.
 # Unviable mutants (ones that do not build) pass. Plain pull_request with
 # read-only contents and no secrets, so pull requests from forks are safe.
@@ -64,6 +64,7 @@ jobs:
     outputs:
       base: ${{ steps.dirs.outputs.base }}
       entries: ${{ steps.plan.outputs.entries }}
+      parallel: ${{ steps.plan.outputs.parallel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,7 +106,24 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          shard_count() {
+            local n=$2 per_shard=25
+            case "$1" in
+              # On #570 the baseline took up to 1,399 s and a viable mutant
+              # up to 344 s. Three can exceed 38 min even on a healthy runner.
+              pdfcraft-ui-egui) echo $(( (n + 1) / 2 )); return ;;
+              pdfcraft-automation) per_shard=10 ;;
+            esac
+            local jobs=$(( (n + per_shard - 1) / per_shard ))
+            echo $(( jobs < 12 ? jobs : 12 ))
+          }
           if [ "$RUN" != 'true' ]; then
+            # Workflow-only PRs exercise the planner without building a crate.
+            [[ $(shard_count pdfcraft-ui-egui 188) == 94 ]]
+            [[ $(shard_count pdfcraft-ui-egui 3) == 2 ]]
+            [[ $(shard_count pdfcraft-automation 11) == 2 ]]
+            [[ $(shard_count pdfcraft-render 25) == 1 ]]
+            [[ $(shard_count pdfcraft-render 301) == 12 ]]
             echo "entries=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -121,6 +139,8 @@ jobs:
             | jq -r --arg root "$PWD/" --argjson dirs "$DIRS" \
               '.packages[] | {dir: (.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")), name} | select(.dir | IN($dirs[])) | "\(.dir)\t\(.name)"')
           entries='[]'
+          total=0
+          parallel=12
           while IFS=$'\t' read -r dir name; do
             [[ -n "$dir" ]] || continue
             git -c core.quotePath=false diff "$BASE" "$HEAD_SHA" -- "$dir/src/*.rs" > "$RUNNER_TEMP/pr.diff"
@@ -130,15 +150,16 @@ jobs:
               echo "No mutants left for $name after exclusions." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            per_shard=25
-            if [ "$name" = "pdfcraft-ui-egui" ]; then
-              per_shard=10
-            fi
-            shards=$(( (n + per_shard - 1) / per_shard ))
-            if [ "$shards" -gt 12 ]; then
-              shards=12
-            fi
+            shards=$(shard_count "$name" "$n")
             echo "Planned $name: $n mutants across $shards shard(s)." >> "$GITHUB_STEP_SUMMARY"
+            total=$((total + shards))
+            if [ "$total" -gt 256 ]; then
+              echo "The plan exceeds GitHub Actions' 256-job limit. No mutants were tested. Split the pull request." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            if [ "$name" != pdfcraft-ui-egui ]; then
+              parallel=$((parallel + shards))
+            fi
             for (( s = 0; s < shards; s++ )); do
               if [ "$shards" -eq 1 ]; then
                 label="$name"
@@ -146,15 +167,15 @@ jobs:
                 label="$name $s/$shards"
               fi
               entries=$(jq -c --arg dir "$dir" --arg name "$name" \
+                --argjson count "$(( (n + shards - 1 - s) / shards ))" \
                 --argjson s "$s" --argjson shards "$shards" --arg label "$label" \
-                '. + [{dir: $dir, name: $name, shard: $s, shards: $shards, label: $label}]' <<< "$entries")
+                '. + [{dir: $dir, name: $name, shard: $s, shards: $shards, label: $label, count: $count}]' <<< "$entries")
             done
           done <<< "$packages"
-          total=$(jq 'length' <<< "$entries")
-          if [ "$total" -gt 256 ]; then
-            echo "Planned $total matrix jobs, exceeding GitHub Actions' 256-job limit; split the pull request." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+          # Queue other packages first and keep their slots in addition to the
+          # previous 12 UI slots. A large UI diff must not crowd them out.
+          entries=$(jq -c 'sort_by(.name == "pdfcraft-ui-egui")' <<< "$entries")
+          echo "parallel=$parallel" >> "$GITHUB_OUTPUT"
           echo "entries=$entries" >> "$GITHUB_OUTPUT"
           if [ "$entries" = '[]' ]; then
             echo "No Rust mutants to run since ${BASE:0:12}." >> "$GITHUB_STEP_SUMMARY"
@@ -168,6 +189,7 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel || '1') }}
       matrix:
         entry: ${{ fromJSON(needs.plan.outputs.entries) }}
     defaults:
@@ -194,9 +216,9 @@ jobs:
           path: craft-fonts
           persist-credentials: false
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@fe4810d8e74961e09a50bc9af3f962cdb8502035 # main, 15 December 2026
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@ba64bd016780c46d7f17fdc0538b19d5e443f6ab # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@fe4810d8e74961e09a50bc9af3f962cdb8502035 # main, 15 December 2026
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
@@ -223,6 +245,7 @@ jobs:
           PACKAGE: ${{ matrix.entry.name }}
           SHARD: ${{ matrix.entry.shard }}/${{ matrix.entry.shards }}
           SHARDS: ${{ matrix.entry.shards }}
+          EXPECTED: ${{ matrix.entry.count }}
         run: |
           set -euo pipefail
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
@@ -252,10 +275,23 @@ jobs:
             echo
             echo "cargo-mutants exit code: $code"
             echo
+            completed=0
             for kind in caught missed timeout unviable; do
               n=$(grep -cs . "mutants.out/$kind.txt" || true)
+              completed=$((completed + ${n:-0}))
               echo "- $kind: ${n:-0}"
             done
+            if [ "$completed" -ne "$EXPECTED" ]; then
+              echo "Incomplete shard: $completed results for $EXPECTED planned mutants."
+              if [ -s mutants.out/mutants.json ]; then
+                printf '\n### Untested mutants\n\n```\n'
+                jq -r '.[].name' mutants.out/mutants.json | sort | comm -23 - <(sort mutants.out/{caught,missed,timeout,unviable}.txt)
+                echo '```'
+              else
+                echo "No mutant list was written. All $EXPECTED mutants in this shard are unaccounted for."
+              fi
+              if [ "$code" -eq 0 ]; then code=1; fi
+            fi
             for kind in missed timeout; do
               if [ -s "mutants.out/$kind.txt" ]; then
                 printf '\n### %s mutants\n\n```\n' "${kind^}"

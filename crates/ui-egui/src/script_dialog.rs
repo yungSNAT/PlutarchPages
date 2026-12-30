@@ -13,7 +13,8 @@ pub(crate) struct Pending {
     text: String,
     focus: bool,
     started: Instant,
-    zoom: f32,
+    /// The view the script was started from (`DocView::view_key`) and the page it showed.
+    view: u64,
     page: usize,
     serial: u32,
 }
@@ -21,6 +22,14 @@ impl Pending {
     /// Whether this invocation is waiting for an explicit user reply rather than worker execution.
     pub(crate) fn has_prompt(&self) -> bool {
         self.prompt.is_some()
+    }
+    /// Whether the script was started from the view with key `view`.
+    pub(crate) fn started_from(&self, view: u64) -> bool {
+        self.view == view
+    }
+    /// Whether this is a question asked from the view with key `view`, waiting for its answer.
+    pub(crate) fn asks_from(&self, view: u64) -> bool {
+        self.has_prompt() && self.started_from(view)
     }
 }
 
@@ -85,13 +94,13 @@ impl PdfCraftApp {
             self.notify("Another form script is active; this click was not run");
             return;
         }
-        let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
-        let (zoom, page, highlight) = (view.zoom, view.current, view.highlight_fields);
+        let Some(view) = self.asking_tab(id).and_then(|i| self.views.get(i)) else { return };
+        let (key, zoom, page, highlight) = (view.view_key(), view.zoom, view.current, view.highlight_fields);
         self.session.set_javascript_view(id, zoom as f64 * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
                 self.script_pending =
-                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), zoom, page, serial: 0 })
+                    Some(Pending { run, prompt: None, text: String::new(), focus: false, started: Instant::now(), view: key, page, serial: 0 })
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -106,7 +115,13 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom == pending.zoom && v.current == pending.page);
+            // Not the zoom, which a fit mode changes when the window is resized. A script that reads
+            // `this.zoom` sees the value from when it started.
+            && self.tab_with_key(pending.view).is_some_and(|i| {
+                // On screen too: the old file's tab of a comparison shows that file alone, and a
+                // split pane can show another tab.
+                self.views.get(i).is_some_and(|v| v.current == pending.page) && self.views_on_screen().contains(&i)
+            });
         if !current {
             self.session.discard_javascript(&pending.run);
             return;
@@ -131,16 +146,19 @@ impl PdfCraftApp {
                     pending.prompt = Some((prompt, reply));
                 }
                 Ok(InteractiveEvent::Complete(out)) => {
-                    let id = pending.run.id;
+                    let (id, view) = (pending.run.id, self.tab_with_key(pending.view));
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
-                            if let Some(i) = self.views.iter().position(|v| v.id == id)
-                                && let Some(info) = self.session.get(id).map(|d| d.info.clone())
-                            {
-                                self.views[i].document_changed(&info);
+                            if let Some(doc) = self.session.get(id) {
+                                // Every view of it: `sync_views` leaves out the active one, which need
+                                // not be the one the script was started from.
+                                for v in self.views.iter_mut().filter(|v| v.id == id) {
+                                    v.document_changed(&doc.info);
+                                }
                             }
-                            self.handle_js(
+                            self.handle_js_in(
                                 id,
+                                view,
                                 JsOutput {
                                     alerts: Vec::new(),
                                     console: out.console,
@@ -199,65 +217,71 @@ impl PdfCraftApp {
             .collect();
         let mut answer = None;
         let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let prompt_modal = crate::widgets::modal(ctx, ("document-script-prompt", pending.run.id.0, pending.serial));
+        let prompt_id = ("document-script-prompt", pending.run.id.0, pending.serial);
+        let prompt_modal = crate::widgets::modal(ctx, prompt_id);
         // A different dialog may have been opened after this prompt. Drawing last alone
         // does not reorder retained egui areas, so explicitly retain modal input priority.
         ctx.move_to_top(prompt_modal.area.layer());
         let modal = prompt_modal.show(ctx, |ui| {
-            ui.set_width(360.0);
-            ui.heading(tl!("This document's script is asking"));
-            ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
-            ui.separator();
-            match prompt {
-                Prompt::Menu(items) => {
-                    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| menu(ui, items, &mut answer));
-                }
-                Prompt::Text { title, question, password, label, .. } => {
-                    if *password {
-                        ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
+            crate::widgets::dialog_scroll(ui, egui::Id::unique(prompt_id), false, |ui| {
+                crate::widgets::dialog_width(ui, 360.0);
+                let heading = ui.heading(tl!("This document's script is asking"));
+                ui.add(egui::Label::new(crate::i18n::fmt(tl!("Document: {name}"), &[("name", &document_name)])).truncate());
+                ui.separator();
+                match prompt {
+                    Prompt::Menu(items) => {
+                        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| menu(ui, items, &mut answer));
                     }
-                    if !title.is_empty() {
-                        ui.label(title);
-                    }
-                    ui.label(question);
-                    if !label.is_empty() {
-                        ui.label(label);
-                    }
-                    let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096));
-                    if pending.focus {
-                        field.request_focus();
-                        pending.focus = false;
-                    }
-                    if ui.add_enabled(pending.text.len() <= 4096, egui::Button::new(tl!("OK"))).clicked() {
-                        answer = Some(pending.text.clone());
-                    }
-                }
-                Prompt::Alert(message) => {
-                    if let Some(title) = &message.title {
-                        ui.label(title);
-                    }
-                    ui.label(&message.text);
-                    use pdfcraft_engine::js::MessageButtons as B;
-                    ui.horizontal(|ui| match message.buttons {
-                        B::Ok | B::OkCancel => {
-                            if ui.button(tl!("OK")).clicked() {
-                                answer = Some("1".into());
+                    Prompt::Text { title, question, password, label, .. } => {
+                        if *password {
+                            ui.label(tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document."));
+                        }
+                        // The box is named by the nearest of these that has words.
+                        let mut name = heading.id;
+                        for (text, always) in [(title, false), (question, true), (label, false)] {
+                            if always || !text.is_empty() {
+                                let shown = ui.label(text);
+                                if !text.trim().is_empty() {
+                                    name = shown.id;
+                                }
                             }
                         }
-                        B::YesNo | B::YesNoCancel => {
-                            if ui.button(tl!("Yes")).clicked() {
-                                answer = Some("4".into());
-                            }
-                            if ui.button(tl!("No")).clicked() {
-                                answer = Some("3".into());
-                            }
+                        let field = ui.add(egui::TextEdit::singleline(&mut pending.text).password(*password).char_limit(4096)).labelled_by(name);
+                        if pending.focus {
+                            field.request_focus();
+                            pending.focus = false;
                         }
-                    });
+                        if ui.add_enabled(pending.text.len() <= 4096, egui::Button::new(tl!("OK"))).clicked() {
+                            answer = Some(pending.text.clone());
+                        }
+                    }
+                    Prompt::Alert(message) => {
+                        if let Some(title) = &message.title {
+                            ui.label(title);
+                        }
+                        ui.label(&message.text);
+                        use pdfcraft_engine::js::MessageButtons as B;
+                        ui.horizontal(|ui| match message.buttons {
+                            B::Ok | B::OkCancel => {
+                                if ui.button(tl!("OK")).clicked() {
+                                    answer = Some("1".into());
+                                }
+                            }
+                            B::YesNo | B::YesNoCancel => {
+                                if ui.button(tl!("Yes")).clicked() {
+                                    answer = Some("4".into());
+                                }
+                                if ui.button(tl!("No")).clicked() {
+                                    answer = Some("3".into());
+                                }
+                            }
+                        });
+                    }
                 }
-            }
-            if ui.button(tl!("Cancel")).clicked() {
-                cancel = true;
-            }
+                if ui.button(tl!("Cancel")).clicked() {
+                    cancel = true;
+                }
+            })
         });
         cancel |= answer.is_none() && modal.should_close();
         if answer.is_some() || cancel {
@@ -334,7 +358,7 @@ mod review13_ui_tests {
             if timeout {
                 app.script_pending.as_mut().unwrap().started = Instant::now() - Duration::from_secs(if prompt { 301 } else { 11 });
             } else {
-                app.views.iter_mut().find(|v| v.id == id).unwrap().zoom += 1.0;
+                app.views.iter_mut().find(|v| v.id == id).unwrap().current = 1;
             }
             app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());

@@ -440,6 +440,31 @@ fn style_and_colour_from_the_bookmark_menu() {
     assert!(look(&h).0, "undoable");
 }
 
+/// "Other colour…" in the bookmark's Colour menu opens the picker and keeps the menu open until
+/// Apply, as the comments' Colour menu does.
+#[test]
+fn other_colour_from_the_bookmark_menu_reaches_the_bookmark() {
+    let mut h = harness();
+    add(&mut h, "Intro");
+    h.get_by_label("Intro").click_secondary();
+    h.run_steps(2);
+    h.get_by_label("Colour").click();
+    h.run_steps(2);
+    h.get_by_label("Other colour…").click();
+    h.run_steps(3);
+    // A press in the picker's colour square, just above Apply, chooses without closing the menu.
+    let square = h.get_by_label("Apply").rect().left_top() + egui::vec2(60.0, -40.0);
+    h.drag_at(square);
+    h.run_steps(1);
+    h.drop_at(square);
+    h.run_steps(3);
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Apply").is_none(), "applying a colour closes the menu");
+    let id = h.state().views[0].id;
+    assert!(h.state().session.get(id).unwrap().info.outline[0].color.is_some(), "the bookmark takes the colour");
+}
+
 /// Top-level bookmarks open as the file says, like every other level: a positive /Count shows
 /// the children, a negative one hides them until the reader opens it (ISO 32000-2 §12.3.3,
 /// Table 151). They used to open regardless.

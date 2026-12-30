@@ -394,6 +394,7 @@ fn other_colour_opens_the_picker_inside_the_quick_bar_fill_popup() {
     use egui_kittest::kittest::Queryable;
     let prefs = CommentPrefs::default();
     let fill_label = if prefs.style(CommentTool::Rectangle).fill.is_some() { "Fill colour" } else { "Fill colour: none" };
+    let outline = prefs.style(CommentTool::Rectangle).color;
     let mut h = egui_kittest::Harness::new_ui_state(
         |ui, prefs: &mut CommentPrefs| {
             let _ = quick_bar_controls(ui, CommentTool::Rectangle, prefs);
@@ -410,7 +411,33 @@ fn other_colour_opens_the_picker_inside_the_quick_bar_fill_popup() {
     h.get_by_label("Apply").click();
     h.run();
     assert!(h.query_by_label("No fill").is_none(), "applying a colour closes the popup");
-    assert!(h.state().style(CommentTool::Rectangle).fill.is_some());
+    let style = h.state().style(CommentTool::Rectangle);
+    assert!(style.fill.is_some());
+    assert_eq!(style.color, outline, "the fill's picker leaves the outline alone");
+}
+
+#[test]
+fn other_colour_opens_the_picker_inside_the_border_colour_popup() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = egui_kittest::Harness::new_ui_state(
+        |ui, picked: &mut Option<Option<Rgb>>| {
+            if let Some(choice) = border_colour_button(ui, Some([0.2, 0.4, 0.6]), [0.0; 3]) {
+                *picked = Some(choice);
+            }
+        },
+        None,
+    );
+    h.ctx.set_fonts(theme::font_definitions());
+    h.run();
+    h.get_by_label("Border colour").click();
+    h.run();
+    h.get_by_label("Other colour…").click();
+    h.run();
+    assert!(h.query_by_label("Apply").is_some(), "the popup stays open with the picker showing");
+    h.get_by_label("Apply").click();
+    h.run();
+    assert!(h.query_by_label("Same as text").is_none(), "applying a colour closes the popup");
+    assert!(matches!(h.state(), Some(Some(_))), "the picked colour reaches the border");
 }
 
 #[test]

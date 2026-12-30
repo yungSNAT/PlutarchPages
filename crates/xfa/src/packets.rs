@@ -101,7 +101,7 @@ pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
 }
 
 /// A packet's text for reading: exact when it decodes, else UTF-8 with replacement characters.
-fn to_text(bytes: &[u8]) -> String {
+pub(crate) fn to_text(bytes: &[u8]) -> String {
     if let Some((text, _)) = decode(bytes) {
         return text;
     }

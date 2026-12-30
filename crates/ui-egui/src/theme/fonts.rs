@@ -144,8 +144,9 @@ pub(super) fn push_unique(stack: &mut Vec<String>, name: &str) {
 
 /// The interface fonts: Inter (and JetBrains Mono for code) first, then egui's defaults, then
 /// the CJK, Arabic, Telugu, Hebrew and Thai faces of the optional craft-fonts build input as the
-/// last fallback in every family. Without craft-fonts there is no Japanese, Chinese, Arabic,
-/// Telugu, Hebrew or Thai face here.
+/// last fallback in every family. Only JetBrains Mono follows them, for the few symbols that no
+/// other face has. Without craft-fonts there is no Japanese, Chinese, Arabic, Telugu, Hebrew or
+/// Thai face here.
 pub fn font_definitions() -> FontDefinitions {
     font_definitions_for(false)
 }
@@ -228,6 +229,8 @@ pub(super) fn font_definitions_for_platform(prefer_hans: bool, platform: FontPol
             push_unique(fonts.families.entry(family).or_default(), &name);
         }
     }
+    // Menu paths in labels use `▸`, which none of the faces above has.
+    push_unique(fonts.families.entry(FontFamily::Proportional).or_default(), "JetBrainsMono");
     let fallback: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
     for (fam, primary) in [("medium", "Inter-Medium"), ("semibold", "Inter-SemiBold")] {
         let mut stack = vec![primary.to_owned()];

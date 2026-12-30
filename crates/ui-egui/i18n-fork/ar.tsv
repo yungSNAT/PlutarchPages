@@ -6,10 +6,7 @@
 	PlutarchPages works offline. No telemetry, no account, and no cloud processing unless you add a provider.	يعمل PlutarchPages دون اتصال. لا قياس عن بُعد ولا حساب ولا معالجة سحابية إلا إذا أضفت مزوّدًا.
 	PlutarchPages on GitHub	PlutarchPages على GitHub
 	About PlutarchPages	حول PlutarchPages
-	Checking for a newer version…	جارٍ التحقق من وجود إصدار أحدث…
 	PlutarchPages {c} is up to date.	PlutarchPages {c} محدَّث.
-	Couldn't check for updates: {e}	تعذّر التحقق من التحديثات: {e}
-	You have version {c}. All releases are listed at {page}.	لديك الإصدار {c}. كل الإصدارات مدرجة في {page}.
 	The key is in the macOS Keychain, which may ask to allow PlutarchPages to use it.	المفتاح موجود في سلسلة مفاتيح macOS، وقد تطلب الإذن لـ PlutarchPages باستخدامه.
 	The key is in the Windows certificate store, which may ask to allow PlutarchPages to use it.	المفتاح موجود في مخزن شهادات Windows، وقد يطلب الإذن لـ PlutarchPages باستخدامه.
 	Text recognition isn't installed: its model files are missing. Reinstall PlutarchPages, or set PDFCRAFT_MODELS to the folder that holds them.	التعرف على النص غير مثبت: ملفات نماذجه مفقودة. أعد تثبيت PlutarchPages، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها.
@@ -27,7 +24,6 @@
 	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PlutarchPages finds the signature and removes the paper.	وقّع على ورقة بيضاء والتقط لها صورة في إضاءة ساطعة ومتساوية (استخدم الفلاش). اختر الصورة أو أفلتها هنا: يعثر PlutarchPages على التوقيع ويزيل الورق.
 	PlutarchPages can't check this signature yet: {}.	لا يستطيع PlutarchPages التحقق من هذا التوقيع بعد: {}.
 	The signer's certificate has critical extensions PlutarchPages does not recognize ({}).	لشهادة الموقّع امتدادات حرجة لا يتعرّف عليها PlutarchPages ({}).
-	Remove this leaf tag from reading order and mark its direct content as an artifact	أزل هذه العلامة من ترتيب القراءة وضع علامة على محتواها المباشر كعنصر زخرفي
 	Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual.	الصفحات التي تستخدم خطوط Type 3 تُطبع كصور، لأن Windows قد يغلق PlutarchPages أثناء طباعتها. تُطبع الصفحات الأخرى كالمعتاد.
 	Create PDF from web page…	إنشاء PDF من صفحة ويب…
 	Read this page aloud	قراءة هذه الصفحة بصوت عالٍ
@@ -40,7 +36,6 @@
 	Convert Office files, HTML files and web pages with installed programs	تحويل ملفات Office وملفات HTML وصفحات الويب باستخدام البرامج المثبّتة
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	تم التحويل إلى تدرّج رمادي: {ops} لونًا، {images} صورة، {forms} نموذجًا؛ وبقي {left} كما هو
 	Create PDF from web page	إنشاء PDF من صفحة ويب
-	Discard external cross-references	تجاهل الإسنادات الترافقية الخارجية
 	Discard form submission, import and reset actions	تجاهل إجراءات إرسال النماذج واستيرادها وإعادة تعيينها
 	External converters	المحوّلات الخارجية
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	المحوّلات الخارجية متوقفة. شغّلها من التفضيلات لاستخدام Chrome أو Edge المثبّت لديك.
@@ -49,3 +44,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	يستخدم LibreOffice (الإصدار 26.2.5 أو أحدث) لملفات Office وChrome أو Edge لملفات HTML وصفحات الويب، كل مرة بملف تعريف خاص جديد. يُفتح HTML المحلي دون نصوص برمجية ودون شبكة. لا يعزل PlutarchPages هذه البرامج: لا تحوّل إلا الملفات التي تثق بها.
 	Web address (http or https)	عنوان الويب (http أو https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	تُفتح الصفحة في نافذة خاصة جديدة من Chrome أو Edge المثبّت وتُطبع بصيغة PDF. افتح الصفحات التي تثق بها فقط: لا يزال بإمكان الصفحة العامة إعادة التوجيه إلى عناوين على شبكتك الخاصة أو تحميلها.
+	All releases are listed at {page}.	كل الإصدارات مدرجة في {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	طُبِّقت {n} علامات حجب. حُجب {shared} من مواضع ظهور الصور أو النماذج المستخدمة في أكثر من مكان بعلاماتها كلها. احفظ لإزالة المحتوى من الملف.
+	Check for updates when PlutarchPages starts	التحقق من التحديثات عند بدء تشغيل PlutarchPages
+	Installing update…	جارٍ تثبيت التحديث…
+	Line ending at the end	شكل طرف الخط عند النهاية
+	Line ending at the start	شكل طرف الخط عند البداية
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	لم تعثر فحوصات PlutarchPages على مشكلات لـ {level}. هذه ليست نتيجة أداة تحقق.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	لا تعثر فحوصات PlutarchPages الآن على مشكلات لـ {level}. هذه ليست نتيجة أداة تحقق. احفظ للاحتفاظ بالتغييرات.
+	Restart to Update	إعادة التشغيل للتحديث
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	استُبعدت نصوص أو صور من الصفحات {pages} لأن المستند يتجاوز حدود التصدير.
+	The update could not be installed: {reason}	تعذّر تثبيت التحديث: {reason}
+	{app} updated to {version}.	حُدِّث {app} إلى الإصدار {version}.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	يتبع {app} {version} الإصدار المحدد في المشغّل، لذا لا يحدّث نفسه.
+@plural	then {n} more action|then {n} more actions	ثم {n} إجراء آخر|ثم {n} إجراء آخر|ثم {n} إجراءان آخران|ثم {n} إجراءات أخرى|ثم {n} إجراءً آخر|ثم {n} إجراء آخر
+@plural	{n} match|{n} matches	{n} تطابق|{n} تطابق|{n} تطابقان|{n} تطابقات|{n} تطابقًا|{n} تطابق
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	استُبعدت {n} رسالة أخرى من سكربتات النموذج.|استُبعدت {n} رسالة أخرى من سكربتات النموذج.|استُبعدت {n} رسالتان أخريان من سكربتات النموذج.|استُبعدت {n} رسائل أخرى من سكربتات النموذج.|استُبعدت {n} رسالة أخرى من سكربتات النموذج.|استُبعدت {n} رسالة أخرى من سكربتات النموذج.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} إشارة مرجعية ملصقة تشير إلى ما بعد آخر صفحة في هذا المستند وليست لها وجهة.|{n} إشارة مرجعية ملصقة تشير إلى ما بعد آخر صفحة في هذا المستند وليست لها وجهة.|{n} إشارتان مرجعيتان ملصقتان تشيران إلى ما بعد آخر صفحة في هذا المستند وليست لهما وجهة.|{n} إشارات مرجعية ملصقة تشير إلى ما بعد آخر صفحة في هذا المستند وليست لها وجهة.|{n} إشارة مرجعية ملصقة تشير إلى ما بعد آخر صفحة في هذا المستند وليست لها وجهة.|{n} إشارة مرجعية ملصقة تشير إلى ما بعد آخر صفحة في هذا المستند وليست لها وجهة.

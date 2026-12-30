@@ -373,6 +373,154 @@ fn page_with(page_extra: &str, content: &str, objects: &[String]) -> Document {
     open(b.build())
 }
 
+#[test]
+fn annotation_text_is_not_a_scans_text_layer() {
+    let image = "q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let text = "BT /F1 12 Tf 10 20 Td (Note) Tj ET";
+    let annot = "<< /Type /Annot /Subtype /FreeText /Rect [100 600 500 700] /AP << /N 6 0 R >> >>";
+    for (body, note, expected) in [(image, text, 1), (text, image, 0), ("", image, 0)] {
+        let doc = page_with(&format!("{F1} /Annots [7 0 R]"), body, &[appearance("0 0 200 50", note), annot.to_string()]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected);
+        assert!(report.page_findings.is_empty());
+    }
+}
+
+#[test]
+fn mixed_scan_and_tiled_images_are_unchecked_whilst_small_logos_pass() {
+    let text = "BT /F1 12 Tf 10 20 Td (Page 1 of 1) Tj ET";
+    // Crop box is 612 x 792 = 484,704 pt^2 (25% = 121,176 pt^2).
+    let small_logo = "q 150 0 0 150 10 10 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // ~4.6%
+    // Three partially overlapping logos: sum = 41.8% (> 25%), union = 20.0% (< 25%).
+    let overlapping_logos = [
+        "q 260 0 0 260 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+        "q 260 0 0 260 30 30 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+        "q 260 0 0 260 60 60 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q",
+    ]
+    .join(" ");
+    let exact_quarter = "q 306 0 0 396 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // exactly 25%
+    let under_quarter = "q 305 0 0 396 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // 24.92%
+    let big_scan = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q"; // ~50.5%
+    let off_page = "q 612 0 0 792 1000 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let spoofed_inline = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /IM true /CS /G /BPC 8 ID \0 EI Q";
+    let chained_cm_overflow = "q 1e200 1e200 -1e200 1e200 0 0 cm 1e200 -1e200 1e200 1e200 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let raw_bbox_overflow = "q 1e308 0 0 1e308 1e308 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let contradictory_inline = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /ColorSpace null /CS /G /IM true /BPC 1 ID \0 EI Q";
+    let contradictory_im = "q 612 0 0 400 0 200 cm BI /W 1 /H 1 /ImageMask true /IM false /BPC 1 ID \0 EI Q";
+    let clip_poison_cm = "q 1e200 1e200 -1e200 1e200 0 0 cm 1e200 -1e200 1e200 1e200 0 0 cm 0 0 1 1 re W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let clip_poison_re = "q 1e308 0 0 1e308 1e308 0 cm 0 0 1 1 re W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let clip_poison_m = "q 1e200 0 0 1e200 0 0 cm 1e200 1e200 m W Q n q 612 0 0 792 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let tiled_scan = [0, 100, 200, 300]
+        .into_iter()
+        .map(|y| format!("q 612 0 0 80 0 {y} cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q")) // 4 * 10.1% = 40.4%
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stencil = "q 612 0 0 792 0 0 cm BI /W 1 /H 1 /IM true /BPC 1 ID \0 EI Q";
+    let tiny = |n: usize| {
+        (0..n)
+            .map(|i| format!("q 1 0 0 1 {} {} cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q", (i % 100) * 2, (i / 100) * 2))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let exactly_256 = tiny(256);
+    let over_256 = tiny(257);
+
+    let cases = [
+        (small_logo, 0),
+        (&overlapping_logos, 0),
+        (exact_quarter, 1),
+        (under_quarter, 0),
+        (big_scan, 1),
+        (off_page, 0),
+        (spoofed_inline, 1),
+        (chained_cm_overflow, 1),
+        (raw_bbox_overflow, 1),
+        (contradictory_inline, 1),
+        (contradictory_im, 1),
+        (clip_poison_cm, 1),
+        (clip_poison_re, 1),
+        (clip_poison_m, 1),
+        (&tiled_scan, 1),
+        (stencil, 0),
+        (&exactly_256, 0),
+        (&over_256, 1),
+    ];
+    for (body, expected) in cases {
+        let doc = page_with(F1, &format!("{body}\n{text}"), &[]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected, "body={}", &body[..body.len().min(60)]);
+    }
+
+    // Masked full-page raster image, XObject `/IM true` spoof and layer-0 Form XObject image all
+    // mark the page unchecked.
+    let masked_img = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]";
+    let im_xobj = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /IM true";
+    let form_xobj = "/Type /XObject /Subtype /Form /BBox [0 0 612 792]";
+    let form_overflow = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Matrix [1e200 1e200 -1e200 1e200 0 0]";
+    let form_res = "/Resources << /Font << /F1 5 0 R >> >>";
+    for (obj, body) in [
+        (stream(masked_img, "\0"), format!("q 612 0 0 400 0 200 cm /Im1 Do Q\n{text}")),
+        (stream(im_xobj, "\0\0\0"), format!("q 612 0 0 400 0 200 cm /Im1 Do Q\n{text}")),
+        (stream(&format!("{form_xobj} {form_res}"), big_scan), format!("/Im1 Do\n{text}")),
+        (stream(&format!("{form_overflow} {form_res}"), big_scan), format!("q 1e200 -1e200 1e200 1e200 0 0 cm /Im1 Do Q\n{text}")),
+    ] {
+        let res = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>";
+        let doc = page_with(res, &body, &[obj]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, 1, "body={body}");
+    }
+
+    // Huge finite MediaBox must never overflow area calculation into NaN and fail open.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1e155 1e155] /Contents 4 0 R {F1} >>"));
+    b.add_stream(format!("q 1e155 0 0 1e155 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q\n{text}").as_bytes());
+    b.add(FONT);
+    let doc = open(b.build());
+    let report = crate::audit_document(&doc).unwrap();
+    let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+    assert_eq!(unchecked, 1, "huge MediaBox failed open");
+
+    // `/SMaskInData` 0 keeps a stencil clean; non-null non-integer values fail closed.
+    let smask_in_data_zero = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1 /SMaskInData 0";
+    let smask_in_data_real = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1 /SMaskInData 1.0";
+    for (obj, expected) in [(smask_in_data_zero, 0), (smask_in_data_real, 1)] {
+        let res = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >>";
+        let doc = page_with(res, &format!("q 612 0 0 792 0 0 cm /Im1 Do Q\n{text}"), &[stream(obj, "\0")]);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, expected, "obj={obj}");
+    }
+
+    // Non-stencil images inside unplaced streams (tiling pattern, Type 3 glyph, soft-mask group)
+    // must fail closed rather than clipping against the dummy `[0; 4]` unplaced clip.
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 612 792] /XStep 612 /YStep 792";
+    let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 612 792] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [612] >>";
+    let soft_mask = "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Group << /S /Transparency /CS /DeviceGray >>";
+    for (res, body, objects) in [
+        (
+            "/Resources << /Font << /F1 5 0 R >> /Pattern << /P1 6 0 R >> >>",
+            format!("/Pattern cs /P1 scn 0 0 612 792 re f\n{text}"),
+            vec![stream(tiling, big_scan)],
+        ),
+        ("/Resources << /Font << /F1 5 0 R /F3 7 0 R >> >>", format!("BT /F3 1 Tf (a) Tj ET\n{text}"), vec![stream("", big_scan), type3.to_string()]),
+        (
+            "/Resources << /Font << /F1 5 0 R >> /ExtGState << /G1 << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >> >>",
+            format!("q /G1 gs 0 0 612 792 re f Q\n{text}"),
+            vec![stream(soft_mask, big_scan)],
+        ),
+    ] {
+        let doc = page_with(res, &body, &objects);
+        let report = crate::audit_document(&doc).unwrap();
+        let unchecked: usize = report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum();
+        assert_eq!(unchecked, 1, "unplaced body={body}");
+    }
+}
+
 /// R2846: text an annotation's appearance draws is audited like the page's. The appearance's box,
 /// 200 by 50, is mapped onto the annotation's, 400 by 100 at (100, 600), and a cover it paints
 /// after the text hides the text.
@@ -907,13 +1055,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
     base_lines[0].ink = vec![[100.0, 698.0, 120.0, 710.0], [122.0, 701.0, 150.0, 715.0]];
     let lines: Vec<_> = base_lines.into_iter().map(|line| crate::Painted::new(0, line)).collect();
 
-    let mut budget = crate::Budget {
-        limits: crate::Limits { comparisons: 100, covered_text: usize::MAX },
-        comparisons: 0,
-        page_cost: 0,
-        text_bounds: None,
-        covered_text: 0,
-    };
+    let mut budget = crate::Budget::new(crate::Limits { comparisons: 100, covered_text: usize::MAX });
     // Empty page leaves `text_bounds` as `None`.
     budget.start_page(&[]);
     assert_eq!(budget.text_bounds, None);
@@ -948,7 +1090,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
         assert!(budget.comparisons >= budget.page_cost, "{inside:?}");
     }
 
-    // Multi-area: both outside spends 2; one outside + one inside spends `page_cost * 2`.
+    // Two misses cost 2. Once all lines are candidates, the full scan already pays for both areas.
     let out_a = [0.0, 0.0, 10.0, 10.0];
     let out_b = [200.0, 200.0, 210.0, 210.0];
     let hit = [100.0, 700.0, 140.0, 712.0];
@@ -957,7 +1099,7 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
     assert_eq!(budget.comparisons, 2);
     budget.comparisons = 0;
     assert!(budget.hidden_text(&lines, true, &[out_a, hit], |_| true).unwrap().is_some());
-    assert!(budget.comparisons >= budget.page_cost * 2);
+    assert_eq!(budget.comparisons, budget.page_cost * 2);
 
     // Non-finite cover coordinate fails closed even when another coordinate would otherwise appear outside.
     for non_finite in
@@ -980,4 +1122,299 @@ fn budget_text_bounds_covers_edges_ink_multi_area_and_non_finite() {
     budget.comparisons = 0;
     assert_eq!(budget.hidden_text(&lines, true, &[], |_| true).unwrap(), None);
     assert_eq!(budget.comparisons, 0);
+}
+
+#[test]
+fn box_index_matches_brute_force_and_handles_boundaries_and_non_finite() {
+    // Empty index returns no hits and zero rejections.
+    let empty = crate::BoxIndex::build(Vec::new()).unwrap();
+    let mut hits = Vec::new();
+    assert_eq!(empty.query_into(&[0.0, 0.0, 10.0, 10.0], crate::Overlap::PositiveArea, &mut hits), 0);
+    assert!(hits.is_empty());
+
+    // Any non-finite box coordinate disables the index (fail closed).
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(crate::BoxIndex::build([[0.0, 0.0, 10.0, 10.0], [bad, 0.0, 10.0, 10.0]]).is_none());
+    }
+
+    // Deterministic pseudo-random boxes spanning overlaps, shared y0, thin rules, edges and -0.0/+0.0.
+    let mut seed = 0x5eed_cafe_1234_5678_u64;
+    let mut next_u64 = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed >> 33
+    };
+    let mut boxes = Vec::new();
+    for i in 0..120 {
+        let x0 = (next_u64() % 200) as f64;
+        let y0 = if i % 5 == 0 { 50.0 } else { (next_u64() % 200) as f64 };
+        let w = (next_u64() % 40) as f64;
+        let h = (next_u64() % 30) as f64;
+        boxes.push([x0, y0, x0 + w, y0 + h]);
+    }
+    // Add exact edge-touching pair on (100, 100) and signed-zero boxes (-0.0 vs +0.0).
+    boxes.push([90.0, 90.0, 100.0, 100.0]);
+    boxes.push([100.0, 100.0, 110.0, 110.0]);
+    boxes.push([0.0, -0.0, 10.0, 10.0]);
+    boxes.push([0.0, 0.0, 10.0, 10.0]);
+
+    let index = crate::BoxIndex::build(boxes.clone()).unwrap();
+    let mut queries = vec![
+        [100.0, 100.0, 110.0, 110.0], // exact edge with [90, 90, 100, 100]
+        [95.0, 50.0, 120.0, 50.0],    // zero-height query on shared y0
+        [0.0, -0.0, 5.0, 0.0],        // signed-zero query matching -0.0 and +0.0 inclusively
+        [120.0, 120.0, 100.0, 100.0], // inverted query rect
+        [f64::NAN, 0.0, 10.0, 10.0],  // non-finite query returns all boxes
+    ];
+    for _ in 0..100 {
+        let x0 = (next_u64() % 220) as f64 - 10.0;
+        let y0 = (next_u64() % 220) as f64 - 10.0;
+        let w = (next_u64() % 60) as f64;
+        let h = (next_u64() % 60) as f64;
+        queries.push([x0, y0, x0 + w, y0 + h]);
+    }
+
+    for q in &queries {
+        for overlap in [crate::Overlap::PositiveArea, crate::Overlap::Inclusive] {
+            hits.clear();
+            let _ = index.query_into(q, overlap, &mut hits);
+            hits.sort_unstable();
+            let mut expected: Vec<usize> = boxes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    if !q.iter().all(|v| v.is_finite()) {
+                        return Some(i);
+                    }
+                    let ok = match overlap {
+                        crate::Overlap::Inclusive => b[0] <= q[2] && b[2] >= q[0] && b[1] <= q[3] && b[3] >= q[1],
+                        crate::Overlap::PositiveArea => b[0] < q[2] && b[2] > q[0] && b[1] < q[3] && b[3] > q[1],
+                    };
+                    ok.then_some(i)
+                })
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(hits, expected, "q={q:?} overlap={overlap:?}");
+        }
+    }
+}
+
+#[test]
+fn dense_table_inside_text_bounds_completes_under_default_budget() {
+    use std::fmt::Write as _;
+    let mut s = String::from("BT /F1 10 Tf 500 100 Td (Total) Tj ET\n");
+    for i in 0..2_999 {
+        let y = 100 + i * 14;
+        if i == 10 || i == 1_500 {
+            let _ = writeln!(s, "BT /F1 10 Tf 20 {y} Td [(Row) -6000 ({i})] TJ ET");
+        } else {
+            let _ = writeln!(s, "BT /F1 10 Tf 20 {y} Td (Row {i}) Tj ET");
+        }
+    }
+    // 11,997 non-covering border rules strictly inside `text_bounds` plus 3 real covers:
+    // 1 text cover on row 5, 1 retained advance gap cover on row 10, 1 text cover on row 2000.
+    let _ = writeln!(s, "0 g 19 {} 80 12 re f", 100 + 5 * 14 - 2);
+    let _ = writeln!(s, "0 g 20 {} 80 12 re f", 100 + 10 * 14 - 2);
+    let _ = writeln!(s, "0 g 19 {} 80 12 re f", 100 + 2_000 * 14 - 2);
+    for i in 0..11_997 {
+        let y = 100 + (i % 2_999) * 14 - 1;
+        let x = 140 + (i % 4) * 30;
+        let _ = writeln!(s, "0.8 g {x} {y} 10 1 re f");
+    }
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20000 80000] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    b.add_stream(s.as_bytes());
+    b.add(FONT);
+    let doc = open(b.build());
+    let report = crate::audit_document(&doc).expect("dense table must finish well within Limits::DEFAULT");
+    assert_eq!(report.page_findings.len(), 4, "{:?}", report.page_findings);
+    let covered: Vec<&str> =
+        report.page_findings.iter().filter(|f| f.kind == crate::FindingKind::CoveredText).map(|f| f.covered_text.as_str()).collect();
+    assert_eq!(covered, vec!["Row 5", "Row 10", "Row 2000"]);
+    assert_eq!(report.page_findings.iter().filter(|f| f.kind == crate::FindingKind::RetainedAdvance).count(), 1);
+}
+
+#[test]
+fn line_index_orders_unique_hits_and_charges_per_area() {
+    // Line 0 is painted at higher Y than line 1 so y0-ascending order reverses original line order.
+    let content = b"BT /F1 12 Tf 72 720 Td (First) Tj ET\nBT /F1 12 Tf 72 680 Td (Second) Tj ET\nBT /F1 12 Tf 300 720 Td (Side) Tj ET\n";
+    let doc = open(one_page(content, ""));
+    let lines: Vec<_> = pdfcraft_edit::text_lines(&doc, 0).expect("text").into_iter().map(|l| crate::Painted::new(0, l)).collect();
+    assert_eq!(lines.len(), 3);
+
+    let mut budget = crate::Budget::new(crate::Limits { comparisons: 200, covered_text: usize::MAX });
+    budget.start_page(&lines);
+
+    // Cover spanning both First and Second in X=70..130 joins them in original order ("First Second")
+    // while rejecting Side on the same Y band as First (1 rejected check).
+    let span = [70.0, 678.0, 130.0, 735.0];
+    let mut cands = Vec::new();
+    let hit_cost = budget.candidate_lines(&lines, &[span], &mut cands).unwrap();
+    assert_eq!(cands, vec![0, 1]);
+    assert_eq!(hit_cost, 2);
+    assert_eq!(budget.comparisons, 3, "2 hits + 1 same-row X rejection");
+    assert_eq!(budget.hidden_text_in(&lines, &cands, true, &[span], |_| true).unwrap().as_deref(), Some("First Second"));
+
+    // Area strictly inside `text_bounds` between rows (y=700..705) hits nothing and still spends 1.
+    budget.comparisons = 0;
+    let between_rows = [150.0, 700.0, 160.0, 705.0];
+    assert_eq!(budget.candidate_lines(&lines, &[between_rows], &mut cands).unwrap(), 0);
+    assert!(cands.is_empty());
+    assert_eq!(budget.comparisons, 1);
+
+    // Multi-area hitting the same line repeatedly charges per area, deduplicates candidates and
+    // keeps `cands.len()` bounded even when `areas.len() > lines.len()`.
+    budget.comparisons = 0;
+    let hit_first = [70.0, 718.0, 120.0, 735.0];
+    let areas = [hit_first; 5];
+    let unique_cost = budget.candidate_lines(&lines, &areas, &mut cands).unwrap();
+    assert_eq!(cands, vec![0]);
+    assert_eq!(unique_cost, 1);
+    assert_eq!(budget.comparisons, 10, "5 areas * (1 hit on First + 1 X-rejection on Side)");
+
+    // A full first quad and repeated partial hits share one comparison allowance.
+    let all = [60.0, 670.0, 380.0, 740.0];
+    let repeated = [all, hit_first, hit_first, span, hit_first];
+    let previous = budget.comparisons;
+    let full_cost = budget.page_cost * repeated.len();
+    budget.limits.comparisons = previous + full_cost;
+    assert_eq!(budget.candidate_lines(&lines, &repeated, &mut cands).unwrap(), 3);
+    assert_eq!(cands, [0, 1, 2]);
+    assert_eq!(budget.comparisons, previous + full_cost);
+
+    // Charge every follow-on check as soon as the first quad finds all the lines.
+    budget.comparisons = 0;
+    budget.limits.comparisons = full_cost - 1;
+    assert!(matches!(budget.candidate_lines(&lines, &repeated, &mut cands), Err(crate::AuditError::TooManyComparisons)));
+    assert_eq!(budget.comparisons, full_cost);
+    budget.limits.comparisons = 200;
+
+    // Non-finite line coordinate disables `line_index` and falls back to linear scan of all lines,
+    // returning the unique candidate cost (not multiplied by `areas.len()`) while charging per area.
+    let mut bad_lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    bad_lines[2].ink = vec![[f64::NAN, 0.0, 10.0, 10.0]];
+    let bad_painted: Vec<_> = bad_lines.into_iter().map(|l| crate::Painted::new(0, l)).collect();
+    budget.start_page(&bad_painted);
+    assert!(budget.line_index.is_none());
+    assert_eq!(budget.candidate_lines(&bad_painted, &[hit_first, between_rows], &mut cands).unwrap(), 3);
+    assert_eq!(cands, vec![0, 1, 2]);
+    assert_eq!(budget.comparisons, 6);
+
+    // Inverted `line.rect` and `line.ink` normalize cleanly in `line_bounds`.
+    let mut inv_line = pdfcraft_edit::text_lines(&doc, 0).expect("text").remove(0);
+    inv_line.rect = [120.0, 735.0, 70.0, 718.0];
+    inv_line.ink = vec![[130.0, 740.0, 65.0, 715.0]];
+    assert_eq!(crate::line_bounds(&inv_line), Some([65.0, 715.0, 130.0, 740.0]));
+}
+
+#[test]
+fn gap_index_matches_linear_scan_at_tolerance_and_paint_boundaries() {
+    // `build_gap_index`: empty and non-finite coordinates fail closed (NaN checked before min/max).
+    assert!(crate::build_gap_index(&[]).is_none());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_gap = pdfcraft_edit::text::GlyphAdvanceGap { from: (bad, 100.0), to: (120.0, 100.0), paint_pos: vec![0, 0] };
+        assert!(crate::build_gap_index(&[bad_gap]).is_none(), "bad={bad:?}");
+    }
+
+    // `covers_any_gap`: hit within 0.05 tolerance, miss beyond 0.05, non-finite cover rect and
+    // non-finite gap coordinate fail closed via linear scan.
+    let gap = pdfcraft_edit::text::GlyphAdvanceGap { from: (100.0, 100.0), to: (120.0, 100.0), paint_pos: vec![0, 0] };
+    let gaps = [gap];
+    let gap_index = crate::build_gap_index(&gaps).unwrap();
+    let rect = |r| crate::cover::FilledRect { rect: r, rgb: Some([0.0; 3]), pos: vec![0, 1], opaque: true, alpha: Some(1.0), image: false };
+    let mut budget = crate::Budget::new(crate::Limits { comparisons: 200, covered_text: usize::MAX });
+    let mut cands = Vec::new();
+    assert!(crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([100.04, 99.96, 119.96, 100.04]), &mut cands).unwrap());
+    assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([100.06, 99.96, 119.96, 100.04]), &mut cands).unwrap());
+    assert!(!crate::covers_any_gap(&mut budget, &gaps, Some(&gap_index), &rect([f64::NAN, 99.0, 121.0, 101.0]), &mut cands).unwrap());
+    assert!(crate::covers_any_gap(&mut budget, &gaps, None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
+    assert!(!crate::covers_any_gap(&mut budget, &[], None, &rect([99.0, 99.0, 121.0, 101.0]), &mut cands).unwrap());
+
+    // A thin rule beside rotated text needs the same tolerance on both axes.
+    for (vertical, to) in [(false, (120.0, 100.0)), (true, (100.0, 120.0))] {
+        let gaps = [pdfcraft_edit::text::GlyphAdvanceGap { from: (100.0, 100.0), to, paint_pos: vec![0, 0] }];
+        let gap_index = crate::build_gap_index(&gaps).unwrap();
+        for index in [Some(&gap_index), None] {
+            for (lo, hi, hit) in [(99.94, 99.95, true), (100.05, 100.06, true), (99.93, 99.94, false), (100.06, 100.07, false)] {
+                let mut rule = rect(if vertical { [lo, 100.0, hi, 120.0] } else { [100.0, lo, 120.0, hi] });
+                assert_eq!(crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap(), hit);
+                rule.pos = gaps[0].paint_pos.clone();
+                assert!(!crate::covers_any_gap(&mut budget, &gaps, index, &rule, &mut cands).unwrap());
+            }
+        }
+    }
+}
+
+/// A mixed hit/miss `/Highlight` (1 grazing quad over a multi-word line plus many non-overlapping
+/// quads inside `text_bounds`) must still charge the uncharged quad-times-line remainder so
+/// `covered_words` cannot scan all quads against the hit line below the budget (#2408).
+#[test]
+fn mixed_hit_miss_highlight_quads_respect_comparison_bound() {
+    let words = (0..10).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+    let content = format!("BT /F1 12 Tf 72 700 Td ({words}) Tj ET\nBT /F1 12 Tf 72 600 Td (Anchor) Tj ET\n");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(content.as_bytes());
+    b.add(FONT);
+    // 1 grazing quad over the 10-word line + 19 non-overlapping quads between rows (y=640..645).
+    // The hit costs 10 * 20 comparisons across the quads. The 19 misses bring the total to 219.
+    let mut quads = String::from("73 701 74 701 73 700 74 700 ");
+    quads.push_str(&"80 645 90 645 80 640 90 640 ".repeat(19));
+    b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 640 90 701] /C [0 0 0] /QuadPoints [{quads}] >>"));
+    let doc = open(b.build());
+    assert!(matches!(crate::audit(&doc, crate::Limits { comparisons: 218, covered_text: usize::MAX }), Err(crate::AuditError::TooManyComparisons)));
+    assert!(crate::audit(&doc, crate::Limits { comparisons: 219, covered_text: usize::MAX }).unwrap().is_empty());
+}
+
+#[test]
+fn cover_image_overflow_clip_and_layer_guards() {
+    use crate::cover::{PageImages, filled_rects};
+    let text = "BT /F1 12 Tf 100 500 Td (Hello) Tj ET";
+    let tiny = "q 10 0 0 10 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \0 EI Q";
+    let inspect = |res: &str, body: &str, objs: &[String]| {
+        let doc = page_with(res, body, objs);
+        let page = pdfcraft_model::pages(&doc).remove(0);
+        let (_, _, unread, images) = filled_rects(&doc, &page.dict, page.crop(&doc), 0, &[]).unwrap();
+        (unread, images)
+    };
+    let unchecked = |res: &str, body: &str, objs: &[String]| -> usize {
+        let doc = page_with(res, body, objs);
+        let report = crate::audit_document(&doc).unwrap();
+        report.document_findings.iter().filter(|f| f.kind == "image-pages-without-text").map(|f| f.count).sum()
+    };
+
+    // Unmasked tiny image keeps `unread == false`; empty clip (`W n`) and normal clip stay Minor.
+    assert_eq!(inspect(F1, &format!("{tiny}\nW n\n0 0 100 100 re W n\n{text}"), &[]), (false, PageImages::Minor));
+
+    // >256 zero-width and >256 zero-height images must not overflow `page_image_rects`.
+    let im = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "\0");
+    let res_im = "/Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> >>";
+    let zero_w = "q 0 0 0 100 0 0 cm /Im Do Q\n".repeat(260);
+    let zero_h = "q 100 0 0 0 0 0 cm /Im Do Q\n".repeat(260);
+    assert_eq!(inspect(res_im, &format!("{tiny}\n{zero_w}{zero_h}{text}"), &[im]), (false, PageImages::Minor));
+
+    // `cm` overflow fails closed on layer 0, but stays Minor when inside an annotation appearance (layer 1).
+    let cm_overflow = "q 1e200 0 0 1e200 0 0 cm 1e200 0 0 1e200 0 0 cm Q";
+    assert_eq!(inspect(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), (false, PageImages::Substantial));
+    assert_eq!(unchecked(F1, &format!("{tiny}\n{cm_overflow}\n{text}"), &[]), 1);
+    let ap_cm = appearance("0 0 100 100", cm_overflow);
+    let annot = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>".to_string();
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_cm, annot.clone()]), 0);
+
+    // Normal Form XObject stays Minor; finite CTM * BBox overflowing to infinity fails closed on layer 0 only.
+    let ok_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 50 50]", "");
+    let res_fm = "/Resources << /Font << /F1 5 0 R >> /XObject << /Fm 6 0 R >> >>";
+    assert_eq!(inspect(res_fm, &format!("{tiny}\nq /Fm Do Q\n{text}"), &[ok_form]), (false, PageImages::Minor));
+    let huge_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 1e200 1e200]", "");
+    assert_eq!(
+        inspect(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)),
+        (false, PageImages::Substantial)
+    );
+    assert_eq!(unchecked(res_fm, &format!("{tiny}\nq 1e200 0 0 1e200 0 0 cm /Fm Do Q\n{text}"), std::slice::from_ref(&huge_form)), 1);
+    let ap_fm =
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm 8 0 R >> >>", "q 1e200 0 0 1e200 0 0 cm /Fm Do Q");
+    assert_eq!(unchecked(&format!("{F1} /Annots [7 0 R]"), &format!("{tiny}\n{text}"), &[ap_fm, annot, huge_form]), 0);
 }
