@@ -41,7 +41,7 @@ jobs:
   windows-arm64:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # Pinned: a mutable reference to another repository can change what CI runs. Move it deliberately.
-    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@fe4810d8e74961e09a50bc9af3f962cdb8502035 # main, 15 December 2026
+    uses: storytold/craft-common-actions/.github/workflows/windows-arm64.yml@83d5525c6d9744339e5d6c6a7ee88ab51f577a27 # main, 15 December 2026
     with:
       app-name: pdfcraft
       app-dir: PlutarchPages
