@@ -25,7 +25,6 @@
 	{who} in this document tried to open an address PlutarchPages won't open: {e}.	Element „{who}” w tym dokumencie próbował otworzyć adres, którego PlutarchPages nie otworzy: {e}.
 	{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	Element „{who}” w tym dokumencie próbował otworzyć adres, którego PlutarchPages nie otworzy: {e}. Z dokumentów otwierane są tylko łącza internetowe (http, https) i pocztowe (mailto).
 	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PlutarchPages finds the signature and removes the paper.	Podpisz się na białej kartce i zrób jej zdjęcie przy jasnym, równomiernym świetle (użyj lampy błyskowej). Wybierz zdjęcie lub upuść je tutaj: PlutarchPages znajdzie podpis i usunie papier.
-	Remove this leaf tag from reading order and mark its direct content as an artifact	Usuń ten znacznik liścia z kolejności odczytu i oznacz jego bezpośrednią zawartość jako artefakt
 	Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual.	Strony z czcionkami Type 3 są drukowane jako obrazy, ponieważ Windows może zamknąć PlutarchPages podczas ich drukowania. Pozostałe strony drukują się jak zwykle.
 	PlutarchPages can't check this signature yet: {}.	PlutarchPages nie potrafi jeszcze sprawdzić tego podpisu: {}.
 	The signer's certificate has critical extensions PlutarchPages does not recognize ({}).	Certyfikat podpisującego ma rozszerzenia krytyczne, których PlutarchPages nie rozpoznaje ({}).
@@ -41,7 +40,6 @@
 	Convert Office files, HTML files and web pages with installed programs	Konwertuj pliki Office, pliki HTML i strony internetowe zainstalowanymi programami
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	Przekonwertowano na skalę szarości: kolory {ops}, obrazy {images}, formularze {forms}; bez zmian {left}
 	Create PDF from web page	Utwórz PDF ze strony internetowej
-	Discard external cross-references	Odrzuć zewnętrzne odsyłacze
 	Discard form submission, import and reset actions	Odrzuć akcje wysyłania, importowania i resetowania formularzy
 	External converters	Zewnętrzne konwertery
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	Zewnętrzne konwertery są wyłączone. Włącz je w Preferencjach, aby używać zainstalowanej przeglądarki Chrome lub Edge.
@@ -50,3 +48,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Używa LibreOffice (26.2.5 lub nowszego) do plików Office oraz Chrome lub Edge do HTML i stron internetowych, za każdym razem z nowym prywatnym profilem. Lokalny HTML otwiera się bez skryptów i sieci. PlutarchPages nie izoluje tych programów: konwertuj tylko zaufane pliki.
 	Web address (http or https)	Adres internetowy (http lub https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	Strona otwiera się w nowym prywatnym oknie zainstalowanej przeglądarki Chrome lub Edge i jest drukowana do PDF. Otwieraj tylko zaufane strony: strona publiczna nadal może przekierować do adresów w Twojej własnej sieci lub je wczytać.
+	All releases are listed at {page}.	Wszystkie wydania są dostępne na {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	Zastosowano oznaczenia do utajnienia w liczbie {n}. Wystąpienia ({shared}) obrazów lub formularzy użytych w więcej niż jednym miejscu utajniono według oznaczeń ze wszystkich tych miejsc. Zapisz, aby usunąć zawartość z pliku.
+	Check for updates when PlutarchPages starts	Sprawdzaj aktualizacje przy uruchamianiu PlutarchPages
+	Installing update…	Instalowanie aktualizacji…
+	Line ending at the end	Zakończenie linii na końcu
+	Line ending at the start	Zakończenie linii na początku
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	Kontrole PlutarchPages nie wykryły problemów dla {level}. To nie jest wynik walidatora.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	Kontrole PlutarchPages nie wykrywają już problemów dla {level}. To nie jest wynik walidatora. Zapisz, aby zachować zmiany.
+	Restart to Update	Uruchom ponownie, aby zaktualizować
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	Na stronach {pages} pominięto tekst lub obrazy, ponieważ dokument przekracza limity eksportu.
+	The update could not be installed: {reason}	Nie można zainstalować aktualizacji: {reason}
+	{app} updated to {version}.	Zaktualizowano {app} do wersji {version}.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} używa wersji wybranej w launcherze, więc nie aktualizuje się samodzielnie.
+@plural	then {n} more action|then {n} more actions	potem jeszcze {n} akcja|potem jeszcze {n} akcje|potem jeszcze {n} akcji
+@plural	{n} match|{n} matches	{n} dopasowanie|{n} dopasowania|{n} dopasowań
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	Pominięto jeszcze {n} komunikat ze skryptów formularza.|Pominięto jeszcze {n} komunikaty ze skryptów formularza.|Pominięto jeszcze {n} komunikatów ze skryptów formularza.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} wklejona zakładka wskazuje miejsce za ostatnią stroną tego dokumentu i nie ma miejsca docelowego.|{n} wklejone zakładki wskazują miejsce za ostatnią stroną tego dokumentu i nie mają miejsca docelowego.|{n} wklejonych zakładek wskazuje miejsce za ostatnią stroną tego dokumentu i nie ma miejsca docelowego.

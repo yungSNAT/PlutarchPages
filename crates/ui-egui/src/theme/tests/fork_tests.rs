@@ -340,3 +340,13 @@ fn interface_lines(keep: &dyn Fn(&std::path::Path, &str) -> bool) -> Vec<String>
     walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), keep, &mut found);
     found
 }
+
+/// Labels write menu paths with `▸`, as in 'Preferences ▸ JavaScript'. Inter lacks it, so text
+/// takes it from JetBrains Mono, with or without the optional craft-fonts faces.
+#[test]
+fn every_text_style_draws_the_menu_path_arrow() {
+    let mut fonts = Fonts::new(TextOptions::default(), font_definitions());
+    for (family, name) in primary_families() {
+        assert!(fonts.has_glyphs(&FontId::new(13.0, family), "▸"), "{name}");
+    }
+}

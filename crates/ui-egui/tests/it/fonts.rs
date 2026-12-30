@@ -54,7 +54,11 @@ fn japanese_ui_text_uses_craft_fonts() {
         let first_jp = stack.iter().position(|n| n.starts_with("BIZ UDPGothic")).expect("BIZ UDPGothic is a fallback");
         let own = stack.iter().position(|n| n == "Inter" || n == "JetBrainsMono").expect("the app's own font");
         assert!(own < first_jp, "{family:?}: {stack:?}");
-        assert!(stack[first_jp..].iter().all(|n| pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n)), "{stack:?}");
+        let is_craft = |n: &String| pdfcraft_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n);
+        let (last, others) = stack[first_jp..].split_last().expect("the Japanese faces");
+        assert!(others.iter().all(is_craft), "{stack:?}");
+        // JetBrains Mono may end the stack, for the few symbols that no other face has.
+        assert!(is_craft(last) || last == "JetBrainsMono", "{stack:?}");
     }
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {

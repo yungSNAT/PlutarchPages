@@ -3,10 +3,7 @@
 # the_fork_overlay_is_embedded_and_served fails on it as defined twice: delete it here then.
 	PlutarchPages is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	O PlutarchPages está desenhando sem processador gráfico, por isso pode ficar lento. Atualizar o driver de vídeo pode ajudar.
 	Reopen the files that were open when PlutarchPages last closed	Reabrir os arquivos que estavam abertos quando o PlutarchPages foi fechado pela última vez
-	Checking for a newer version…	Verificando se há uma versão mais recente…
 	PlutarchPages {c} is up to date.	O PlutarchPages {c} está atualizado.
-	Couldn't check for updates: {e}	Não foi possível verificar atualizações: {e}
-	You have version {c}. All releases are listed at {page}.	Você tem a versão {c}. Todos os lançamentos estão listados em {page}.
 	The key is in the macOS Keychain, which may ask to allow PlutarchPages to use it.	A chave está no Chaveiro do macOS, que pode solicitar permissão para o PlutarchPages usá-la.
 	PlutarchPages didn't shut down normally. These documents had changes that were autosaved:	O PlutarchPages não foi encerrado normalmente. Estes documentos tiveram alterações salvas automaticamente:
 	The form asks to be submitted to {u}; PlutarchPages doesn't send form data. Save the document to keep your entries.	O formulário solicita envio para {u}; o PlutarchPages não envia dados de formulário. Salve o documento para manter suas entradas.
@@ -40,7 +37,6 @@
 	Convert Office files, HTML files and web pages with installed programs	Converter arquivos do Office, arquivos HTML e páginas da web com programas instalados
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	Convertido em tons de cinza: {ops} cores, {images} imagens, {forms} formulários; {left} mantidos como estavam
 	Create PDF from web page	Criar PDF a partir de página da web
-	Discard external cross-references	Descartar referências cruzadas externas
 	Discard form submission, import and reset actions	Descartar ações de envio, importação e redefinição de formulários
 	External converters	Conversores externos
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	Os conversores externos estão desligados. Ative-os em Preferências para usar o Chrome ou Edge instalado.
@@ -49,3 +45,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Usa o LibreOffice (26.2.5 ou posterior) para arquivos do Office e o Chrome ou Edge para HTML e páginas da web, cada um em um perfil privado novo. O HTML local abre sem scripts e sem rede. O PlutarchPages não isola esses programas: converta apenas arquivos confiáveis.
 	Web address (http or https)	Endereço da web (http ou https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	A página abre em uma janela privada nova do Chrome ou Edge instalado e é impressa em PDF. Abra apenas páginas confiáveis: uma página pública ainda pode redirecionar para endereços da sua própria rede ou carregá-los.
+	All releases are listed at {page}.	Todos os lançamentos estão listados em {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	{n} marcas de ocultação aplicadas. {shared} ocorrências de imagens ou formulários usados em mais de um lugar foram ocultadas com as marcas de todos esses lugares. Salve para remover o conteúdo do arquivo.
+	Check for updates when PlutarchPages starts	Verificar atualizações ao iniciar o PlutarchPages
+	Installing update…	Instalando a atualização…
+	Line ending at the end	Terminação de linha no final
+	Line ending at the start	Terminação de linha no início
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	As verificações do PlutarchPages não encontraram problemas para {level}. Isto não é o resultado de um validador.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	As verificações do PlutarchPages agora não encontram problemas para {level}. Isto não é o resultado de um validador. Salve para manter as alterações.
+	Restart to Update	Reiniciar para atualizar
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	Texto ou imagens foram omitidos nas páginas {pages} porque o documento excede os limites de exportação.
+	The update could not be installed: {reason}	Não foi possível instalar a atualização: {reason}
+	{app} updated to {version}.	{app} atualizado para {version}.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} segue a versão escolhida no launcher, por isso não se atualiza sozinho.
+@plural	then {n} more action|then {n} more actions	depois mais {n} ação|depois mais {n} ações
+@plural	{n} match|{n} matches	{n} correspondência|{n} correspondências
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	Mais {n} mensagem dos scripts do formulário foi omitida.|Mais {n} mensagens dos scripts do formulário foram omitidas.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} marcador colado aponta para depois da última página deste documento e não tem destino.|{n} marcadores colados apontam para depois da última página deste documento e não têm destino.

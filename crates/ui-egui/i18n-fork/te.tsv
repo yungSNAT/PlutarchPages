@@ -42,3 +42,22 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Office ఫైళ్లకు LibreOffice (26.2.5 లేదా కొత్తది), HTML మరియు వెబ్ పేజీలకు Chrome లేదా Edge ఉపయోగిస్తుంది, ప్రతిసారీ కొత్త ప్రైవేట్ ప్రొఫైల్‌తో. స్థానిక HTML స్క్రిప్ట్‌లు, నెట్‌వర్క్ లేకుండా తెరుచుకుంటుంది. PlutarchPages ఈ ప్రోగ్రామ్‌లను శాండ్‌బాక్స్ చేయదు: మీరు నమ్మే ఫైళ్లను మాత్రమే మార్చండి.
 	Web address (http or https)	వెబ్ చిరునామా (http లేదా https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	పేజీ ఇన్‌స్టాల్ చేసిన Chrome లేదా Edge యొక్క కొత్త ప్రైవేట్ విండోలో తెరుచుకుని PDF గా ముద్రించబడుతుంది. మీరు నమ్మే పేజీలను మాత్రమే తెరవండి: పబ్లిక్ పేజీ కూడా మీ స్వంత నెట్‌వర్క్‌లోని చిరునామాలకు దారి మళ్లించవచ్చు లేదా వాటిని లోడ్ చేయవచ్చు.
+	All releases are listed at {page}.	అన్ని విడుదలల జాబితా: {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	{n} రెడాక్షన్ గుర్తులు వర్తింపజేయబడ్డాయి. ఒకటి కంటే ఎక్కువ చోట్ల ఉపయోగించిన చిత్రాలు లేదా ఫారమ్‌లు కనిపించే {shared} చోట్లు ఆ చోట్లన్నింటి గుర్తులతో రెడాక్ట్ చేయబడ్డాయి. కంటెంట్‌ను ఫైల్ నుండి తీసివేయడానికి సేవ్ చేయండి.
+	Check for updates when PlutarchPages starts	PlutarchPages ప్రారంభమైనప్పుడు అప్‌డేట్‌ల కోసం తనిఖీ చేయి
+	Installing update…	అప్‌డేట్‌ను ఇన్‌స్టాల్ చేస్తోంది…
+	Line ending at the end	గీత ముగింపు వద్ద కొన ఆకారం
+	Line ending at the start	గీత ప్రారంభం వద్ద కొన ఆకారం
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	PlutarchPages తనిఖీలలో {level} కోసం సమస్యలు ఏవీ కనుగొనబడలేదు. ఇది వాలిడేటర్ ఫలితం కాదు.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	PlutarchPages తనిఖీలలో ఇప్పుడు {level} కోసం సమస్యలు ఏవీ లేవు. ఇది వాలిడేటర్ ఫలితం కాదు. మార్పులను ఉంచడానికి సేవ్ చేయండి.
+	Restart to Update	అప్‌డేట్ చేయడానికి పునఃప్రారంభించు
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	పత్రం ఎగుమతి పరిమితులను మించినందున {pages} పేజీలలో టెక్స్ట్ లేదా చిత్రాలు వదిలివేయబడ్డాయి.
+	The update could not be installed: {reason}	అప్‌డేట్‌ను ఇన్‌స్టాల్ చేయడం సాధ్యం కాలేదు: {reason}
+	{app} updated to {version}.	{app} వెర్షన్ {version}కు అప్‌డేట్ చేయబడింది.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} లాంచర్‌లో ఎంచుకున్న వెర్షన్‌ను అనుసరిస్తుంది, కాబట్టి అది తనంతట తాను అప్‌డేట్ కాదు.
+@plural	then {n} more action|then {n} more actions	తర్వాత మరో {n} చర్య|తర్వాత మరో {n} చర్యలు
+@plural	{n} match|{n} matches	{n} సరిపోలిక|{n} సరిపోలికలు
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	ఫారమ్ స్క్రిప్ట్‌ల నుండి మరో {n} సందేశం వదిలివేయబడింది.|ఫారమ్ స్క్రిప్ట్‌ల నుండి మరో {n} సందేశాలు వదిలివేయబడ్డాయి.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	అతికించిన {n} బుక్‌మార్క్ ఈ పత్రం చివరి పేజీ తర్వాతి స్థానాన్ని సూచిస్తోంది, కాబట్టి దానికి గమ్యం లేదు.|అతికించిన {n} బుక్‌మార్క్‌లు ఈ పత్రం చివరి పేజీ తర్వాతి స్థానాన్ని సూచిస్తున్నాయి, కాబట్టి వాటికి గమ్యం లేదు.
+	The fonts PlutarchPages writes with can't draw “{c}” ({code}), so it shows as ? in every PDF viewer. The text is saved.	PlutarchPages రాయడానికి ఉపయోగించే ఫాంట్‌లు “{c}” ({code})ను చూపలేవు, కాబట్టి అది ప్రతి PDF వ్యూయర్‌లో ?గా కనిపిస్తుంది. టెక్స్ట్ సేవ్ చేయబడింది.
+	This field's font can't draw “{c}” ({code}), so PlutarchPages shows ? in its place. The value is saved, and other PDF viewers redraw the field from it.	ఈ ఫీల్డ్ ఫాంట్ “{c}” ({code})ను చూపలేదు, కాబట్టి PlutarchPages దాని స్థానంలో ? చూపుతుంది. విలువ సేవ్ చేయబడింది, ఇతర PDF వ్యూయర్‌లు దాని నుండి ఫీల్డ్‌ను మళ్లీ గీస్తాయి.
