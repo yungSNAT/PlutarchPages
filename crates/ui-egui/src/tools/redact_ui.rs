@@ -470,7 +470,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
     crate::widgets::dialog_columns(ui, 780.0, |ui| {
         ui.vertical(|ui| {
             ui.set_width(380.0);
-            widgets::fitting_grid(ui, egui::Grid::new("redact-props").num_columns(2).spacing([12.0, 10.0]), |ui| {
+            widgets::fitting_grid(ui, (), egui::Grid::new(("redact-props", narrow)).num_columns(2).spacing([12.0, 10.0]), |ui| {
                 ui.label(tl!("Redacted area fill colour:"));
                 widgets::fitting_row(ui, |ui| {
                     let mut none = d.fill.is_none();
@@ -585,7 +585,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
             ui.set_width(340.0);
             ui.label(egui::RichText::new(tl!("Redaction mark appearance")).strong());
             ui.add_space(6.0);
-            widgets::fitting_grid(ui, egui::Grid::new("redact-mark").num_columns(2).spacing([12.0, 10.0]), |ui| {
+            widgets::fitting_grid(ui, (), egui::Grid::new("redact-mark").num_columns(2).spacing([12.0, 10.0]), |ui| {
                 ui.label(tl!("Outline colour:"));
                 if let Some(c) = crate::comments::swatch_grid(ui, Some(d.outline)) {
                     d.outline = c;

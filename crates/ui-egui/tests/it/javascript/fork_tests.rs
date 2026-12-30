@@ -316,6 +316,27 @@ fn a_resize_keeps_the_page_of_the_half_that_asks() {
     assert_ne!(h.state().views[1].zoom, zoom, "the resize zoomed the page");
 }
 
+/// The halves of a comparison stay on the same line through a resize whilst a script in one works.
+#[test]
+fn a_resize_keeps_the_halves_together_whilst_a_script_works() {
+    let (mut h, _, new) = compared(&[1200.0; 5]);
+    for view in &mut h.state_mut().views {
+        view.set_fit(Fit::Width);
+    }
+    h.run_steps(4);
+    let over = h.state().views[0].viewport_rect().center();
+    h.event(egui::Event::PointerMoved(over));
+    h.state_mut().views[0].go_to_page(2);
+    h.run_steps(20);
+    let tops = |h: &Harness<'static, PdfCraftApp>| [0, 1].map(|i| h.state().views[i].page_screen_rect(2).unwrap().top().round());
+    assert_eq!(tops(&h)[0], tops(&h)[1]);
+    ask_slowly(&mut h, new);
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(6);
+    assert!(h.query_by_label(ASKS).is_none(), "the script still works");
+    assert_eq!(tops(&h)[0], tops(&h)[1]);
+}
+
 /// With the new file of a comparison in both panes, each pane shows its own tab of it, in whatever
 /// order the tabs are: a question goes away with the page of the half it was asked from.
 #[test]

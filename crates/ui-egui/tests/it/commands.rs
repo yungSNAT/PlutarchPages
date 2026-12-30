@@ -885,23 +885,69 @@ fn dialogs_with_longer_words_fit_a_small_window() {
     assert!(wrong.is_empty(), "these dialogs scroll sideways:\n{}", wrong.join("\n"));
 }
 
-/// A row that was stacked for want of room is a row again once the window has it.
+/// Where everything on screen is.
+fn placed(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    h.query_all_by(|n| n.raw_bounds().is_some())
+        .map(|n| format!("{:?} {:?} {:?} {:.0?}", n.accesskit_node().role(), n.accesskit_node().label(), n.accesskit_node().value(), n.rect()))
+        .collect()
+}
+
+/// A dialog that is open whilst the window changes size ends up as it opens at that size: what was
+/// stacked goes back once there is room, and what did not need to be is not.
 #[test]
-fn a_stacked_row_goes_back_when_the_window_grows() {
-    let mut h = harness();
-    h.state_mut().set_option("language", "uk").unwrap();
-    let trim = |h: &Harness<'static, PdfCraftApp>| {
-        ["Trim marks", "Registration marks"].map(|name| h.get_by_label(pdfcraft_ui_egui::i18n::t(name)).rect().top())
-    };
-    let mut same_line = Vec::new();
-    for width in [1400.0, 480.0, 1400.0] {
-        h.set_size(egui::vec2(width, 900.0));
-        h.state_mut().execute("prepress.marks");
-        h.run_steps(8);
-        let [first, last] = trim(&h);
-        same_line.push(first == last);
+fn a_resized_dialog_looks_as_it_opens_at_that_size() {
+    let mut wrong = Vec::new();
+    for (command, lang) in [("redact.properties", "en"), ("redact.properties", "uk"), ("print.dialog", "ru"), ("prepress.marks", "uk")] {
+        let opened_at = |width: f32| {
+            let mut h = harness();
+            h.state_mut().set_option("language", lang).unwrap();
+            h.set_size(egui::vec2(width, 900.0));
+            assert!(h.state_mut().execute(command));
+            h.run_steps(8);
+            h
+        };
+        let mut h = opened_at(1400.0);
+        for width in [860.0, 480.0, 700.0, 1400.0] {
+            h.set_size(egui::vec2(width, 900.0));
+            h.run_steps(8);
+            let (resized, opened) = (placed(&h), placed(&opened_at(width)));
+            if let Some((is, should)) = resized.iter().zip(&opened).find(|(a, b)| a != b) {
+                wrong.push(format!("{command} in {lang}, resized to {width}: {is}, not {should}"));
+            }
+            assert_eq!(resized.len(), opened.len(), "{command} in {lang} at {width}");
+        }
     }
-    assert_eq!(same_line, [true, false, true]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A row that takes the place of a stacked one is drawn as usual if it fits, and so is the rest of
+/// the dialog once a row that was too wide has gone.
+#[test]
+fn what_replaces_a_stacked_row_is_not_stacked() {
+    use pdfcraft_ui_egui::PrintHandling;
+    let mut h = harness();
+    h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+    assert!(h.state_mut().execute("print.dialog"));
+    h.run_steps(8);
+    let opened = placed(&h);
+    h.state_mut().print_draft.set_handling(PrintHandling::Booklet);
+    h.run_steps(8);
+    assert_ne!(placed(&h), opened);
+    h.state_mut().print_draft.set_handling(PrintHandling::Size);
+    h.run_steps(8);
+    assert_eq!(placed(&h), opened, "back from Booklet");
+    // The row that adds a paper stacks the grid it is in, and the button keeps the keyboard.
+    h.get_by_label("Custom…").focus();
+    h.run_steps(2);
+    let button = h.ctx.memory(|m| m.focused()).expect("the button has the keyboard");
+    h.key_press(egui::Key::Space);
+    h.run_steps(8);
+    assert!(h.state().print_draft.custom_new.is_some());
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(button));
+    h.ctx.memory_mut(|m| m.surrender_focus(button));
+    h.state_mut().print_draft.custom_new = None;
+    h.run_steps(8);
+    assert_eq!(placed(&h), opened, "without the row that adds a paper");
 }
 
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a

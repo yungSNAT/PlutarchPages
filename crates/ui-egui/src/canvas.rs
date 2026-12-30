@@ -3373,7 +3373,11 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     view.viewport_h = avail.height();
     view.fit_zoom(info);
     #[cfg(not(target_arch = "wasm32"))]
-    let scripted = app.script_pending.as_ref().is_some_and(|p| p.started_from(view.view_key()));
+    let scripted = app.script_pending.as_ref().is_some_and(|p| {
+        // The halves of a comparison move together, and a script's half leads only once it asks.
+        let compared = app.compare.as_ref().is_some_and(|c| c.side_by_side && [c.old, c.new].contains(&view.id));
+        p.asks_from(view.view_key()) || !compared && p.started_from(view.view_key())
+    });
     #[cfg(target_arch = "wasm32")]
     let scripted = false;
     anchor_zoom_change(view, avail.size(), old, scripted);

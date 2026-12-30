@@ -86,7 +86,7 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                     }
                 }
             };
-            widgets::dialog_fit(ui, |ui, narrow| if narrow { ui.horizontal_wrapped(pills) } else { ui.horizontal(pills) });
+            widgets::dialog_fit(ui, (), |ui, narrow| if narrow { ui.horizontal_wrapped(pills) } else { ui.horizontal(pills) });
         });
     (changed, first_match_resp)
 }

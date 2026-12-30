@@ -225,7 +225,9 @@ pub(crate) fn body(
         // Settings.
         ui.vertical(|ui| {
             crate::widgets::dialog_width(ui, 470.0);
-            widgets::fitting_grid(ui, egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
+            // The row that adds a paper is wider than the rest.
+            let adding = d.custom_new.is_some();
+            widgets::fitting_grid(ui, adding, egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
                 // The browser's print dialog sets copies, two-sided printing and colour itself.
@@ -503,7 +505,7 @@ pub(crate) fn body(
                     }
                 }
             };
-            widgets::dialog_fit(ui, |ui, narrow| ui.horizontal_wrapped(|ui| tabs(ui, narrow)));
+            widgets::dialog_fit(ui, (), |ui, narrow| ui.horizontal_wrapped(|ui| tabs(ui, narrow)));
             ui.add_space(4.0);
             match d.handling {
                 Handling::Size => {

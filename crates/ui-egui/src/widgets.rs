@@ -60,56 +60,74 @@ pub fn dialog_fits(ctx: &egui::Context, width: f32) -> bool {
     dialog_room(ctx).x >= width
 }
 
-/// The key under which [`dialog_scroll`] tells the contents it draws whether they were too wide for
-/// the window last frame.
+/// The key under which [`dialog_scroll`] tells the contents it draws the frame, and whether they were
+/// too wide for the window when it last drew them.
 fn too_wide_id() -> egui::Id {
     egui::Id::unique("dialog-too-wide")
 }
 
 /// Draw part of a dialog as usual or, once that has made the dialog too wide for the window, in a
 /// narrower way: `draw` is told which. What was measured decides, as a width that is enough for the
-/// words of one language is not for those of another.
-pub fn dialog_fit<R>(ui: &mut egui::Ui, draw: impl FnOnce(&mut egui::Ui, bool) -> egui::InnerResponse<R>) -> egui::InnerResponse<R> {
-    /// The frame that last drew it, its width as usual, and whether it was drawn narrower.
-    type Last = (u64, f32, bool);
-    let id = ui.next_auto_id().with(("dialog-fit", crate::i18n::current().code()));
-    let frame = ui.ctx().cumulative_frame_nr();
-    let too_wide = ui.data(|d| d.get_temp(too_wide_id())).unwrap_or(false);
-    // Measured afresh when it has just come into view.
-    let last = ui.data(|d| d.get_temp::<Last>(id)).filter(|last| last.0 + 1 >= frame);
-    let narrow = last.filter(|&(_, width, narrow)| (narrow || too_wide) && ui.cursor().left() + width > ui.max_rect().right());
-    let shown = draw(ui, narrow.is_some());
-    let width = narrow.map_or(shown.response.rect.width(), |last| last.1);
-    ui.data_mut(|d| d.insert_temp::<Last>(id, (frame, width, narrow.is_some())));
+/// words of one language is not for those of another. `shows` is what else its width depends on: it
+/// is measured afresh when that changes, as when the window does.
+#[track_caller]
+pub fn dialog_fit<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    draw: impl FnOnce(&mut egui::Ui, bool) -> egui::InnerResponse<R>,
+) -> egui::InnerResponse<R> {
+    /// The frame that last drew it, the room the dialog had, its width, and whether it was drawn
+    /// narrower.
+    type Last = (u64, f32, f32, bool);
+    // Where it is called too: another part can take its place in the dialog.
+    let id = ui.next_auto_id().with((std::panic::Location::caller(), crate::i18n::current().code(), shows));
+    let (frame, room) = (ui.ctx().cumulative_frame_nr(), dialog_room(ui.ctx()).x);
+    let too_wide = ui.data(|d| d.get_temp(too_wide_id())) == Some((frame, true));
+    let last = ui.data(|d| d.get_temp::<Last>(id)).filter(|last| last.0 + 1 >= frame && last.1 == room);
+    let narrow = last.is_some_and(|(.., width, narrow)| narrow || too_wide && ui.cursor().left() + width > ui.max_rect().right());
+    let shown = draw(ui, narrow);
+    ui.data_mut(|d| d.insert_temp::<Last>(id, (frame, room, shown.response.rect.width(), narrow)));
     shown
 }
 
 /// A row of a dialog that puts each of its widgets on a line of its own when the window has no room
 /// for it.
+#[track_caller]
 pub fn fitting_row<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    dialog_fit(ui, |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
+    dialog_fit(ui, (), |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
 }
 
 /// A grid of a dialog that puts each label above its control when the window has no room for it.
-pub fn fitting_grid<R>(ui: &mut egui::Ui, grid: egui::Grid, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    dialog_fit(ui, |ui, narrow| if narrow { ui.vertical(contents) } else { grid.show(ui, contents) })
+/// `shows` is as in [`dialog_fit`].
+#[track_caller]
+pub fn fitting_grid<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    grid: egui::Grid,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    // As deep as the grid puts them, so that the widgets keep their ids and the keyboard.
+    dialog_fit(ui, shows, |ui, narrow| if narrow { ui.scope(|ui| ui.vertical(contents).inner) } else { grid.show(ui, contents) })
 }
 
 /// A grid of a dialog that wraps the text of its columns at `column` when the window has no room for
 /// it.
+#[track_caller]
 pub fn capped_grid<R>(ui: &mut egui::Ui, grid: egui::Grid, column: f32, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    dialog_fit(ui, |ui, narrow| if narrow { grid.max_col_width(column) } else { grid }.show(ui, contents))
+    dialog_fit(ui, (), |ui, narrow| if narrow { grid.max_col_width(column) } else { grid }.show(ui, contents))
 }
 
 /// Lay the columns of a dialog `width` wide out side by side, or one below the other in a window
 /// without room for them.
+#[track_caller]
 pub fn dialog_columns<R>(ui: &mut egui::Ui, width: f32, columns: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     let fits = dialog_fits(ui.ctx(), width);
-    dialog_fit(ui, |ui, narrow| if fits && !narrow { ui.horizontal_top(columns) } else { ui.vertical(columns) })
+    dialog_fit(ui, (), |ui, narrow| if fits && !narrow { ui.horizontal_top(columns) } else { ui.vertical(columns) })
 }
 
 /// [`fitting_row`] of a dialog `width` wide: in a window without room for that dialog, every row has
 /// each widget on a line of its own.
+#[track_caller]
 pub fn dialog_row<R>(ui: &mut egui::Ui, width: f32, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
     if dialog_fits(ui.ctx(), width) { fitting_row(ui, row) } else { ui.vertical(row) }
 }
@@ -131,6 +149,12 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
     // themselves, and keep their buttons in view.
     let fits = room + egui::Vec2::splat(2.0 * DIALOG_GAP + 0.5);
     let scrolls = [content_size.x > fits.x, content_size.y > fits.y];
+    let opened = remeasure || last.is_none_or(|last| last.0 + 1 < frame);
+    // How often it was drawn at this width of the window. A grid starts from the columns it had
+    // before, so what the contents measure counts from the second time.
+    let drawn_id = last_id.with("drawn");
+    let drawn = ui.data(|d| d.get_temp::<(f32, u8)>(drawn_id)).filter(|drawn| !opened && drawn.0 == room.x).map_or(0, |drawn| drawn.1);
+    let too_wide = scrolls[0] && drawn >= 2;
     let inner_margin = ui.spacing().scroll.bar_outer_margin;
     if scrolls.contains(&true) {
         // The thin bar is invisible until the pointer nears it, and nothing else would say that
@@ -145,15 +169,19 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
         .max_height(room.y)
         .min_scrolled_width(room.x)
         .min_scrolled_height(room.y);
-    if remeasure || last.is_none_or(|last| last.0 + 1 < frame) {
-        // Just opened: start at the top, not where it was left.
+    if opened {
+        // Start at the top, not where it was left.
         area = area.scroll_offset(egui::Vec2::ZERO);
     }
     let shown = area.show(ui, |ui| {
         ui.spacing_mut().scroll.bar_outer_margin = inner_margin;
-        ui.data_mut(|d| d.insert_temp(too_wide_id(), scrolls[0]));
+        ui.data_mut(|d| d.insert_temp(too_wide_id(), (frame, too_wide)));
         contents(ui)
     });
+    if shown.content_size.x > fits.x && !too_wide {
+        // Draw again, without showing this one, until its parts are measured and drawn narrower.
+        ui.ctx().request_discard("a dialog is too wide");
+    }
     let size = ui.min_rect().size();
     // Whether to scroll follows last frame's contents, and the modal is centred on the size it had
     // last frame: draw again until both have settled.
@@ -161,7 +189,10 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
     if last.is_none_or(|last| changed(shown.content_size, last.1) || changed(size, last.2)) {
         ui.ctx().request_repaint();
     }
-    ui.data_mut(|d| d.insert_temp::<Last>(last_id, (frame, shown.content_size, size)));
+    ui.data_mut(|d| {
+        d.insert_temp::<Last>(last_id, (frame, shown.content_size, size));
+        d.insert_temp(drawn_id, (room.x, (drawn + 1).min(2)));
+    });
     shown.inner
 }
 
@@ -175,14 +206,27 @@ pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut eg
 /// from the height it had last frame: one modal id that shows different contents would
 /// otherwise keep the height of the previous ones, since rows that fill the height offered to
 /// them take all of it (#5118). The width stays, and the contents stay visible (no hidden
-/// sizing frame), so the control channel can inspect a dialog the frame it opens.
+/// sizing frame), so the control channel can inspect a dialog the frame it opens. A window that
+/// changes width does the same, as rows that were stacked in a narrow one made the dialog taller.
 pub fn show_modal_sized<R>(ctx: &egui::Context, id: &str, remeasure: bool, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     let stored = egui::Id::unique(id);
-    if remeasure && let Some(mut state) = egui::AreaState::load(ctx, stored) {
+    let (width, width_id) = (ctx.content_rect().width(), stored.with("window-width"));
+    // Twice: the first time, contents that scrolled in the old window still have all the height of
+    // the new one to fill.
+    let left = match ctx.data(|d| d.get_temp::<(f32, u8)>(width_id)) {
+        Some((last, left)) if last == width => left,
+        Some(_) => 2,
+        None => 0,
+    };
+    ctx.data_mut(|d| d.insert_temp(width_id, (width, left.saturating_sub(1))));
+    let resized = left > 0;
+    if (remeasure || resized)
+        && let Some(mut state) = egui::AreaState::load(ctx, stored)
+    {
         state.size = state.size.map(|s| egui::vec2(s.x, 0.0));
         ctx.memory_mut(|m| m.areas_mut().set_state(egui::Modal::default_area(stored).layer(), state));
         // The card is centred on the height it ends with: draw once more at that height.
-        ctx.request_repaint();
+        if resized { ctx.request_discard("a dialog's window changed width") } else { ctx.request_repaint() }
     }
     modal(ctx, id).show(ctx, |ui| {
         begin_dialog(ui);

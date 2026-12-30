@@ -636,6 +636,9 @@ impl PdfCraftApp {
             theme::install_fonts_for(ctx, cjk);
             self.fonts_cjk = cjk;
             theme::apply(ctx, self.theme);
+            // Enough to measure a dialog that is too wide twice, then show it narrower.
+            const PASSES: std::num::NonZeroUsize = std::num::NonZeroUsize::new(3).unwrap();
+            ctx.options_mut(|o| o.max_passes = PASSES);
             self.styled = true;
         } else {
             self.fonts_ready = true;
