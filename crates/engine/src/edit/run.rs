@@ -1195,12 +1195,55 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
     Ok(())
 }
 
+fn ocr_batch_items(edits: &[Edit]) -> Option<Vec<(usize, &[crate::ocr::PlacedWord])>> {
+    if edits.len() <= 1 {
+        return None;
+    }
+    edits
+        .iter()
+        .map(|e| match e {
+            Edit::AddOcrText { page, words } => Some((*page, words.as_slice())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn apply_ocr_batch(
+    doc: &mut pdfcraft_cos::Document,
+    items: &[(usize, &[crate::ocr::PlacedWord])],
+    edits: &[Edit],
+    cx: &mut EditCtx,
+) -> Result<(), EditError> {
+    let mut pages = pdfcraft_model::pages(doc);
+    for (&(page, words), e) in items.iter().zip(edits) {
+        crate::ocr::layer::validate_words(words)?;
+        let Some(p) = pages.get_mut(page) else {
+            return Err(EditError::Edit(crate::ocr::layer::missing_page_error(page, words)));
+        };
+        crate::ocr::layer::add_text_validated_on_page(doc, p, words)?;
+        let updated = doc.get(p.obj);
+        for (k, v) in updated.as_dict().into_iter().flat_map(pdfcraft_cos::Dict::iter) {
+            p.dict.set(k.clone(), v.clone());
+        }
+        if let Some(js) = cx.js.as_mut() {
+            if js.refused.is_some() {
+                break;
+            }
+            js.refresh_after_batch_edit(doc, e);
+        }
+    }
+    Ok(())
+}
+
 /// Apply an edit batch while keeping reset deferral scoped to adjacent script writeback.
 fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx) -> Result<(), EditError> {
     // A form-script event runs on its own: in a batch, its scripts and those the batch's
     // value edits run afterwards (change, exit) would interleave, an exit running twice.
     if edits.iter().any(|e| matches!(e, Edit::XfaEvent { .. })) {
         return Err(EditError::Invalid("a form script event can't be part of a batch of edits".into()));
+    }
+    if let Some(items) = ocr_batch_items(edits) {
+        return apply_ocr_batch(doc, &items, edits, cx);
     }
     // Only contiguous resets immediately preceding script value writeback can
     // defer callbacks. Other edits may read calculated values during validation.
@@ -1403,5 +1446,112 @@ mod recolour_tests {
         af.set(b"XFA".to_vec(), pdfcraft_cos::Object::Int(0));
         xfa_cos.update_dict(root, |c| c.set(b"AcroForm".to_vec(), pdfcraft_cos::Object::Dict(af))).unwrap();
         assert!(run_edit(&mut xfa_cos, &Edit::SetFieldImage { name: "pic".into(), image: png }, &mut cx).is_err());
+    }
+
+    #[test]
+    fn ocr_batch_stamps_pages_preserves_resources_and_matches_errors() {
+        use super::{Edit, EditCtx, EditError, ocr_batch_items, run_batch};
+        use std::sync::Arc;
+
+        let word = |text: &str, y: f64| crate::ocr::PlacedWord {
+            text: text.into(),
+            origin: [10.0, y],
+            across: [60.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: None,
+            source: "test".into(),
+        };
+        let ocr_edit = |page: usize, text: &str, y: f64| Edit::AddOcrText { page, words: vec![word(text, y)] };
+        let set_info = Edit::SetInfo { key: "Title".into(), value: "T".into() };
+        assert!(ocr_batch_items(&[]).is_none());
+        assert!(ocr_batch_items(&[ocr_edit(0, "Only", 20.0)]).is_none());
+        assert!(ocr_batch_items(&[ocr_edit(0, "One", 20.0), set_info]).is_none());
+        assert_eq!(ocr_batch_items(&[ocr_edit(0, "A", 20.0), ocr_edit(1, "B", 20.0)]).map(|v| v.len()), Some(2));
+
+        let blank_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = crate::Session::new();
+        let id = s.open("latin.pdf", None, blank_pdf, None).unwrap();
+        s.apply(
+            id,
+            Edit::Batch {
+                label: "OCR".into(),
+                edits: vec![ocr_edit(0, "PageOne", 20.0), ocr_edit(1, "PageTwo", 20.0), ocr_edit(2, "PageThree", 20.0)],
+            },
+        )
+        .unwrap();
+        let texts = crate::tests::page_texts(&s, id);
+        assert!(texts[0].contains("PageOne"), "{texts:?}");
+        assert!(texts[1].contains("PageTwo"), "{texts:?}");
+        assert!(texts[2].contains("PageThree"), "{texts:?}");
+
+        let res_pdf = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+                .stream("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray >>", [255])
+                .build(),
+        );
+        let mut s2 = crate::Session::new();
+        let id2 = s2.open("unicode.pdf", None, res_pdf.clone(), None).unwrap();
+        s2.apply(
+            id2,
+            Edit::Batch {
+                label: "OCR".into(), edits: vec![ocr_edit(0, "日本語", 20.0), ocr_edit(0, "漢字", 40.0), ocr_edit(1, "東京", 20.0)]
+            },
+        )
+        .unwrap();
+        let texts2 = crate::tests::page_texts(&s2, id2);
+        assert!(texts2[0].contains("日本語") && texts2[0].contains("漢字"), "{texts2:?}");
+        assert!(texts2[1].contains("東京"), "{texts2:?}");
+        let doc2 = pdfcraft_cos::Document::open(s2.save_bytes(id2).unwrap()).unwrap();
+        let p0 = pdfcraft_model::page_at(&doc2, 0).unwrap();
+        let p0_res = doc2.resolve(p0.dict.get(b"Resources").unwrap());
+        let p0_res = p0_res.as_dict().unwrap();
+        assert!(doc2.resolve(p0_res.get(b"XObject").unwrap()).as_dict().unwrap().contains(b"Im0"));
+        let p0_fonts = doc2.resolve(p0_res.get(b"Font").unwrap());
+        let p0_fonts = p0_fonts.as_dict().unwrap();
+        assert!(p0_fonts.contains(b"F1") && p0_fonts.contains(b"PCOcr0") && p0_fonts.contains(b"PCOcr0x"));
+
+        let mut cos = pdfcraft_cos::Document::open(res_pdf.clone()).unwrap();
+        let mut cx = EditCtx::new(None, res_pdf.len() as u64);
+        assert!(matches!(
+            run_batch(&mut cos, &[ocr_edit(0, "Ok", 20.0), ocr_edit(9, "Miss", 20.0)], &mut cx),
+            Err(EditError::Edit(pdfcraft_edit::EditError::NoSuchPage(9)))
+        ));
+        let bad_non_latin = run_batch(&mut cos, &[ocr_edit(0, "Ok", 20.0), ocr_edit(9, "日本語", 20.0)], &mut cx).unwrap_err();
+        assert!(
+            matches!(bad_non_latin, EditError::Edit(pdfcraft_edit::EditError::Invalid(_)))
+                && bad_non_latin.to_string().contains("OCR page does not exist"),
+            "{bad_non_latin}"
+        );
+        let mut bad_word = word("日本語", 20.0);
+        bad_word.origin[0] = f64::NAN;
+        let bad_geom = run_batch(&mut cos, &[ocr_edit(0, "Ok", 20.0), Edit::AddOcrText { page: 9, words: vec![bad_word] }], &mut cx).unwrap_err();
+        assert!(bad_geom.to_string().contains("finite"), "{bad_geom}");
+
+        let mut cos_js = pdfcraft_cos::Document::open(res_pdf).unwrap();
+        cx.js = Some(crate::js::JsRunner::new(&cos_js, "ocr-js.pdf", false));
+        run_batch(&mut cos_js, &[ocr_edit(0, "Allowed", 20.0), ocr_edit(1, "Second", 20.0)], &mut cx).unwrap();
+        let mut refused_runner = crate::js::JsRunner::new(&cos_js, "ocr-refused.pdf", false);
+        refused_runner.refused = Some("budget".into());
+        cx.js = Some(refused_runner);
+        run_batch(&mut cos_js, &[ocr_edit(0, "First", 40.0), ocr_edit(1, "Skipped", 40.0)], &mut cx).unwrap();
+        let saved_js = Arc::new(pdfcraft_cos::write_full(&cos_js, &pdfcraft_cos::SaveOptions::default()).unwrap());
+        let mut s_js = crate::Session::new();
+        let id_js = s_js.open("js.pdf", None, saved_js, None).unwrap();
+        let js_texts = crate::tests::page_texts(&s_js, id_js);
+        assert!(js_texts[0].contains("Allowed") && js_texts[0].contains("First"), "{js_texts:?}");
+        assert!(js_texts[1].contains("Second") && !js_texts[1].contains("Skipped"), "{js_texts:?}");
     }
 }
