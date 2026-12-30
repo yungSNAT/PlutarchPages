@@ -47,3 +47,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Використовує LibreOffice (26.2.5 або новіший) для файлів Office і Chrome або Edge для HTML і вебсторінок, щоразу з новим приватним профілем. Локальний HTML відкривається без скриптів і мережі. PlutarchPages не ізолює ці програми: перетворюйте лише файли, яким довіряєте.
 	Web address (http or https)	Вебадреса (http або https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	Сторінка відкривається в новому приватному вікні встановленого Chrome або Edge і друкується в PDF. Відкривайте лише сторінки, яким довіряєте: загальнодоступна сторінка все одно може переспрямувати на адреси у вашій власній мережі або завантажити їх.
+	All releases are listed at {page}.	Усі випуски наведено на {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	Застосовано позначок вилучення: {n}. Екземпляри ({shared}) зображень або форм, використаних у кількох місцях, вилучено за позначками з усіх цих місць. Збережіть, щоб видалити вміст із файлу.
+	Check for updates when PlutarchPages starts	Перевіряти оновлення під час запуску PlutarchPages
+	Installing update…	Встановлення оновлення…
+	Line ending at the end	Закінчення лінії в кінці
+	Line ending at the start	Закінчення лінії на початку
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	Перевірки PlutarchPages не виявили проблем для {level}. Це не результат валідатора.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	Перевірки PlutarchPages більше не виявляють проблем для {level}. Це не результат валідатора. Збережіть, щоб залишити зміни.
+	Restart to Update	Перезапустити й оновити
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	На сторінках {pages} пропущено текст або зображення, бо документ перевищує обмеження експорту.
+	The update could not be installed: {reason}	Не вдалося встановити оновлення: {reason}
+	{app} updated to {version}.	Застосунок {app} оновлено до версії {version}.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} використовує версію, вибрану в програмі запуску, тому не оновлюється самостійно.
+@plural	then {n} more action|then {n} more actions	потім ще {n} дія|потім ще {n} дії|потім ще {n} дій
+@plural	{n} match|{n} matches	{n} збіг|{n} збіги|{n} збігів
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	Пропущено ще {n} повідомлення від сценаріїв форми.|Пропущено ще {n} повідомлення від сценаріїв форми.|Пропущено ще {n} повідомлень від сценаріїв форми.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} вставлена закладка вказує за останню сторінку цього документа й не має призначення.|{n} вставлені закладки вказують за останню сторінку цього документа й не мають призначення.|{n} вставлених закладок вказують за останню сторінку цього документа й не мають призначення.

@@ -47,3 +47,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Verwendet LibreOffice (26.2.5 oder neuer) für Office-Dateien sowie Chrome oder Edge für HTML-Dateien und Webseiten, jeweils mit einem frischen privaten Profil. Lokales HTML wird ohne Skripte und ohne Netzwerk geöffnet. PlutarchPages führt diese Programme nicht in einer Sandbox aus: Wandeln Sie nur Dateien um, denen Sie vertrauen.
 	Web address (http or https)	Webadresse (http oder https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	Die Seite wird in einem frischen, privaten Fenster Ihres installierten Chrome oder Edge geöffnet und als PDF gedruckt. Öffnen Sie nur Seiten, denen Sie vertrauen: Eine öffentliche Seite kann trotzdem auf Adressen in Ihrem eigenen Netzwerk umleiten oder sie laden.
+	All releases are listed at {page}.	Alle Releases findest du unter {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	{n} Schwärzungsmarkierungen angewendet. {shared} Vorkommen von mehrfach verwendeten Bildern oder Formularen wurden mit den Markierungen aller Stellen geschwärzt. Speichere, um den Inhalt aus der Datei zu entfernen.
+	Check for updates when PlutarchPages starts	Beim Start von PlutarchPages nach Updates suchen
+	Installing update…	Update wird installiert…
+	Line ending at the end	Linienende am Ende
+	Line ending at the start	Linienende am Anfang
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	Die Prüfungen von PlutarchPages haben keine Probleme für {level} gefunden. Dies ist kein Ergebnis eines Validators.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	Die Prüfungen von PlutarchPages finden jetzt keine Probleme mehr für {level}. Dies ist kein Ergebnis eines Validators. Speichere, um die Änderungen zu behalten.
+	Restart to Update	Zum Aktualisieren neu starten
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	Auf den Seiten {pages} wurden Text oder Bilder ausgelassen, weil das Dokument die Exportgrenzen überschreitet.
+	The update could not be installed: {reason}	Das Update konnte nicht installiert werden: {reason}
+	{app} updated to {version}.	{app} wurde auf {version} aktualisiert.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} richtet sich nach der im Launcher gewählten Version und aktualisiert sich daher nicht selbst.
+@plural	then {n} more action|then {n} more actions	dann {n} weitere Aktion|dann {n} weitere Aktionen
+@plural	{n} match|{n} matches	{n} Treffer|{n} Treffer
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	{n} weitere Meldung der Formularskripte wurde ausgelassen.|{n} weitere Meldungen der Formularskripte wurden ausgelassen.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} eingefügtes Lesezeichen verweist hinter die letzte Seite dieses Dokuments und hat kein Ziel.|{n} eingefügte Lesezeichen verweisen hinter die letzte Seite dieses Dokuments und haben kein Ziel.
