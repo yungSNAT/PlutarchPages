@@ -827,6 +827,167 @@ fn other_states_of_crowded_dialogs_fit_the_smallest_window() {
     }
 }
 
+/// Words longer than the English ones don't make a dialog scroll sideways either: each dialog that
+/// did so, in the 2 languages where it was worst, then the tabs and choices no command opens it on.
+/// The app's own fonts have all these scripts, so no language is skipped.
+#[test]
+fn dialogs_with_longer_words_fit_a_small_window() {
+    use pdfcraft_ui_egui::PrintHandling;
+    type Set = fn(&mut PdfCraftApp);
+    let worst = [
+        ("a11y.check", ["id", "es"]),
+        ("app.preferences", ["ru", "bg"]),
+        ("edit.background", ["uk", "fr"]),
+        ("edit.bates", ["uk", "fr"]),
+        ("edit.header_footer", ["uk", "fr"]),
+        ("edit.watermark", ["bg", "fr"]),
+        ("export.image", ["fr", "id"]),
+        ("export.text", ["fr", "id"]),
+        ("help.shortcuts", ["de", "uk"]),
+        ("ocr.enhance", ["fr", "es"]),
+        ("ocr.recognize", ["bg", "pl"]),
+        ("optimize.advanced", ["uk", "pl"]),
+        ("page.boxes", ["kk", "hu"]),
+        ("prepress.convert_colors", ["es", "ca"]),
+        ("prepress.marks", ["ru", "bg"]),
+        ("print.dialog", ["ru", "el"]),
+        ("redact.properties", ["bg", "ca"]),
+    ];
+    let states: [(&str, Set); 8] = [
+        ("app.preferences", |app| {
+            app.set_reading_colors(pdfcraft_render::ReadingColors::parse("custom", Some("#eeeeee"), Some("#182430"), None, None).unwrap())
+        }),
+        ("print.dialog", |app| app.print_draft.set_handling(PrintHandling::Poster)),
+        ("print.dialog", |app| (app.print_draft.handling, app.print_draft.custom_grid) = (PrintHandling::Multiple, false)),
+        ("print.dialog", |app| (app.print_draft.handling, app.print_draft.custom_grid) = (PrintHandling::Multiple, true)),
+        ("print.dialog", |app| app.print_draft.set_handling(PrintHandling::Booklet)),
+        ("print.dialog", |app| (app.print_draft.as_image, app.print_draft.custom_new) = (true, Some(Default::default()))),
+        ("edit.watermark", |app| (app.marks_draft.use_file, app.marks_draft.file) = (true, Some(("a.pdf".into(), b"%PDF".to_vec().into())))),
+        ("redact.properties", |app| (app.redact_prefs.use_overlay, app.redact_prefs.look.size) = (true, 12.0)),
+    ];
+    let opened = worst.iter().flat_map(|&(command, langs)| langs.map(|lang| (command, lang, (|_| {}) as Set)));
+    let set = states.iter().flat_map(|&(command, set)| ["ru", "uk"].map(|lang| (command, lang, set)));
+    let mut wrong = Vec::new();
+    for (command, lang, set) in opened.chain(set) {
+        let mut h = harness();
+        h.state_mut().set_option("language", lang).unwrap();
+        for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
+            h.set_size(size);
+            assert!(h.state_mut().execute(command));
+            set(h.state_mut());
+            h.run_steps(8);
+            let hidden = hidden_width(&h);
+            if hidden > 0.5 {
+                wrong.push(format!("{command} in {lang} at {size:?}: by {hidden}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "these dialogs scroll sideways:\n{}", wrong.join("\n"));
+}
+
+/// Where everything on screen is.
+fn placed(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    h.query_all_by(|n| n.raw_bounds().is_some())
+        .map(|n| format!("{:?} {:?} {:?} {:.0?}", n.accesskit_node().role(), n.accesskit_node().label(), n.accesskit_node().value(), n.rect()))
+        .collect()
+}
+
+/// Opens the dialog of `command` and waits for what it reads from this computer.
+fn open_settled(h: &mut Harness<'static, PdfCraftApp>, command: &str) {
+    assert!(h.state_mut().execute(command));
+    h.run_steps(8);
+    if command == "print.dialog" {
+        crate::support::wait_until(h, "the printers and papers", |app| !app.print_draft.printers_loading && !app.print_draft.papers_loading());
+        h.run_steps(8);
+    }
+}
+
+/// A dialog that is open whilst the window changes size ends up as it opens at that size: what was
+/// stacked goes back once there is room, and what did not need to be is not.
+#[test]
+fn a_resized_dialog_looks_as_it_opens_at_that_size() {
+    let mut wrong = Vec::new();
+    for (command, lang) in [("redact.properties", "en"), ("redact.properties", "uk"), ("print.dialog", "ru"), ("prepress.marks", "uk")] {
+        let opened_at = |width: f32| {
+            let mut h = harness();
+            h.state_mut().set_option("language", lang).unwrap();
+            h.set_size(egui::vec2(width, 900.0));
+            open_settled(&mut h, command);
+            h
+        };
+        let mut h = opened_at(1400.0);
+        for width in [860.0, 480.0, 700.0, 1400.0] {
+            h.set_size(egui::vec2(width, 900.0));
+            // Whilst the window is dragged only 1 frame may be drawn at each size: it is right too.
+            let card = |h: &Harness<'static, PdfCraftApp>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("dialog").with("card")));
+            h.step();
+            let first = (card(&h), hidden_width(&h) > 0.5);
+            h.run_steps(8);
+            if first != (card(&h), false) {
+                wrong.push(format!("{command} in {lang}, first drawn at {width}: {first:?}, not {:?}", card(&h)));
+            }
+            let (resized, opened) = (placed(&h), placed(&opened_at(width)));
+            if let Some((is, should)) = resized.iter().zip(&opened).find(|(a, b)| a != b) {
+                wrong.push(format!("{command} in {lang}, resized to {width}: {is}, not {should}"));
+            }
+            assert_eq!(resized.len(), opened.len(), "{command} in {lang} at {width}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A row that takes the place of a stacked one is drawn as usual if it fits, and so is the rest of
+/// the dialog once a row that was too wide has gone.
+#[test]
+fn what_replaces_a_stacked_row_is_not_stacked() {
+    use pdfcraft_ui_egui::PrintHandling;
+    // The first frame that is shown is right already.
+    let shown = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.step();
+        let first = placed(h);
+        h.run_steps(8);
+        assert_eq!(first, placed(h), "the first frame, and those after it");
+        first
+    };
+    // Without a printer a note is in the grid, as wide as the rest of it.
+    for no_printer in [false, true] {
+        let mut h = harness();
+        h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+        open_settled(&mut h, "print.dialog");
+        if no_printer {
+            h.state_mut().print_draft.printers.clear();
+            h.run_steps(8);
+            h.get_by_label_contains("No printers were found");
+        }
+        let opened = placed(&h);
+        h.state_mut().print_draft.set_handling(PrintHandling::Booklet);
+        assert_ne!(shown(&mut h), opened);
+        h.state_mut().print_draft.set_handling(PrintHandling::Size);
+        h.run_steps(8);
+        assert_eq!(placed(&h), opened, "back from Booklet, no printer: {no_printer}");
+        // The row that adds a paper stacks the grid it is in, and the button keeps the keyboard.
+        h.get_by_label("Custom…").focus();
+        h.run_steps(2);
+        let button = h.ctx.memory(|m| m.focused()).expect("the button has the keyboard");
+        h.key_press(egui::Key::Space);
+        h.run_steps(8);
+        assert!(h.state().print_draft.custom_new.is_some());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(button));
+        h.ctx.memory_mut(|m| m.surrender_focus(button));
+        h.state_mut().print_draft.custom_new = None;
+        assert_eq!(shown(&mut h), opened, "without the row that adds a paper, no printer: {no_printer}");
+        // So does the button that removes one.
+        let paper = h.state().print_draft.paper;
+        h.state_mut().print_draft.custom_new = Some(("Small".into(), "4".into(), "5".into()));
+        h.run_steps(4);
+        h.get_by_label("Add").click_accesskit();
+        h.run_steps(8);
+        h.get_by_label("Remove");
+        h.state_mut().print_draft.paper = paper;
+        assert_eq!(shown(&mut h), opened, "back from a paper that can be removed, no printer: {no_printer}");
+    }
+}
+
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
 /// laptop screen. What does not fit scrolls, but only up and down: a row that runs past the edge is
 /// hard to read.

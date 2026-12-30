@@ -53,7 +53,7 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
         .inner_margin(Margin::symmetric(2, 2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            ui.horizontal(|ui| {
+            let pills = |ui: &mut egui::Ui| {
                 for &(value, label, a11y_label) in options {
                     let is_active = *current == value;
                     let font = theme::medium(12.0);
@@ -85,7 +85,8 @@ pub fn segmented_pill_choice_a11y_query<T: PartialEq + Copy>(
                         changed = true;
                     }
                 }
-            });
+            };
+            widgets::dialog_fit(ui, (), |ui, narrow| if narrow { ui.horizontal_wrapped(pills) } else { ui.horizontal(pills) });
         });
     (changed, first_match_resp)
 }
@@ -654,7 +655,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
     });
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ctx.label_primary(ui, tl!("Animation effects"), t);
         ctx.pill_choice(
             ui,
@@ -681,7 +682,7 @@ fn card_general(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut 
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             let label = ctx.label_primary(ui, tl!("Recent files to keep"), t);
             ui.add(egui::DragValue::new(&mut app.recent_limit).range(0..=crate::RECENT_FILES_MAX)).labelled_by(label.id);
         });
@@ -848,7 +849,7 @@ fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
     ctx.label_secondary(ui, tl!("Only web (http, https) and email addresses open, and PdfCraft asks first, as for other links."), t);
     ui.add_space(6.0);
 
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ctx.label_primary(ui, tl!("Units"), t);
         ctx.pill_choice(
             ui,
@@ -1003,7 +1004,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens, ctx: &mut P
         );
         ctx.problem(ui, &bad_msg, t);
     }
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         let label = ctx.label_primary(ui, tl!("Language"), t);
         let (follow, selected, current, names) = {
             let drawable = |text: &str| picker_text_is_drawable(ui, text);
@@ -1095,7 +1096,7 @@ fn reading_colours_section(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens,
         let mut colors = if app.reading_colors.params.is_some() { app.reading_colors } else { pdfcraft_render::ReadingColors::BLACK_ON_WHITE };
         let mut changed = false;
         if let Some(params) = colors.params.as_mut() {
-            ui.horizontal(|ui| {
+            widgets::fitting_row(ui, |ui| {
                 let text = ctx.label_primary(ui, tl!("Text"), t);
                 changed |= ui.color_edit_button_srgb(&mut params.text).labelled_by(text.id).changed();
                 let background = ctx.label_primary(ui, tl!("Page background"), t);

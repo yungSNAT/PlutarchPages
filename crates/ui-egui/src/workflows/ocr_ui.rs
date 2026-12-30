@@ -291,7 +291,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         .show(ui, |ui| {
             group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
             group(ui, "Settings", &mut |ui| {
-                egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                widgets::fitting_grid(ui, (), egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]), |ui| {
                     let label = ui.label(tl!("Document language"));
                     let name = LANGUAGES.iter().find(|l| l.0 == d.language).map_or("English", |l| l.1);
                     let combo = craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {

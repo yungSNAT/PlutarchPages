@@ -86,30 +86,60 @@ fn answer_across_a_resize(h: &mut Harness<'static, PdfCraftApp>, view: usize, to
     wait_value(h, "greeting", "Ada Lovelace");
 }
 
+/// Continuous view in a window of `size`, with page 3's top (or bottom) edge at a share of the view's
+/// height.
+fn on_page_three(size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness();
+    add_pages(&mut h, &[400.0; 5]);
+    to_page_three(&mut h, size, top, bottom);
+    h
+}
+
+/// [`on_page_three`], for the first tab.
+fn to_page_three(h: &mut Harness<'static, PdfCraftApp>, size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) {
+    h.set_size(size);
+    h.state_mut().views[0].set_fit(Fit::Width);
+    h.state_mut().views[0].go_to_page(3);
+    h.run_steps(20);
+    let view = &mut h.state_mut().views[0];
+    let (page, area) = (view.page_screen_rect(3).unwrap().height(), view.viewport_rect().height());
+    let above = top.map_or_else(|| 1.0 - bottom.unwrap_or(0.0) * area / page, |top: f32| -top * area / page);
+    view.goto = Some((3, above));
+    h.run_steps(20);
+    assert_eq!(h.state().views[0].current, 3);
+}
+
 /// In continuous view a resize that would leave a neighbour showing more of itself than the page a
 /// question was asked on keeps that page current, so the question and what is typed stay.
 #[test]
 fn a_resize_keeps_the_page_a_question_was_asked_on() {
     let (narrow, wide) = (egui::vec2(700.0, 900.0), egui::vec2(1400.0, 900.0));
-    // Where the page's top (or bottom) edge is, as a share of the view's height.
     for (what, from, to, top, bottom) in [
         ("the page above grows", narrow, wide, Some(0.4), None),
         ("the page below comes into view", wide, narrow, None, Some(0.6)),
         ("the window gets shorter", wide, egui::vec2(1400.0, 500.0), Some(0.4), None),
     ] {
-        let mut h = harness();
-        add_pages(&mut h, &[400.0; 5]);
-        h.set_size(from);
-        h.state_mut().views[0].set_fit(Fit::Width);
-        h.state_mut().views[0].go_to_page(3);
-        h.run_steps(20);
-        let view = &mut h.state_mut().views[0];
-        let (page, area) = (view.page_screen_rect(3).unwrap().height(), view.viewport_rect().height());
-        let above = top.map_or_else(|| 1.0 - bottom.unwrap_or(0.0) * area / page, |top: f32| -top * area / page);
-        view.goto = Some((3, above));
-        h.run_steps(20);
-        assert_eq!(h.state().views[0].current, 3, "{what}");
-        answer_across_a_resize(&mut h, 0, to, what);
+        answer_across_a_resize(&mut on_page_three(from, top, bottom), 0, to, what);
+    }
+}
+
+/// A resize whilst the script still works, before its question shows, keeps the page too.
+#[test]
+fn a_resize_keeps_the_page_of_a_script_that_still_works() {
+    let (tall, short) = (egui::vec2(1400.0, 900.0), egui::vec2(1400.0, 500.0));
+    // The old file of a comparison, on its own tab, is shown alone too.
+    let (mut compared, _, _) = compared(&[400.0; 5]);
+    compared.get_by_role_and_label(egui::accesskit::Role::Tab, "form.pdf (edited)").click();
+    compared.run_steps(4);
+    to_page_three(&mut compared, tall, Some(0.4), None);
+    for (what, mut h) in [("a file", on_page_three(tall, Some(0.4), None)), ("the old file's tab", compared)] {
+        let id = h.state().views[0].id;
+        ask_slowly(&mut h, id);
+        h.set_size(short);
+        h.run_steps(6);
+        assert!(h.query_by_label(ASKS).is_none(), "{what}: the script still works");
+        assert_eq!(h.state().views[0].current, 3, "{what}: the page stays the current one");
+        wait_for(&mut h, "On page 3");
     }
 }
 
@@ -296,6 +326,27 @@ fn a_resize_keeps_the_page_of_the_half_that_asks() {
     let zoom = h.state().views[1].zoom;
     answer_across_a_resize(&mut h, 1, egui::vec2(1150.0, 900.0), "the new file");
     assert_ne!(h.state().views[1].zoom, zoom, "the resize zoomed the page");
+}
+
+/// The halves of a comparison stay on the same line through a resize whilst a script in one works.
+#[test]
+fn a_resize_keeps_the_halves_together_whilst_a_script_works() {
+    let (mut h, _, new) = compared(&[1200.0; 5]);
+    for view in &mut h.state_mut().views {
+        view.set_fit(Fit::Width);
+    }
+    h.run_steps(4);
+    let over = h.state().views[0].viewport_rect().center();
+    h.event(egui::Event::PointerMoved(over));
+    h.state_mut().views[0].go_to_page(2);
+    h.run_steps(20);
+    let tops = |h: &Harness<'static, PdfCraftApp>| [0, 1].map(|i| h.state().views[i].page_screen_rect(2).unwrap().top().round());
+    assert_eq!(tops(&h)[0], tops(&h)[1]);
+    ask_slowly(&mut h, new);
+    h.set_size(egui::vec2(1400.0, 600.0));
+    h.run_steps(6);
+    assert!(h.query_by_label(ASKS).is_none(), "the script still works");
+    assert_eq!(tops(&h)[0], tops(&h)[1]);
 }
 
 /// With the new file of a comparison in both panes, each pane shows its own tab of it, in whatever

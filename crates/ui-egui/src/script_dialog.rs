@@ -23,9 +23,13 @@ impl Pending {
     pub(crate) fn has_prompt(&self) -> bool {
         self.prompt.is_some()
     }
+    /// Whether the script was started from the view with key `view`.
+    pub(crate) fn started_from(&self, view: u64) -> bool {
+        self.view == view
+    }
     /// Whether this is a question asked from the view with key `view`, waiting for its answer.
     pub(crate) fn asks_from(&self, view: u64) -> bool {
-        self.has_prompt() && self.view == view
+        self.has_prompt() && self.started_from(view)
     }
 }
 

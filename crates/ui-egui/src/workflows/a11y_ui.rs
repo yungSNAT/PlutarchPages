@@ -91,17 +91,19 @@ pub(crate) fn options_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens)
         ui.add(widgets::checkbox(&mut o.create_report, tl!("Create accessibility report")));
     });
     group(ui, "Page Range", &mut |ui| {
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             widgets::radio_value(ui, &mut o.all_pages, true, tl!("All pages in document"));
-            let from = widgets::radio_value(ui, &mut o.all_pages, false, tl!("Pages from"));
-            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.from).range(1..=pages)).labelled_by(from.id);
-            let to = ui.label(tl!("to"));
-            ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.to).range(1..=pages)).labelled_by(to.id);
+            ui.horizontal(|ui| {
+                let from = widgets::radio_value(ui, &mut o.all_pages, false, tl!("Pages from"));
+                ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.from).range(1..=pages)).labelled_by(from.id);
+                let to = ui.label(tl!("to"));
+                ui.add_enabled(!o.all_pages, egui::DragValue::new(&mut o.to).range(1..=pages)).labelled_by(to.id);
+            });
         });
     });
     let on = o.rules.len();
     group(ui, &crate::i18n::fmt(tl!("Checking Options ({on} of 32 in all categories)"), &[("on", &on.to_string())]), &mut |ui| {
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             let label = ui.label(tl!("Category:"));
             craft_ui::ComboBox::from_id_salt("a11y-category")
                 .selected_text(tl!(o.category.label()))
@@ -126,7 +128,7 @@ pub(crate) fn options_body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens)
             }
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        widgets::fitting_row(ui, |ui| {
             if ui.button(tl!("Select All")).clicked() {
                 o.rules.extend(Rule::ALL.into_iter().filter(|r| r.category() == o.category));
             }

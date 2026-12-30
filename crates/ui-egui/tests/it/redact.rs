@@ -487,6 +487,16 @@ fn reverting_after_apply_redactions_saves_in_place_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The codes of a row sit on one line.
+#[test]
+fn redaction_codes_line_up() {
+    let mut h = harness();
+    assert!(h.state_mut().execute("redact.properties"));
+    h.run_steps(4);
+    let tops = ["(b)(1)(A)", "(b)(1)(B)", "(b)(2)", "(b)(3)(A)"].map(|code| h.get_by_label(code).rect().top());
+    assert_eq!(tops, [tops[0]; 4]);
+}
+
 #[test]
 fn redaction_codes_become_the_overlay_text() {
     let mut h = harness();

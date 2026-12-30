@@ -225,12 +225,14 @@ pub(crate) fn body(
         // Settings.
         ui.vertical(|ui| {
             crate::widgets::dialog_width(ui, 470.0);
-            egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            // The row that adds a paper is wider than the rest, and so is the button that removes one.
+            let custom = d.paper_is_custom();
+            widgets::fitting_grid(ui, (d.custom_new.is_some(), custom), egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
                 // The browser's print dialog sets copies, two-sided printing and colour itself.
                 let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
-                ui.horizontal(|ui| {
+                widgets::fitting_row(ui, |ui| {
                     printer_picker(ui, d).labelled_by(printer_caption.id);
                     let tip = if spool::HAS_PRINTER_PREFERENCES {
                         tl!("Opens the printer driver's preferences. They are saved for every print from this computer; the copies, two-sided, grayscale and paper chosen here still apply.")
@@ -278,7 +280,7 @@ pub(crate) fn body(
                 }
                 let copies_label = ui.label(tl!("Copies:"));
                 ui.add_enabled_ui(!browser, |ui| {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         ui.add(egui::DragValue::new(&mut d.copies).range(1..=999)).labelled_by(copies_label.id);
                         ui.add(widgets::checkbox(&mut d.collate, tl!("Collate")));
                         ui.add(widgets::checkbox(&mut d.grayscale, tl!("Print in grayscale")));
@@ -314,7 +316,7 @@ pub(crate) fn body(
                 // Room for the buttons beside it in a narrow window, where the list itself says that
                 // the papers are still being read.
                 let wide = crate::widgets::dialog_fits(ui.ctx(), 470.0);
-                ui.horizontal(|ui| {
+                widgets::fitting_row_of(ui, custom, |ui| {
                     // A standard size's name is translated; a custom paper keeps the name it was given.
                     let shown = if detecting && !wide {
                         tl!("Detecting…").to_string()
@@ -442,7 +444,7 @@ pub(crate) fn body(
             }
             ui.add_space(6.0);
             widgets::section_title(ui, tl!("Pages to Print"));
-            ui.horizontal(|ui| {
+            widgets::fitting_row(ui, |ui| {
                 widgets::radio_value(ui, &mut d.which, Which::All, tl!("All"));
                 widgets::radio_value(ui, &mut d.which, Which::Current, tl!("Current page"));
                 let pages = widgets::radio_value(ui, &mut d.which, Which::Range, tl!("Pages"));
@@ -470,7 +472,7 @@ pub(crate) fn body(
                 let label = format!("{} ({})", tl!("Selected pages"), d.selected.len());
                 widgets::radio_value(ui, &mut d.which, Which::Selected, label);
             }
-            ui.horizontal(|ui| {
+            widgets::fitting_row(ui, |ui| {
                 ui.label(tl!("More options:"));
                 combo(
                     ui,
@@ -484,7 +486,7 @@ pub(crate) fn body(
             });
             ui.add_space(6.0);
             widgets::section_title(ui, tl!("Page Sizing & Handling"));
-            ui.horizontal_wrapped(|ui| {
+            let mut tabs = |ui: &mut egui::Ui, narrow: bool| {
                 for (h, label) in [
                     (Handling::Size, tl!("Size")),
                     (Handling::Poster, tl!("Poster")),
@@ -492,22 +494,27 @@ pub(crate) fn body(
                     (Handling::Booklet, tl!("Booklet")),
                     (Handling::Label, tl!("Label")),
                 ] {
+                    // A disabled tab needs a `Ui` of its own, which never wraps.
+                    if narrow && ui.available_size_before_wrap().x < widgets::mode_tab_width(ui, label) {
+                        ui.end_row();
+                    }
                     // A selected area prints only with Size.
                     let offered = d.which != Which::Area || h == Handling::Size;
                     if ui.add_enabled_ui(offered, |ui| widgets::mode_tab(ui, label, d.handling == h)).inner.clicked() {
                         d.set_handling(h);
                     }
                 }
-            });
+            };
+            widgets::dialog_fit(ui, (), |ui, narrow| ui.horizontal_wrapped(|ui| tabs(ui, narrow)));
             ui.add_space(4.0);
             match d.handling {
                 Handling::Size => {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         widgets::radio_value(ui, &mut d.size, SizeMode::Fit, tl!("Fit"));
                         widgets::radio_value(ui, &mut d.size, SizeMode::Actual, tl!("Actual size"));
                         widgets::radio_value(ui, &mut d.size, SizeMode::Shrink, tl!("Shrink oversized pages"));
                     });
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         let custom = matches!(d.size, SizeMode::Custom(_));
                         if ui.add(widgets::radio(custom, tl!("Custom scale:"))).clicked() {
                             d.size = SizeMode::Custom(d.custom_scale);
@@ -525,7 +532,7 @@ pub(crate) fn body(
                     );
                 }
                 Handling::Poster => {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         let scale_label = ui.label(tl!("Tile scale:"));
                         ui.add(egui::DragValue::new(&mut d.poster_scale).range(10.0..=1000.0).suffix(" %")).labelled_by(scale_label.id);
                         let overlap_label = ui.label(tl!("Overlap:"));
@@ -551,7 +558,7 @@ pub(crate) fn body(
                             150.0,
                         );
                     };
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         ui.label(tl!("Pages per sheet:"));
                         // `None` is Custom: columns by rows, typed in.
                         let mut per_sheet = (!d.custom_grid).then_some(d.per_sheet);
@@ -576,9 +583,9 @@ pub(crate) fn body(
                     });
                     if d.custom_grid {
                         // The grid's fields take the room the page order had.
-                        ui.horizontal(|ui| page_order(ui, &mut d.order));
+                        widgets::fitting_row(ui, |ui| page_order(ui, &mut d.order));
                     }
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         ui.add(widgets::checkbox(&mut d.border, tl!("Print page border")));
                         ui.add(widgets::checkbox(&mut d.auto_rotate, tl!("Auto-rotate pages")));
                     });
@@ -589,7 +596,7 @@ pub(crate) fn body(
                     }
                 }
                 Handling::Booklet => {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         ui.label(tl!("Booklet subset:"));
                         combo(
                             ui,
@@ -613,7 +620,7 @@ pub(crate) fn body(
                 }
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            widgets::fitting_row(ui, |ui| {
                 ui.label(tl!("Orientation:"));
                 widgets::radio_value(ui, &mut d.orientation, Orientation::Auto, tl!("Auto portrait/landscape"));
                 widgets::radio_value(ui, &mut d.orientation, Orientation::Portrait, tl!("Portrait"));
@@ -640,7 +647,7 @@ pub(crate) fn body(
                 .id_salt("print-advanced")
                 .default_open(d.as_image)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         ui.add(widgets::checkbox(&mut d.as_image, tl!("Print as image")));
                         ui.add_enabled_ui(d.as_image, |ui| {
                             ui.label(tl!("Resolution:"));
@@ -793,7 +800,7 @@ fn custom_paper_row(ui: &mut egui::Ui, d: &mut PrintDraft, t: &Tokens) {
         _ => None,
     };
     let (mut add, mut cancel) = (false, false);
-    ui.horizontal(|ui| {
+    widgets::fitting_row(ui, |ui| {
         ui.add(egui::TextEdit::singleline(name).hint_text(tl!("Name")).desired_width(110.0)).accessible_name(tl!("Name"));
         ui.add(egui::TextEdit::singleline(width).hint_text(tl!("Width")).desired_width(52.0)).accessible_name(tl!("Width"));
         ui.label("×");

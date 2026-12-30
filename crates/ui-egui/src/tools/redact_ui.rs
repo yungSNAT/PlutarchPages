@@ -470,9 +470,9 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
     crate::widgets::dialog_columns(ui, 780.0, |ui| {
         ui.vertical(|ui| {
             ui.set_width(380.0);
-            egui::Grid::new("redact-props").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            widgets::fitting_grid(ui, (), egui::Grid::new(("redact-props", narrow)).num_columns(2).spacing([12.0, 10.0]), |ui| {
                 ui.label(tl!("Redacted area fill colour:"));
-                ui.horizontal(|ui| {
+                widgets::fitting_row(ui, |ui| {
                     let mut none = d.fill.is_none();
                     if ui.add(widgets::checkbox(&mut none, tl!("No colour"))).changed() {
                         d.fill = if none { None } else { Some([0.0, 0.0, 0.0]) };
@@ -517,10 +517,10 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                 for row in d.code_set.codes.chunks(if narrow { 3 } else { 4 }) {
                     ui.label("");
                     ui.add_enabled_ui(codes_on, |ui| {
-                        ui.horizontal(|ui| {
+                        widgets::fitting_row(ui, |ui| {
                             for &code in row {
                                 let mut picked = d.codes.contains(&code);
-                                if ui.add_sized([62.0, 18.0], widgets::checkbox(&mut picked, code)).changed() {
+                                if ui.add_sized([62.0, ui.spacing().interact_size.y], widgets::checkbox(&mut picked, code)).changed() {
                                     d.codes.retain(|c| *c != code);
                                     if picked {
                                         d.codes.push(code);
@@ -570,7 +570,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
                 ui.end_row();
                 ui.label(tl!("Text alignment:"));
                 ui.add_enabled_ui(on, |ui| {
-                    ui.horizontal(|ui| {
+                    widgets::fitting_row(ui, |ui| {
                         for (a, label) in [(0u8, tl!("Left")), (1, tl!("Center")), (2, tl!("Right"))] {
                             widgets::radio_value(ui, &mut look.align, a, label);
                         }
@@ -585,7 +585,7 @@ pub(crate) fn props_body(ui: &mut egui::Ui, d: &mut RedactPrefs, _t: &Tokens) ->
             ui.set_width(340.0);
             ui.label(egui::RichText::new(tl!("Redaction mark appearance")).strong());
             ui.add_space(6.0);
-            egui::Grid::new("redact-mark").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            widgets::fitting_grid(ui, (), egui::Grid::new("redact-mark").num_columns(2).spacing([12.0, 10.0]), |ui| {
                 ui.label(tl!("Outline colour:"));
                 if let Some(c) = crate::comments::swatch_grid(ui, Some(d.outline)) {
                     d.outline = c;
