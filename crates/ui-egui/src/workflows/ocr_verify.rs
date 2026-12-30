@@ -369,7 +369,7 @@ impl OcrVerify {
 
     /// Whether the screen holds a run or a reading not yet accepted or rejected (a failed run
     /// that read nothing holds none).
-    fn has_reading(&self) -> bool {
+    pub(super) fn has_reading(&self) -> bool {
         !(self.phase == Phase::Idle || (self.phase == Phase::RecoverableError && self.pages.is_empty()))
     }
 
@@ -2108,8 +2108,12 @@ pub(crate) fn with_state(app: &mut PdfCraftApp, f: impl FnOnce(&mut OcrVerify, &
 
 /// Apply what the frame's controls asked for. The guards live in the [`OcrVerify`] methods:
 /// outside ReviewReady, Accept/Reject/Re-OCR and edits are ignored, not acted on.
-fn apply(app: &mut PdfCraftApp, n: Intents) {
+fn apply(app: &mut PdfCraftApp, mut n: Intents) {
     with_state(app, |v, app| {
+        // What is typed in the correction field is on the screen: accepting takes it, Enter or not.
+        if (n.accept || n.accept_page) && v.correction_edited && n.correct.is_none() {
+            n.correct = Some(v.correction.clone());
+        }
         if n.exit {
             v.open = false;
         }
@@ -2262,6 +2266,10 @@ fn save_editable(v: &mut OcrVerify, app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, 
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        // The dialog for this same review is still on the screen, and holds what it will write.
+        if v.pending_save.strong_count() > 0 {
+            return;
+        }
         let dialog = rfd::AsyncFileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(&name);
         v.pending_save = Arc::downgrade(&bytes);
         app.ask_one(crate::pickers::Ask::Save(dialog), None, move |app, picked: std::path::PathBuf| {
@@ -2935,6 +2943,53 @@ mod tests {
         app.process_picked();
         assert!(!target.exists());
         assert_eq!(app.ocr_verify.text_of((0, 0)), Some("third"));
+    }
+
+    #[test]
+    fn accepting_twice_asks_for_one_file_and_writes_it() {
+        let (mut app, _, target) = editable_pick("twice");
+        with_state(&mut app, do_accept);
+        with_state(&mut app, do_accept);
+        app.process_picked();
+        assert!(target.is_file(), "{:?}", app.toast);
+        std::fs::remove_file(target).expect("clean up");
+        assert_eq!(app.ocr_verify.phase, Phase::Idle);
+        assert!(!app.pickers.pending(), "no second dialog");
+    }
+
+    #[test]
+    fn accepting_takes_what_is_typed_in_the_correction_field() {
+        for page_only in [false, true] {
+            let (mut app, _) = app_review(vec![vec![word("read", Some(40.0))]]);
+            app.ocr_verify.select((0, 0));
+            app.ocr_verify.correction = "typed".into();
+            app.ocr_verify.correction_edited = true;
+            app.ocr_draft.output_mode = OutputMode::EditableText;
+            app.pick_override = Some(Vec::new());
+            apply(&mut app, Intents { accept: !page_only, accept_page: page_only, ..Default::default() });
+            assert_eq!(app.ocr_verify.text_of((0, 0)), Some("typed"), "only the page: {page_only}");
+            assert!(!app.ocr_verify.correction_edited);
+        }
+    }
+
+    #[test]
+    fn a_run_from_the_dialog_keeps_an_unfinished_review() {
+        let (mut app, _) = app_review(vec![vec![word("read", Some(40.0))]]);
+        assert!(app.ocr_verify.correct((0, 0), "corrected"));
+        app.ocr_draft.output_mode = OutputMode::EditableText;
+        app.start_ocr();
+        assert!(app.ocr_run.is_none());
+        assert!(app.ocr_verify.open, "the review comes forward");
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("corrected"));
+        assert_eq!(toast(&mut app), tl!("Review the recognition, then Accept to write the editable document"));
+        // The same from another document, which names the reason.
+        let other = Session::new().create_blank(612.0, 792.0, 1).expect("fixture").to_vec();
+        app.open_bytes("other.pdf", None, other).expect("fixture");
+        app.ocr_verify.open = false;
+        app.start_ocr();
+        assert!(app.ocr_run.is_none() && app.ocr_verify.open);
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("corrected"));
+        assert_eq!(toast(&mut app), tl!("Accept or reject the OCR review of the other document before running OCR here"));
     }
 
     #[test]
