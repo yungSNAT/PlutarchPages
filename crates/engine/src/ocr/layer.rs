@@ -30,19 +30,32 @@ pub(crate) fn validate_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>
     Ok(count)
 }
 
-pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) -> Result<(), EditError> {
-    validate_words(words)?;
-    // Keep the existing Latin layout, including Helvetica's proportional advance widths.
-    if words.iter().all(|w| {
+fn is_latin(words: &[PlacedWord]) -> bool {
+    words.iter().all(|w| {
         w.text
             .chars()
             .all(|c| matches!(c, '\u{20}'..='\u{7e}' | '\u{a0}'..='\u{ff}' | '€' | '‚' | '„' | '…' | '‘' | '’' | '“' | '”' | '•' | '–' | '—' | '™'))
-    }) {
-        pdfcraft_edit::stamp(doc, page, "OCR", pdfcraft_ocr::text_layer(words, &pdfcraft_fonts::TextPlan::default()))?;
+    })
+}
+
+pub(crate) fn missing_page_error(page: usize, words: &[PlacedWord]) -> EditError {
+    if is_latin(words) { EditError::NoSuchPage(page) } else { EditError::Invalid("OCR page does not exist".into()) }
+}
+
+pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) -> Result<(), EditError> {
+    validate_words(words)?;
+    let p = pdfcraft_model::page_at(doc, page).ok_or_else(|| missing_page_error(page, words))?;
+    add_text_validated_on_page(doc, &p, words)
+}
+
+/// Caller must validate `words` with [`validate_words`] first.
+pub(crate) fn add_text_validated_on_page(doc: &mut Document, page: &pdfcraft_model::Page, words: &[PlacedWord]) -> Result<(), EditError> {
+    // Keep the existing Latin layout, including Helvetica's proportional advance widths.
+    if is_latin(words) {
+        pdfcraft_edit::stamp_page(doc, page, "OCR", pdfcraft_ocr::text_layer(words, &pdfcraft_fonts::TextPlan::default()))?;
         return Ok(());
     }
-    let p = pdfcraft_model::page_at(doc, page).ok_or_else(|| EditError::Invalid("OCR page does not exist".into()))?;
-    let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let chars: Vec<char> = words.iter().flat_map(|w| w.text.chars()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
     // Match the extractor's em box (-200..800). Baselines below are offset by 0.2 em,
@@ -95,7 +108,9 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
         names.push(name);
     }
     res.set(b"Font".to_vec(), Object::Dict(fonts));
-    doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
+    // `stamp_page` writes `/Resources` from `page.dict`, so hand it the updated dictionary.
+    let mut updated = page.clone();
+    updated.dict.set(b"Resources".to_vec(), Object::Dict(res));
     // `3 Tr` and the font are graphics state, which `ET` doesn't reset: like
     // `pdfcraft_ocr::text_layer` (#3029), the text is drawn inside `q … Q` so the invisible
     // rendering mode cannot leak into later content streams on the page.
@@ -140,7 +155,7 @@ pub(crate) fn add_text(doc: &mut Document, page: usize, words: &[PlacedWord]) ->
         }
     }
     content.push_str("ET\nQ\nEMC\n");
-    pdfcraft_edit::stamp(doc, page, "OCR", content.into_bytes())?;
+    pdfcraft_edit::stamp_page(doc, &updated, "OCR", content.into_bytes())?;
     Ok(())
 }
 

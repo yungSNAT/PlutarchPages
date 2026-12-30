@@ -16,6 +16,8 @@ pub(crate) const FIELD_TEXT_INSET: f32 = FIELD_MARGIN.left as f32;
 const FIELD_MIN_HEIGHT: f32 = 30.0;
 /// Padding at each side of every modal.
 const DIALOG_PAD_X: i8 = 20;
+/// Where the bar of a dialog that scrolls is: in the padding beside the contents.
+const DIALOG_BAR_MARGIN: f32 = -12.0;
 /// Least room between a modal and each edge of the window.
 const DIALOG_GAP: f32 = 8.0;
 
@@ -174,11 +176,12 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
     let drawn = ui.data(|d| d.get_temp::<(f32, u8)>(drawn_id)).filter(|drawn| !opened && drawn.0 == room.x).map_or(0, |drawn| drawn.1);
     let too_wide = scrolls[0] && drawn >= 2;
     let inner_margin = ui.spacing().scroll.bar_outer_margin;
+    // The thin bar is invisible until the pointer nears it, and nothing else would say that there
+    // is more below, here or in a list or settings that scroll inside the dialog.
+    ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
     if scrolls.contains(&true) {
-        // The thin bar is invisible until the pointer nears it, and nothing else would say that
-        // there is more below. It sits in the card's padding, clear of the controls.
-        ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
-        ui.spacing_mut().scroll.bar_outer_margin = -12.0;
+        // It sits in the card's padding, clear of the controls.
+        ui.spacing_mut().scroll.bar_outer_margin = DIALOG_BAR_MARGIN;
     }
     // As large as the window allows, not as the modal was last frame: the window may have grown.
     let mut area = egui::ScrollArea::new(scrolls)
@@ -265,6 +268,34 @@ pub fn group_labelled_by(ui: &egui::Ui, label: egui::Id) {
         node.set_role(egui::accesskit::Role::Group);
         node.push_labelled_by(label.accesskit_id());
     });
+}
+
+/// A scroll area as wide as its dialog.
+pub trait DialogArea {
+    /// Show it with its bar in the card's padding, clear of the controls.
+    fn show_beside<R>(self, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R;
+}
+
+impl DialogArea for egui::ScrollArea {
+    fn show_beside<R>(self, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let margin = std::mem::replace(&mut ui.spacing_mut().scroll.bar_outer_margin, DIALOG_BAR_MARGIN);
+        let shown = self.show(ui, |ui| {
+            ui.spacing_mut().scroll.bar_outer_margin = margin;
+            contents(ui)
+        });
+        ui.spacing_mut().scroll.bar_outer_margin = margin;
+        shown.inner
+    }
+}
+
+/// `area` beside its bar, at most `height` high, and less when the window has no room for that, what is
+/// above it and a row of buttons below: the dialog would scroll as well, with 2 bars side by side.
+pub fn dialog_list<R>(ui: &mut egui::Ui, area: egui::ScrollArea, height: f32, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    /// The space above the buttons and the buttons.
+    const BELOW: f32 = 52.0;
+    let above = ui.cursor().top() - ui.min_rect().top();
+    let height = (dialog_room(ui.ctx()).y - above - BELOW).clamp(40.0, height);
+    area.max_height(height).min_scrolled_height(height).show_beside(ui, contents)
 }
 
 /// Outlined controls at a shared 30-point height, with a focus stroke and 4-point corners.
@@ -970,49 +1001,67 @@ mod tests {
     use super::*;
     use egui::Pos2;
 
-    /// Draw the dialog `id` at 480 by 520 until its bar has faded in. Returns whether it scrolls,
-    /// whether it asked to be drawn again after the first frame, and its card and bar.
-    fn draw_dialog(ctx: &egui::Context, id: &str, contents: egui::Vec2) -> (bool, bool, Rect, Option<Rect>) {
-        let (mut scrolls, mut again, mut card, mut bar) = (false, false, Rect::NOTHING, None);
+    /// Draw the dialog `id` at 480 by 520 until its bar has faded in. Returns whether it asked to be
+    /// drawn again after the first frame, its card and its bar, if it scrolls.
+    fn draw_dialog(ctx: &egui::Context, id: &str, contents: impl Fn(&mut egui::Ui)) -> (bool, Rect, Option<Rect>) {
+        let (mut again, mut card, mut bar) = (false, Rect::NOTHING, None);
         for frame in 0..30 {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 520.0)));
             let output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
-                card = show_modal(ui.ctx(), id, |ui| {
-                    // Only a dialog that scrolls keeps its bar in sight.
-                    scrolls = ui.spacing().scroll.dormant_handle_opacity > 0.0;
-                    ui.allocate_exact_size(contents, Sense::hover());
-                })
-                .response
-                .rect;
+                card = show_modal(ui.ctx(), id, &contents).response.rect;
             });
             if frame == 0 {
                 again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
             }
             bar = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Rect(bar) if bar.rect.width() < 10.0 && bar.rect.height() > 100.0 => Some(bar.rect),
+                egui::Shape::Rect(bar) if bar.fill.a() > 0 && bar.rect.size().min_elem() < 10.0 && bar.rect.size().max_elem() > 100.0 => {
+                    Some(bar.rect)
+                }
                 _ => None,
             });
             output.drop_without_applying_deltas();
         }
-        (scrolls, again, card, bar)
+        (again, card, bar)
     }
 
     #[test]
     fn a_dialog_scrolls_only_what_the_window_has_no_room_for() {
         let ctx = egui::Context::default();
+        let sized = |x, y| move |ui: &mut egui::Ui| drop(ui.allocate_exact_size(vec2(x, y), Sense::hover()));
         // The window less the padding, 20 at each side and 16 above and below, and half a point.
-        let (scrolls, _, card, bar) = draw_dialog(&ctx, "fits", vec2(440.5, 488.5));
-        assert!(!scrolls && bar.is_none());
+        let (_, card, bar) = draw_dialog(&ctx, "fits", sized(440.5, 488.5));
+        assert_eq!(bar, None);
         assert_eq!(card.size(), vec2(482.5, 522.5), "the padding and a border of 1 point are around the contents");
-        assert!(draw_dialog(&ctx, "wide", vec2(441.0, 10.0)).0);
+        assert!(draw_dialog(&ctx, "wide", sized(441.0, 10.0)).2.is_some());
 
-        let (scrolls, _, card, bar) = draw_dialog(&ctx, "tall", vec2(200.0, 600.0));
+        let (_, card, bar) = draw_dialog(&ctx, "tall", sized(200.0, 600.0));
         let bar = bar.expect("a bar that shows");
-        assert!(scrolls && bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "the bar is in the padding: {bar:?} in {card:?}");
-        assert!(!draw_dialog(&ctx, "tall", vec2(200.0, 600.0)).1, "nothing changed");
+        assert!(bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "the bar is in the padding: {bar:?} in {card:?}");
+        assert!(!draw_dialog(&ctx, "tall", sized(200.0, 600.0)).0, "nothing changed");
         // As much of it shows as before, and only the next frame knows that all of it now fits.
-        let (scrolls, again, ..) = draw_dialog(&ctx, "tall", vec2(200.0, 480.0));
-        assert!(!scrolls && again);
+        let (again, _, bar) = draw_dialog(&ctx, "tall", sized(200.0, 480.0));
+        assert!(bar.is_none() && again);
+    }
+
+    /// The settings of Print and the list of keyboard shortcuts scroll inside their dialog, which
+    /// itself fits: their bar shows too, as more is below.
+    #[test]
+    fn what_scrolls_inside_a_dialog_shows_that_there_is_more() {
+        let list = |height| {
+            move |ui: &mut egui::Ui| {
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.allocate_exact_size(vec2(200.0, height), Sense::hover()));
+            }
+        };
+        let ctx = egui::Context::default();
+        assert!(draw_dialog(&ctx, "more below", list(300.0)).2.is_some());
+        assert_eq!(draw_dialog(&ctx, "all of it", list(150.0)).2, None);
+
+        // A list as wide as its dialog has its bar in the padding.
+        let (_, card, bar) = draw_dialog(&ctx, "a list", |ui| {
+            dialog_list(ui, egui::ScrollArea::vertical(), 460.0, |ui| ui.allocate_exact_size(vec2(200.0, 900.0), Sense::hover()));
+        });
+        let bar = bar.expect("a bar that shows");
+        assert!(bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "{bar:?} in {card:?}");
     }
 
     #[test]
