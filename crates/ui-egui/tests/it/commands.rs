@@ -941,38 +941,51 @@ fn a_resized_dialog_looks_as_it_opens_at_that_size() {
 #[test]
 fn what_replaces_a_stacked_row_is_not_stacked() {
     use pdfcraft_ui_egui::PrintHandling;
-    let mut h = harness();
-    h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
-    open_settled(&mut h, "print.dialog");
-    let opened = placed(&h);
-    h.state_mut().print_draft.set_handling(PrintHandling::Booklet);
-    h.run_steps(8);
-    assert_ne!(placed(&h), opened);
-    h.state_mut().print_draft.set_handling(PrintHandling::Size);
-    h.run_steps(8);
-    assert_eq!(placed(&h), opened, "back from Booklet");
-    // The row that adds a paper stacks the grid it is in, and the button keeps the keyboard.
-    h.get_by_label("Custom…").focus();
-    h.run_steps(2);
-    let button = h.ctx.memory(|m| m.focused()).expect("the button has the keyboard");
-    h.key_press(egui::Key::Space);
-    h.run_steps(8);
-    assert!(h.state().print_draft.custom_new.is_some());
-    assert_eq!(h.ctx.memory(|m| m.focused()), Some(button));
-    h.ctx.memory_mut(|m| m.surrender_focus(button));
-    h.state_mut().print_draft.custom_new = None;
-    h.run_steps(8);
-    assert_eq!(placed(&h), opened, "without the row that adds a paper");
-    // So does the button that removes one.
-    let paper = h.state().print_draft.paper;
-    h.state_mut().print_draft.custom_new = Some(("Small".into(), "4".into(), "5".into()));
-    h.run_steps(4);
-    h.get_by_label("Add").click_accesskit();
-    h.run_steps(8);
-    h.get_by_label("Remove");
-    h.state_mut().print_draft.paper = paper;
-    h.run_steps(8);
-    assert_eq!(placed(&h), opened, "back from a paper that can be removed");
+    // The first frame that is shown is right already.
+    let shown = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.step();
+        let first = placed(h);
+        h.run_steps(8);
+        assert_eq!(first, placed(h), "the first frame, and those after it");
+        first
+    };
+    // Without a printer a note is in the grid, as wide as the rest of it.
+    for no_printer in [false, true] {
+        let mut h = harness();
+        h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+        open_settled(&mut h, "print.dialog");
+        if no_printer {
+            h.state_mut().print_draft.printers.clear();
+            h.run_steps(8);
+            h.get_by_label_contains("No printers were found");
+        }
+        let opened = placed(&h);
+        h.state_mut().print_draft.set_handling(PrintHandling::Booklet);
+        assert_ne!(shown(&mut h), opened);
+        h.state_mut().print_draft.set_handling(PrintHandling::Size);
+        h.run_steps(8);
+        assert_eq!(placed(&h), opened, "back from Booklet, no printer: {no_printer}");
+        // The row that adds a paper stacks the grid it is in, and the button keeps the keyboard.
+        h.get_by_label("Custom…").focus();
+        h.run_steps(2);
+        let button = h.ctx.memory(|m| m.focused()).expect("the button has the keyboard");
+        h.key_press(egui::Key::Space);
+        h.run_steps(8);
+        assert!(h.state().print_draft.custom_new.is_some());
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(button));
+        h.ctx.memory_mut(|m| m.surrender_focus(button));
+        h.state_mut().print_draft.custom_new = None;
+        assert_eq!(shown(&mut h), opened, "without the row that adds a paper, no printer: {no_printer}");
+        // So does the button that removes one.
+        let paper = h.state().print_draft.paper;
+        h.state_mut().print_draft.custom_new = Some(("Small".into(), "4".into(), "5".into()));
+        h.run_steps(4);
+        h.get_by_label("Add").click_accesskit();
+        h.run_steps(8);
+        h.get_by_label("Remove");
+        h.state_mut().print_draft.paper = paper;
+        assert_eq!(shown(&mut h), opened, "back from a paper that can be removed, no printer: {no_printer}");
+    }
 }
 
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a

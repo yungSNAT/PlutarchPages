@@ -66,6 +66,11 @@ fn too_wide_id() -> egui::Id {
     egui::Id::unique("dialog-too-wide")
 }
 
+/// The key under which [`dialog_fit`] tells [`dialog_scroll`] that it drew a part for the first time.
+fn new_part_id() -> egui::Id {
+    egui::Id::unique("dialog-new-part")
+}
+
 /// Draw part of a dialog as usual or, once that has made the dialog too wide for the window, in a
 /// narrower way: `draw` is told which. What was measured decides, as a width that is enough for the
 /// words of one language is not for those of another. `shows` is what else its width depends on: it
@@ -84,6 +89,9 @@ pub fn dialog_fit<R>(
     let (frame, room) = (ui.ctx().cumulative_frame_nr(), dialog_room(ui.ctx()).x);
     let too_wide = ui.data(|d| d.get_temp(too_wide_id())) == Some((frame, true));
     let last = ui.data(|d| d.get_temp::<Last>(id)).filter(|last| last.0 + 1 >= frame && last.1 == room);
+    if last.is_none() {
+        ui.data_mut(|d| d.insert_temp(new_part_id(), ()));
+    }
     let narrow = last.is_some_and(|(.., width, narrow)| narrow || too_wide && ui.cursor().left() + width > ui.max_rect().right());
     let shown = draw(ui, narrow);
     ui.data_mut(|d| d.insert_temp::<Last>(id, (frame, room, shown.response.rect.width(), narrow)));
@@ -188,12 +196,14 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
         ui.data_mut(|d| d.insert_temp(too_wide_id(), (frame, too_wide)));
         contents(ui)
     });
+    // A part that is new here has the columns of what it takes the place of: count again.
+    let drawn = if ui.data_mut(|d| d.remove_temp::<()>(new_part_id())).is_some() { 0 } else { drawn };
     let size = ui.min_rect().size();
     // Whether to scroll follows last frame's contents, and the modal is centred on the size it had
     // last frame: draw again until both have settled.
     let changed = |a: egui::Vec2, b: egui::Vec2| (a - b).abs().max_elem() > 0.5;
     let unsettled = last.is_none_or(|last| changed(shown.content_size, last.1) || changed(size, last.2));
-    if shown.content_size.x > fits.x && !too_wide || unsettled && (2..4).contains(&drawn) {
+    if shown.content_size.x > fits.x && !too_wide || unsettled && (1..4).contains(&drawn) {
         // Without showing this one: its parts are being measured, or are now drawn narrower.
         ui.ctx().request_discard("a dialog is too wide");
     } else if unsettled {
