@@ -986,6 +986,20 @@ fn what_replaces_a_stacked_row_is_not_stacked() {
         h.state_mut().print_draft.paper = paper;
         assert_eq!(shown(&mut h), opened, "back from a paper that can be removed, no printer: {no_printer}");
     }
+    // In German the grid is too wide until the printers and papers have been read, and then fits.
+    let mut h = harness();
+    h.state_mut().set_option("language", "de").unwrap();
+    h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
+    open_settled(&mut h, "print.dialog");
+    h.state_mut().print_draft.printers.clear();
+    h.run_steps(8);
+    let opened = placed(&h);
+    h.state_mut().print_draft.custom_new = Some(Default::default());
+    h.run_steps(8);
+    assert_ne!(placed(&h), opened);
+    h.state_mut().print_draft.custom_new = None;
+    h.run_steps(8);
+    assert_eq!(placed(&h), opened, "as after the row that adds a paper");
 }
 
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
