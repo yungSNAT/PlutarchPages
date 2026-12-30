@@ -3133,6 +3133,9 @@ mod tests {
         assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
         assert_eq!(app.ocr_verify.text_of((2, 0)), Some("kept"));
         assert_eq!(app.ocr_draft.selected_pages(1), None);
+        app.start_ocr();
+        assert_eq!(toast(&mut app), tl!("No pages selected"));
+        assert!(app.ocr_run.is_none());
         app.ocr_draft.to = 3;
         assert_eq!(app.ocr_draft.selected_pages(1), Some(vec![2]));
         app.ocr_draft.pages = ocr_ui::OcrPages::Current;
