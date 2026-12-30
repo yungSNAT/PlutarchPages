@@ -6,10 +6,7 @@
 	PlutarchPages works offline. No telemetry, no account, and no cloud processing unless you add a provider.	يعمل PlutarchPages دون اتصال. لا قياس عن بُعد ولا حساب ولا معالجة سحابية إلا إذا أضفت مزوّدًا.
 	PlutarchPages on GitHub	PlutarchPages على GitHub
 	About PlutarchPages	حول PlutarchPages
-	Checking for a newer version…	جارٍ التحقق من وجود إصدار أحدث…
 	PlutarchPages {c} is up to date.	PlutarchPages {c} محدَّث.
-	Couldn't check for updates: {e}	تعذّر التحقق من التحديثات: {e}
-	You have version {c}. All releases are listed at {page}.	لديك الإصدار {c}. كل الإصدارات مدرجة في {page}.
 	The key is in the macOS Keychain, which may ask to allow PlutarchPages to use it.	المفتاح موجود في سلسلة مفاتيح macOS، وقد تطلب الإذن لـ PlutarchPages باستخدامه.
 	The key is in the Windows certificate store, which may ask to allow PlutarchPages to use it.	المفتاح موجود في مخزن شهادات Windows، وقد يطلب الإذن لـ PlutarchPages باستخدامه.
 	Text recognition isn't installed: its model files are missing. Reinstall PlutarchPages, or set PDFCRAFT_MODELS to the folder that holds them.	التعرف على النص غير مثبت: ملفات نماذجه مفقودة. أعد تثبيت PlutarchPages، أو اضبط PDFCRAFT_MODELS على المجلد الذي يحتويها.
@@ -27,7 +24,6 @@
 	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PlutarchPages finds the signature and removes the paper.	وقّع على ورقة بيضاء والتقط لها صورة في إضاءة ساطعة ومتساوية (استخدم الفلاش). اختر الصورة أو أفلتها هنا: يعثر PlutarchPages على التوقيع ويزيل الورق.
 	PlutarchPages can't check this signature yet: {}.	لا يستطيع PlutarchPages التحقق من هذا التوقيع بعد: {}.
 	The signer's certificate has critical extensions PlutarchPages does not recognize ({}).	لشهادة الموقّع امتدادات حرجة لا يتعرّف عليها PlutarchPages ({}).
-	Remove this leaf tag from reading order and mark its direct content as an artifact	أزل هذه العلامة من ترتيب القراءة وضع علامة على محتواها المباشر كعنصر زخرفي
 	Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual.	الصفحات التي تستخدم خطوط Type 3 تُطبع كصور، لأن Windows قد يغلق PlutarchPages أثناء طباعتها. تُطبع الصفحات الأخرى كالمعتاد.
 	Create PDF from web page…	إنشاء PDF من صفحة ويب…
 	Read this page aloud	قراءة هذه الصفحة بصوت عالٍ
@@ -40,7 +36,6 @@
 	Convert Office files, HTML files and web pages with installed programs	تحويل ملفات Office وملفات HTML وصفحات الويب باستخدام البرامج المثبّتة
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	تم التحويل إلى تدرّج رمادي: {ops} لونًا، {images} صورة، {forms} نموذجًا؛ وبقي {left} كما هو
 	Create PDF from web page	إنشاء PDF من صفحة ويب
-	Discard external cross-references	تجاهل الإسنادات الترافقية الخارجية
 	Discard form submission, import and reset actions	تجاهل إجراءات إرسال النماذج واستيرادها وإعادة تعيينها
 	External converters	المحوّلات الخارجية
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	المحوّلات الخارجية متوقفة. شغّلها من التفضيلات لاستخدام Chrome أو Edge المثبّت لديك.

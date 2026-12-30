@@ -3159,7 +3159,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Arabic UI strings, embedded before craft-i18n's pdfcraft.tsv by crates/ui-egui/build_i18n_fork.rs"
-sha256 = "bdb528f14aec115818bf29bd071fa944abbb422b9c4077590166925279308316"
+sha256 = "1e29ea87e5a373f13b5f32c2dfb60949e91c182abbba240540d053286d9da71d"
 
 [[asset]]
 path = "crates/ui-egui/i18n-fork/bg.tsv"
@@ -3269,7 +3269,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "French UI strings, embedded before craft-i18n's pdfcraft.tsv by crates/ui-egui/build_i18n_fork.rs"
-sha256 = "5e8a184728753329d94deeef0eae0bdffb0cb2426fdbf092b4ab4330645aa0d0"
+sha256 = "ff9a31cbab2d96dd26e44ce65573d1a0931eab304768dbbb98237d9d9b3dbd76"
 
 [[asset]]
 path = "crates/ui-egui/i18n-fork/hi.tsv"
@@ -3324,7 +3324,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Japanese UI strings, embedded before craft-i18n's pdfcraft.tsv by crates/ui-egui/build_i18n_fork.rs"
-sha256 = "653f72f86d8ca74b7fa444aacc5d1c688c6fd7eb619ac6b453faf4f49f98b77c"
+sha256 = "10a89809e4d803f0bfbd262058f20cac4c9af6aa7eb1f3e5c2e08f2f977c5c39"
 
 [[asset]]
 path = "crates/ui-egui/i18n-fork/kk.tsv"
@@ -3390,7 +3390,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Polish UI strings, embedded before craft-i18n's pdfcraft.tsv by crates/ui-egui/build_i18n_fork.rs"
-sha256 = "941b1f0c225cba7a96229a39da940e3ce7b686b7be4a24328081bf0ae9e6ed55"
+sha256 = "4ce2f2dadd92d77796c9aca472478b76343dc0f1d6f1f09dd2a7d02e688fb54f"
 
 [[asset]]
 path = "crates/ui-egui/i18n-fork/pt-br.tsv"
@@ -3401,7 +3401,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "LICENSE-MIT"
 kind = "translation"
 usage = "Brazilian Portuguese UI strings, embedded before craft-i18n's pdfcraft.tsv by crates/ui-egui/build_i18n_fork.rs"
-sha256 = "66d80cd059b1852183e5c7cfccacdcfcbc3013abeec2de4de82c44bbeb1d4988"
+sha256 = "0f52d8375cffead863c79845c4bf37e100e86a73b26e0f001ed4d7bf189e153a"
 
 [[asset]]
 path = "crates/ui-egui/i18n-fork/ro.tsv"

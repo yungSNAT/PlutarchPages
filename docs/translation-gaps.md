@@ -2,7 +2,7 @@
 
 The PlutarchPages strings each interface language has no translation for: what
 `cargo xtask i18n-report --fork` printed on 30 December 2026, on `main` at `3894b8708` with this file's change, with the
-catalogues at the pinned craft-i18n revision `866aff71` (`CRAFT_I18N_DIR` set to a checkout of
+catalogues at the pinned craft-i18n revision `951452be` (`CRAFT_I18N_DIR` set to a checkout of
 it). A missing string shows in English. [TRANSLATING.md](../TRANSLATING.md) says how to fill a
 gap in `crates/ui-egui/i18n-fork/`.
 

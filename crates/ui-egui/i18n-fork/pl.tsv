@@ -25,7 +25,6 @@
 	{who} in this document tried to open an address PlutarchPages won't open: {e}.	Element „{who}” w tym dokumencie próbował otworzyć adres, którego PlutarchPages nie otworzy: {e}.
 	{who} in this document tried to open an address PlutarchPages won't open: {e}. Only web (http, https) and email (mailto) links open from documents.	Element „{who}” w tym dokumencie próbował otworzyć adres, którego PlutarchPages nie otworzy: {e}. Z dokumentów otwierane są tylko łącza internetowe (http, https) i pocztowe (mailto).
 	Sign a sheet of white paper and take a photo of it in bright, even light (use the flash). Choose the photo or drop it here: PlutarchPages finds the signature and removes the paper.	Podpisz się na białej kartce i zrób jej zdjęcie przy jasnym, równomiernym świetle (użyj lampy błyskowej). Wybierz zdjęcie lub upuść je tutaj: PlutarchPages znajdzie podpis i usunie papier.
-	Remove this leaf tag from reading order and mark its direct content as an artifact	Usuń ten znacznik liścia z kolejności odczytu i oznacz jego bezpośrednią zawartość jako artefakt
 	Pages that use Type 3 fonts print as images, because Windows can close PlutarchPages while printing them. The other pages print as usual.	Strony z czcionkami Type 3 są drukowane jako obrazy, ponieważ Windows może zamknąć PlutarchPages podczas ich drukowania. Pozostałe strony drukują się jak zwykle.
 	PlutarchPages can't check this signature yet: {}.	PlutarchPages nie potrafi jeszcze sprawdzić tego podpisu: {}.
 	The signer's certificate has critical extensions PlutarchPages does not recognize ({}).	Certyfikat podpisującego ma rozszerzenia krytyczne, których PlutarchPages nie rozpoznaje ({}).
@@ -41,7 +40,6 @@
 	Convert Office files, HTML files and web pages with installed programs	Konwertuj pliki Office, pliki HTML i strony internetowe zainstalowanymi programami
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	Przekonwertowano na skalę szarości: kolory {ops}, obrazy {images}, formularze {forms}; bez zmian {left}
 	Create PDF from web page	Utwórz PDF ze strony internetowej
-	Discard external cross-references	Odrzuć zewnętrzne odsyłacze
 	Discard form submission, import and reset actions	Odrzuć akcje wysyłania, importowania i resetowania formularzy
 	External converters	Zewnętrzne konwertery
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	Zewnętrzne konwertery są wyłączone. Włącz je w Preferencjach, aby używać zainstalowanej przeglądarki Chrome lub Edge.

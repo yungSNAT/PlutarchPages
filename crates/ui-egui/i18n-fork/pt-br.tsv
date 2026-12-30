@@ -3,10 +3,7 @@
 # the_fork_overlay_is_embedded_and_served fails on it as defined twice: delete it here then.
 	PlutarchPages is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.	O PlutarchPages está desenhando sem processador gráfico, por isso pode ficar lento. Atualizar o driver de vídeo pode ajudar.
 	Reopen the files that were open when PlutarchPages last closed	Reabrir os arquivos que estavam abertos quando o PlutarchPages foi fechado pela última vez
-	Checking for a newer version…	Verificando se há uma versão mais recente…
 	PlutarchPages {c} is up to date.	O PlutarchPages {c} está atualizado.
-	Couldn't check for updates: {e}	Não foi possível verificar atualizações: {e}
-	You have version {c}. All releases are listed at {page}.	Você tem a versão {c}. Todos os lançamentos estão listados em {page}.
 	The key is in the macOS Keychain, which may ask to allow PlutarchPages to use it.	A chave está no Chaveiro do macOS, que pode solicitar permissão para o PlutarchPages usá-la.
 	PlutarchPages didn't shut down normally. These documents had changes that were autosaved:	O PlutarchPages não foi encerrado normalmente. Estes documentos tiveram alterações salvas automaticamente:
 	The form asks to be submitted to {u}; PlutarchPages doesn't send form data. Save the document to keep your entries.	O formulário solicita envio para {u}; o PlutarchPages não envia dados de formulário. Salve o documento para manter suas entradas.
@@ -40,7 +37,6 @@
 	Convert Office files, HTML files and web pages with installed programs	Converter arquivos do Office, arquivos HTML e páginas da web com programas instalados
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	Convertido em tons de cinza: {ops} cores, {images} imagens, {forms} formulários; {left} mantidos como estavam
 	Create PDF from web page	Criar PDF a partir de página da web
-	Discard external cross-references	Descartar referências cruzadas externas
 	Discard form submission, import and reset actions	Descartar ações de envio, importação e redefinição de formulários
 	External converters	Conversores externos
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	Os conversores externos estão desligados. Ative-os em Preferências para usar o Chrome ou Edge instalado.
