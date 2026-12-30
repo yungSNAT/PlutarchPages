@@ -91,6 +91,12 @@ fn answer_across_a_resize(h: &mut Harness<'static, PdfCraftApp>, view: usize, to
 fn on_page_three(size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) -> Harness<'static, PdfCraftApp> {
     let mut h = harness();
     add_pages(&mut h, &[400.0; 5]);
+    to_page_three(&mut h, size, top, bottom);
+    h
+}
+
+/// [`on_page_three`], for the first tab.
+fn to_page_three(h: &mut Harness<'static, PdfCraftApp>, size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) {
     h.set_size(size);
     h.state_mut().views[0].set_fit(Fit::Width);
     h.state_mut().views[0].go_to_page(3);
@@ -101,7 +107,6 @@ fn on_page_three(size: egui::Vec2, top: Option<f32>, bottom: Option<f32>) -> Har
     view.goto = Some((3, above));
     h.run_steps(20);
     assert_eq!(h.state().views[0].current, 3);
-    h
 }
 
 /// In continuous view a resize that would leave a neighbour showing more of itself than the page a
@@ -121,14 +126,21 @@ fn a_resize_keeps_the_page_a_question_was_asked_on() {
 /// A resize whilst the script still works, before its question shows, keeps the page too.
 #[test]
 fn a_resize_keeps_the_page_of_a_script_that_still_works() {
-    let mut h = on_page_three(egui::vec2(1400.0, 900.0), Some(0.4), None);
-    let id = h.state().views[0].id;
-    ask_slowly(&mut h, id);
-    h.set_size(egui::vec2(1400.0, 500.0));
-    h.run_steps(6);
-    assert!(h.query_by_label(ASKS).is_none(), "the script still works");
-    assert_eq!(h.state().views[0].current, 3, "the page stays the current one");
-    wait_for(&mut h, "On page 3");
+    let (tall, short) = (egui::vec2(1400.0, 900.0), egui::vec2(1400.0, 500.0));
+    // The old file of a comparison, on its own tab, is shown alone too.
+    let (mut compared, _, _) = compared(&[400.0; 5]);
+    compared.get_by_role_and_label(egui::accesskit::Role::Tab, "form.pdf (edited)").click();
+    compared.run_steps(4);
+    to_page_three(&mut compared, tall, Some(0.4), None);
+    for (what, mut h) in [("a file", on_page_three(tall, Some(0.4), None)), ("the old file's tab", compared)] {
+        let id = h.state().views[0].id;
+        ask_slowly(&mut h, id);
+        h.set_size(short);
+        h.run_steps(6);
+        assert!(h.query_by_label(ASKS).is_none(), "{what}: the script still works");
+        assert_eq!(h.state().views[0].current, 3, "{what}: the page stays the current one");
+        wait_for(&mut h, "On page 3");
+    }
 }
 
 /// In 2-page view a taller page beside the one a question was asked on must not become current either:

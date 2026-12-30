@@ -892,12 +892,13 @@ fn file_source(ui: &mut egui::Ui, d: &mut MarksDraft, kind: MarkKind) -> bool {
     // Browse… is desktop-only.
     #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut browse = false;
-    widgets::fitting_row(ui, |ui| {
+    let name = d.file.as_ref().map_or_else(|| tl!("No file chosen").to_string(), |f| f.0.clone());
+    widgets::fitting_row_of(ui, name.clone(), |ui| {
         #[cfg(not(target_arch = "wasm32"))]
         if ui.button(tl!("Browse…")).clicked() {
             browse = true;
         }
-        ui.label(d.file.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| tl!("No file chosen").to_string()));
+        ui.label(name);
         if d.file.as_ref().is_some_and(|f| f.1.starts_with(b"%PDF")) {
             let label = ui.label(tl!("Page number"));
             ui.add(egui::DragValue::new(&mut d.file_page).range(1..=9999)).labelled_by(label.id);

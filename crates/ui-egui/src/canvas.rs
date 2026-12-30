@@ -3358,6 +3358,16 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let keys = app.page_keys;
     let organize_zoom = app.organize_zoom;
     let invert_middle = app.invert_middle_drag;
+    #[cfg(not(target_arch = "wasm32"))]
+    let scripted = app.script_pending.as_ref().is_some_and(|p| {
+        // The halves of a comparison move together, and a script's half leads only once it asks.
+        let (id, key) = (app.views[index].id, app.views[index].view_key());
+        let on_screen = |id| app.views_on_screen().iter().any(|&i| app.views[i].id == id);
+        let compared = app.compare.as_ref().is_some_and(|c| c.side_by_side && [c.old, c.new].contains(&id) && on_screen(c.old) && on_screen(c.new));
+        p.asks_from(key) || !compared && p.started_from(key)
+    });
+    #[cfg(target_arch = "wasm32")]
+    let scripted = false;
     let view = &mut app.views[index];
     if view.organize {
         // One remembered grid size for every document, kept in the settings.
@@ -3372,14 +3382,6 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     view.viewport_w = avail.width();
     view.viewport_h = avail.height();
     view.fit_zoom(info);
-    #[cfg(not(target_arch = "wasm32"))]
-    let scripted = app.script_pending.as_ref().is_some_and(|p| {
-        // The halves of a comparison move together, and a script's half leads only once it asks.
-        let compared = app.compare.as_ref().is_some_and(|c| c.side_by_side && [c.old, c.new].contains(&view.id));
-        p.asks_from(view.view_key()) || !compared && p.started_from(view.view_key())
-    });
-    #[cfg(target_arch = "wasm32")]
-    let scripted = false;
     anchor_zoom_change(view, avail.size(), old, scripted);
 
     // Pinch / ctrl+scroll zoom, anchored on the current page.

@@ -892,6 +892,16 @@ fn placed(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
         .collect()
 }
 
+/// Opens the dialog of `command` and waits for what it reads from this computer.
+fn open_settled(h: &mut Harness<'static, PdfCraftApp>, command: &str) {
+    assert!(h.state_mut().execute(command));
+    h.run_steps(8);
+    if command == "print.dialog" {
+        crate::support::wait_until(h, "the printers and papers", |app| !app.print_draft.printers_loading && !app.print_draft.papers_loading());
+        h.run_steps(8);
+    }
+}
+
 /// A dialog that is open whilst the window changes size ends up as it opens at that size: what was
 /// stacked goes back once there is room, and what did not need to be is not.
 #[test]
@@ -902,14 +912,20 @@ fn a_resized_dialog_looks_as_it_opens_at_that_size() {
             let mut h = harness();
             h.state_mut().set_option("language", lang).unwrap();
             h.set_size(egui::vec2(width, 900.0));
-            assert!(h.state_mut().execute(command));
-            h.run_steps(8);
+            open_settled(&mut h, command);
             h
         };
         let mut h = opened_at(1400.0);
         for width in [860.0, 480.0, 700.0, 1400.0] {
             h.set_size(egui::vec2(width, 900.0));
+            // Whilst the window is dragged only 1 frame may be drawn at each size: it is right too.
+            let card = |h: &Harness<'static, PdfCraftApp>| h.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("dialog").with("card")));
+            h.step();
+            let first = (card(&h), hidden_width(&h) > 0.5);
             h.run_steps(8);
+            if first != (card(&h), false) {
+                wrong.push(format!("{command} in {lang}, first drawn at {width}: {first:?}, not {:?}", card(&h)));
+            }
             let (resized, opened) = (placed(&h), placed(&opened_at(width)));
             if let Some((is, should)) = resized.iter().zip(&opened).find(|(a, b)| a != b) {
                 wrong.push(format!("{command} in {lang}, resized to {width}: {is}, not {should}"));
@@ -927,8 +943,7 @@ fn what_replaces_a_stacked_row_is_not_stacked() {
     use pdfcraft_ui_egui::PrintHandling;
     let mut h = harness();
     h.set_size(egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE));
-    assert!(h.state_mut().execute("print.dialog"));
-    h.run_steps(8);
+    open_settled(&mut h, "print.dialog");
     let opened = placed(&h);
     h.state_mut().print_draft.set_handling(PrintHandling::Booklet);
     h.run_steps(8);
@@ -948,6 +963,16 @@ fn what_replaces_a_stacked_row_is_not_stacked() {
     h.state_mut().print_draft.custom_new = None;
     h.run_steps(8);
     assert_eq!(placed(&h), opened, "without the row that adds a paper");
+    // So does the button that removes one.
+    let paper = h.state().print_draft.paper;
+    h.state_mut().print_draft.custom_new = Some(("Small".into(), "4".into(), "5".into()));
+    h.run_steps(4);
+    h.get_by_label("Add").click_accesskit();
+    h.run_steps(8);
+    h.get_by_label("Remove");
+    h.state_mut().print_draft.paper = paper;
+    h.run_steps(8);
+    assert_eq!(placed(&h), opened, "back from a paper that can be removed");
 }
 
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a

@@ -225,9 +225,9 @@ pub(crate) fn body(
         // Settings.
         ui.vertical(|ui| {
             crate::widgets::dialog_width(ui, 470.0);
-            // The row that adds a paper is wider than the rest.
-            let adding = d.custom_new.is_some();
-            widgets::fitting_grid(ui, adding, egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
+            // The row that adds a paper is wider than the rest, and so is the button that removes one.
+            let custom = d.paper_is_custom();
+            widgets::fitting_grid(ui, (d.custom_new.is_some(), custom), egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
                 // The browser's print dialog sets copies, two-sided printing and colour itself.
@@ -316,7 +316,7 @@ pub(crate) fn body(
                 // Room for the buttons beside it in a narrow window, where the list itself says that
                 // the papers are still being read.
                 let wide = crate::widgets::dialog_fits(ui.ctx(), 470.0);
-                widgets::fitting_row(ui, |ui| {
+                widgets::fitting_row_of(ui, custom, |ui| {
                     // A standard size's name is translated; a custom paper keeps the name it was given.
                     let shown = if detecting && !wide {
                         tl!("Detecting…").to_string()

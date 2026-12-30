@@ -94,7 +94,17 @@ pub fn dialog_fit<R>(
 /// for it.
 #[track_caller]
 pub fn fitting_row<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    dialog_fit(ui, (), |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
+    fitting_row_of(ui, (), row)
+}
+
+/// [`fitting_row`] whose width depends on `shows` too, as in [`dialog_fit`].
+#[track_caller]
+pub fn fitting_row_of<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    row: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    dialog_fit(ui, shows, |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
 }
 
 /// A grid of a dialog that puts each label above its control when the window has no room for it.
@@ -178,20 +188,20 @@ pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, conten
         ui.data_mut(|d| d.insert_temp(too_wide_id(), (frame, too_wide)));
         contents(ui)
     });
-    if shown.content_size.x > fits.x && !too_wide {
-        // Draw again, without showing this one, until its parts are measured and drawn narrower.
-        ui.ctx().request_discard("a dialog is too wide");
-    }
     let size = ui.min_rect().size();
     // Whether to scroll follows last frame's contents, and the modal is centred on the size it had
     // last frame: draw again until both have settled.
     let changed = |a: egui::Vec2, b: egui::Vec2| (a - b).abs().max_elem() > 0.5;
-    if last.is_none_or(|last| changed(shown.content_size, last.1) || changed(size, last.2)) {
+    let unsettled = last.is_none_or(|last| changed(shown.content_size, last.1) || changed(size, last.2));
+    if shown.content_size.x > fits.x && !too_wide || unsettled && (2..4).contains(&drawn) {
+        // Without showing this one: its parts are being measured, or are now drawn narrower.
+        ui.ctx().request_discard("a dialog is too wide");
+    } else if unsettled {
         ui.ctx().request_repaint();
     }
     ui.data_mut(|d| {
         d.insert_temp::<Last>(last_id, (frame, shown.content_size, size));
-        d.insert_temp(drawn_id, (room.x, (drawn + 1).min(2)));
+        d.insert_temp(drawn_id, (room.x, (drawn + 1).min(4)));
     });
     shown.inner
 }
