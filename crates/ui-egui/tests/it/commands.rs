@@ -990,11 +990,12 @@ fn what_replaces_a_stacked_row_is_not_stacked() {
 
 /// Every dialog a command opens stays inside the smallest window the app allows, and inside half a
 /// laptop screen. What does not fit scrolls, but only up and down: a row that runs past the edge is
-/// hard to read.
+/// hard to read. A list that scrolls leaves the dialog around it still.
 #[test]
 fn every_dialog_stays_inside_a_small_window() {
     let mut dialogs = 0;
-    let mut sideways = Vec::new();
+    let (mut sideways, mut twice) = (Vec::new(), Vec::new());
+    let bars = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role(egui::accesskit::Role::ScrollBar).count();
     for size in [egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(700.0, 600.0)] {
         for spec in COMMANDS.iter().filter(|spec| !PICKERS.contains(&spec.id) && spec.id != "app.quit") {
             let mut h = Harness::builder().with_size(size).with_max_steps(30).build_eframe(|_cc| {
@@ -1004,6 +1005,7 @@ fn every_dialog_stays_inside_a_small_window() {
                 app
             });
             h.run_steps(2);
+            let behind = bars(&h);
             if !h.state_mut().execute(spec.id) || h.state().dialog.is_none() {
                 continue;
             }
@@ -1021,9 +1023,13 @@ fn every_dialog_stays_inside_a_small_window() {
             if hidden > 0.5 {
                 sideways.push(format!("{} at {size:?} by {hidden}", spec.id));
             }
+            if bars(&h) > behind + 1 {
+                twice.push(format!("{} at {size:?}", spec.id));
+            }
         }
     }
     assert!(sideways.is_empty(), "these dialogs scroll sideways:\n{}", sideways.join("\n"));
+    assert!(twice.is_empty(), "these dialogs scroll, and so does a list inside them:\n{}", twice.join("\n"));
     assert!(dialogs > 60, "only {dialogs} dialogs opened");
 }
 
