@@ -11,16 +11,16 @@
 
 [![tests](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/yungSNAT/PlutarchPages/graph/badge.svg)](https://codecov.io/gh/yungSNAT/PlutarchPages)
-[![Mutation score (PDF collection)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FPlutarchPages%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)
+[![Mutation score (PDF collection)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FPlutarchPages%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)<br>
 [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=EquityBot_PlutarchPages&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=EquityBot_PlutarchPages)
-[![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard)<br>
+[![Codacy code quality](https://app.codacy.com/project/badge/Grade/5ce0643c37eb4a8e9635595492f66c87)](https://app.codacy.com/gh/yungSNAT/PlutarchPages/dashboard)
+[![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml)
+[![dependency status](https://deps.rs/repo/github/yungSNAT/PlutarchPages/status.svg)](https://deps.rs/repo/github/yungSNAT/PlutarchPages)<br>
 [![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/yungSNAT/PlutarchPages/attestations)
 [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/PlutarchPages.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/PlutarchPages)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/16133/badge)](https://www.bestpractices.dev/projects/16133)
-[![CodeQL](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/codeql.yml)
 [![OSV-Scanner](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/PlutarchPages/actions/workflows/osv-scanner.yml)
-[![VirusTotal release reports](https://github.com/yungSNAT/PlutarchPages/actions/workflows/virustotal.yml/badge.svg)](https://github.com/yungSNAT/PlutarchPages/releases/latest)
-[![dependency status](https://deps.rs/repo/github/yungSNAT/PlutarchPages/status.svg)](https://deps.rs/repo/github/yungSNAT/PlutarchPages)<br>
+[![VirusTotal release reports](https://github.com/yungSNAT/PlutarchPages/actions/workflows/virustotal.yml/badge.svg)](https://github.com/yungSNAT/PlutarchPages/releases/latest)<br>
 [![release](https://badgen.net/github/release/yungSNAT/PlutarchPages/stable?label=release&color=66023C&labelColor=000000)](https://github.com/yungSNAT/PlutarchPages/releases/latest)
 [![rust: 1.95+](.github/assets/badges/rust.svg)](Cargo.toml)
 [![licence: MIT OR Apache-2.0](.github/assets/badges/licence.svg)](#licence)
