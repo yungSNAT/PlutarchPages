@@ -1,10 +1,9 @@
-use crate::widgets::DialogArea as _;
-
 use super::draft::{CUSTOM_SCALE, Handling, PrintDraft, Which};
 use super::{
     Binding, BookletSubset, Color32, Content, Orientation, PREVIEW_BOX, PREVIEW_H, PREVIEW_W, PageOrder, Pos2, Rect, SizeMode, Stroke, Subset,
     Tokens, pos2, print, printer_label, spool, still_looking, theme, vec2, widgets,
 };
+use crate::widgets::DialogArea as _;
 
 /// The narrowest the title is still worth cutting: an ellipsis and a couple of pixels at the title's
 /// font. Given less room than this, [`egui::Sides::truncate`] cannot cut any further and the label
@@ -228,10 +227,8 @@ pub(crate) fn body(
         ui.vertical(|ui| {
             crate::widgets::dialog_width(ui, 470.0);
             // The row that adds a paper is wider than the rest, and so is the button that removes one.
-            // The lists of printers and papers come later than the rest, and change its width too.
             let custom = d.paper_is_custom();
-            let shows = (d.custom_new.is_some(), custom, d.printers.is_empty(), d.printers_loading, d.papers_loading());
-            widgets::fitting_grid(ui, shows, egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
+            widgets::fitting_grid(ui, (d.custom_new.is_some(), custom), egui::Grid::new("print-top").num_columns(2).spacing([10.0, 8.0]), |ui| {
                 let printer_caption = ui.label(tl!("Printer:"));
                 let before = d.printer.clone();
                 // The browser's print dialog sets copies, two-sided printing and colour itself.
