@@ -1738,6 +1738,15 @@ mod tests {
         FormNode { props: Arc::new(Props { attrs: vec![("mark".into(), mark.into())], elements: Vec::new() }), ..Default::default() }
     }
 
+    #[test]
+    fn a_snapshot_keeps_properties_when_the_template_cache_is_in_use() {
+        let tpl = Template::default();
+        let node = marked("a");
+        assert_eq!(tpl.cache.get_or_init(|| "kept"), Some(&"kept"));
+        assert_eq!(to_js(&node, &tpl).props.attrs, node.props.attrs);
+        assert_eq!(tpl.cache.get_or_init(|| "new"), Some(&"kept"));
+    }
+
     /// The copy made of a tree is the one every later snapshot of the form gets, and the map
     /// holds one entry for it.
     #[test]

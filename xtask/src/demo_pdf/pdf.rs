@@ -415,6 +415,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hex_colour_keeps_red_green_blue_order_in_the_pdf_array() {
+        let rgb = Rgb::hex(0xffd32a);
+        assert_eq!(rgb.array(), Object::Array(vec![Object::Real(1.0), Object::Real(211.0 / 255.0), Object::Real(42.0 / 255.0)]));
+    }
+
+    #[test]
     fn stamps_round_trip() {
         let s = Stamp::from_unix(1_790_000_000);
         assert_eq!(s.iso, "2026-09-21T14:13:20Z");

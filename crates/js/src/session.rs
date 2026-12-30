@@ -578,16 +578,13 @@ impl ScriptSession {
             };
         }
         let started = std::time::Instant::now();
-        let rx = match self.start_job(request) {
-            Ok(rx) => rx,
-            Err(e) => return Outcome { execution_refused: true, realm_untouched: true, error: Some(e), ..Default::default() },
-        };
-        match Self::receive(&rx, answers, started, limit) {
-            Some(out) => {
+        match Self::receive(|| self.start_job(request), answers, || started.elapsed(), limit) {
+            Err(e) => Outcome { execution_refused: true, realm_untouched: true, error: Some(e), ..Default::default() },
+            Ok(Some(out)) => {
                 self.acknowledge_completion();
                 out
             }
-            None => {
+            Ok(None) => {
                 // The old worker has no route into this replacement realm. Its reservation
                 // remains charged until cooperative execution finishes and the thread exits.
                 self.retire_timed_out_worker();
@@ -595,25 +592,26 @@ impl ScriptSession {
             }
         }
     }
-    /// Prompt replies consume the original deadline instead of restarting it.
+    /// Worker startup and prompt replies both consume the original deadline.
     fn receive(
-        rx: &mpsc::Receiver<InteractiveEvent>,
+        start: impl FnOnce() -> Result<mpsc::Receiver<InteractiveEvent>, String>,
         answers: &[Option<String>],
-        started: std::time::Instant,
+        mut elapsed: impl FnMut() -> std::time::Duration,
         limit: std::time::Duration,
-    ) -> Option<Outcome> {
+    ) -> Result<Option<Outcome>, String> {
+        let rx = start()?;
         let mut answers = answers.iter();
         loop {
-            let remaining = limit.saturating_sub(started.elapsed());
+            let remaining = limit.saturating_sub(elapsed());
             if remaining.is_zero() {
-                return None;
+                return Ok(None);
             }
             match rx.recv_timeout(remaining) {
-                Ok(InteractiveEvent::Complete(out)) => return Some(out),
+                Ok(InteractiveEvent::Complete(out)) => return Ok(Some(out)),
                 Ok(InteractiveEvent::Prompt(_, reply)) => {
                     let _ = reply.send(answers.next().cloned().flatten());
                 }
-                Err(_) => return None,
+                Err(_) => return Ok(None),
             }
         }
     }
@@ -980,33 +978,52 @@ mod tests {
         session.acknowledge_completion();
         assert_eq!(session.run(job("buffer"), &[]).result.as_deref(), Some("pending"));
     }
+    /// A worker can disconnect before the deadline without ever sending a result.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn disconnected_worker_leaves_the_job_incomplete() {
+        use std::time::Duration;
+
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        let outcome = ScriptSession::receive(|| Ok(rx), &[], || Duration::ZERO, Duration::from_secs(1)).unwrap();
+        assert!(outcome.is_none());
+    }
     /// Multiple prompt round trips share one wall-clock budget.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn synchronous_prompt_waits_share_one_deadline() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-        let (tx, rx) = mpsc::channel();
-        let round_trips = Arc::new(AtomicUsize::new(0));
-        let producer_trips = Arc::clone(&round_trips);
-        let producer = std::thread::spawn(move || {
-            for _ in 0..3 {
-                std::thread::sleep(Duration::from_millis(50));
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        for (startup_ms, budget_ms, answered, finishes) in
+            [(20, 10, 0, false), (0, 99, 2, false), (0, 100, 2, false), (0, 150, 3, false), (0, 151, 3, true)]
+        {
+            let (tx, rx) = mpsc::channel();
+            let replies: [_; 3] = std::array::from_fn(|_| {
                 let (answer, reply) = mpsc::channel();
-                let ok = tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).is_ok()
-                    && reply.recv_timeout(Duration::from_secs(1)).is_ok();
-                if !ok {
-                    return;
-                }
-                producer_trips.fetch_add(1, Ordering::SeqCst);
+                tx.send(InteractiveEvent::Prompt(crate::interaction::Prompt::Menu(Vec::new()), answer)).unwrap();
+                reply
+            });
+            tx.send(InteractiveEvent::Complete(Outcome::default())).unwrap();
+
+            // Charge 50 ms per prompt. The deadline can expire after the last reply but before completion.
+            let clock = Cell::new(0);
+            let start = || {
+                clock.set(startup_ms);
+                Ok(rx)
+            };
+            let elapsed = || {
+                let ms = clock.get();
+                clock.set(ms + 50);
+                Duration::from_millis(ms)
+            };
+            let outcome = ScriptSession::receive(start, &[], elapsed, Duration::from_millis(budget_ms)).unwrap();
+            assert_eq!(outcome.is_some(), finishes);
+            for (i, reply) in replies.iter().enumerate() {
+                assert_eq!(reply.try_recv(), if i < answered { Ok(None) } else { Err(mpsc::TryRecvError::Disconnected) });
             }
-            let _ = tx.send(InteractiveEvent::Complete(Outcome::default()));
-        });
-        assert!(ScriptSession::receive(&rx, &[], Instant::now(), Duration::from_millis(80)).is_none());
-        drop(rx);
-        producer.join().unwrap();
-        let completed = round_trips.load(Ordering::SeqCst);
-        assert!((1..3).contains(&completed), "expected at least one prompt round trip before timeout, got {completed}");
+        }
     }
     /// A timed-out invocation cannot seed globals/custom Field properties in its replacement realm.
     #[cfg(not(target_arch = "wasm32"))]

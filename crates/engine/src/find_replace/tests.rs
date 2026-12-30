@@ -65,6 +65,30 @@ fn page_text(s: &Session, id: DocId, page: usize) -> pdfcraft_render::PageText {
 }
 
 #[test]
+fn two_hits_in_one_ligature_cannot_rewrite_the_same_glyph_twice() {
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+        .stream("", b"BT /F1 12 Tf 20 150 Td (A) Tj ET")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode 6 0 R >>")
+        .stream(
+            "",
+            b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+              1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <41> <FB00> endbfchar endcmap end end",
+        )
+        .build();
+    let (mut s, id) = open(bytes);
+    assert_eq!(texts(&s, id, 0), ["\u{FB00}"]);
+    let plan = replace_all(&mut s, id, &query("f", "x"));
+    assert_eq!(plan.skipped, BTreeMap::from([(Skip::Refused, 2)]));
+    assert_eq!(plan.replaced, 0);
+    assert!(plan.edit.is_none() && plan.pages.is_empty());
+    assert_eq!(texts(&s, id, 0), ["\u{FB00}"]);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
 fn a_replaced_word_keeps_its_paragraphs_font_and_size() {
     let (mut s, id) = open(pdf("BT /F1 14 Tf 72 700 Td (The quick brown fox) Tj ET"));
     let plan = replace_all(&mut s, id, &query("quick", "slow"));
