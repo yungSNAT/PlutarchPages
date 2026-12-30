@@ -393,6 +393,12 @@ fn skew_ink_cap(pixels: usize) -> usize {
     pixels / 8
 }
 
+fn skew_profile_bounds(w: u32) -> (f64, i64) {
+    let cx = f64::from(w) / 2.0;
+    let max_shift = (cx * 5f64.to_radians().tan()).ceil() as i64 + 2;
+    (cx, max_shift)
+}
+
 enum SkewSource {
     Sparse(Vec<(u16, u16)>),
     Dense(Vec<u8>),
@@ -431,8 +437,7 @@ fn estimate_skew(image: &OcrImage) -> Option<f64> {
     let (w, h) = (image.width, image.height);
     let gray_len = gray.len();
     let source = collect_skew_source(gray, w as usize, t, skew_ink_cap(gray_len))?;
-    let cx = f64::from(w) / 2.0;
-    let max_shift = (cx * 5f64.to_radians().tan()).ceil() as i64 + 2;
+    let (cx, max_shift) = skew_profile_bounds(w);
     let mut profile = vec![0u64; (i64::from(h) + 2 * max_shift + 1) as usize];
     let mut score = |phi_deg: f64| -> f64 {
         profile.fill(0);
@@ -1170,6 +1175,7 @@ mod tests {
             assert!(got.is_some(), "speckled {degrees}° should still be detected");
         }
         assert_eq!(skew_ink_cap(64), 8);
+        assert_eq!(skew_profile_bounds(400), (200.0, 20));
         assert!(collect_skew_source(vec![200; 16], 4, 128, 4).is_none());
         let edge_gray = vec![127, 128, 255, 127, 200, 200, 200, 200];
         assert!(matches!(
@@ -1178,7 +1184,19 @@ mod tests {
         ));
         assert!(matches!(collect_skew_source(edge_gray.clone(), 4, 128, 1), Some(SkewSource::Dense(_))));
         assert!(matches!(collect_skew_source(edge_gray, 4, 128, 0), Some(SkewSource::Dense(_))));
-        // ±5.0° boundary check exercises both ends of `-20..=20`.
+        // Low-contrast page (`lo = 80`, `hi = 220`) verifies midpoint threshold `(lo + hi) / 2`.
+        let mut low_contrast = OcrImage::new(200, 160, [220, 220, 220, 255].repeat(200 * 160)).unwrap();
+        let lc_slope = 3.0f64.to_radians().tan();
+        for base in (24u32..140).step_by(24) {
+            for x in 20..180u32 {
+                let y = (base as f64 + (x as f64 - 100.0) * lc_slope).round().clamp(0.0, 158.0) as u32;
+                let o = ((y * 200 + x) * 4) as usize;
+                low_contrast.rgba[o..o + 4].copy_from_slice(&[80, 80, 80, 255]);
+            }
+        }
+        assert_eq!(estimate_skew(&low_contrast), Some(3.0), "low-contrast page uses midpoint threshold");
+        // ±5.0° boundary check exercises both ends of `-20..=20`; corner pixel at `(w - 1, 0)`
+        // catches sign flips in the row-profile offset.
         for degrees in [-5.0f64, 5.0] {
             let (w, h) = (400u32, 300u32);
             let mut img = white(w, h);
@@ -1189,6 +1207,7 @@ mod tests {
                     fill(&mut img, x, y, 1, 5);
                 }
             }
+            fill(&mut img, w - 1, 0, 1, 1);
             assert_eq!(estimate_skew(&img), reference_skew(&img), "boundary {degrees}°");
             assert_eq!(estimate_skew(&img), Some(degrees), "exact {degrees}°");
         }
@@ -1204,5 +1223,30 @@ mod tests {
             }
         }
         assert_eq!(estimate_skew(&dense), reference_skew(&dense), "dense fallback matches reference");
+        // Dense image with background exactly at `t = 127` verifies strict `< t` classification.
+        let mut dense_eq = OcrImage::new(128, 128, [127, 127, 127, 255].repeat(128 * 128)).unwrap();
+        dense_eq.rgba[0..4].copy_from_slice(&[255, 255, 255, 255]);
+        for base in (16u32..112).step_by(12) {
+            for x in 8..120u32 {
+                let y = (base as f64 + (x as f64 - 64.0) * slope).round().clamp(0.0, 123.0) as u32;
+                for dy in 0..4u32 {
+                    let o = (((y + dy) * 128 + x) * 4) as usize;
+                    dense_eq.rgba[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+            }
+        }
+        assert_eq!(estimate_skew(&dense_eq), Some(3.0), "dense midpoint pixels stay background");
+        // Horizontally mirrored chevron has exact equal peak scores at ±3.0°; tie selects negative.
+        let mut chevron = white(200, 160);
+        for base in (24u32..140).step_by(20) {
+            for dx in 0..80u32 {
+                let y = (base as f64 + f64::from(dx) * slope).round().clamp(0.0, 159.0) as u32;
+                fill(&mut chevron, 100 - dx, y, 1, 1);
+                fill(&mut chevron, 100 + dx, y, 1, 1);
+            }
+        }
+        let got_tie = estimate_skew(&chevron);
+        assert_eq!(got_tie, reference_skew(&chevron), "symmetric tie matches reference");
+        assert!(got_tie.is_some_and(|a| a < 0.0), "tie keeps first (negative) winner: {got_tie:?}");
     }
 }

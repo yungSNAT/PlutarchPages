@@ -1608,3 +1608,84 @@ fn apply_multi_page_with_inherited_resources_stamps_only_marked_pages() {
     assert_eq!(under(&mut saved, 0, &[[5.0, 195.0, 100.0, 215.0]]), 0);
     assert_eq!(under(&mut saved, 2, &[[5.0, 195.0, 100.0, 215.0]]), 0);
 }
+
+#[test]
+fn removed_shared_appearance_checks_unselected_page_patterns() {
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [ << /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP 7 0 R >> ] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (MARK) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 9 0 R /Resources << /Pattern << /P0 11 0 R >> >> /Annots [10 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP 7 0 R >>".to_vec(),
+        cell,
+    ]);
+    mark(&mut doc, 0, &[[0.0, 80.0, 120.0, 130.0]], "");
+    let err = apply(&mut doc, None).unwrap_err();
+    assert!(matches!(err, RedactError::Pattern { page: 2, reason: PatternProblem::Content }), "{err:?}");
+}
+
+#[test]
+fn plain_redaction_ignores_unselected_page_with_huge_appearance_dict() {
+    let mut states = String::from("<<");
+    for i in 0..16_385usize {
+        use std::fmt::Write;
+        let _ = write!(states, " /S{i} {} 0 R", 100 + i);
+    }
+    states.push_str(" >>");
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (SECRET) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Pattern << /P0 10 0 R >> >> /Annots [9 0 R] >>".to_vec(),
+        stream("", b""),
+        format!("<< /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP << /N {states} >> >>").into_bytes(),
+        cell,
+    ]);
+    mark(&mut doc, 0, &[[0.0, 80.0, 120.0, 130.0]], "");
+    let p0 = &pdfcraft_model::pages(&doc)[0];
+    let mark_ref = annots_of(&doc, &p0.dict)[0].as_ref().unwrap();
+    doc.update_dict(mark_ref, |d| {
+        d.remove(b"AP");
+    })
+    .unwrap();
+    apply(&mut doc, None).unwrap();
+    assert_eq!(under(&mut reopen(&doc), 0, &[[0.0, 80.0, 120.0, 130.0]]), 0);
+}
+
+#[test]
+fn pruned_pattern_unreachable_error_reports_one_based_first_page() {
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /XRefKeep 9 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b""),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Pattern << /P0 9 0 R >> >> >>".to_vec(),
+        stream("", b"/Pattern cs /P0 scn 20 140 100 30 re f"),
+        cell,
+    ]);
+    mark(&mut doc, 1, &[[15.0, 135.0, 130.0, 175.0]], "");
+    let err = apply(&mut doc, None).unwrap_err();
+    assert!(matches!(err, RedactError::Pattern { page: 2, reason: PatternProblem::Content }), "{err:?}");
+}
