@@ -101,6 +101,16 @@ impl Default for OcrDraft {
 }
 
 impl OcrDraft {
+    /// Only an explicit all-pages request may send the engine an empty list.
+    pub(super) fn selected_pages(&self, current: usize) -> Option<Vec<usize>> {
+        match self.pages {
+            OcrPages::All => Some(Vec::new()),
+            OcrPages::Current => Some(vec![current]),
+            OcrPages::Range if self.from == 0 || self.from > self.to => None,
+            OcrPages::Range => Some((self.from - 1..self.to).collect()),
+        }
+    }
+
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         OcrSettings {
@@ -469,10 +479,9 @@ impl PdfCraftApp {
             return;
         }
         let d = &self.ocr_draft;
-        let pages: Vec<usize> = match d.pages {
-            OcrPages::All => Vec::new(),
-            OcrPages::Current => vec![self.views[vi].current],
-            OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
+        let Some(pages) = d.selected_pages(self.views[vi].current) else {
+            self.notify_tr("No pages selected");
+            return;
         };
         let settings = d.settings();
         self.start_ocr_pages(id, &pages, settings, false);

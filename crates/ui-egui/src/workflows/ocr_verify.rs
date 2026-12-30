@@ -388,13 +388,19 @@ impl OcrVerify {
         }
     }
 
+    fn live_words<'a>(&'a self, page: &'a OcrPage) -> impl Iterator<Item = (usize, &'a PlacedWord)> + 'a {
+        page.words.iter().enumerate().filter(move |(i, w)| !w.text.trim().is_empty() && !self.is_removed((page.page, *i)))
+    }
+
+    fn page_counts(&self, page: &OcrPage) -> (usize, usize) {
+        let live = self.live_words(page).count();
+        let pending = (0..page.words.len()).filter(|&i| is_uncertain(page, (page.page, i), &self.review)).count();
+        (live, pending)
+    }
+
     /// The count of live (not removed, not empty) words across the review.
     pub fn word_count(&self) -> usize {
-        self.pages
-            .iter()
-            .enumerate()
-            .map(|(p, pg)| pg.words.iter().enumerate().filter(|(i, w)| !w.text.trim().is_empty() && !self.review.removed.contains(&(p, *i))).count())
-            .sum()
+        self.pages.iter().map(|page| self.live_words(page).count()).sum()
     }
 
     /// The words that ask for review, in reading order across pages.
@@ -410,17 +416,9 @@ impl OcrVerify {
     pub fn suspect_count(&self) -> usize {
         self.pages
             .iter()
-            .enumerate()
-            .map(|(p, pg)| {
-                pg.words
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, w)| {
-                        !self.review.removed.contains(&(p, *i))
-                            && !w.text.trim().is_empty()
-                            && !self.review.dictionary.contains(&w.text.to_lowercase())
-                            && pdfcraft_engine::ocr::is_suspect(w.confidence)
-                    })
+            .map(|pg| {
+                self.live_words(pg)
+                    .filter(|(_, w)| !self.review.dictionary.contains(&w.text.to_lowercase()) && pdfcraft_engine::ocr::is_suspect(w.confidence))
                     .count()
             })
             .sum()
@@ -430,14 +428,11 @@ impl OcrVerify {
     /// verified (0.0 with no words).
     pub fn verified_fraction(&self) -> f32 {
         let (mut yes, mut all) = (0usize, 0usize);
-        for (p, pg) in self.pages.iter().enumerate() {
+        for pg in &self.pages {
             let page_done = self.review.verified_pages.contains(&pg.page);
-            for (i, w) in pg.words.iter().enumerate() {
-                if w.text.trim().is_empty() || self.review.removed.contains(&(p, i)) {
-                    continue;
-                }
+            for (i, _) in self.live_words(pg) {
                 all += 1;
-                if page_done || self.review.verified.contains(&(p, i)) {
+                if page_done || self.review.verified.contains(&(pg.page, i)) {
                     yes += 1;
                 }
             }
@@ -826,13 +821,7 @@ impl OcrVerify {
                 page: p.page,
                 skipped: p.skipped.clone(),
                 notes: p.notes.clone(),
-                words: p
-                    .words
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, w)| !self.review.removed.contains(&(p.page, *i)) && !w.text.trim().is_empty())
-                    .map(|(_, w)| w.clone())
-                    .collect(),
+                words: self.live_words(p).map(|(_, w)| w.clone()).collect(),
             })
             .collect()
     }
@@ -1200,7 +1189,7 @@ impl OcrVerify {
     }
 
     pub(crate) fn start_run(&mut self, app: &mut PdfCraftApp) {
-        let Some((_, id)) = app.active_ids() else { return };
+        let Some((vi, id)) = app.active_ids() else { return };
         if !self.can_run() || self.phase == Phase::Running {
             return;
         }
@@ -1219,10 +1208,9 @@ impl OcrVerify {
             return;
         }
         let d = &app.ocr_draft;
-        let pages: Vec<usize> = match d.pages {
-            super::ocr_ui::OcrPages::All => Vec::new(),
-            super::ocr_ui::OcrPages::Current => vec![app.active.map_or(0, |i| app.views.get(i).map_or(0, |v| v.current))],
-            super::ocr_ui::OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
+        let Some(pages) = d.selected_pages(app.views[vi].current) else {
+            self.message = tl!("No pages selected").to_string();
+            return;
         };
         let settings = d.settings();
         #[cfg(target_arch = "wasm32")]
@@ -1677,10 +1665,7 @@ fn pages_pane(app: &mut PdfCraftApp, ui: &mut egui::Ui, n: &mut Intents) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         for pg in &v.pages {
             let p = pg.page;
-            let (live, suspects) = (
-                pg.words.iter().filter(|w| !w.text.trim().is_empty()).count(),
-                pg.words.iter().filter(|w| !w.text.trim().is_empty() && pdfcraft_engine::ocr::is_suspect(w.confidence)).count(),
-            );
+            let (live, suspects) = v.page_counts(pg);
             let marked = if pg.skipped.is_some() {
                 format!(" · {}", tl!("skipped"))
             } else if v.review.verified_pages.contains(&p) {
@@ -2218,7 +2203,7 @@ fn do_accept(v: &mut OcrVerify, app: &mut PdfCraftApp) {
             Err(why) => app.notify_error(why),
         },
         OutputMode::EditableText => match v.editable_output(&app.session) {
-            Ok((bytes, name)) => save_editable(app, bytes, name, doc),
+            Ok((bytes, name)) => save_editable(v, app, bytes, name),
             Err(why) => app.notify_error(why),
         },
     }
@@ -2229,8 +2214,8 @@ fn do_accept(v: &mut OcrVerify, app: &mut PdfCraftApp) {
 /// cancelled dialog keeps the review. The write is the [`Phase::Saving`] state: it ends the
 /// review when the file lands, and returns to ReviewReady when it does not, so a failed or
 /// cancelled save can simply be tried again.
-fn save_editable(app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, name: String, doc: Option<DocId>) {
-    let source = doc.and_then(|id| app.session.get(id)).and_then(|d| d.path.clone());
+fn save_editable(v: &mut OcrVerify, app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, name: String) {
+    let source = v.doc.and_then(|id| app.session.get(id)).and_then(|d| d.path.clone());
     // The chosen file is the open source when both resolve to the same path (a new file does
     // not exist yet, so fall back to its folder and name).
     let is_source = |picked: &std::path::Path, source: &Option<String>| {
@@ -2252,7 +2237,7 @@ fn save_editable(app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, name: String, doc: 
             app.notify_tr("That is the source file; choose another destination");
             return;
         }
-        write_editable(app, &target, bytes);
+        write_editable(v, app, &target, bytes);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -2263,24 +2248,20 @@ fn save_editable(app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, name: String, doc: 
                 app.notify_tr("That is the source file; choose another destination");
                 return;
             }
-            write_editable(app, &picked, bytes);
+            with_state(app, |v, app| write_editable(v, app, &picked, bytes));
         });
     }
     // The web build has no file system to write into: the new document downloads under its
     // `<name>_ocr.pdf` name, so it never lands on the source either.
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (&source, doc, is_source);
-        let saved = crate::editing::download(&name, &bytes);
-        with_state(app, |v, _| {
-            if saved.is_ok() {
-                v.finish();
-            } else {
+        let _ = (&source, is_source);
+        match crate::editing::download(&name, &bytes) {
+            Ok(()) => v.finish(),
+            Err(e) => {
                 v.phase = Phase::ReviewReady;
+                app.notify_error(e);
             }
-        });
-        if let Err(e) = saved {
-            app.notify_error(e);
         }
     }
 }
@@ -2289,15 +2270,15 @@ fn save_editable(app: &mut PdfCraftApp, bytes: Arc<Vec<u8>>, name: String, doc: 
 /// review is done), back to ReviewReady when it fails — the reviewer sees the error and can
 /// accept again without re-reading the document. Desktop only: the web build downloads instead.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_editable(app: &mut PdfCraftApp, target: &std::path::Path, bytes: Arc<Vec<u8>>) {
-    with_state(app, |v, _| v.phase = Phase::Saving);
+fn write_editable(v: &mut OcrVerify, app: &mut PdfCraftApp, target: &std::path::Path, bytes: Arc<Vec<u8>>) {
+    v.phase = Phase::Saving;
     match crate::editing::write_atomically(&target.to_string_lossy(), &bytes) {
         Ok(()) => {
-            with_state(app, |v, _| v.finish());
+            v.finish();
             app.notify(crate::i18n::fmt(tl!("Wrote {name}"), &[("name", &target.to_string_lossy())]));
         }
         Err(e) => {
-            with_state(app, |v, _| v.phase = Phase::ReviewReady);
+            v.phase = Phase::ReviewReady;
             app.notify_error(e);
         }
     }
@@ -2883,6 +2864,20 @@ mod tests {
         assert!(err.contains("changed since recognition started"), "{err}");
     }
 
+    #[test]
+    fn immediate_editable_save_finishes_the_owning_review() {
+        let (mut app, _) = app_review(vec![vec![word("read", Some(95.0))]]);
+        app.ocr_draft.output_mode = OutputMode::EditableText;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-immediate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture");
+        app.export_dir_override = Some(dir.to_string_lossy().into_owned());
+        with_state(&mut app, do_accept);
+        assert!(dir.join("blank_ocr.pdf").is_file());
+        assert_eq!(app.ocr_verify.phase, Phase::Idle);
+        assert!(app.ocr_verify.pages.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The editable save is the Saving state: the file lands and the review ends (Idle); a
     /// failed write returns to ReviewReady with the edits kept, and a cancelled or unanswered
     /// save dialog never touches the review either — Accept can simply be tried again.
@@ -3026,6 +3021,48 @@ mod tests {
         assert!(suggestions("xyzzyx", &dictionary, &page_words).is_empty(), "nothing within distance 2");
         assert!(edit_distance_within_2("kitten", "sitting", 2).is_none(), "distance 3 is out");
         assert_eq!(edit_distance_within_2("kitten", "mitten", 2), Some(1));
+    }
+
+    #[test]
+    fn a_reversed_range_cannot_request_all_pages() {
+        let (mut app, _) = app_review(vec![vec![], vec![], vec![word("kept", Some(40.0))]]);
+        app.ocr_draft.pages = ocr_ui::OcrPages::Range;
+        app.ocr_draft.from = 3;
+        app.ocr_draft.to = 2;
+        with_state(&mut app, |v, app| v.start_run(app));
+        assert_eq!(app.ocr_verify.phase, Phase::ReviewReady);
+        assert_eq!(app.ocr_verify.text_of((2, 0)), Some("kept"));
+        assert_eq!(app.ocr_draft.selected_pages(1), None);
+        app.ocr_draft.to = 3;
+        assert_eq!(app.ocr_draft.selected_pages(1), Some(vec![2]));
+        app.ocr_draft.pages = ocr_ui::OcrPages::Current;
+        assert_eq!(app.ocr_draft.selected_pages(1), Some(vec![1]));
+        app.ocr_draft.pages = ocr_ui::OcrPages::All;
+        assert_eq!(app.ocr_draft.selected_pages(1), Some(vec![]));
+    }
+
+    #[test]
+    fn review_counts_use_document_page_ids_and_distinguish_pending_from_low_confidence() {
+        let low = |text| word(text, Some(40.0));
+        let (_, mut v) = blank_review(&mut Session::new(), vec![vec![low("first")], vec![], vec![low("last")]]);
+        v.pages.remove(1);
+        v.set_word_verified((2, 0), true);
+        assert_eq!(v.verified_fraction(), 0.5);
+        assert_eq!(v.page_counts(&v.pages[1]), (1, 0));
+        assert_eq!(v.suspect_count(), 2);
+        v.pages.remove(0);
+        v.set_removed((2, 0), true);
+        assert_eq!(v.page_counts(&v.pages[0]), (0, 0));
+        assert_eq!(v.word_count(), 0);
+        assert_eq!(v.suspect_count(), 0);
+        assert_eq!(v.verified_fraction(), 0.0);
+        v.pages[0].words.extend([low(" "), low("Known"), low("pending")]);
+        v.review.dictionary.insert("known".into());
+        assert_eq!(v.page_counts(&v.pages[0]), (2, 1));
+        assert_eq!(v.uncertain(), vec![(2, 3)]);
+        v.set_page_verified(2, true);
+        assert_eq!(v.page_counts(&v.pages[0]), (2, 0));
+        assert_eq!(v.suspect_count(), 1);
     }
 
     /// The page list's data: a page marked verified, a skipped page, and the verified
