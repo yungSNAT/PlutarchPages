@@ -1211,7 +1211,12 @@ mod tests {
             assert_eq!(estimate_skew(&img), reference_skew(&img), "boundary {degrees}°");
             assert_eq!(estimate_skew(&img), Some(degrees), "exact {degrees}°");
         }
-        assert!(estimate_skew(&white(600, 600)).is_none(), "blank large page stays a no-op");
+        let small = white(32, 32);
+        assert_eq!(estimate_skew(&small), None, "small page stays a no-op");
+        assert_eq!(reference_skew(&small), None, "reference small page stays a no-op");
+        let blank = white(600, 600);
+        assert_eq!(estimate_skew(&blank), None, "blank large page stays a no-op");
+        assert_eq!(reference_skew(&blank), None, "reference blank page stays a no-op");
         // Dense dark scan (> 1/8 ink) exercises the `SkewSource::Dense` fallback.
         let mut dense = OcrImage::new(128, 128, vec![0u8; 128 * 128 * 4]).unwrap();
         let slope = 3.0f64.to_radians().tan();
