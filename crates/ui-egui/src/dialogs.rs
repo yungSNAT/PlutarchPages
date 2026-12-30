@@ -606,7 +606,7 @@ fn dialog_properties(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending
         });
         ui.end_row();
     };
-    egui::ScrollArea::vertical().max_height(460.0).auto_shrink([false, true]).show(ui, |ui| {
+    widgets::dialog_list(ui, egui::ScrollArea::vertical().auto_shrink([false, true]), 460.0, |ui| {
         if tab == PropsTab::SpaceAudit {
             ui.add_space(4.0);
             crate::optimize_ui::audit_table(ui, &app.space_audit, &t);
@@ -1672,7 +1672,7 @@ fn dialog_shortcuts(ui: &mut egui::Ui) -> bool {
     }
     // In a narrow window both columns wrap.
     let column = if widgets::dialog_fits(ui.ctx(), 560.0) { f32::INFINITY } else { 200.0 };
-    egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+    widgets::dialog_list(ui, egui::ScrollArea::vertical(), 460.0, |ui| {
         let grid = egui::Grid::new("keys").num_columns(2).max_col_width(column).spacing([24.0, 6.0]);
         widgets::capped_grid(ui, grid, column.min(300.0), |ui| {
             for (k, v) in &rows {
@@ -1758,7 +1758,7 @@ fn dialog_pin_tool(ui: &mut egui::Ui, app: &mut PdfCraftApp, req: &mut Pending) 
     ui.add_space(6.0);
 
     let query = app.pin_tool_search.trim().to_lowercase();
-    egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
+    widgets::dialog_list(ui, egui::ScrollArea::vertical().auto_shrink([false, true]), 380.0, |ui| {
         let mut toggle = None;
         for g in pdfcraft_engine::catalog::TOOL_GROUPS {
             let label = tl!(g.label);

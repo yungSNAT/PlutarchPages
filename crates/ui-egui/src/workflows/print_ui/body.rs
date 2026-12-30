@@ -1,3 +1,5 @@
+use crate::widgets::DialogArea as _;
+
 use super::draft::{CUSTOM_SCALE, Handling, PrintDraft, Which};
 use super::{
     Binding, BookletSubset, Color32, Content, Orientation, PREVIEW_BOX, PREVIEW_H, PREVIEW_W, PageOrder, Pos2, Rect, SizeMode, Stroke, Subset,
@@ -220,7 +222,7 @@ pub(crate) fn body(
     // dialog was shown before, the shared modal remeasures from a height of zero (#5118) and
     // offers less, which would size this area by the dialog shown before. `auto_shrink` still
     // shrinks it to contents that fit.
-    egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).auto_shrink([false, true]).show_beside(ui, |ui| {
     crate::widgets::dialog_columns(ui, 820.0, |ui| {
         // Settings.
         ui.vertical(|ui| {
