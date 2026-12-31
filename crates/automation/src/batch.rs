@@ -1649,7 +1649,7 @@ public static class InPlaceJunction {
 
     #[test]
     fn next_free_output_and_batch_publish_advance_suffix_cursor_without_rescanning() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let target = dir.path().join("dup.pdf");
         let mut cursor = HashMap::new();
         let mut probes = 0usize;
