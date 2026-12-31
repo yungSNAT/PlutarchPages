@@ -216,9 +216,9 @@ jobs:
           path: craft-fonts
           persist-credentials: false
       - name: Check out craft-i18n
-        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@83d5525c6d9744339e5d6c6a7ee88ab51f577a27 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@99ec5e8014a7cfebd8a2249df5a9a85ee3f621a8 # main, 15 December 2026
       - name: Install Linux build dependencies
-        uses: storytold/craft-common-actions/actions/install-apt-packages@83d5525c6d9744339e5d6c6a7ee88ab51f577a27 # main, 15 December 2026
+        uses: storytold/craft-common-actions/actions/install-apt-packages@99ec5e8014a7cfebd8a2249df5a9a85ee3f621a8 # main, 15 December 2026
         with:
           packages: >-
             libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libgl1-mesa-dev
