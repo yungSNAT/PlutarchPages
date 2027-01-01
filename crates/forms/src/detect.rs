@@ -488,6 +488,17 @@ fn checkbox_label(words: &[Word], rect: [f64; 4], boxes: &[[f64; 4]], used: &mut
     }
 }
 
+/// Indices in `by` (sorted by `cells[i][coord]`) whose edge lies within ±1.0 pt of `edge`, widened
+/// by `f64::EPSILON` and 1 ULP so rounding in `b[0] - a[2]` cannot drop a boundary match even when
+/// `|edge ± 1.0| < 1.0`.
+fn edge_window<'a>(cells: &[[f64; 4]], by: &'a [usize], coord: usize, edge: f64) -> &'a [usize] {
+    let tol = 1.0 + f64::EPSILON;
+    let (lo, hi) = ((edge - tol).next_down(), (edge + tol).next_up());
+    let start = by.partition_point(|&i| cells[i][coord] < lo);
+    let end = by.partition_point(|&i| cells[i][coord] <= hi);
+    &by[start..end]
+}
+
 /// Rows of two or more touching cells of one size, as (the row's rect, cell count). Two is
 /// enough: dates split into day and month groups of two cells. Cells are square or taller
 /// than wide; an empty table of wider cells is not a comb.
@@ -509,17 +520,23 @@ fn combs(boxes: &[[f64; 4]]) -> Vec<([f64; 4], usize)> {
         work_bound_tests::record_comparison();
         (b[0] - a[2]).abs() <= 1.0 && (b[1] - a[1]).abs() <= 0.5 && (b[3] - a[3]).abs() <= 0.5 && ((b[2] - b[0]) - (a[2] - a[0])).abs() <= 0.5
     };
+    let mut by_x0: Vec<usize> = (0..cells.len()).collect();
+    by_x0.sort_unstable_by(|&i, &j| cells[i][0].total_cmp(&cells[j][0]));
+    let mut by_x1: Vec<usize> = (0..cells.len()).collect();
+    by_x1.sort_unstable_by(|&i, &j| cells[i][2].total_cmp(&cells[j][2]));
     let mut out = Vec::new();
     for first in &cells {
-        if cells.iter().any(|a| follows(a, first)) {
+        if edge_window(&cells, &by_x1, 2, first[0]).iter().any(|&i| follows(&cells[i], first)) {
             continue;
         }
         let (mut last, mut n) = (first, 1usize);
         // Each step moves at least 4 pt right, so this ends; the bound is for safety.
-        while let Some(b) = cells.iter().find(|b| follows(last, b))
-            && n < cells.len()
-        {
-            last = b;
+        for _ in 1..cells.len() {
+            // Break ties on the lowest original index to match `cells.iter().find(...)`.
+            let Some(next) = edge_window(&cells, &by_x0, 0, last[2]).iter().copied().filter(|&i| follows(last, &cells[i])).min() else {
+                break;
+            };
+            last = &cells[next];
             n += 1;
         }
         if n >= 2 {
@@ -951,5 +968,119 @@ mod cov_gap_tests {
         let doc = page_with_content(stream.as_bytes());
         let shapes = page_shapes(&doc, 0);
         assert!(shapes.rules.contains(&[10.0, 20.0, 80.0, 20.0]));
+    }
+}
+
+#[cfg(test)]
+mod combs_parity_tests {
+    use super::{combs, edge_window};
+
+    fn reference_combs(boxes: &[[f64; 4]]) -> Vec<([f64; 4], usize)> {
+        let mut seen = std::collections::HashSet::new();
+        let cells: Vec<[f64; 4]> = boxes
+            .iter()
+            .copied()
+            .filter(|r| {
+                let (w, h) = (r[2] - r[0], r[3] - r[1]);
+                (5.0..=30.0).contains(&w) && (8.0..=40.0).contains(&h) && w <= h * 1.2
+            })
+            .filter(|r| seen.insert(r.map(f64::to_bits)))
+            .collect();
+        let follows = |a: &[f64; 4], b: &[f64; 4]| {
+            (b[0] - a[2]).abs() <= 1.0 && (b[1] - a[1]).abs() <= 0.5 && (b[3] - a[3]).abs() <= 0.5 && ((b[2] - b[0]) - (a[2] - a[0])).abs() <= 0.5
+        };
+        let mut out = Vec::new();
+        for first in &cells {
+            if cells.iter().any(|a| follows(a, first)) {
+                continue;
+            }
+            let (mut last, mut n) = (first, 1usize);
+            while let Some(b) = cells.iter().find(|b| follows(last, b))
+                && n < cells.len()
+            {
+                last = b;
+                n += 1;
+            }
+            if n >= 2 {
+                out.push(([first[0], first[1], last[2], first[3]], n));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn edge_window_includes_exact_widened_bounds_and_excludes_outside() {
+        // Test at edge = 0.0 so `tol = 1.0 + f64::EPSILON` differs strictly from `1.0 - f64::EPSILON`.
+        let edge = 0.0_f64;
+        let tol = 1.0 + f64::EPSILON;
+        let lo = (edge - tol).next_down();
+        let hi = (edge + tol).next_up();
+        let cells = [
+            [lo.next_down(), 0.0, 20.0, 12.0],
+            [lo, 0.0, 20.0, 12.0],
+            [edge, 0.0, 20.0, 12.0],
+            [hi, 0.0, 20.0, 12.0],
+            [hi.next_up(), 0.0, 20.0, 12.0],
+        ];
+        let by = [0, 1, 2, 3, 4];
+        assert_eq!(edge_window(&cells, &by, 0, edge), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn combs_matches_reference_on_boundaries_ties_rounding_and_random_clouds() {
+        // Exact ±1.0 tolerance boundaries and > 1.0 rejections.
+        let boundaries = [
+            [0.0, 0.0, 10.0, 12.0],
+            [11.0, 0.0, 21.0, 12.0],   // gap = +1.0 (follows)
+            [20.0, 0.0, 30.0, 12.0],   // gap = -1.0 (follows)
+            [41.01, 0.0, 51.01, 12.0], // disjoint
+            [0.0, 30.0, 10.0, 42.0],
+            [11.01, 30.0, 21.01, 42.0], // gap = +1.01 (does not follow)
+            [0.0, 60.0, 10.0, 72.0],
+            [8.99, 60.0, 18.99, 72.0], // gap = -1.01 (does not follow)
+        ];
+        assert_eq!(combs(&boundaries), reference_combs(&boundaries));
+
+        // Tie-breaking: index 1 follows index 0 with larger x0 than index 2; lowest index (1) must win.
+        let ties = [
+            [0.0, 0.0, 10.0, 12.0],
+            [10.8, 0.0, 20.8, 12.0], // original index 1 (higher x0)
+            [9.2, 0.0, 19.2, 12.0],  // original index 2 (lower x0)
+        ];
+        assert_eq!(combs(&ties), reference_combs(&ties));
+        assert_eq!(combs(&ties), vec![([0.0, 0.0, 20.8, 12.0], 2)]);
+
+        // IEEE 754 rounding corner: RN(a[2] + 1.0) = 1.5 < b[0] = 1.5 + 2^-52, yet RN(b[0] - a[2]) = 1.0.
+        let a_right = f64::from_bits(0.5f64.to_bits() + 1);
+        let b_left = f64::from_bits(1.5f64.to_bits() + 1);
+        assert!((b_left - a_right).abs() <= 1.0 && b_left > a_right + 1.0);
+        let rounding = [[-10.0, 0.0, a_right, 12.0], [b_left, 0.0, 12.0 + 1e-15, 12.0]];
+        assert_eq!(combs(&rounding), reference_combs(&rounding));
+        assert_eq!(combs(&rounding).len(), 1);
+
+        // Near-zero IEEE 754 corners where |edge ± 1.0| < 1.0 (1 ULP alone is < 2^-53).
+        let eps_half = 0.5 * f64::EPSILON;
+        let neg_left = [[-11.0, 0.0, -1.0, 12.0], [eps_half, 0.0, 10.0, 12.0]];
+        assert_eq!(combs(&neg_left), reference_combs(&neg_left));
+        assert_eq!(combs(&neg_left).len(), 1);
+        let neg_right = [[-10.0, 0.0, -eps_half, 12.0], [1.0, 0.0, 11.0, 12.0]];
+        assert_eq!(combs(&neg_right), reference_combs(&neg_right));
+        assert_eq!(combs(&neg_right).len(), 1);
+
+        // Deterministic cloud with multiple rows, vertical jitter, and size variation.
+        let mut seed = 0xDEAD_BEEF_F00D_CAFEu64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u32
+        };
+        let mut cloud = Vec::new();
+        for _ in 0..120 {
+            let x = (next() % 10) as f64 * 10.0 + (next() % 5) as f64 * 0.4 - 0.8;
+            let y = (next() % 4) as f64 * 20.0 + (next() % 3) as f64 * 0.25;
+            let w = 10.0 + (next() % 3) as f64 * 0.3;
+            let h = 12.0 + (next() % 3) as f64 * 0.3;
+            cloud.push([x, y, x + w, y + h]);
+        }
+        assert_eq!(combs(&cloud), reference_combs(&cloud));
     }
 }

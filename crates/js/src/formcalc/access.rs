@@ -3,8 +3,8 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, whole_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
-    resolve_som,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_SOM_VISITS, MAX_STEPS, R, RAN_TOO_LONG, child_named,
+    descendant_instances_within, instances, resolve_som,
 };
 
 impl Interp<'_> {
@@ -31,6 +31,26 @@ impl Interp<'_> {
         #[cfg(target_arch = "wasm32")]
         let _ = before;
         Ok(())
+    }
+
+    /// Descend from every base node under a shared visit budget, charging every inspected node to
+    /// the interpreter's step budget. A search that needs more visits than [`MAX_SOM_VISITS`] is an
+    /// error: what it had found by then would give `Sum` or `Count` a wrong total.
+    pub(super) fn descend(&mut self, bases: Vec<usize>, name: &str) -> R<Vec<usize>> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        // One more than the budget, so that spending it all means a visit too many.
+        let mut remaining = MAX_SOM_VISITS + 1;
+        for i in bases {
+            let before = remaining;
+            let found = descendant_instances_within(self.h, i, name, 0, &mut remaining);
+            self.charge((before - remaining) as u64)?;
+            if remaining == 0 {
+                return Err(RAN_TOO_LONG.into());
+            }
+            self.gather(&mut out, &mut seen, found)?;
+        }
+        Ok(out)
     }
 
     /// `more` nodes into `out`, each once, never past [`MAX_LIST`]. Every node visited costs a
@@ -110,13 +130,26 @@ impl Interp<'_> {
         }
     }
 
+    /// First non-null element of a list, used when a list is coerced to a single value.
+    fn first_non_null<'a>(&self, items: &'a [Val]) -> Option<&'a Val> {
+        items.iter().find(|x| !self.is_null(x))
+    }
+
+    /// Keep the scalar's type when comparing dereferenced lists or checking for blank text.
+    pub(super) fn scalar<'a>(&self, v: &'a Val) -> &'a Val {
+        match v {
+            Val::List(items) => self.first_non_null(items).map_or(&Val::Null, |x| self.scalar(x)),
+            _ => v,
+        }
+    }
+
     pub(super) fn to_num(&self, v: &Val) -> f64 {
         match v {
             Val::Null => 0.0,
             Val::Num(n) => *n,
             Val::Str(s) => whole_num(s).unwrap_or(0.0),
             Val::Node(i) => self.to_num(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(0.0, |x| self.to_num(x)),
+            Val::List(items) => self.first_non_null(items).map_or(0.0, |x| self.to_num(x)),
             _ => 0.0,
         }
     }
@@ -127,7 +160,7 @@ impl Interp<'_> {
             Val::Num(n) => num_text(*n),
             Val::Str(s) => s.clone(),
             Val::Node(i) => self.to_str(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(String::new(), |x| self.to_str(x)),
+            Val::List(items) => self.first_non_null(items).map_or(String::new(), |x| self.to_str(x)),
             Val::Host => "host".into(),
             Val::Layout => "layout".into(),
             Val::Event => "event".into(),
@@ -146,7 +179,7 @@ impl Interp<'_> {
                 let d = self.node_value(*i);
                 self.truthy(&d)
             }
-            Val::List(items) => !items.is_empty(),
+            Val::List(items) => self.first_non_null(items).is_some_and(|x| self.truthy(x)),
             _ => true,
         }
     }
@@ -155,7 +188,7 @@ impl Interp<'_> {
         match v {
             Val::Null => true,
             Val::Node(i) => self.node(*i).is_none_or(|n| n.value.is_empty()),
-            Val::List(items) => items.is_empty(),
+            Val::List(items) => self.first_non_null(items).is_none(),
             _ => false,
         }
     }
@@ -266,7 +299,7 @@ impl Interp<'_> {
             }),
             Val::Layout => Ok(Val::Sink),
             Val::Event => Ok(match name.to_ascii_lowercase().as_str() {
-                "name" => Val::Str(self.event.activity.clone()),
+                "name" => Val::Str(self.event.script_name().to_owned()),
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
                 "prevtext" => Val::Str(self.event.prev_text.clone()),
                 "change" => Val::Str(String::new()),
@@ -428,9 +461,7 @@ impl Interp<'_> {
             }
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
-                for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
-                }
+                out = self.descend(self.nodes_list(&b), name)?;
             }
             other => {
                 let v = self.eval(other)?;
@@ -471,5 +502,81 @@ mod tail_cov_tests {
 
         let val = interp.ident("row[*]").unwrap();
         assert!(matches!(val, Val::List(ref items) if items.len() == 2), "{val:?}");
+    }
+
+    #[test]
+    fn descend_shares_visit_budget_and_charges_step_limit() {
+        use crate::formcalc::{MAX_SOM_VISITS, RAN_TOO_LONG, parse};
+        use crate::xfa::{HNode, XfaKind, XfaNode};
+
+        let build = |pad_rows: usize, pad_count: usize| {
+            let mut h = XHost::new(Arc::new(XfaNode::default()), false, "", &XfaDoc::default());
+            let proto = h.nodes[0].clone();
+            h.nodes.clear();
+            let total_rows = pad_rows + 1;
+            let row_ids: Arc<[usize]> = (1..=total_rows).collect();
+            h.nodes.push(HNode { name: "form".into(), kind: XfaKind::Form, parent: None, children: row_ids, ..proto.clone() });
+            let keep_id = 1 + total_rows;
+            let first_pad = keep_id + 1;
+            let pads: Arc<[usize]> = (first_pad..first_pad + pad_count).collect();
+            for _ in 0..pad_rows {
+                h.nodes.push(HNode { name: "row".into(), kind: XfaKind::Subform, parent: Some(0), children: Arc::clone(&pads), ..proto.clone() });
+            }
+            h.nodes.push(HNode { name: "row".into(), kind: XfaKind::Subform, parent: Some(0), children: Arc::from([keep_id]), ..proto.clone() });
+            h.nodes.push(HNode {
+                name: "keep".into(),
+                kind: XfaKind::Field,
+                value: "found".into(),
+                parent: Some(total_rows),
+                children: Arc::from([]),
+                ..proto.clone()
+            });
+            for _ in 0..pad_count {
+                h.nodes.push(HNode { name: "pad".into(), kind: XfaKind::Field, parent: None, children: Arc::from([]), ..proto.clone() });
+            }
+            h
+        };
+
+        // The rows share one budget. With `keep` as the last visit it allows, `eval.rs` (`..keep`)
+        // and `access.rs` (`..keep[*]`) both find it; one visit more is an error, not a short list.
+        let eval_body = parse("row[*]..keep").unwrap();
+        let list_body = parse("Count(row[*]..keep[*])").unwrap();
+
+        let mut h_ok = build(1, MAX_SOM_VISITS - 1);
+        let mut ip = interp(&mut h_ok);
+        let (_, v) = ip.block(&eval_body).unwrap();
+        let v = ip.deref(v);
+        assert_eq!(ip.to_str(&v), "found");
+        let (_, c) = ip.block(&list_body).unwrap();
+        assert_eq!(ip.to_num(&c), 1.0);
+
+        let mut h_over = build(1, MAX_SOM_VISITS);
+        let mut ip = interp(&mut h_over);
+        assert_eq!(ip.block(&eval_body).err().as_deref(), Some(RAN_TOO_LONG));
+        assert_eq!(ip.block(&list_body).err().as_deref(), Some(RAN_TOO_LONG));
+
+        // `resolveNodes` and `resolveNode` search under the same budget and give the same error.
+        // The first always gives a list, the second the one node it finds.
+        let mut enough = interp(&mut h_ok);
+        for (call, list) in [("xfa.resolveNodes", true), ("$form.resolveNodes", true), ("xfa.resolveNode", false), ("$form.resolveNode", false)] {
+            let body = parse(&format!(r#"{call}("row[*]..keep")"#)).unwrap();
+            assert_eq!(ip.block(&body).err().as_deref(), Some(RAN_TOO_LONG), "{call}");
+            let (_, found) = enough.block(&body).unwrap();
+            assert_eq!(matches!(found, Val::List(_)), list, "{call}");
+            assert_eq!(enough.to_str(&found), "found", "{call}");
+        }
+
+        // Descendant visits charge the interpreter's step budget: 30 misses over 1,000 nodes
+        // stay well below MAX_STEPS (killing `-` -> `+`), while 6,000 misses exceed it.
+        let mut h_loop = build(1, 1_000);
+        let ok_loop = parse("for i = 1 upto 30 do $form..missing endfor").unwrap();
+        let mut ip = interp(&mut h_loop);
+        ip.loops_left = 10_000;
+        assert!(ip.block(&ok_loop).is_ok());
+
+        let over_loop = parse("for i = 1 upto 6000 do $form..missing endfor").unwrap();
+        let mut ip = interp(&mut h_loop);
+        ip.loops_left = 10_000;
+        assert_eq!(ip.block(&over_loop).err().as_deref(), Some(RAN_TOO_LONG));
     }
 }

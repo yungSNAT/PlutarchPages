@@ -15,6 +15,19 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: >-
+    ${{ github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event != 'workflow_dispatch' &&
+        format('sonar-{0}-{1}-{2}-{3}',
+          github.event.workflow_run.workflow_id,
+          github.event.workflow_run.event,
+          github.event.workflow_run.head_repository.id || github.run_id,
+          github.event.workflow_run.head_branch || github.run_id) ||
+        format('sonar-{0}-{1}', github.event_name, inputs.run_id || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'workflow_dispatch' }}
+
 jobs:
   coverage:
     if: github.repository == 'yungSNAT/PlutarchPages' && github.ref == 'refs/heads/main'
@@ -23,6 +36,6 @@ jobs:
       contents: read
       pull-requests: read
       id-token: write
-    uses: ryanduguid/.github/.github/workflows/import-coverage.yml@5e8e3e04e1a2acca0bb713f04c9316bedff23b3e
+    uses: ryanduguid/.github/.github/workflows/import-coverage.yml@cc2b257cad99eb26bae01868d18c5707e5afd4c3
     with:
       run_id: ${{ inputs.run_id || format('{0}', github.event.workflow_run.id) }}

@@ -135,7 +135,7 @@ pub(crate) fn ellipsized_prefix(text: &str, mut fits: impl FnMut(&str) -> bool) 
 /// alone. Same pattern as the zoom box in `chrome.rs`.
 fn rename_field(ui: &mut egui::Ui, text: &mut String, id: egui::Id) -> egui::Response {
     let first_frame = !ui.memory(|m| m.has_focus(id));
-    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id));
+    let resp = ui.add(crate::widgets::line(text).desired_width(ui.available_width() - 8.0).id(id)).accessible_name(tl!("Title"));
     if !resp.has_focus() && !resp.lost_focus() {
         if first_frame {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -221,8 +221,8 @@ pub(super) fn outline_item(
         let label_galley = item.page.and_then(|p| info.pages.get(p)).map(|page| {
             ui.fonts_mut(|f| {
                 let text =
-                    ellipsized_prefix(&page.label, |s| f.layout_no_wrap(s.to_owned(), label_font.clone(), t.text_faint).size().x <= LABEL_COLUMN_MAX);
-                f.layout_no_wrap(text, label_font, t.text_faint)
+                    ellipsized_prefix(&page.label, |s| f.layout_no_wrap(s.to_owned(), label_font.clone(), t.text_muted).size().x <= LABEL_COLUMN_MAX);
+                f.layout_no_wrap(text, label_font, t.text_muted)
             })
         });
         let label_w = label_galley.as_ref().map_or(0.0, |g| g.size().x);
@@ -233,10 +233,7 @@ pub(super) fn outline_item(
         let h = (galley.size().y + 12.0).max(28.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &item.title));
-        if cx.highlight.as_deref() == Some(path) {
-            ui.painter().rect_filled(rect, egui::CornerRadius::same(6), t.accent.gamma_multiply(0.18));
-        }
-        theme::Press::track(ui, &resp).wash(ui, rect, 6, false);
+        theme::Press::track(ui, &resp).wash(ui, rect, 6, cx.highlight.as_deref() == Some(path));
         let x0 = rect.left() + indent;
         if !item.children.is_empty() {
             let tri = Rect::from_min_size(pos2(x0, rect.top() + 6.0), vec2(16.0, 16.0));
@@ -251,7 +248,7 @@ pub(super) fn outline_item(
             // Right-aligned, vertically centred at the first line, inside the column the title
             // wrapped around.
             let pos = pos2(rect.right() - 6.0 - g.size().x, rect.top() + 14.0 - g.size().y / 2.0);
-            ui.painter().galley(pos, g, t.text_faint);
+            ui.painter().galley(pos, g, t.text_muted);
         }
         if theme::hand(resp.clone()).clicked() {
             match (item.page, &item.action) {
@@ -289,7 +286,9 @@ pub(super) fn outline_item(
                         styled = Some(BmAction::SetStyle(path.to_vec(), None, Some(italic)));
                     }
                 });
-                ui.menu_button(tl!("Colour"), |ui| {
+                // The colour picker is used over several clicks, so a click inside keeps this menu open.
+                let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                let _ = egui::containers::menu::SubMenuButton::new(tl!("Colour")).config(keep_open).ui(ui, |ui| {
                     let current = item.color.map_or([0.0; 3], |c| c.map(f64::from));
                     if let Some(c) = crate::comments::swatch_grid(ui, Some(current)) {
                         styled = Some(BmAction::SetColor(path.to_vec(), c));

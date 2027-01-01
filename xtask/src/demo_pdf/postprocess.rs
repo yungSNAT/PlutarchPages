@@ -6,6 +6,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use super::annots::{Annotator, Kind, Rect, embedded_file};
 use super::form::{self, FormInputs};
 use super::pdf::{Content, Font, Fonts, Stamp, colors, name, text};
+use super::viewers;
 
 /// Links to this prefix in showcase.html mark where annotations go.
 const MARKER_PREFIX: &str = "https://mark.pdfcraft.invalid/";
@@ -40,6 +41,7 @@ pub fn enhance(doc: &mut Document, now: Stamp) -> Result<Summary> {
             pages.len()
         );
     }
+    viewers::normalise(doc)?;
     let fonts = Fonts::add_to(doc);
     let mut annotator = Annotator::new(fonts.clone(), now.clone());
     let mut annotation_count = 0;
@@ -726,7 +728,9 @@ mod tests {
     #[test]
     fn markers_become_annotations_with_appearances_and_the_form_page_is_appended() {
         let (mut doc, pages) = chrome_like(FULL);
+        let (masked, visible) = viewers::tests::add_masked_artwork(&mut doc);
         let summary = enhance(&mut doc, now()).unwrap();
+        assert_eq!(content_of(&doc, masked), visible, "viewers::normalise runs");
         assert_eq!(doc.version, "1.7");
         assert_eq!(summary.pages, CHROME_PAGES + 1);
         // 15 markers, the note's popup, reply and review state, the page-4 note and its popup,
@@ -801,6 +805,30 @@ mod tests {
         assert_eq!(subtype(doc, page4[0]), "Text");
     }
 
+    fn assert_palette_appearances(doc: &Document, form_page: ObjectId, fields: &[ObjectId]) {
+        let page = doc.get_dictionary(form_page).unwrap();
+        let body = content_of(doc, page.get(b"Contents").unwrap().as_reference().unwrap());
+        // Print-only panel, from the left margin to x = 250 with 4 pt corners.
+        assert!(body.contains("0.4 0.008 0.235 rg\n65.2 98 m\n246 98 l\n"));
+        let named = |name: &str| fields.iter().map(|&id| doc.get_dictionary(id).unwrap()).find(|d| string(d.get(b"T").unwrap()) == name).unwrap();
+        let appearance =
+            |field: &Dictionary, key: &[u8]| content_of(doc, field.get(b"AP").unwrap().as_dict().unwrap().get(key).unwrap().as_reference().unwrap());
+        let list = appearance(named("interests"), b"N");
+        for row in ["1 29.5 232.8 13.5 re", "1 16 232.8 13.5 re"] {
+            assert!(list.contains(&format!("1 0.827 0.165 rg\n{row}\nf\n")));
+        }
+        for (state, background) in [(b"N", "0 0 0 rg"), (b"D", "0.6 0 0.141 rg")] {
+            let button = appearance(named("hello"), state);
+            assert!(button.starts_with(background));
+            assert!(button.contains("0.898 0.894 0.886 rg\nBT /HeBo 9 Tf 40.135 7.75 Td (Run JavaScript: app.alert) Tj ET"));
+        }
+        let note = refs(page.get(b"Annots").unwrap()).into_iter().find(|&id| subtype(doc, id) == "Text").unwrap();
+        let icon = appearance(doc.get_dictionary(note).unwrap(), b"N");
+        assert!(icon.starts_with("1 0.827 0.165 rg\n0 0 0 RG\n"));
+        assert!(icon.contains("19.5 16.5 l\n"));
+        assert!(icon.contains("3.5 19.5 l\n"));
+    }
+
     fn assert_form_and_catalog(doc: &Document) {
         // The form page is the thirteenth kid, with every field in the AcroForm.
         let catalog = doc.catalog().unwrap();
@@ -810,6 +838,7 @@ mod tests {
         let form_page = refs(root.get(b"Kids").unwrap())[12];
         let acroform = doc.get_dictionary(catalog.get(b"AcroForm").unwrap().as_reference().unwrap()).unwrap();
         assert_eq!(acroform.get(b"Fields").unwrap().as_array().unwrap().len(), 13);
+        assert_palette_appearances(doc, form_page, &refs(acroform.get(b"Fields").unwrap()));
         assert!(!acroform.get(b"NeedAppearances").unwrap().as_bool().unwrap());
         let form_annots = refs(doc.get_dictionary(form_page).unwrap().get(b"Annots").unwrap());
         assert_eq!(form_annots.len(), 18);

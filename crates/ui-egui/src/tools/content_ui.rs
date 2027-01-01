@@ -587,7 +587,7 @@ pub(crate) fn paint_page(
                 painter.circle(c, 3.5, crate::theme::PLATINUM, Stroke::new(1.5, SELECT));
             }
         } else if pointer.is_some_and(|p| r.expand(2.0).contains(p)) {
-            painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT.gamma_multiply(0.7)), egui::StrokeKind::Outside);
+            painter.rect_stroke(r.expand(1.0), CornerRadius::ZERO, Stroke::new(1.0, SELECT), egui::StrokeKind::Outside);
         }
     }
 }
@@ -1404,12 +1404,14 @@ pub(crate) fn image_panel(ui: &mut egui::Ui, t: &Tokens, img: &pdfcraft_engine::
     let mut crop = shown;
     let mut changed = false;
     ui.horizontal(|ui| {
-        for (k, label) in ["L", "B", "R", "T"].into_iter().enumerate() {
+        for (k, (label, name)) in [("L", tl!("Left")), ("B", tl!("Bottom")), ("R", tl!("Right")), ("T", tl!("Top"))].into_iter().enumerate() {
             ui.label(label);
             // Up to what the opposite side leaves. Applied when the drag ends: one undo step.
             let room = (most - crop.get((k + 2) % 4).copied().unwrap_or(0.0)).max(0.0);
             let Some(side) = crop.get_mut(k) else { continue };
-            let r = ui.add(egui::DragValue::new(side).range(0.0..=room).clamp_existing_to_range(false).speed(0.5).suffix("%"));
+            let r = ui
+                .add(egui::DragValue::new(side).range(0.0..=room).clamp_existing_to_range(false).speed(0.5).suffix("%"))
+                .accessible_name(format!("{}: {name}", tl!("Crop")));
             changed |= r.drag_stopped() || (r.changed() && !r.dragged());
         }
     });

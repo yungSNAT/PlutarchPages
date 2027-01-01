@@ -264,32 +264,6 @@ pub fn texts_of(bytes: &[u8], key: &str) -> Vec<String> {
     value_tokens(bytes, key.as_bytes()).iter().filter_map(|t| raw_string(t)).map(|b| text_of_raw(&b)).collect()
 }
 
-/// A name token's bytes (`/Foo` with `#hh` escapes decoded), or the bare name of a token.
-pub fn name_of_token(token: &[u8]) -> Option<Vec<u8>> {
-    if *token.first()? != b'/' {
-        return None;
-    }
-    let body = &token[1..];
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < body.len() {
-        if body[i] == b'#' {
-            let s = std::str::from_utf8(body.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(s, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(body[i]);
-            i += 1;
-        }
-    }
-    Some(out)
-}
-
-/// Every name written for `/key`.
-pub fn names_of(bytes: &[u8], key: &str) -> Vec<String> {
-    value_tokens(bytes, key.as_bytes()).iter().filter_map(|t| name_of_token(t)).map(|n| String::from_utf8_lossy(&n).into_owned()).collect()
-}
-
 /// Whether the file holds the name `/name` as its own token, so searching `Rect` cannot match
 /// inside `/Rectangle`. It does not know about string objects, so a name-looking sequence inside
 /// literal text would also match: use it only for names distinctive enough to be unambiguous.

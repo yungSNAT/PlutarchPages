@@ -574,6 +574,38 @@ fn custom_document_properties_drop_padding_before_the_cap() {
     assert_eq!(custom_info(&doc), [("Mixed".to_string(), "Lab".to_string()), ("Keep".to_string(), "yes".to_string())]);
 }
 
+/// The properties past 256, or past 1 MiB of keys and values, are left out and said to be; one that
+/// is too long hides none of the others.
+#[test]
+fn custom_properties_past_the_limits_are_reported_and_hide_no_others() {
+    let listed = |entries: Vec<(String, Vec<u8>)>| {
+        let mut doc = open(fixture());
+        set_info(&mut doc, "Title", "Report").unwrap();
+        let Some(Object::Ref(info)) = doc.trailer().get(b"Info").cloned() else { panic!("an /Info reference") };
+        doc.update_dict(info, |d| {
+            for (key, value) in entries {
+                d.set(key.into_bytes(), Object::String(pdfcraft_cos::PdfString::literal(value)));
+            }
+        })
+        .unwrap();
+        assert_eq!(custom_info(&doc), custom_info_within_limits(&doc).0);
+        custom_info_within_limits(&doc)
+    };
+    let many = |n: usize| (0..n).map(|i| (format!("K{i:03}"), b"v".to_vec())).chain([("Z".into(), b" ".to_vec())]).collect();
+    let (all, more) = listed(many(256));
+    assert_eq!((all.len(), more), (256, false), "a blank entry is no property");
+    let (all, more) = listed(many(257));
+    assert_eq!((all.len(), more), (256, true));
+
+    let company = [("Company".to_string(), "Acme".to_string())];
+    // The key and the value count, and so does the entry after it.
+    let fits = MAX_CUSTOM_INFO_BYTES - "Pad".len() - "Company".len() - "Acme".len();
+    let padded = |n: usize| vec![("Pad".to_string(), vec![b' '; n]), ("Company".into(), b"Acme".to_vec())];
+    assert_eq!(listed(padded(fits)), (company.to_vec(), false));
+    assert_eq!(listed(padded(fits + 1)), (Vec::new(), true));
+    assert_eq!(listed(padded(MAX_CUSTOM_INFO_BYTES)), (company.to_vec(), true));
+}
+
 /// A one-page document whose catalog has `xmp` as its (Flate-compressed) XMP packet, and the
 /// same title and author in `/Info`, as LibreOffice writes them.
 fn doc_with_xmp(xmp: &[u8]) -> Document {
@@ -2647,19 +2679,7 @@ fn flat_doc(pages: usize) -> Document {
     let kids = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect::<Vec<_>>().join(" ");
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>")];
     objs.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R >>".to_string()));
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, body) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for offset in offsets {
-        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    open(out)
+    open(build(&objs, "/Root 1 0 R"))
 }
 
 /// Each label is valid (1,004 bytes), but the 5,000 of them total about 5 MB, past the old 4 MiB
@@ -2841,6 +2861,49 @@ fn replace_pages_swaps_content_but_keeps_annotations() {
     assert!(p2.as_dict().unwrap().contains(b"Annots"), "the original page's annotations stay");
     let mut doc = doc;
     assert!(replace_pages(&mut doc, &[0, 1], &src, &[0]).is_err(), "counts must match");
+}
+
+#[test]
+fn first_page_dicts_keeps_first_occurrence() {
+    let r1 = ObjRef::new(1, 0);
+    let r2 = ObjRef::new(2, 0);
+    let mut d1 = Dict::new();
+    d1.set(b"Rotate".to_vec(), Object::Int(90));
+    let mut d1_dup = Dict::new();
+    d1_dup.set(b"Rotate".to_vec(), Object::Int(270));
+    let d2 = Dict::new();
+    let all = vec![(r1, d1), (r2, d2), (r1, d1_dup)];
+    let indexed = first_page_dicts(&all);
+    assert_eq!(indexed.len(), 2);
+    assert_eq!(indexed.get(&r1).and_then(|d| d.get(b"Rotate")), Some(&Object::Int(90)));
+    assert_eq!(indexed.get(&r2).and_then(|d| d.get(b"Rotate")), None);
+}
+
+#[test]
+fn replace_pages_handles_multiple_targets_and_inherited_attributes() {
+    let mut doc = open(fixture());
+    for i in 0..3 {
+        let p = pages(&doc).unwrap()[i].obj;
+        doc.update_dict(p, |d| d.set(b"Rotate".to_vec(), Object::Int(270))).unwrap();
+    }
+    let mut src = open(fixture());
+    let src_root = pages_root(&src).unwrap();
+    src.update_dict(src_root, |d| {
+        d.remove(b"Rotate");
+    })
+    .unwrap();
+    let src_p0 = pages(&src).unwrap()[0].obj;
+    src.update_dict(src_p0, |d| d.set(b"Rotate".to_vec(), Object::Int(180))).unwrap();
+    replace_pages(&mut doc, &[2, 0], &src, &[0, 2]).unwrap();
+    let doc = open(write_full(&doc, &SaveOptions::default()).unwrap());
+    assert_eq!(labels(&doc), ["Page 3", "Page 2", "Page 1"]);
+    let p0 = doc.get(pages(&doc).unwrap()[0].obj);
+    let p1 = doc.get(pages(&doc).unwrap()[1].obj);
+    let p2 = doc.get(pages(&doc).unwrap()[2].obj);
+    assert_eq!(p0.as_dict().unwrap().get(b"Rotate"), None);
+    assert_eq!(p1.as_dict().unwrap().get(b"Rotate"), Some(&Object::Int(270)));
+    assert_eq!(p2.as_dict().unwrap().get(b"Rotate"), Some(&Object::Int(180)));
+    assert_eq!(p2.as_dict().unwrap().get(b"MediaBox"), Some(&Object::Array(vec![0.into(), 0.into(), 300.into(), 400.into()])));
 }
 
 #[test]
@@ -3247,17 +3310,11 @@ fn extract_keeps_images_forms_drawn_around_damage_draw_through_shared_resources(
     assert_eq!(xobject_names(&part, 1), [b"ImB".to_vec()]);
 }
 
-/// Forms are read 8 deep (`prune.rs`'s `MAX_FORM_DEPTH`). A damaged form that deep still has
-/// every form it names read as drawn: here `/Nested`, which draws through resources another page
-/// shares. Read 9 deep, it leaves the file unpruned, so what it draws from them stays.
-#[test]
-fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
+fn chain_forms(src: &mut Document, depth: usize) {
     use pdfcraft_cos::ObjRef;
     let whole = |content: &[u8]| pdfcraft_cos::Stream::from_raw(Dict::new(), content.to_vec());
-    let mut src = doc_shared_form_resources(whole(b"/C Do"), damaged_flate(b"0 g\n", b"/Nested Do"), whole(b"/ImA Do"));
-    // Seven forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 8 deep.
     let mut next = ObjRef::new(7, 0);
-    for _ in 1..8 {
+    for _ in 0..depth {
         let mut form = whole(b"/C Do");
         form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
         form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
@@ -3270,6 +3327,17 @@ fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
         p.set(b"Resources".to_vec(), Object::Dict([(b"XObject".to_vec(), Object::Dict(names))].into_iter().collect()))
     })
     .unwrap();
+}
+
+/// Forms are read 8 deep (`prune.rs`'s `MAX_FORM_DEPTH`). A damaged form that deep still has
+/// every form it names read as drawn: here `/Nested`, which draws through resources another page
+/// shares. Read 9 deep, it leaves the file unpruned, so what it draws from them stays.
+#[test]
+fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
+    let whole = |content: &[u8]| pdfcraft_cos::Stream::from_raw(Dict::new(), content.to_vec());
+    let mut src = doc_shared_form_resources(whole(b"/C Do"), damaged_flate(b"0 g\n", b"/Nested Do"), whole(b"/ImA Do"));
+    // Seven forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 8 deep.
+    chain_forms(&mut src, 7);
     let part = full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap());
     let names = xobject_names(&part, 1);
     assert!(names.iter().any(|n| n.as_slice() == b"ImA"), "{names:?}");
@@ -3281,25 +3349,11 @@ fn a_damaged_form_at_the_depth_limit_has_its_forms_read() {
 /// `/ImA` through the resources the second page draws `/ImB` through.
 #[test]
 fn nothing_is_pruned_past_the_depth_limit() {
-    use pdfcraft_cos::ObjRef;
     let whole = |content: &[u8]| pdfcraft_cos::Stream::from_raw(Dict::new(), content.to_vec());
     for (what, fm) in [("whole", whole(b"/Nested Do")), ("damaged", damaged_flate(b"0 g\n", b"/Nested Do"))] {
         let mut src = doc_shared_form_resources(whole(b"/C Do"), fm, whole(b"/ImA Do"));
         // Eight forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 9 deep.
-        let mut next = ObjRef::new(7, 0);
-        for _ in 0..8 {
-            let mut form = whole(b"/C Do");
-            form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
-            form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
-            let names: Dict = [(b"C".to_vec(), Object::Ref(next))].into_iter().collect();
-            form.dict.set(b"Resources".to_vec(), Object::Dict([(b"XObject".to_vec(), Object::Dict(names))].into_iter().collect()));
-            next = src.add(Object::Stream(form));
-        }
-        let names: Dict = [(b"C".to_vec(), Object::Ref(next))].into_iter().collect();
-        src.update_dict(ObjRef::new(3, 0), |p| {
-            p.set(b"Resources".to_vec(), Object::Dict([(b"XObject".to_vec(), Object::Dict(names))].into_iter().collect()))
-        })
-        .unwrap();
+        chain_forms(&mut src, 8);
         let part = full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap());
         let names = xobject_names(&part, 1);
         assert!(names.iter().any(|n| n.as_slice() == b"ImA"), "{what}: {names:?}");
@@ -3325,20 +3379,7 @@ fn pruning_goes_on_down_to_the_depth_limit() {
         let resources = Object::Dict([(b"XObject".to_vec(), Object::Dict(image))].into_iter().collect());
         src.update_dict(ObjRef::new(7, 0), |f| f.set(b"Resources".to_vec(), resources)).unwrap();
         // Seven forms between the page and `/Fm`, each drawing the next as `/C`: `/Fm` is 8 deep.
-        let mut next = ObjRef::new(7, 0);
-        for _ in 1..8 {
-            let mut form = whole(b"/C Do");
-            form.dict.set(b"Subtype".to_vec(), Object::name("Form"));
-            form.dict.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]));
-            let names: Dict = [(b"C".to_vec(), Object::Ref(next))].into_iter().collect();
-            form.dict.set(b"Resources".to_vec(), Object::Dict([(b"XObject".to_vec(), Object::Dict(names))].into_iter().collect()));
-            next = src.add(Object::Stream(form));
-        }
-        let names: Dict = [(b"C".to_vec(), Object::Ref(next))].into_iter().collect();
-        src.update_dict(ObjRef::new(3, 0), |p| {
-            p.set(b"Resources".to_vec(), Object::Dict([(b"XObject".to_vec(), Object::Dict(names))].into_iter().collect()))
-        })
-        .unwrap();
+        chain_forms(&mut src, 7);
         let part = full_roundtrip(&extract_pages(&src, &[0, 1]).unwrap());
         assert_eq!(xobject_names(&part, 1), [b"ImB".to_vec()], "{what}");
     }

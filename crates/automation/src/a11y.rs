@@ -1,7 +1,7 @@
 //! Accessibility tools: the full check, the accessibility report, and the automatic fixes.
 
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::a11y::{Category, Options, Report, Rule, Status};
+use pdfcraft_engine::a11y::{Category, Options, REPORT_CSS, Report, Rule, Status};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -154,9 +154,8 @@ fn review_html(record: &Value) -> Result<String> {
     let after = &record["after"];
     let mut html = format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Accessibility review</title><style>\
-         body{{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#1d1d1f}}\
-         table{{border-collapse:collapse;width:100%;margin:1rem 0}}th,td{{border:1px solid #aaa;padding:.45rem;text-align:left;vertical-align:top}}\
-         th{{background:#f2f2f2}}.hash{{overflow-wrap:anywhere;font-family:monospace}}\
+         {REPORT_CSS}body{{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}}\
+         table{{margin:1rem 0}}th,td{{padding:.45rem}}.hash{{overflow-wrap:anywhere;font-family:monospace}}\
          </style></head><body><main><h1>Accessibility review</h1><p>Record created: {}</p>\n",
         str_at(record, "date")?
     );
@@ -374,15 +373,14 @@ impl Automation {
             }));
         }
         let (y, m, d) = self.session.today();
-        let hash = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
         let record = json!({
             "schema": 1,
             "date": format!("{y}-{m:02}-{d:02}"),
-            "before": { "name": before.name, "sha256": hash(before.bytes.as_slice()), "summary": {
+            "before": { "name": before.name, "sha256": review_hash(before.bytes.as_slice()), "summary": {
                 "passed": before_report.count(Status::Passed), "failed": before_report.count(Status::Failed),
                 "manual": before_report.count(Status::Manual), "skipped": before_report.count(Status::Skipped),
             } },
-            "after": { "name": after.name, "sha256": hash(after.bytes.as_slice()), "summary": {
+            "after": { "name": after.name, "sha256": review_hash(after.bytes.as_slice()), "summary": {
                 "passed": after_report.count(Status::Passed), "failed": after_report.count(Status::Failed),
                 "manual": after_report.count(Status::Manual), "skipped": after_report.count(Status::Skipped),
             } },
@@ -539,62 +537,33 @@ impl Automation {
     }
 
     pub(crate) fn accessibility_set_tag_property(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let property_id = a.str("property")?;
         let property = pdfcraft_engine::a11y::TagProperty::from_id(property_id)
             .ok_or_else(|| ToolError::InvalidArgs(format!("unknown tag property {property_id:?}")))?;
         let value = a.opt_str("value")?.map(str::to_owned);
         let id = self.doc(a)?.id;
-        self.session
-            .apply(id, pdfcraft_engine::Edit::SetTagProperty { object: pdfcraft_cos::ObjRef::new(object, generation), property, value })
-            .map_err(failed)?;
+        self.session.apply(id, pdfcraft_engine::Edit::SetTagProperty { object, property, value }).map_err(failed)?;
         self.accessibility_tags(a)
     }
 
     pub(crate) fn accessibility_mark_tag_artifact(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let id = self.doc(a)?.id;
-        let warnings =
-            self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object: pdfcraft_cos::ObjRef::new(object, generation) })?;
+        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object })?;
         Ok(with_warnings(self.accessibility_tags(a)?, warnings))
     }
 
     pub(crate) fn accessibility_layout_table_to_blocks(&mut self, a: &Args) -> Result<Value> {
-        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
-        if object == 0 {
-            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
-        }
-        let generation = u16::try_from(a.int("generation")?)
-            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let object = tag_reference(a, "object", "generation")?;
         let id = self.doc(a)?.id;
-        self.session
-            .apply(id, pdfcraft_engine::Edit::LayoutTableToBlocks { object: pdfcraft_cos::ObjRef::new(object, generation) })
-            .map_err(failed)?;
+        self.session.apply(id, pdfcraft_engine::Edit::LayoutTableToBlocks { object }).map_err(failed)?;
         self.accessibility_tags(a)
     }
 
     pub(crate) fn accessibility_move_tag(&mut self, a: &Args) -> Result<Value> {
-        let reference = |number: &str, generation: &str| -> Result<pdfcraft_cos::ObjRef> {
-            let n = u32::try_from(a.int(number)?).map_err(|_| ToolError::InvalidArgs(format!("{number} must be a positive tag object number")))?;
-            if n == 0 {
-                return Err(ToolError::InvalidArgs(format!("{number} must be a positive tag object number")));
-            }
-            let g = u16::try_from(a.int(generation)?)
-                .map_err(|_| ToolError::InvalidArgs(format!("{generation} must be a PDF object generation from accessibility_tags")))?;
-            Ok(pdfcraft_cos::ObjRef::new(n, g))
-        };
-        let object = reference("object", "generation")?;
-        let anchor = reference("anchor", "anchor_generation")?;
+        let object = tag_reference(a, "object", "generation")?;
+        let anchor = tag_reference(a, "anchor", "anchor_generation")?;
         let placement = match a.str("placement")? {
             "before" => pdfcraft_engine::a11y::TagPlacement::Before,
             "after" => pdfcraft_engine::a11y::TagPlacement::After,
@@ -611,6 +580,16 @@ impl Automation {
         let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
         Ok(out.errors)
     }
+}
+
+fn tag_reference(a: &Args, number: &str, generation: &str) -> Result<pdfcraft_cos::ObjRef> {
+    let n = u32::try_from(a.int(number)?).map_err(|_| ToolError::InvalidArgs(format!("{number} must be a positive tag object number")))?;
+    if n == 0 {
+        return Err(ToolError::InvalidArgs(format!("{number} must be a positive tag object number")));
+    }
+    let g = u16::try_from(a.int(generation)?)
+        .map_err(|_| ToolError::InvalidArgs(format!("{generation} must be a PDF object generation from accessibility_tags")))?;
+    Ok(pdfcraft_cos::ObjRef::new(n, g))
 }
 
 /// `out` with `warnings` added to its `warnings` list (made when it has none).
@@ -644,6 +623,7 @@ mod review_html_tests {
             "note": "Review independently.",
         });
         let html = review_html(&record).unwrap();
+        assert!(html.contains(REPORT_CSS));
         assert!(html.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;.pdf"));
         assert!(!html.contains("<script>"));
     }

@@ -3,6 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use pdfcraft_ui_egui::canvas::Fit;
 use pdfcraft_ui_egui::{Dialog, PdfCraftApp};
 
 mod fork_tests;
@@ -86,6 +87,48 @@ fn button_scripts_run_and_alert() {
     wait_for(&mut h, "Filled in");
     h.get_by_label("OK").click();
     wait_value(&mut h, "greeting", "Hello from JavaScript");
+}
+
+/// A message longer than the window scrolls, so its buttons can still be reached.
+#[test]
+fn a_long_script_message_scrolls_to_its_buttons() {
+    let mut h = harness();
+    let window = egui::vec2(480.0, 520.0);
+    h.set_size(window);
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().run_button_script(id, "hello", "var s = ''; for (var i = 0; i < 80; i++) s += 'Line ' + i + '\\n'; app.alert(s);");
+    wait_for(&mut h, "OK");
+    h.run_steps(4);
+    assert!(h.get_by_label("OK").rect().top() > window.y, "the buttons start below the window");
+    h.event(egui::Event::PointerMoved((window / 2.0).to_pos2()));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -9000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+    assert!(h.get_by_label("Cancel").rect().bottom() < window.y, "the last button is in the window");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("OK").is_none(), "the click reaches OK");
+}
+
+#[test]
+fn a_script_shows_its_label_and_gets_the_button_pressed() {
+    let mut h = harness();
+    let id = h.state().active_ids().unwrap().1;
+    // The numbers are the ones `app.alert` returns for each button.
+    for (button, answer) in [("Yes", "4"), ("No", "3")] {
+        h.state_mut().run_button_script(id, "hello", "getField('greeting').value = String(app.alert('Go on?', 2, 2));");
+        wait_for(&mut h, button);
+        h.get_by_label(button).click();
+        wait_value(&mut h, "greeting", answer);
+    }
+    h.state_mut().run_button_script(id, "hello", "app.response({cQuestion: 'How many?', cLabel: 'Copies'});");
+    wait_for(&mut h, "How many?");
+    h.get_by_label("Copies");
 }
 
 #[test]
@@ -316,6 +359,29 @@ fn native_script_prompts_show_an_app_owned_caption() {
     }
 }
 
+/// The box of a script's question is named by its label, or else the question, or else the
+/// prompt's heading, so a screen reader can say what it is for.
+#[test]
+fn a_script_prompts_box_has_a_name() {
+    use egui::accesskit::Role;
+    let heading = "This document's script is asking";
+    for (script, role, name) in [
+        ("app.response({cQuestion:'Who are you?',cLabel:'Name'});", Role::TextInput, "Name"),
+        ("app.response({cQuestion:'Type a value'});", Role::TextInput, "Type a value"),
+        ("app.response({cQuestion:'Type a secret',bPassword:true});", Role::PasswordInput, "Type a secret"),
+        ("app.response({cQuestion:'',cTitle:'Log in'});", Role::TextInput, "Log in"),
+        ("app.response({cQuestion:' '});", Role::TextInput, heading),
+    ] {
+        let mut h = harness();
+        let id = h.state().active_ids().unwrap().1;
+        h.state_mut().run_button_script(id, "hello", script);
+        assert!(crate::support::step_until(&mut h, |h| h.query_by_label("Document: form.pdf").is_some()), "{script}");
+        assert!(h.query_by_role_and_label(role, name).is_some(), "{script}: no box is named {name:?}");
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+    }
+}
+
 #[test]
 fn native_script_prompt_uses_the_german_catalog_when_available() {
     use pdfcraft_ui_egui::i18n::{Lang, tr};
@@ -456,6 +522,71 @@ fn native_popup_keeps_undo_shortcuts_out_of_the_document() {
     assert!(h.query_by_label("Wait").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(5);
+}
+
+/// Opens form.pdf with 2 more pages, shows page 2, and has a script ask a question whose answer goes
+/// into a field.
+fn asking(fit: Fit) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness();
+    for at in [1, 2] {
+        assert!(h.state_mut().apply_edit(pdfcraft_engine::Edit::InsertBlankPage { at, width: 300.0, height: 300.0 }));
+    }
+    h.state_mut().views[0].set_fit(fit);
+    h.state_mut().views[0].go_to_page(1);
+    h.run_steps(20);
+    assert_eq!(h.state().views[0].current, 1);
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().run_button_script(id, "hello", "getField('greeting').value=String(app.response({cQuestion:'Your name?'}));");
+    wait_for(&mut h, "Your name?");
+    h.run_steps(3);
+    h
+}
+
+/// Resizing the window changes the zoom under a fit mode. The question a script is asking stays,
+/// with what is typed so far, and the script gets the answer.
+#[test]
+fn a_script_keeps_asking_while_the_window_is_resized() {
+    for fit in [Fit::Width, Fit::Page, Fit::Height] {
+        let mut h = asking(fit);
+        h.event(egui::Event::Text("Ada ".into()));
+        h.run_steps(2);
+        for size in
+            [egui::vec2(900.0, 700.0), egui::Vec2::from(pdfcraft_ui_egui::MIN_WINDOW_SIZE), egui::vec2(1400.0, 900.0), egui::vec2(700.0, 600.0)]
+        {
+            let zoom = h.state().views[0].zoom;
+            h.set_size(size);
+            h.run_steps(6);
+            assert_ne!(h.state().views[0].zoom, zoom, "{fit:?} at {size:?} zooms the page");
+            assert!(h.query_by_label("Your name?").is_some(), "{fit:?} at {size:?}: the script still asks");
+        }
+        h.event(egui::Event::Text("Lovelace".into()));
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        wait_value(&mut h, "greeting", "Ada Lovelace");
+    }
+}
+
+/// A question from a script goes away with what it was asked about: when another document is shown,
+/// its document is closed, or another page is shown. (An edit is
+/// `native_popup_completion_is_discarded_after_the_document_is_edited`.)
+#[test]
+fn a_script_stops_asking_when_its_document_or_page_is_left() {
+    type Leave = fn(&mut PdfCraftApp);
+    let leave: [(&str, Leave); 3] = [
+        ("another document", |app| app.open_bytes("other.pdf", None, form()).unwrap()),
+        ("a closed document", |app| app.close_tab(0)),
+        ("another page", |app| app.views[0].go_to_page(2)),
+    ];
+    for (what, leave) in leave {
+        let mut h = asking(Fit::Width);
+        leave(h.state_mut());
+        h.run_steps(20);
+        assert!(h.query_by_label("Your name?").is_none(), "{what} drops the question");
+        if let Some(view) = h.state().views.first() {
+            let form = &h.state().session.get(view.id).unwrap().form;
+            assert_eq!(form.iter().find(|f| f.name == "greeting").unwrap().value.concat(), "", "{what}: the script changed nothing");
+        }
+    }
 }
 
 /// A script response stays clickable while another modal remains open underneath it.

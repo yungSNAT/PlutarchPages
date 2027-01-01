@@ -1383,8 +1383,6 @@ fn the_packets_can_be_one_stream_or_named_parts() {
     for u in "<template><subform/></template>".encode_utf16() {
         utf16.extend_from_slice(&u.to_le_bytes());
     }
-    let xdp = String::from_utf8_lossy(&utf16).into_owned();
-    let _ = xdp;
     let doc = Document::open(Arc::new(shell_bytes(&utf16))).unwrap();
     let p = read_packets(&doc).unwrap().unwrap();
     assert!(p.xdp.starts_with("<template>"), "{:?}", &p.xdp[..20.min(p.xdp.len())]);
@@ -6182,14 +6180,7 @@ fn an_over_deep_xfa_images_branch_does_not_stop_the_walk() {
     let root = format!("<< /Kids [{deep} 7 0 R] >>");
     let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell_with(root.as_bytes(), br"<< /Names [(.\\logo.png) 8 0 R] >>"))).unwrap();
     let tpl = crate::script::template_of(&doc).unwrap();
-    let logo = tpl.root.children.iter().find_map(|n| match n {
-        Node::Subform(s) => s.children.iter().find_map(|c| match c {
-            Node::Draw(d) if d.common.name.as_deref() == Some("logo") => Some(d.value.clone()),
-            _ => None,
-        }),
-        _ => None,
-    });
-    assert!(matches!(logo, Some(Value::Image { data, .. }) if !data.is_empty()), "the logo is found beside the deep branch");
+    assert!(linked_picture(&tpl, "logo").is_some_and(|data| !data.is_empty()), "the logo is found beside the deep branch");
 }
 
 /// A `Kids` array far longer than the nodes walked is walked in order, up to the limit, and not
@@ -6199,14 +6190,7 @@ fn a_wide_xfa_images_kids_array_is_walked_in_order_within_the_limit() {
     let root = format!("<< /Kids [7 0 R {}] >>", "<< >> ".repeat(10_000));
     let doc = Document::open(Arc::new(crate::fixtures::linked_image_shell_with(root.as_bytes(), br"<< /Names [(.\\logo.png) 8 0 R] >>"))).unwrap();
     let tpl = crate::script::template_of(&doc).unwrap();
-    let logo = tpl.root.children.iter().find_map(|n| match n {
-        Node::Subform(s) => s.children.iter().find_map(|c| match c {
-            Node::Draw(d) if d.common.name.as_deref() == Some("logo") => Some(d.value.clone()),
-            _ => None,
-        }),
-        _ => None,
-    });
-    assert!(matches!(logo, Some(Value::Image { data, .. }) if !data.is_empty()), "the first kid's logo is found");
+    assert!(linked_picture(&tpl, "logo").is_some_and(|data| !data.is_empty()), "the first kid's logo is found");
 }
 
 /// A picture used in many places is held once per place, so every place counts against the
@@ -7332,27 +7316,14 @@ fn a_field_split_inside_a_bordered_section_keeps_the_section_border_on_each_page
     let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
     assert_eq!(form.pages.len(), 2);
     // Level lines `width` long on `page`, top to bottom: the section's are 540 long, the field's 504.
-    let levels = |page: &Page, width: f64| -> Vec<f64> {
-        let mut ys: Vec<f64> = page
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Line { from, to, .. } if (from.1 - to.1).abs() < 0.01 && ((to.0 - from.0).abs() - width).abs() < 1.0 => Some(from.1),
-                _ => None,
-            })
-            .collect();
-        ys.sort_by(f64::total_cmp);
-        ys
-    };
-    let near = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1.0);
     // The section opens at 36 and its filler ends at 36 + 18 + 576 = 630, where the field starts.
-    let (sec, field) = (levels(&form.pages[0], 540.0), levels(&form.pages[0], 504.0));
-    assert!(near(&sec, &[36.0, 756.0]), "the section closed at the bottom of the area: {sec:?}");
-    assert!(near(&field, &[630.0, 738.0]), "the field's first piece ends above the section's bottom margin: {field:?}");
+    let (sec, field) = (level_lines(&form.pages[0], 540.0), level_lines(&form.pages[0], 504.0));
+    assert!(near_all(&sec, &[36.0, 756.0]), "the section closed at the bottom of the area: {sec:?}");
+    assert!(near_all(&field, &[630.0, 738.0]), "the field's first piece ends above the section's bottom margin: {field:?}");
     // 216 - 108 = 108 of the field are left, under the section's top margin.
-    let (sec, field) = (levels(&form.pages[1], 540.0), levels(&form.pages[1], 504.0));
-    assert!(near(&sec, &[36.0, 180.0]), "the section opened again round the rest: {sec:?}");
-    assert!(near(&field, &[54.0, 162.0]), "the rest of the field under the section's top margin: {field:?}");
+    let (sec, field) = (level_lines(&form.pages[1], 540.0), level_lines(&form.pages[1], 504.0));
+    assert!(near_all(&sec, &[36.0, 180.0]), "the section opened again round the rest: {sec:?}");
+    assert!(near_all(&field, &[54.0, 162.0]), "the rest of the field under the section's top margin: {field:?}");
 }
 
 /// A field with no room above the break for a line of its widget is placed exactly as one that

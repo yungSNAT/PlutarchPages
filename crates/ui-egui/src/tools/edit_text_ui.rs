@@ -836,7 +836,7 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pdfcraft_engine::Text
     let active = view.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
     for (i, b) in boxes.iter().enumerate() {
         if active != Some(i) {
-            painter.rect_stroke(*b, CornerRadius::same(2), Stroke::new(0.75, ACCENT.gamma_multiply(0.35)), egui::StrokeKind::Outside);
+            painter.rect_stroke(*b, CornerRadius::same(2), Stroke::new(0.75, ACCENT), egui::StrokeKind::Outside);
         }
     }
     // A box a switching click asked for opens now, once the edit queued with that click has

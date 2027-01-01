@@ -169,7 +169,7 @@ pub(super) fn pages(
             ui.painter().rect_stroke(
                 pr,
                 CornerRadius::ZERO,
-                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t.accent } else { t.border }),
+                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t.mark } else { t.border }),
                 egui::StrokeKind::Outside,
             );
             let label = ui.label(egui::RichText::new(&p.label).font(theme::medium(12.0)).color(if selected || picked {

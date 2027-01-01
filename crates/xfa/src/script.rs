@@ -182,6 +182,9 @@ struct Walker<'a> {
     data: Option<&'a DataNode>,
     ov: &'a Overrides,
     events: Vec<ScriptEvent>,
+    /// An unnamed inactive template container cannot be reactivated through a SOM override:
+    /// it shares its parent's path. Its scripts must not be recorded against that parent.
+    suppress_events: bool,
     /// Bytes of script the events hold.
     script_bytes: usize,
     /// Objects built so far.
@@ -205,6 +208,9 @@ impl Walker<'_> {
     /// or [`MAX_EVENT_SCRIPT_BYTES`] of their scripts are recorded, nothing more is and the form is
     /// marked truncated.
     fn push_events(&mut self, som: &str, scripts: &[Script], calculate: Option<&Script>, validate: Option<&Script>, message: Option<&str>) {
+        if self.suppress_events {
+            return;
+        }
         let all = scripts
             .iter()
             .map(|s| (s, s.activity.as_str(), None))
@@ -325,8 +331,11 @@ impl Walker<'_> {
                         }
                         let index = sib + k;
                         let som = child_som(parent_som, sf.common.name.as_deref(), index);
+                        let suppress = self.suppress_events;
+                        self.suppress_events |= sf.common.name.is_none() && sf.common.presence == Presence::Inactive;
                         self.push_events(&som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
+                        self.suppress_events = suppress;
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
@@ -347,7 +356,10 @@ impl Walker<'_> {
                 }
                 Node::Area(a) => {
                     let som = child_som(parent_som, a.common.name.as_deref(), sib);
+                    let suppress = self.suppress_events;
+                    self.suppress_events |= a.common.name.is_none() && a.common.presence == Presence::Inactive;
                     let children = self.children(&a.children, &som, depth + 1);
+                    self.suppress_events = suppress;
                     out.push(FormNode {
                         name: a.common.name.clone().unwrap_or_else(|| "#area".into()),
                         som: som.clone(),
@@ -426,7 +438,7 @@ pub fn form_tree(tpl: &Template, data: Option<&DataNode>, ov: &Overrides) -> Liv
 /// (`master[0]`, `master[1]`, …), as the layout names its fields, so a button repeated on every
 /// page runs its click script as itself. A page area not in `uses` gets one node.
 pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), script_bytes: 0, nodes: 0, truncated: false };
+    let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, script_bytes: 0, nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
@@ -434,9 +446,15 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
     // in XFA; they hang off the root here, under their page area's name, one node per page made
     // from it, as the layouter names them, so their click scripts can run.
     if let Some(ps) = &tpl.root.page_set {
+        let mut area_counts: HashMap<&str, usize> = HashMap::new();
+        for a in &ps.areas {
+            if let Some(n) = a.name.as_deref() {
+                *area_counts.entry(n).or_insert(0) += 1;
+            }
+        }
         for (i, area) in ps.areas.iter().enumerate() {
             // A name two areas share stays one node: its pages can't be told apart by it.
-            let unique = area.name.as_ref().is_some_and(|n| ps.areas.iter().filter(|a| a.name.as_ref() == Some(n)).count() == 1);
+            let unique = area.name.as_deref().is_some_and(|n| area_counts.get(n) == Some(&1));
             let pages = match &area.name {
                 Some(n) if unique => uses.get(n).copied().unwrap_or(1).clamp(1, crate::layout::MAX_PAGES),
                 _ => 1,
@@ -688,7 +706,8 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
 pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> {
     let mut out: HashMap<String, usize> = HashMap::new();
     let Some(ps) = &tpl.root.page_set else { return out };
-    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && ps.areas.iter().any(|a| a.name.as_deref() == Some(name));
+    let area_names: std::collections::HashSet<&str> = ps.areas.iter().filter_map(|a| a.name.as_deref()).collect();
+    let is_area = |name: &str| tpl.root.common.name.as_deref() != Some(name) && area_names.contains(name);
     // The flat page list laying the form out writes.
     let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"Pages")).map(|p| doc.resolve(p)));
     let kids =
@@ -1023,8 +1042,16 @@ mod cov_tests {
         )
         .unwrap();
         let ov = Overrides::default();
-        let mut w =
-            super::Walker { tpl: &tpl, data: None, ov: &ov, events: Vec::new(), script_bytes: 0, nodes: super::MAX_FORM_NODES - 1, truncated: false };
+        let mut w = super::Walker {
+            tpl: &tpl,
+            data: None,
+            ov: &ov,
+            events: Vec::new(),
+            suppress_events: false,
+            script_bytes: 0,
+            nodes: super::MAX_FORM_NODES - 1,
+            truncated: false,
+        };
         assert!(w.children(&tpl.root.children, "f[0]", super::MAX_DEPTH + 1).is_empty());
         let built = w.children(&tpl.root.children, "f[0]", 0);
         assert_eq!(built.len(), 1);
@@ -1119,5 +1146,80 @@ mod cov_tests {
         let mut deep_root =
             super::FormNode { name: "f".into(), kind: Some(super::NodeKind::Subform), children: vec![deep_area], ..Default::default() };
         assert_eq!(refresh_value(&mut deep_root, &tpl, None, "f[0].target[0]"), Some(false));
+    }
+
+    #[test]
+    fn unnamed_inactive_subforms_and_areas_suppress_descendant_events() {
+        let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet><pageArea name="p"><contentArea w="200pt" h="200pt"/></pageArea></pageSet>
+                <subform presence="inactive">
+                    <event activity="initialize"><script>suppress_sub_self</script></event>
+                    <subform presence="inactive">
+                        <field name="nestedSub" w="20pt" h="10pt"><ui><textEdit/></ui>
+                            <event activity="initialize"><script>suppress_sub_nested</script></event></field>
+                    </subform>
+                </subform>
+                <subform>
+                    <field name="activeUnnamedSub" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_active_unnamed_sub</script></event></field>
+                </subform>
+                <subform name="namedInactiveSub" presence="inactive">
+                    <field name="namedSubChild" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_named_inactive_sub</script></event></field>
+                </subform>
+                <area presence="inactive">
+                    <area presence="inactive">
+                        <field name="nestedArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                            <event activity="initialize"><script>suppress_area_nested</script></event></field>
+                    </area>
+                    <field name="directArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>suppress_area_direct</script></event></field>
+                </area>
+                <area>
+                    <field name="activeUnnamedArea" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_active_unnamed_area</script></event></field>
+                </area>
+                <area name="namedInactiveArea" presence="inactive">
+                    <field name="namedAreaChild" w="20pt" h="10pt"><ui><textEdit/></ui>
+                        <event activity="initialize"><script>keep_named_inactive_area</script></event></field>
+                </area>
+                <field name="afterAll" w="20pt" h="10pt"><ui><textEdit/></ui>
+                    <event activity="initialize"><script>keep_after_all</script></event></field>
+            </subform>
+        </template>"#;
+        let (tpl, _) = crate::parse::parse(xml).unwrap();
+        let live = form_tree(&tpl, None, &Overrides::default());
+        let scripts: Vec<&str> = live.events.iter().map(|e| e.script.as_str()).collect();
+        for suppressed in ["suppress_sub_self", "suppress_sub_nested", "suppress_area_nested", "suppress_area_direct"] {
+            assert!(!scripts.contains(&suppressed), "unexpected suppressed script {suppressed}: {scripts:?}");
+        }
+        for kept in ["keep_active_unnamed_sub", "keep_named_inactive_sub", "keep_active_unnamed_area", "keep_named_inactive_area", "keep_after_all"] {
+            assert!(scripts.contains(&kept), "missing expected script {kept}: {scripts:?}");
+        }
+
+        // form_tree_paged expands uniquely named page areas to their page count while duplicate names stay at 1 node each.
+        let pa_xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+            <subform name="f">
+                <pageSet>
+                    <pageArea name="uniq"><contentArea w="200pt" h="200pt"/>
+                        <field name="u" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                    <pageArea name="dup"><contentArea w="200pt" h="200pt"/>
+                        <field name="d1" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                    <pageArea name="dup"><contentArea w="200pt" h="200pt"/>
+                        <field name="d2" w="20pt" h="10pt"><ui><textEdit/></ui></field>
+                    </pageArea>
+                </pageSet>
+            </subform>
+        </template>"#;
+        let (pa_tpl, _) = crate::parse::parse(pa_xml).unwrap();
+        let mut uses = std::collections::HashMap::new();
+        uses.insert("uniq".to_string(), 2);
+        uses.insert("dup".to_string(), 2);
+        let paged = super::form_tree_paged(&pa_tpl, None, &Overrides::default(), &uses);
+        let area_soms: Vec<&str> = paged.root.children.iter().filter(|c| c.kind == Some(super::NodeKind::Area)).map(|c| c.som.as_str()).collect();
+        assert_eq!(area_soms, vec!["uniq[0]", "uniq[1]", "dup[0]", "dup[0]"]);
     }
 }

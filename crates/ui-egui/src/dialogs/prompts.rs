@@ -89,7 +89,7 @@ pub(super) fn save_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let shown = shorten_middle(&name, 80);
     let mut choice: Option<Option<bool>> = None;
     let modal = widgets::show_modal(ctx, "save_prompt", |ui| {
-        ui.set_width(420.0);
+        widgets::dialog_width(ui, 420.0);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("save", 22.0, t.accent_text));
             let title = ui.add(
@@ -151,7 +151,7 @@ pub(super) fn link_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let (title, open) = if email { (tl!("Write this email?"), tl!("Open email app")) } else { (tl!("Open this web page?"), tl!("Open link")) };
     let mut choice: Option<bool> = None;
     let modal = widgets::show_modal(ctx, "link_prompt", |ui| {
-        ui.set_width(460.0);
+        widgets::dialog_width(ui, 460.0);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("external-link", 22.0, t.accent_text));
             ui.label(egui::RichText::new(title).font(theme::semibold(16.0)));
@@ -171,7 +171,7 @@ pub(super) fn link_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(&host.ascii).font(theme::semibold(14.0)));
             if host.mixed_scripts {
                 let warning = tl!("This web address mixes letters from different alphabets, a common way to imitate another site's name.");
-                ui.add(egui::Label::new(egui::RichText::new(warning).color(t.danger)).wrap());
+                widgets::problem(ui, warning, 13.0);
             } else if host.international {
                 let note = tl!("This web address uses letters from another alphabet, which can look like familiar ones.");
                 ui.add(egui::Label::new(egui::RichText::new(note).color(t.text)).wrap());
@@ -218,7 +218,7 @@ pub(super) fn full_screen_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     let mut choice = None;
     let modal = widgets::show_modal(ctx, "full_screen_prompt", |ui| {
-        ui.set_width(460.0);
+        widgets::dialog_width(ui, 460.0);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("maximize", 22.0, t.accent_text));
             ui.label(egui::RichText::new(tl!("Open in Full Screen mode?")).font(theme::semibold(16.0)));
@@ -253,7 +253,7 @@ pub(super) fn remote_link_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some(pending) = app.pending_remote_link.clone() else { return };
     let mut choice = None;
     let modal = widgets::show_modal(ctx, "remote_link_prompt", |ui| {
-        ui.set_width(460.0);
+        widgets::dialog_width(ui, 460.0);
         ui.label(egui::RichText::new(tl!("Open this local PDF?")).font(theme::semibold(16.0)));
         ui.add_space(6.0);
         ui.label(tl!("This document is trying to open a local file:"));
@@ -308,7 +308,7 @@ fn password_modal(
     let t = Tokens::get(ctx);
     let mut answer = None;
     let modal = widgets::show_modal(ctx, id, |ui| {
-        ui.set_width(400.0);
+        widgets::dialog_width(ui, 400.0);
         ui.horizontal(|ui| {
             ui.add(crate::icons::image("lock", 22.0, t.accent_text));
             ui.label(egui::RichText::new(title).font(theme::semibold(17.0)));
@@ -330,7 +330,7 @@ fn password_modal(
         if let Some(e) = error {
             ui.add_space(4.0);
             // Known error text is translated; anything else passes through.
-            ui.label(egui::RichText::new(tl!(e)).color(t.danger));
+            widgets::problem(ui, tl!(e), 13.0);
         }
         ui.add_space(12.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

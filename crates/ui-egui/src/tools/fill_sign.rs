@@ -4,7 +4,7 @@
 //! can be moved, deleted and undone like any comment.
 
 use crate::file_filter::AddFilterAnyCase as _;
-use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, Vec2, pos2, vec2};
 use pdfcraft_engine::signature_scan::{DEFAULT_SENSITIVITY, PREVIEW_MAX_SIDE, SCAN_MAX_SIDE, ScanError};
 use pdfcraft_engine::{BorderShape, Edit, FillMark, NewAnnotation, PhotoRect, Rgb, Shape, SignatureImage, SignaturePhoto, Style, Turn};
 use pdfcraft_render::{DocInfo, PageInfo};
@@ -428,7 +428,7 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, if on || response.hovered() { t.accent } else { t.border }),
+                Stroke::new(1.0, if on || response.hovered() { t.mark } else { t.border }),
                 egui::StrokeKind::Inside,
             );
             paint_saved(ui, rect.shrink(8.0), saved, &mut app.saved_signature_previews[i], &format!("saved-{what}"));
@@ -443,7 +443,9 @@ pub(crate) fn signature_entries(ui: &mut egui::Ui, app: &mut crate::PdfCraftApp,
             }
         });
         if on {
-            ui.painter().set(wash, egui::Shape::rect_filled(row.response.rect.expand(3.0), CornerRadius::same(6), t.accent_soft));
+            let press = crate::theme::Press { hover: 0.0, down: 0.0, focus: false };
+            let shapes = press.wash_shapes(t, row.response.rect.expand(3.0), 6, true, ui.style().right_to_left);
+            ui.painter().set(wash, egui::Shape::Vec(shapes));
         }
         ui.add_space(4.0);
     }
@@ -699,6 +701,9 @@ pub(crate) fn type_box(ctx: &egui::Context, keys: PageKeys, view: &mut DocView, 
     None
 }
 
+/// The size of the signature pad where the window has room for it.
+const PAD_SIZE: Vec2 = vec2(460.0, 150.0);
+
 /// The signature pad: type, draw, import an image or scan a photo. Returns Apply, Cancel and
 /// Browse (for an image or, on the Scan tab, a photo).
 pub(crate) fn signature_pad(
@@ -709,6 +714,9 @@ pub(crate) fn signature_pad(
     photo_texture: &mut Option<(u64, egui::TextureHandle)>,
 ) -> (bool, bool, bool) {
     let what = if d.initials { tl!("initials") } else { tl!("signature") };
+    // Drawn strokes are kept in units of the pad's width, so a narrow window keeps its shape.
+    let width = crate::widgets::dialog_width_within(ui.ctx(), PAD_SIZE.x);
+    let pad = PAD_SIZE * (width / PAD_SIZE.x);
     let title = if d.editing { tl!("Change {what}") } else { tl!("Create {what}") };
     ui.label(egui::RichText::new(crate::i18n::fmt(title, &[("what", what)])).font(crate::theme::semibold(18.0)));
     ui.horizontal(|ui| {
@@ -744,7 +752,7 @@ pub(crate) fn signature_pad(
     if d.image_mode {
         ui.label(egui::RichText::new(tl!("Choose a PNG or JPEG image (up to 4 MiB). Transparency is preserved.")).color(t.text_muted));
         let browse = crate::widgets::ghost_button(ui, "folder", tl!("Browse…")).clicked();
-        let (rect, _) = ui.allocate_exact_size(vec2(460.0, 150.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(pad, Sense::hover());
         ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
         ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
         if let Some(image) = &d.image {
@@ -758,11 +766,11 @@ pub(crate) fn signature_pad(
         ui.add(
             egui::TextEdit::singleline(&mut d.text)
                 .char_limit(pdfcraft_engine::MAX_SIGNATURE_CHARS)
-                .desired_width(460.0)
+                .desired_width(width)
                 .hint_text(tl!(if d.initials { "Initials" } else { "Your name" })),
         )
         .labelled_by(l.id);
-        let (rect, _) = ui.allocate_exact_size(vec2(460.0, 150.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(pad, Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
         painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
@@ -784,11 +792,11 @@ pub(crate) fn signature_pad(
         d.undo_stroke();
     }
     let strokes = &mut d.strokes;
-    let (rect, resp) = ui.allocate_exact_size(vec2(460.0, 150.0), Sense::drag());
+    let (rect, resp) = ui.allocate_exact_size(pad, Sense::drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
     painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    painter.hline(rect.x_range().shrink(24.0), rect.bottom() - 34.0, Stroke::new(1.0, t.divider));
+    painter.hline(rect.x_range().shrink(24.0), rect.bottom() - 34.0 * width / PAD_SIZE.x, Stroke::new(1.0, t.divider));
     // Normalised: x 0–1 across the pad, y up, in units of the pad's width.
     let norm = |p: Pos2| [(p.x - rect.left()) / rect.width(), (rect.bottom() - p.y) / rect.width()];
     if resp.drag_started() {

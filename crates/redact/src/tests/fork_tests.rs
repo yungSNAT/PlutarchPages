@@ -1367,3 +1367,325 @@ fn many_marks_over_a_large_image_stop_at_the_runs_allowance() {
     assert_eq!(content(&doc, 0), before);
     assert_eq!(named_stream(&doc, 0, b"Im").map(|s| s.raw.to_vec()), Some(coded));
 }
+
+/// Synthetic independent decoded-sample and rendered-pixel verification for standard Group 4,
+/// `/BlackIs1 true` Group 4, standard JBIG2 and JBIG2 with a `/JBIG2Globals` canary. Uses an
+/// unfilled redaction mark (`fill: None`) so rendered black pixels come solely from the cleared
+/// bilevel image samples rather than an opaque overlay box.
+#[test]
+fn g4_and_jbig2_decoded_sample_and_render_fixtures() {
+    struct Case<'a> {
+        label: &'a str,
+        filter: &'a str,
+        coded: Vec<u8>,
+        extra: Vec<Vec<u8>>,
+        has_canary: bool,
+    }
+
+    const CANARY: &[u8] = b"JBIG2-SHARED-CANARY";
+
+    let render = |doc: &Document| {
+        let bytes = write_full(doc, &SaveOptions::default()).unwrap();
+        let mut r = pdfcraft_render::PageRenderer::new(Arc::new(bytes.clone()), pdfcraft_render::RenderConfig::default());
+        let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+        assert!(out.error.is_none(), "render failed: {:?}", out.error);
+        (bytes, out)
+    };
+    let pixel = |out: &pdfcraft_render::RenderedPage, x: u32, y_pdf: u32| -> [u8; 3] {
+        let ry = out.height - 1 - y_pdf;
+        let i = ((ry * out.width + x) * 4) as usize;
+        [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+    };
+
+    let bits = scan();
+    let inverted: Vec<u8> = bits.iter().map(|b| !b).collect();
+    let g4_std = pdfcraft_filters::encode_g4(&bits, 256, 64).unwrap();
+    let g4_black1 = pdfcraft_filters::encode_g4(&inverted, 256, 64).unwrap();
+    let jbig2_std = pdfcraft_filters::encode_jbig2(&bits, 256, 64).unwrap();
+    let globals = stream("", jbig2_globals(CANARY));
+
+    // Mark covers x in [20, 100], y in [10, 50] on an upright 256 x 64 scan at the origin.
+    let rect = [20.0, 10.0, 100.0, 50.0];
+    let mut want = bits.clone();
+    for j in 0..64usize {
+        for i in 0..256usize {
+            let pbox = [i as f64, (63 - j) as f64, (i + 1) as f64, (64 - j) as f64];
+            if pdfcraft_content::overlaps(rect, pbox, 0.0) {
+                want[j * 32 + i / 8] &= !(0x80 >> (i % 8));
+            }
+        }
+    }
+    assert_ne!(want, bits);
+
+    let cases = [
+        Case {
+            label: "g4-std",
+            filter: "/CCITTFaxDecode /DecodeParms << /K -1 /Columns 256 /Rows 64 >>",
+            coded: g4_std,
+            extra: vec![],
+            has_canary: false,
+        },
+        Case {
+            label: "g4-black1",
+            filter: "/CCITTFaxDecode /DecodeParms << /K -1 /Columns 256 /Rows 64 /BlackIs1 true >>",
+            coded: g4_black1,
+            extra: vec![],
+            has_canary: false,
+        },
+        Case { label: "jbig2-std", filter: "/JBIG2Decode", coded: jbig2_std.clone(), extra: vec![], has_canary: false },
+        Case {
+            label: "jbig2-globals",
+            filter: "/JBIG2Decode /DecodeParms << /JBIG2Globals 8 0 R >>",
+            coded: jbig2_std,
+            extra: vec![globals],
+            has_canary: true,
+        },
+    ];
+
+    for case in cases {
+        let dict =
+            format!("/Type /XObject /Subtype /Image /Width 256 /Height 64 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter {}", case.filter);
+        let mut objs = vec![stream(&dict, case.coded)];
+        objs.extend(case.extra);
+        let mut doc = one_page(b"q 256 0 0 64 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", objs);
+        let (before_bytes, before_render) = render(&doc);
+        assert_eq!(before_bytes.windows(CANARY.len()).any(|w| w == CANARY), case.has_canary, "{}: pre-redaction canary state", case.label);
+        assert!((14..46).any(|y| (24..96).any(|x| pixel(&before_render, x, y) != [0, 0, 0])), "{}: mark area already black", case.label);
+        assert!(
+            (4..60).any(|y| (120..248).any(|x| pixel(&before_render, x, y) == [0, 0, 0]))
+                && (4..60).any(|y| (120..248).any(|x| pixel(&before_render, x, y) == [255, 255, 255])),
+            "{}: exterior must contain both black and white pixels",
+            case.label
+        );
+
+        let shape = Shape::Redact { quads: vec![rect_quad(rect)], overlay: String::new(), look: Default::default() };
+        let style = Style { fill: None, ..Style::default_for(&shape) };
+        add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default())
+            .unwrap();
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{}", case.label);
+        let (saved_bytes, after_render) = render(&doc);
+        assert!(!saved_bytes.windows(CANARY.len()).any(|w| w == CANARY), "{}: globals canary survived", case.label);
+
+        let saved = Document::open(Arc::new(saved_bytes)).unwrap();
+        let copy = named_stream(&saved, 0, b"PCRedacted1").unwrap();
+        assert!(matches!(copy.dict.name(b"Filter"), Some(b"CCITTFaxDecode" | b"JBIG2Decode")), "{}", case.label);
+        assert!(copy.dict.get(b"DecodeParms").and_then(Object::as_dict).is_none_or(|p| p.get(b"JBIG2Globals").is_none()), "{}", case.label);
+        assert_eq!(named_image(&saved, 0, b"PCRedacted1"), Some(want.clone()), "{}: decoded samples mismatch", case.label);
+
+        assert!((14..46).all(|y| (24..96).all(|x| pixel(&after_render, x, y) == [0, 0, 0])), "{}: cleared interior not black", case.label);
+        assert!(
+            (4..60).all(|y| (120..248).all(|x| pixel(&after_render, x, y) == pixel(&before_render, x, y))),
+            "{}: untouched exterior pixel shifted",
+            case.label
+        );
+    }
+}
+
+/// Deterministic wandering-stroke bilevel bitmap with zeroed trailing pad bits for non-byte-aligned widths.
+fn odd_width_scan(w: usize, h: usize) -> Vec<u8> {
+    let stride = w.div_ceil(8);
+    let mut raw = vec![0xFFu8; stride * h];
+    let mut seed = 11u32;
+    let mut step = || {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % 3
+    };
+    let mut strokes: Vec<(usize, usize)> = (0..(w / 16).max(2)).map(|k| ((k * 16 + 2).min(w - 2), 2)).collect();
+    let pad_mask = if w.is_multiple_of(8) { 0xFF } else { !((1u8 << (8 - w % 8)) - 1) };
+    for row in raw.chunks_mut(stride) {
+        for (x, width) in &mut strokes {
+            *x = (*x + step()).saturating_sub(1).clamp(1, w.saturating_sub(3).max(1));
+            *width = (*width + step()).saturating_sub(1).clamp(1, 5);
+            for p in *x..(*x + *width).min(w) {
+                row[p / 8] &= !(0x80 >> (p % 8));
+            }
+        }
+        row[stride - 1] &= pad_mask;
+    }
+    raw
+}
+
+/// Synthetic decoded-sample verification for non-byte-aligned odd widths (13 x 9, 29 x 11 and a
+/// 253 x 64 scan whose cleared copy stays Group 4 / JBIG2 so `reads_back` runs on odd strides).
+#[test]
+fn odd_width_g4_and_jbig2_decoded_sample_fixtures() {
+    for (w, h, expect_bilevel) in [(13usize, 9usize, false), (29usize, 11usize, false), (253usize, 64usize, true)] {
+        let stride = w.div_ceil(8);
+        let raw = odd_width_scan(w, h);
+        let g4 = pdfcraft_filters::encode_g4(&raw, w as u32, h as u32).unwrap();
+        let jb = pdfcraft_filters::encode_jbig2_generic(&raw, w as u32, h as u32).unwrap();
+        let draw = format!("q {w} 0 0 {h} 0 0 cm /Im Do Q").into_bytes();
+        let half_mark = [0.0, 0.0, (w / 2) as f64, h as f64];
+        for (codec, filter, coded) in
+            [("g4", format!("/CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} /Rows {h} >>"), g4), ("jbig2", "/JBIG2Decode".to_string(), jb)]
+        {
+            let dict = format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter {filter}");
+            let mut doc = one_page(&draw, "/XObject << /Im 7 0 R >>", vec![stream(&dict, coded)]);
+            mark(&mut doc, 0, &[half_mark], "");
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{codec} {w}x{h}");
+            let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+            if expect_bilevel {
+                let copy = named_stream(&saved, 0, b"PCRedacted1").unwrap();
+                assert!(matches!(copy.dict.name(b"Filter"), Some(b"CCITTFaxDecode" | b"JBIG2Decode")), "{codec} {w}x{h}");
+            }
+            let got = named_image(&saved, 0, b"PCRedacted1").unwrap();
+            for j in 0..h {
+                for i in 0..w {
+                    let (byte, shift) = (j * stride + i / 8, 7 - i % 8);
+                    let got_bit = (got[byte] >> shift) & 1;
+                    let orig_bit = (raw[byte] >> shift) & 1;
+                    let pbox = [i as f64, (h - 1 - j) as f64, (i + 1) as f64, (h - j) as f64];
+                    let want_bit = if pdfcraft_content::overlaps(half_mark, pbox, 0.0) { 0 } else { orig_bit };
+                    assert_eq!(got_bit, want_bit, "{codec} {w}x{h} pixel ({i},{j}) mismatch");
+                }
+            }
+        }
+    }
+}
+
+/// Synthetic decoded-sample verification for `/ImageMask true` with default `[0 1]` and inverted
+/// `[1 0]` decode arrays in Group 4 and JBIG2.
+#[test]
+fn bilevel_image_mask_g4_and_jbig2_fixtures() {
+    let bits = scan();
+    let mask_rect = [0.5, 40.5, 60.5, 60.5];
+    for (codec, filter, data) in [
+        ("g4-mask", "/CCITTFaxDecode /DecodeParms << /K -1 /Columns 256 /Rows 64 >>", pdfcraft_filters::encode_g4(&bits, 256, 64).unwrap()),
+        ("jbig2-mask", "/JBIG2Decode", pdfcraft_filters::encode_jbig2(&bits, 256, 64).unwrap()),
+    ] {
+        for (decode_entry, clear_bit) in [("", true), (" /Decode [1 0]", false)] {
+            let dict =
+                format!("/Type /XObject /Subtype /Image /Width 256 /Height 64 /BitsPerComponent 1 /ImageMask true{decode_entry} /Filter {filter}");
+            let mut doc = one_page(b"q 0 0 0 rg 256 0 0 64 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, data.clone())]);
+            mark(&mut doc, 0, &[mask_rect], "");
+            let report = apply(&mut doc, None).unwrap();
+            assert_eq!((report.images_cleared, report.images_removed), (1, 0), "{codec}{decode_entry}");
+            let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+            let copy = named_stream(&saved, 0, b"PCRedacted1").unwrap();
+            assert!(matches!(copy.dict.name(b"Filter"), Some(b"CCITTFaxDecode" | b"JBIG2Decode")), "{codec}{decode_entry}");
+            let got = named_image(&saved, 0, b"PCRedacted1").unwrap();
+            for j in 0..64usize {
+                for i in 0..256usize {
+                    let (byte, shift) = (j * 32 + i / 8, 7 - i % 8);
+                    let got_bit = (got[byte] >> shift) & 1;
+                    let orig_bit = (bits[byte] >> shift) & 1;
+                    let pbox = [i as f64, (63 - j) as f64, (i + 1) as f64, (64 - j) as f64];
+                    let want_bit = if pdfcraft_content::overlaps(mask_rect, pbox, 0.0) { u8::from(clear_bit) } else { orig_bit };
+                    assert_eq!(got_bit, want_bit, "{codec}{decode_entry} ({i},{j})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn apply_multi_page_with_inherited_resources_stamps_only_marked_pages() {
+    let font = FONT.replace("95 0 R", "10 0 R");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 300] /Resources << /Font << /F1 9 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 200 Td (SECRET-ZERO) Tj ET"),
+        stream("", b"BT /F1 10 Tf 10 200 Td (KEEP-ONE) Tj ET"),
+        stream("", b"BT /F1 10 Tf 10 200 Td (SECRET-TWO) Tj ET"),
+        font.into_bytes(),
+        widths(),
+    ]);
+    mark(&mut doc, 0, &[[5.0, 195.0, 100.0, 215.0]], "RED-0");
+    mark(&mut doc, 2, &[[5.0, 195.0, 100.0, 215.0]], "RED-2");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!(report.pages, 2);
+    assert_eq!(report.overlays.len(), 2);
+    let mut saved = reopen(&doc);
+    let (c0, c1, c2) = (content(&saved, 0), content(&saved, 1), content(&saved, 2));
+    assert!(!c0.contains("SECRET-ZERO") && c0.contains("RED-0"), "{c0}");
+    assert!(c1.contains("KEEP-ONE") && !c1.contains("RED-"), "{c1}");
+    assert!(!c2.contains("SECRET-TWO") && c2.contains("RED-2"), "{c2}");
+    assert_eq!(under(&mut saved, 0, &[[5.0, 195.0, 100.0, 215.0]]), 0);
+    assert_eq!(under(&mut saved, 2, &[[5.0, 195.0, 100.0, 215.0]]), 0);
+}
+
+#[test]
+fn removed_shared_appearance_checks_unselected_page_patterns() {
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [ << /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP 7 0 R >> ] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (MARK) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 9 0 R /Resources << /Pattern << /P0 11 0 R >> >> /Annots [10 0 R] >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP 7 0 R >>".to_vec(),
+        cell,
+    ]);
+    mark(&mut doc, 0, &[[0.0, 80.0, 120.0, 130.0]], "");
+    let err = apply(&mut doc, None).unwrap_err();
+    assert!(matches!(err, RedactError::Pattern { page: 2, reason: PatternProblem::Content }), "{err:?}");
+}
+
+#[test]
+fn plain_redaction_ignores_unselected_page_with_huge_appearance_dict() {
+    let mut states = String::from("<<");
+    for i in 0..16_385usize {
+        use std::fmt::Write;
+        let _ = write!(states, " /S{i} {} 0 R", 100 + i);
+    }
+    states.push_str(" >>");
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 10 100 Td (SECRET) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Pattern << /P0 10 0 R >> >> /Annots [9 0 R] >>".to_vec(),
+        stream("", b""),
+        format!("<< /Type /Annot /Subtype /Stamp /Rect [10 90 100 120] /AP << /N {states} >> >>").into_bytes(),
+        cell,
+    ]);
+    mark(&mut doc, 0, &[[0.0, 80.0, 120.0, 130.0]], "");
+    let p0 = &pdfcraft_model::pages(&doc)[0];
+    let mark_ref = annots_of(&doc, &p0.dict)[0].as_ref().unwrap();
+    doc.update_dict(mark_ref, |d| {
+        d.remove(b"AP");
+    })
+    .unwrap();
+    apply(&mut doc, None).unwrap();
+    assert_eq!(under(&mut reopen(&doc), 0, &[[0.0, 80.0, 120.0, 130.0]]), 0);
+}
+
+#[test]
+fn pruned_pattern_unreachable_error_reports_one_based_first_page() {
+    let cell = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 30 150 Td (SECRET) Tj ET",
+    );
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /XRefKeep 9 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b""),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /Resources << /Pattern << /P0 9 0 R >> >> >>".to_vec(),
+        stream("", b"/Pattern cs /P0 scn 20 140 100 30 re f"),
+        cell,
+    ]);
+    mark(&mut doc, 1, &[[15.0, 135.0, 130.0, 175.0]], "");
+    let err = apply(&mut doc, None).unwrap_err();
+    assert!(matches!(err, RedactError::Pattern { page: 2, reason: PatternProblem::Content }), "{err:?}");
+}

@@ -139,9 +139,51 @@ fn a_button_caption_its_fonts_encoding_cant_hold_is_reported() {
     assert_eq!(undrawn_fields(&doc), [("go".to_string(), '\u{2000B}')]);
 }
 
-/// A field-wide script caption must reach every widget, including shared dictionaries.
-#[test]
-fn script_caption_updates_every_widget_and_survives_save() {
+fn on_ap(doc: &Document, name: &str) -> String {
+    let all = fields(doc);
+    let w = &field(&all, name).widgets[0];
+    let on = w.on_state.clone().unwrap();
+    let n = doc
+        .get(w.obj)
+        .as_dict()
+        .unwrap()
+        .get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .reference(on.as_bytes())
+        .unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+}
+
+fn order(doc: &Document) -> String {
+    let mut all: Vec<(usize, String)> = fields(doc).into_iter().map(|f| (f.widgets[0].tab, f.name)).collect();
+    all.sort();
+    all.into_iter().map(|x| x.1).collect()
+}
+
+fn saved(doc: &Document, full: bool) -> Document {
+    let bytes = if full {
+        pdfcraft_cos::write_full(doc, &SaveOptions::default()).unwrap()
+    } else {
+        assert!(!doc.revisions().is_empty(), "incremental save needs an existing revision");
+        assert!(!doc.encryption_changed() && !doc.full_save_required(), "this edit must not require a full rewrite");
+        let original = doc.bytes();
+        let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
+        assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
+        assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
+        bytes
+    };
+    hayro_syntax::Pdf::new(bytes.clone()).unwrap();
+    Document::open(Arc::new(bytes)).unwrap()
+}
+
+fn two_widget_button(indirect_caption: bool) -> (Document, Dict) {
     let mut doc = one_page();
     let a = add_field(&mut doc, 0, [40.0, 600.0, 200.0, 630.0], &NewField::Button { caption: "Original".into() }, Some("first")).unwrap();
     let b = add_field(&mut doc, 0, [40.0, 500.0, 200.0, 530.0], &NewField::Button { caption: "Original".into() }, Some("second")).unwrap();
@@ -158,7 +200,7 @@ fn script_caption_updates_every_widget_and_survives_save() {
     let parent = doc.add(parent);
     let mut mk = Dict::new();
     let ca = Object::String(PdfString::text("Original"));
-    let ca = Object::Ref(doc.add(ca));
+    let ca = if indirect_caption { Object::Ref(doc.add(ca)) } else { ca };
     mk.set(b"CA".to_vec(), ca);
     mk.set(b"TP".to_vec(), Object::Int(0));
     mk.set(b"R".to_vec(), Object::Int(90));
@@ -183,6 +225,13 @@ fn script_caption_updates_every_widget_and_survives_save() {
     }
     let af = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"AcroForm").unwrap();
     doc.update_dict(af, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(parent)]))).unwrap();
+    (doc, action)
+}
+
+/// A field-wide script caption must reach every widget, including shared dictionaries.
+#[test]
+fn script_caption_updates_every_widget_and_survives_save() {
+    let (mut doc, _) = two_widget_button(true);
 
     for caption in ["Original", "", "Continue"] {
         apply_script_changes(
@@ -210,47 +259,7 @@ fn script_caption_updates_every_widget_and_survives_save() {
 #[test]
 fn button_caption_preserves_other_widgets_and_shared_dictionaries() {
     for indirect_caption in [false, true] {
-        let mut doc = one_page();
-        let a = add_field(&mut doc, 0, [40.0, 600.0, 200.0, 630.0], &NewField::Button { caption: "Original".into() }, Some("first")).unwrap();
-        let b = add_field(&mut doc, 0, [40.0, 500.0, 200.0, 530.0], &NewField::Button { caption: "Original".into() }, Some("second")).unwrap();
-        let all = fields(&doc);
-        let (first, second) = (field(&all, &a).obj, field(&all, &b).obj);
-        let mut parent = Dict::new();
-        parent.set(b"FT".to_vec(), Object::name("Btn"));
-        parent.set(b"Ff".to_vec(), Object::Int(flags::PUSH_BUTTON as i64));
-        parent.set(b"T".to_vec(), PdfString::text("clear_button"));
-        parent.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(second)]));
-        let mut action = Dict::new();
-        action.set(b"S".to_vec(), Object::name("ResetForm"));
-        parent.set(b"A".to_vec(), Object::Dict(action.clone()));
-        let parent = doc.add(parent);
-        let mut mk = Dict::new();
-        let ca = Object::String(PdfString::text("Original"));
-        let ca = if indirect_caption { Object::Ref(doc.add(ca)) } else { ca };
-        mk.set(b"CA".to_vec(), ca);
-        mk.set(b"TP".to_vec(), Object::Int(0));
-        mk.set(b"R".to_vec(), Object::Int(90));
-        mk.set(b"VendorNote".to_vec(), PdfString::text("kept"));
-        let mk = doc.add(mk);
-        let mut shared_ap = doc.get(first).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().clone();
-        let normal = shared_ap.get(b"N").unwrap().clone();
-        shared_ap.set(b"R".to_vec(), normal.clone());
-        shared_ap.set(b"D".to_vec(), normal);
-        shared_ap.set(b"VendorAP".to_vec(), PdfString::text("kept"));
-        let shared_ap = doc.add(shared_ap);
-        for widget in [first, second] {
-            doc.update_dict(widget, |d| {
-                for key in [b"FT".as_slice(), b"Ff", b"T"] {
-                    d.remove(key);
-                }
-                d.set(b"Parent".to_vec(), Object::Ref(parent));
-                d.set(b"MK".to_vec(), Object::Ref(mk));
-                d.set(b"AP".to_vec(), Object::Ref(shared_ap));
-            })
-            .unwrap();
-        }
-        let af = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"AcroForm").unwrap();
-        doc.update_dict(af, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(parent)]))).unwrap();
+        let (doc, action) = two_widget_button(indirect_caption);
         let original = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
         let original = Document::open(Arc::new(original)).unwrap();
         // Full saves can renumber objects: reacquire references from the reopened model.
@@ -2564,11 +2573,6 @@ fn rows_and_columns_tab_right_to_left_in_a_document_bound_on_the_right() {
     for (name, x, y) in [("C", 50.0, 600.0), ("A", 50.0, 700.0), ("D", 300.0, 600.0), ("B", 300.0, 700.0)] {
         add_field(&mut doc, 0, [x, y, x + 200.0, y + 20.0], &text, Some(name)).unwrap();
     }
-    let order = |doc: &Document| -> String {
-        let mut all: Vec<(usize, String)> = fields(doc).into_iter().map(|f| (f.widgets[0].tab, f.name)).collect();
-        all.sort();
-        all.into_iter().map(|x| x.1).collect()
-    };
     let root = doc.root().unwrap();
     let mut prefs = pdfcraft_cos::Dict::new();
     prefs.set(b"Direction".to_vec(), Object::name("R2L"));
@@ -2680,27 +2684,6 @@ fn check_box_styles_change_the_mark() {
     let style = |doc: &Document, name: &str| check_style(doc, field(&fields(doc), name));
     assert_eq!((style(&doc, &check), style(&doc, &radio)), (CheckStyle::Check, CheckStyle::Circle), "the defaults");
     // The "on" appearance: the widget's /AP /N entry for its on state.
-    let on_ap = |doc: &Document, name: &str| {
-        let all = fields(doc);
-        let w = &field(&all, name).widgets[0];
-        let on = w.on_state.clone().unwrap();
-        let n = doc
-            .get(w.obj)
-            .as_dict()
-            .unwrap()
-            .get(b"AP")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .get(b"N")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .reference(on.as_bytes())
-            .unwrap();
-        let Object::Stream(s) = &*doc.get(n) else { panic!() };
-        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
-    };
     let before = on_ap(&doc, &check);
     for (s, code) in
         [(CheckStyle::Cross, "8"), (CheckStyle::Square, "n"), (CheckStyle::Star, "H"), (CheckStyle::Diamond, "u"), (CheckStyle::Circle, "l")]
@@ -2729,27 +2712,6 @@ fn check_mark_takes_the_fields_text_colour() {
     let mut doc = one_page();
     let check = add_field(&mut doc, 0, [50.0, 700.0, 70.0, 720.0], &NewField::CheckBox, None).unwrap();
     let radio = add_field(&mut doc, 0, [50.0, 600.0, 70.0, 620.0], &NewField::Radio { group: None, export: "A".into() }, None).unwrap();
-    let on_ap = |doc: &Document, name: &str| {
-        let all = fields(doc);
-        let w = &field(&all, name).widgets[0];
-        let on = w.on_state.clone().unwrap();
-        let n = doc
-            .get(w.obj)
-            .as_dict()
-            .unwrap()
-            .get(b"AP")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .get(b"N")
-            .unwrap()
-            .as_dict()
-            .unwrap()
-            .reference(on.as_bytes())
-            .unwrap();
-        let Object::Stream(s) = &*doc.get(n) else { panic!() };
-        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
-    };
     assert!(on_ap(&doc, &check).contains("0 G"), "black by default");
     let blue = FieldProps { appearance: Some(LookPatch { text: Some([0.0, 0.0, 1.0]), ..Default::default() }), ..Default::default() };
     for name in [&check, &radio] {
@@ -2786,11 +2748,6 @@ fn ordering_tabs_manually() {
     })
     .unwrap();
     set_tab_order(&mut doc, &[0], TabOrder::Row).unwrap();
-    let order = |doc: &Document| -> String {
-        let mut all: Vec<(usize, String)> = fields(doc).into_iter().map(|f| (f.widgets[0].tab, f.name)).collect();
-        all.sort();
-        all.into_iter().map(|x| x.1).collect()
-    };
     assert_eq!(order(&doc), "ABC");
     move_in_tab_order(&mut doc, "C", true).unwrap();
     assert_eq!(order(&doc), "ACB", "row order became manual");
@@ -3700,19 +3657,7 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
                     set_props(&mut doc, &first, &FieldProps { tooltip: Some("Updated help".into()), ..FieldProps::default() }).unwrap();
                 }
                 assert_eq!(doc.resolve(&source), before, "a shared AP must not change");
-                let bytes = if full {
-                    pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap()
-                } else {
-                    assert!(!doc.revisions().is_empty(), "incremental save needs an existing revision");
-                    assert!(!doc.encryption_changed() && !doc.full_save_required(), "this edit must not require a full rewrite");
-                    let original = doc.bytes();
-                    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
-                    assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
-                    assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
-                    bytes
-                };
-                hayro_syntax::Pdf::new(bytes.clone()).unwrap();
-                let doc = Document::open(Arc::new(bytes)).unwrap();
+                let doc = saved(&doc, full);
                 let all = fields(&doc);
                 let first = field(&all, &first);
                 let other = field(&all, &other);
@@ -3753,22 +3698,6 @@ fn filling_and_authoring_keep_shared_appearances_and_drop_stale_alternates() {
 
 #[test]
 fn pushbutton_redraw_resolves_caption_and_layout_after_save_and_reopen() {
-    fn saved(doc: &Document, full: bool) -> Document {
-        let bytes = if full {
-            pdfcraft_cos::write_full(doc, &SaveOptions::default()).unwrap()
-        } else {
-            assert!(!doc.revisions().is_empty(), "incremental save needs an existing revision");
-            assert!(!doc.encryption_changed() && !doc.full_save_required(), "this edit must not require a full rewrite");
-            let original = doc.bytes();
-            let bytes = write_incremental(doc, &SaveOptions::default()).unwrap();
-            assert!(bytes.len() > original.len(), "incremental save appends the changed appearance");
-            assert!(bytes.starts_with(original.as_slice()), "incremental save preserves the complete original prefix");
-            bytes
-        };
-        hayro_syntax::Pdf::new(bytes.clone()).unwrap();
-        Document::open(Arc::new(bytes)).unwrap()
-    }
-
     for indirect_caption in [false, true] {
         for indirect_layout in [false, true] {
             for icon_only in [false, true] {
@@ -4237,15 +4166,8 @@ fn invalid_appearance_patches_are_refused_before_anything_is_written() {
 
 #[test]
 fn page_shapes_preserves_closed_path_rectangle_height() {
-    let shapes = |content: &[u8]| {
-        let mut doc = fixture();
-        let page = pdfcraft_model::pages(&doc)[0].obj;
-        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Default::default(), content)));
-        doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
-        crate::detect::page_shapes(&doc, 0)
-    };
-    let shorthand = shapes(b"50 100 120 40 re S");
-    let outlined = shapes(b"50 100 m 170 100 l 170 140 l 50 140 l h S");
+    let shorthand = detection_test_shapes(b"50 100 120 40 re S");
+    let outlined = detection_test_shapes(b"50 100 m 170 100 l 170 140 l 50 140 l h S");
     assert_eq!(outlined, shorthand, "equivalent rectangle encodings must have equal detection geometry");
     let fields = crate::detect::detect(&[], &outlined, &[], &[]);
     assert_eq!(fields.len(), 1);
@@ -7766,8 +7688,67 @@ fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
     assert_eq!(got, [(None, "page_open();"), (Some("anim"), "start();"), (Some("anim"), "start();"), (None, "screen();")]);
     let close = page_scripts(&doc, 0, PageEvent::Close);
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
-    assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
+    assert_eq!(got, [(Some("anim"), "stop();"), (None, "close()")], "annotations close before the page; a URI action is not a script");
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
+}
+
+#[test]
+fn page_close_runs_annotations_before_page_and_open_runs_page_first() {
+    let collect = |doc: &Document, event: PageEvent| -> Vec<(Option<String>, String)> {
+        page_scripts(doc, 0, event).into_iter().map(|s| (s.field, s.script)).collect()
+    };
+
+    // Full page with own /O and /C plus two annotations with distinct /PO, /PV, /PC and /PI scripts.
+    let full = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (page_o) >> /C << /S /JavaScript /JS (page_c) >> >> /Annots [4 0 R 5 0 R] >>"
+            .into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (first) /Rect [0 0 50 20] /P 3 0 R /AA << /PO << /S /JavaScript /JS (w_po) >> /PV << /S /JavaScript /JS (w_pv) >> /PC << /S /JavaScript /JS (w_pc) >> /PI << /S /JavaScript /JS (w_pi) >> >> >>"
+            .into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [60 0 80 20] /AA << /PO << /S /JavaScript /JS (s_po) >> /PV << /S /JavaScript /JS (s_pv) >> /PC << /S /JavaScript /JS (s_pc) >> /PI << /S /JavaScript /JS (s_pi) >> >> >>"
+            .into(),
+    ]);
+    assert_eq!(
+        collect(&full, PageEvent::Open),
+        vec![
+            (None, "page_o".into()),
+            (Some("first".into()), "w_po".into()),
+            (Some("first".into()), "w_pv".into()),
+            (None, "s_po".into()),
+            (None, "s_pv".into()),
+        ],
+    );
+    assert_eq!(
+        collect(&full, PageEvent::Close),
+        vec![
+            (Some("first".into()), "w_pc".into()),
+            (Some("first".into()), "w_pi".into()),
+            (None, "s_pc".into()),
+            (None, "s_pi".into()),
+            (None, "page_c".into()),
+        ],
+    );
+
+    // Page-only /O and /C with no /Annots.
+    let page_only = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /JavaScript /JS (only_o) >> /C << /S /JavaScript /JS (only_c) >> >> >>".into(),
+    ]);
+    assert_eq!(collect(&page_only, PageEvent::Open), vec![(None, "only_o".into())]);
+    assert_eq!(collect(&page_only, PageEvent::Close), vec![(None, "only_c".into())]);
+
+    // Annotations-only /PO, /PV, /PC and /PI with no page /AA.
+    let annots_only = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (only_w) /Rect [0 0 50 20] /P 3 0 R /AA << /PO << /S /JavaScript /JS (w_po) >> /PV << /S /JavaScript /JS (w_pv) >> /PC << /S /JavaScript /JS (w_pc) >> /PI << /S /JavaScript /JS (w_pi) >> >> >>"
+            .into(),
+    ]);
+    assert_eq!(collect(&annots_only, PageEvent::Open), vec![(Some("only_w".into()), "w_po".into()), (Some("only_w".into()), "w_pv".into())]);
+    assert_eq!(collect(&annots_only, PageEvent::Close), vec![(Some("only_w".into()), "w_pc".into()), (Some("only_w".into()), "w_pi".into())]);
 }
 
 #[test]

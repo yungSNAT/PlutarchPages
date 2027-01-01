@@ -14,7 +14,8 @@
 //! 4. Every file downloads to `<work-dir>`, which keeps a file already there, so a rerun downloads
 //!    only what is missing; a stale or damaged copy then fails the next 2 checks.
 //! 5. `SHA256SUMS.txt` lists every package once, and `sha256sum --strict -c` passes.
-//! 6. `gh attestation verify` passes for every file, signed by release.yml on `refs/heads/release`.
+//! 6. `gh attestation verify` passes for every file, signed by release.yml on the tag, and every
+//!    package has the SBOM attestation as well.
 //!
 //! When `release-notes/<tag>.md` exists on `<commit>`, its text and a blank line go before the
 //! generated notes. One PATCH then sends `tag_name`, `draft=false` and `make_latest` together:
@@ -36,6 +37,8 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 const USAGE: &str = "usage: release-publish [--dry-run] <owner/repo> <tag> <commit> <work-dir> [previous-tag]";
 const SUMS: &str = "SHA256SUMS.txt";
+const PROVENANCE: &str = "https://slsa.dev/provenance/v1";
+const SBOM: &str = "https://spdx.dev/Document/v2.3";
 
 #[derive(Debug)]
 struct Args {
@@ -134,9 +137,14 @@ fn run(args: &Args) -> Result {
     }
     println!("{} files match {SUMS}", listed.len());
     for asset in &assets {
-        attest(repo, &args.work.join(&asset.name))?;
+        attest(repo, tag, PROVENANCE, &args.work.join(&asset.name))?;
     }
     println!("{} files have release.yml's attestation", assets.len());
+    let packages: Vec<_> = listed.iter().filter(|name| !name.ends_with(".spdx.json")).collect();
+    for name in &packages {
+        attest(repo, tag, SBOM, &args.work.join(name))?;
+    }
+    println!("{} packages have the SBOM attestation", packages.len());
     let body = match notes(repo, tag, &args.commit)? {
         Some(notes) => compose_body(&notes, &gh_text(&["api", &format!("repos/{repo}/releases/{}", release.id), "--jq", ".body // \"\""])?)?,
         None => None,
@@ -322,15 +330,17 @@ fn check_sums_cover(listed: &BTreeSet<String>, assets: &[Asset]) -> Result {
     Ok(())
 }
 
-fn attest(repo: &str, file: &Path) -> Result {
+fn attest(repo: &str, tag: &str, predicate: &str, file: &Path) -> Result {
     let workflow = format!("{repo}/.github/workflows/release.yml");
+    let source = format!("refs/tags/{tag}");
     let out = Command::new("gh")
-        .args(["attestation", "verify", "--repo", repo, "--signer-workflow", &workflow, "--source-ref", "refs/heads/release"])
+        .args(["attestation", "verify", "--repo", repo, "--signer-workflow", &workflow])
+        .args(["--source-ref", &source, "--predicate-type", predicate])
         .arg(file)
         .output()?;
     if !out.status.success() {
         eprintln!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        return Err(format!("gh attestation verify failed for {}", file.display()).into());
+        return Err(format!("gh attestation verify failed for {} ({predicate})", file.display()).into());
     }
     Ok(())
 }

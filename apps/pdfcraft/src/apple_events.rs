@@ -36,9 +36,12 @@ impl AppleEvents {
             inbox
                 .drain()
                 .into_iter()
-                .map(|e| match e {
-                    Event::Open(paths) => OsEvent::Open(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect()),
-                    Event::Quit => OsEvent::Quit,
+                .filter_map(|e| match e {
+                    Event::Open(paths) => Some(OsEvent::Open(paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())),
+                    Event::Quit => Some(OsEvent::Quit),
+                    // PdfCraft declares no CFBundleURLTypes; ignore URL and future non-exhaustive events.
+                    Event::Url(_) => None,
+                    _ => None,
                 })
                 .collect()
         })

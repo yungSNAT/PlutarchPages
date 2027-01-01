@@ -113,38 +113,52 @@ fn summary(r: &OptimizeReport) -> String {
 }
 
 fn image_row(ui: &mut egui::Ui, id: &str, title: &str, s: &mut ImageSettings) {
-    ui.label(egui::RichText::new(tl!(title)).font(theme::semibold(13.0)));
-    ui.horizontal(|ui| {
-        ui.add(widgets::checkbox(&mut s.downsample, tl!("Bicubic downsampling to")));
-        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.target_ppi).range(9.0..=2400.0).suffix(" ppi"));
-        ui.label(tl!("for images above"));
-        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.above_ppi).range(9.0..=2400.0).suffix(" ppi"));
+    let images = ui.label(egui::RichText::new(tl!(title)).font(theme::semibold(13.0)));
+    widgets::fitting_row(ui, |ui| {
+        let name = ui.add(widgets::checkbox(&mut s.downsample, tl!("Bicubic downsampling to")));
+        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.target_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
+        let name = ui.label(tl!("for images above"));
+        ui.add_enabled(s.downsample, egui::DragValue::new(&mut s.above_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
     });
     s.above_ppi = s.above_ppi.max(s.target_ppi);
-    ui.horizontal(|ui| {
-        ui.label(tl!("Compression"));
+    widgets::fitting_row(ui, |ui| {
+        let name = ui.label(tl!("Compression"));
         let label = match s.compression {
             Compression::Jpeg(_) => "JPEG",
             Compression::Flate => tl!("ZIP"),
             Compression::Retain => tl!("Retain existing"),
         };
-        craft_ui::ComboBox::from_id_salt((id, "compression")).selected_text(label).show_ui(ui, |ui| {
-            let q = match s.compression {
-                Compression::Jpeg(q) => q,
-                _ => 60,
-            };
-            ui.selectable_value(&mut s.compression, Compression::Jpeg(q), "JPEG");
-            ui.selectable_value(&mut s.compression, Compression::Flate, tl!("ZIP"));
-            ui.selectable_value(&mut s.compression, Compression::Retain, tl!("Retain existing"));
-        });
+        craft_ui::ComboBox::from_id_salt((id, "compression"))
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                let q = match s.compression {
+                    Compression::Jpeg(q) => q,
+                    _ => 60,
+                };
+                ui.selectable_value(&mut s.compression, Compression::Jpeg(q), "JPEG");
+                ui.selectable_value(&mut s.compression, Compression::Flate, tl!("ZIP"));
+                ui.selectable_value(&mut s.compression, Compression::Retain, tl!("Retain existing"));
+            })
+            .response
+            .labelled_by(images.id)
+            .labelled_by(name.id);
         if let Compression::Jpeg(q) = &mut s.compression {
-            ui.label(tl!("Quality"));
+            let label = ui.label(tl!("Quality"));
             let name = QUALITIES.iter().min_by_key(|(_, v)| (*v as i32 - *q as i32).abs()).map_or(tl!("Medium"), |(n, _)| tl!(n));
-            craft_ui::ComboBox::from_id_salt((id, "quality")).selected_text(name).show_ui(ui, |ui| {
-                for (n, v) in QUALITIES {
-                    ui.selectable_value(q, v, tl!(n));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt((id, "quality"))
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for (n, v) in QUALITIES {
+                        ui.selectable_value(q, v, tl!(n));
+                    }
+                })
+                .response
+                .labelled_by(images.id)
+                .labelled_by(label.id);
         }
     });
     ui.add_space(8.0);
@@ -152,26 +166,35 @@ fn image_row(ui: &mut egui::Ui, id: &str, title: &str, s: &mut ImageSettings) {
 
 /// Monochrome Images: how black-and-white images and image masks are resampled and stored.
 fn mono_row(ui: &mut egui::Ui, m: &mut MonoSettings) {
-    ui.label(egui::RichText::new(tl!("Monochrome Images")).font(theme::semibold(13.0)));
-    ui.horizontal(|ui| {
-        ui.add(widgets::checkbox(&mut m.downsample, tl!("Downsample to")));
-        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.target_ppi).range(9.0..=2400.0).suffix(" ppi"));
-        ui.label(tl!("for images above"));
-        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.above_ppi).range(9.0..=2400.0).suffix(" ppi"));
+    let images = ui.label(egui::RichText::new(tl!("Monochrome Images")).font(theme::semibold(13.0)));
+    widgets::fitting_row(ui, |ui| {
+        let name = ui.add(widgets::checkbox(&mut m.downsample, tl!("Downsample to")));
+        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.target_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
+        let name = ui.label(tl!("for images above"));
+        ui.add_enabled(m.downsample, egui::DragValue::new(&mut m.above_ppi).range(9.0..=2400.0).suffix(" ppi"))
+            .labelled_by(images.id)
+            .labelled_by(name.id);
     });
     m.above_ppi = m.above_ppi.max(m.target_ppi);
-    ui.horizontal(|ui| {
-        ui.label(tl!("Compression"));
+    widgets::fitting_row(ui, |ui| {
+        let name = ui.label(tl!("Compression"));
         let label = match m.compression {
             MonoCompression::CcittG4 => tl!("CCITT Group 4"),
             MonoCompression::Jbig2 => tl!("JBIG2 (lossless)"),
             MonoCompression::Retain => tl!("Retain existing"),
         };
-        craft_ui::ComboBox::from_id_salt(("mono", "compression")).selected_text(label).show_ui(ui, |ui| {
-            ui.selectable_value(&mut m.compression, MonoCompression::CcittG4, tl!("CCITT Group 4"));
-            ui.selectable_value(&mut m.compression, MonoCompression::Jbig2, tl!("JBIG2 (lossless)"));
-            ui.selectable_value(&mut m.compression, MonoCompression::Retain, tl!("Retain existing"));
-        });
+        craft_ui::ComboBox::from_id_salt(("mono", "compression"))
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut m.compression, MonoCompression::CcittG4, tl!("CCITT Group 4"));
+                ui.selectable_value(&mut m.compression, MonoCompression::Jbig2, tl!("JBIG2 (lossless)"));
+                ui.selectable_value(&mut m.compression, MonoCompression::Retain, tl!("Retain existing"));
+            })
+            .response
+            .labelled_by(images.id)
+            .labelled_by(name.id);
     });
     ui.add_space(8.0);
 }
@@ -191,31 +214,39 @@ fn discard_box(ui: &mut egui::Ui, list: &mut Vec<Hidden>, h: Hidden, label: &str
 pub(crate) fn body(ui: &mut egui::Ui, d: &mut OptimizeDraft, t: &Tokens) -> (bool, bool) {
     ui.label(egui::RichText::new(tl!("PDF Optimizer")).font(theme::semibold(18.0)));
     ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(tl!("Settings"));
+    widgets::fitting_row(ui, |ui| {
+        let label = ui.label(tl!("Settings"));
         let name = |p: Preset| match p {
             Preset::Standard => tl!("Standard"),
             Preset::Mobile => tl!("Mobile"),
         };
         let current = Preset::of(&d.settings);
-        craft_ui::ComboBox::from_id_salt("optimize-preset").selected_text(current.map_or(tl!("Custom"), name)).show_ui(ui, |ui| {
-            for p in Preset::ALL {
-                if ui.selectable_label(current == Some(p), name(p)).clicked() {
-                    d.settings = p.settings();
+        craft_ui::ComboBox::from_id_salt("optimize-preset")
+            .selected_text(current.map_or(tl!("Custom"), name))
+            .show_ui(ui, |ui| {
+                for p in Preset::ALL {
+                    if ui.selectable_label(current == Some(p), name(p)).clicked() {
+                        d.settings = p.settings();
+                    }
                 }
-            }
-        });
+            })
+            .response
+            .labelled_by(label.id);
         ui.add_space(8.0);
-        ui.label(tl!("Compatibility"));
+        let label = ui.label(tl!("Compatibility"));
         let compat_label = |c: Compatibility| match c {
             Compatibility::Retain => tl!("Retain existing").to_string(),
             _ => format!("PDF {}", c.name()),
         };
-        craft_ui::ComboBox::from_id_salt("optimize-compatibility").selected_text(compat_label(d.settings.compatibility)).show_ui(ui, |ui| {
-            for c in Compatibility::ALL {
-                ui.selectable_value(&mut d.settings.compatibility, c, compat_label(c));
-            }
-        });
+        craft_ui::ComboBox::from_id_salt("optimize-compatibility")
+            .selected_text(compat_label(d.settings.compatibility))
+            .show_ui(ui, |ui| {
+                for c in Compatibility::ALL {
+                    ui.selectable_value(&mut d.settings.compatibility, c, compat_label(c));
+                }
+            })
+            .response
+            .labelled_by(label.id);
     });
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {

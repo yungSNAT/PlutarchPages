@@ -711,10 +711,14 @@ impl<'a> ReviewStates<'a> {
     /// reviewer first set one.
     fn by_reviewer(&self, target: &Annotation, marks: bool) -> Vec<(&'a str, Vec<&'a Annotation>)> {
         let mut out: Vec<(&str, Vec<&Annotation>)> = Vec::new();
+        let mut index: HashMap<&str, usize> = HashMap::new();
         for &r in self.history(target).iter().filter(|r| r.is_mark() == marks) {
-            match out.iter_mut().find(|(who, _)| *who == reviewer(r)) {
-                Some((_, mine)) => mine.push(r),
-                None => out.push((reviewer(r), vec![r])),
+            let who = reviewer(r);
+            if let Some(&i) = index.get(who) {
+                out[i].1.push(r);
+            } else {
+                index.insert(who, out.len());
+                out.push((who, vec![r]));
             }
         }
         out
@@ -1100,6 +1104,18 @@ mod review_state_tests {
         let c = by_name(&all, "c");
         assert_eq!(states.statuses(c), [("Bob", "Completed")]);
         assert_eq!(states.history(c).len(), 201);
+
+        // Multi-reviewer grouping preserves first-seen order across interleaved replies.
+        let multi = listed(&[
+            ("root", None, "Author", None),
+            ("r1", Some("root"), "Bob", Some("Accepted")),
+            ("r2", Some("root"), "Alice", Some("Rejected")),
+            ("r3", Some("r1"), "Bob", Some("Completed")),
+            ("r4", Some("root"), "Carol", Some("Cancelled")),
+            ("r5", Some("r2"), "Alice", Some("Completed")),
+        ]);
+        let mstates = ReviewStates::new(&multi);
+        assert_eq!(mstates.statuses(&multi[0]), [("Bob", "Completed"), ("Alice", "Completed"), ("Carol", "Cancelled")]);
     }
 
     /// The inspector reads a `/StateModel`-only reply as the model's default state, so it counts

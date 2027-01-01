@@ -85,6 +85,9 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
     );
     ui.add_space(8.0);
     let none = tl!("None");
+    // In a narrow window a long style name is cut short rather than widening the dialog.
+    let (width, wrap) =
+        if widgets::dialog_fits(ui.ctx(), 520.0) { (460.0, egui::TextWrapMode::Extend) } else { (360.0, egui::TextWrapMode::Truncate) };
     egui::Grid::new("text_style_levels").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         for level in 0..LEVELS {
             // A level takes a style only once the one above it has one.
@@ -95,7 +98,8 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> bool
                 let shown = slot.and_then(|i| d.styles.get(i)).map_or_else(|| none.to_string(), style_label);
                 craft_ui::ComboBox::from_id_salt(("text_style_level", level))
                     .selected_text(shown)
-                    .width(460.0)
+                    .width(width)
+                    .wrap_mode(wrap)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(slot, None, none);
                         for (i, u) in d.styles.iter().enumerate() {

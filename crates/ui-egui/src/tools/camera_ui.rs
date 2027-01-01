@@ -192,11 +192,13 @@ pub(crate) fn bar(ctx: &egui::Context, view: &mut DocView, area: Rect, t: &Token
                                 }
                             }
                             ui.separator();
-                            ui.label(tl!("Clean-up"));
-                            let slider = ui.add_enabled(
-                                allowed && done.look != Look::Original,
-                                egui::Slider::new(&mut done.level, 0..=crate::camera_ui::MAX_LEVEL).show_value(false),
-                            );
+                            let name = ui.label(tl!("Clean-up"));
+                            let slider = ui
+                                .add_enabled(
+                                    allowed && done.look != Look::Original,
+                                    egui::Slider::new(&mut done.level, 0..=crate::camera_ui::MAX_LEVEL).show_value(false),
+                                )
+                                .labelled_by(name.id);
                             // Enhance again once the slider is let go (or moved with the keys).
                             again |= slider.drag_stopped() || (slider.changed() && !slider.dragged());
                             if again && (done.look, done.level) != done.applied {

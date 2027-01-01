@@ -2469,6 +2469,16 @@ mod cov_tests {
 
         let mut doc_fold_ov = placed_image(b"q 1 0 0 1 6e11 0 cm /PdfCraftImageCrop MP 0 0 10 10 re W n 10 0 0 10 0 0 cm /I Do Q");
         assert!(translate_images(&mut doc_fold_ov, 0, &[0], [5e11, 0.0]).is_err());
+
+        // Arranging an image preceded by an undefined `/MissingGS gs` skips the absent definition.
+        let mut doc_missing_gs = placed_image(b"q 10 0 0 10 0 0 cm /I Do Q q /MissingGS gs 10 0 0 10 30 0 cm /I Do Q");
+        let before = page_images(&doc_missing_gs, 0).unwrap();
+        assert_eq!(before.len(), 2);
+        assert!((before[0].rect[0] - 0.0).abs() < 0.5 && (before[1].rect[0] - 30.0).abs() < 0.5);
+        change_image(&mut doc_missing_gs, 0, 1, &ImageChange::Arrange(super::ArrangeOrder::SendToBack)).unwrap();
+        let after = page_images(&doc_missing_gs, 0).unwrap();
+        assert_eq!(after.len(), 2);
+        assert!((after[0].rect[0] - 30.0).abs() < 0.5 && (after[1].rect[0] - 0.0).abs() < 0.5);
     }
 }
 

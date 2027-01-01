@@ -2,35 +2,9 @@
 //! later revision that relabels them, drops a field from the form, or hides or moves a signed
 //! field's widget is no form fill.
 
-use std::sync::Arc;
-
-use pdfcraft_cos::{Document, ObjRef, Object, PdfString, SaveOptions, write_incremental};
+use super::{data, edit_after, open, write_pdf};
+use pdfcraft_cos::{ObjRef, Object, PdfString};
 use pdfcraft_sign::{Modification, SignOptions, Status, TrustStore, kind, pkcs12, signatures};
-
-fn data(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-fn open(b: &[u8]) -> Document {
-    Document::open(Arc::new(b.to_vec())).unwrap()
-}
-
-/// A classic-xref PDF of `objs`, numbered from 1, with object 1 as the catalog.
-fn write_pdf(objs: &[&str]) -> Vec<u8> {
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
-}
 
 fn r(num: u32) -> ObjRef {
     ObjRef { num, generation: 0 }
@@ -58,12 +32,6 @@ fn certified(p: u8) -> Vec<u8> {
         ..SignOptions::default()
     };
     pdfcraft_sign::sign(&open(&form()), &id, &opts).unwrap()
-}
-
-fn edit_after(signed: &[u8], f: impl FnOnce(&mut Document)) -> Vec<u8> {
-    let mut doc = open(signed);
-    f(&mut doc);
-    write_incremental(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap()
 }
 
 /// The certification signature of `bytes`: its status and modification verdict.

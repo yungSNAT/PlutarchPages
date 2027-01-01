@@ -192,6 +192,13 @@ pub fn set_undrawn_mark(d: &mut pdfcraft_cos::Dict, c: Option<char>) {
     }
 }
 
+/// `v` as a number in a content stream or a `/DA` string: up to three decimals, trailing zeros
+/// dropped. A PDF has no way to write a number that isn't finite, so that is 0.
+pub fn content_number(v: f64) -> String {
+    let s = format!("{:.3}", if !v.is_finite() || v.abs() < 5e-4 { 0.0 } else { v });
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// Bytes as a PDF literal string, `(` … `)`, with delimiters escaped.
 pub fn literal(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 2);
@@ -211,6 +218,16 @@ pub fn literal(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_numbers_are_short_and_always_finite() {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0, 0.0001, -0.0001, 4.99e-4] {
+            assert_eq!(content_number(v), "0", "{v}");
+        }
+        for (v, text) in [(5e-4, "0.001"), (-5e-4, "-0.001"), (1.25, "1.25"), (-2.5, "-2.5"), (100.0, "100"), (0.12345, "0.123")] {
+            assert_eq!(content_number(v), text, "{v}");
+        }
+    }
 
     #[test]
     fn wrap_keeps_leading_spaces() {

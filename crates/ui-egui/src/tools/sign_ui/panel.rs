@@ -38,16 +38,17 @@ fn status_icon(t: &Tokens, s: &SignatureInfo) -> (&'static str, Color32) {
     if !s.signed {
         return ("pen-line", t.text_faint);
     }
-    signature_status_style(t, s.status)
+    signature_status_style(s.status)
 }
 
 /// One look per signature verdict, shared by the Signatures panel and the page badges so
-/// the two can't drift apart.
-pub(crate) fn signature_status_style(t: &Tokens, status: SignatureStatus) -> (&'static str, Color32) {
+/// the two can't drift apart: [`icons::status`] draws the icon, the colour outlines the widget on
+/// the page.
+pub(crate) fn signature_status_style(status: SignatureStatus) -> (&'static str, Color32) {
     match status {
-        SignatureStatus::Valid => ("circle-check", t.success),
-        SignatureStatus::Unknown => ("triangle-alert", t.warning),
-        SignatureStatus::Invalid => ("circle-x", t.danger),
+        SignatureStatus::Valid => ("circle-check", theme::RHODESIAN_GREEN),
+        SignatureStatus::Unknown => ("triangle-alert", theme::ON_PAGE_HINT),
+        SignatureStatus::Invalid => ("circle-x", theme::ON_PAGE_ALERT),
     }
 }
 
@@ -102,7 +103,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, t: &Tokens, sigs: &[SignatureInfo], expan
             .horizontal(|ui| {
                 let chevron = if open { "chevron-down" } else { "chevron-right" };
                 let toggle = icons::button(ui, chevron, 20.0, false, if open { "Collapse" } else { "Expand" }).clicked();
-                ui.add(icons::image(icon, 16.0, color));
+                icons::status(ui, icon, 16.0, color);
                 let l = ui.add(egui::Label::new(egui::RichText::new(&head).font(theme::semibold(12.5)).color(t.text)).sense(egui::Sense::click()));
                 toggle || l.clicked()
             })
@@ -261,7 +262,7 @@ pub(crate) fn cert_viewer(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Cert
     ui.add_space(8.0);
     let mut action = None;
     v.selected = v.selected.min(v.chain.len().saturating_sub(1));
-    ui.horizontal_top(|ui| {
+    crate::widgets::dialog_columns(ui, 700.0, |ui| {
         // The chain, root at the top (as Acrobat shows it).
         ui.vertical(|ui| {
             ui.set_width(200.0);
@@ -277,7 +278,7 @@ pub(crate) fn cert_viewer(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Cert
         });
         ui.add_space(16.0);
         ui.vertical(|ui| {
-            ui.set_width(440.0);
+            crate::widgets::dialog_width(ui, 440.0);
             let Some(c) = v.chain.get(v.selected).cloned() else { return };
             ui.horizontal(|ui| {
                 for (tab, label) in [(CertTab::Summary, tl!("Summary")), (CertTab::Details, tl!("Details")), (CertTab::Trust, tl!("Trust"))] {

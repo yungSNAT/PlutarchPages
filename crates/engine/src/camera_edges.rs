@@ -491,7 +491,12 @@ mod tests {
     #[test]
     fn gives_up_without_a_document() {
         let table = |x: f64, y: f64| 110.0 + 18.0 * ((y / 23.0).sin() as f32) - (0.03 * (x + y)) as f32;
-        let img = photo(900, 1200, [[0.0; 2]; 4], 0.0, table, false, 8.0);
+        // Coincident corners make every point pass the sheet's half-plane tests.
+        let off_camera = SHEET.map(|[x, y]| [x + 900.0, y]);
+        let noise = 8.0;
+        let img = photo(900, 1200, off_camera, 0.0, table, false, noise);
+        let contrast = img[0].abs_diff(img[img.len() - 4]);
+        assert!(f32::from(contrast) > 2.0 * noise, "the table should vary more than the noise");
         assert_eq!(detect_document(&img, 900, 1200), None);
         // White paper on a white desk: no edge to find.
         let img = photo(900, 1200, SHEET, 246.0, |_, _| 244.0, false, 2.0);

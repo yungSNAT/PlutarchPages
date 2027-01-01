@@ -275,3 +275,143 @@ fn a_click_script_alternating_resets_and_writes_is_capped() {
     assert_eq!(price, [expected], "resets past the per-event cap must not revert later writes");
     assert!(session.take_js_output(id).errors.is_empty(), "run_javascript already surfaced the diagnostic");
 }
+
+#[test]
+fn xfa_inactive_containers_skip_events_until_reactivated() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)
+        .replace(
+            r#"<subform name="details" layout="tb" presence="hidden">"#,
+            r#"<field name="hiddenControl" presence="hidden"><ui><textEdit/></ui>
+               <calculate><script contentType="application/x-javascript">console.println("hidden calculation"); 1</script></calculate></field>
+            <subform presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed inactive initialize");</script></event>
+              <subform><event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed descendant initialize");</script></event></subform>
+              <field name="inactiveChild"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">console.println("unnamed inactive calculation"); 1</script></calculate></field>
+            </subform>
+            <subform name="details" layout="tb" presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive container initialize");</script></event>"#,
+        )
+        .replace(
+            r#"<value><text>Note</text></value></caption></field>"#,
+            r#"<value><text>Note</text></value></caption>
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
+              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
+              <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
+              <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
+              <validate><script contentType="application/x-javascript">console.println("details validate"); false</script><message><text name="scriptTest">Inactive details must not validate</text></message></validate>
+            </field>"#,
+        );
+    let mut s = crate::Session::new();
+    let id = s.open("activity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let open = s.take_js_output(id);
+    assert!(open.console.iter().any(|line| line.contains("hidden calculation")), "hidden fields still calculate: {open:?}");
+    assert!(
+        !open.console.iter().any(|line| line.contains("inactive") || line.contains("unnamed descendant") || line.contains("details calculation")),
+        "{open:?}"
+    );
+
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let tpl = doc.xfa_template.as_deref().unwrap();
+    let note_som = "form[0].page1[0].details[0].note[0]";
+    assert!(!has_event(cos, tpl, note_som, "exit"), "inactive container hides note exit event");
+    assert!(!has_event(cos, tpl, "form[0].page1[0].qty[0]", "click"), "active field without click returns false");
+
+    s.apply(id, crate::Edit::SetFieldValue { name: "more".into(), value: pdfcraft_forms::FieldValue::Check(true) }).unwrap();
+    let activated = s.take_js_output(id);
+    assert!(activated.console.iter().any(|line| line.contains("details calculation")), "{activated:?}");
+    let doc_active = s.get(id).unwrap();
+    let cos_active = &doc_active.editor.as_ref().unwrap().cos;
+    let tpl_active = doc_active.xfa_template.as_deref().unwrap();
+    let note_field = doc_active.form.iter().find(|f| f.name == "note").unwrap().clone();
+    assert_eq!(note_field.value, ["4"]);
+    assert!(has_event(cos_active, tpl_active, note_som, "exit"), "reactivated container restores note exit event");
+    assert_eq!(scripted_som(cos_active, tpl_active, &note_field, "exit").as_deref(), Some(note_som));
+
+    // The first change handler makes its container inactive; later handlers and validation skip it.
+    s.apply(id, crate::Edit::SetFieldValue { name: "note".into(), value: pdfcraft_forms::FieldValue::Text("manual".into()) }).unwrap();
+    let deactivated = s.take_js_output(id);
+    assert!(!deactivated.console.iter().any(|line| line.contains("details")), "{deactivated:?}");
+    assert!(!deactivated.alerts.iter().any(|a| a.text.contains("Inactive details")), "{deactivated:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.form.iter().any(|f| f.name == "note"));
+    let cos_after = &doc.editor.as_ref().unwrap().cos;
+    let tpl_after = doc.xfa_template.as_deref().unwrap();
+    assert!(!has_event(cos_after, tpl_after, note_som, "exit"));
+    assert_eq!(scripted_som(cos_after, tpl_after, &note_field, "exit"), None);
+    let data = pdfcraft_xfa::data_of(cos_after).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path(note_som)), Some("manual"));
+}
+
+#[test]
+fn has_active_node_enforces_depth_limit() {
+    let build = |depth: usize| {
+        let mut node = FormNode { name: "leaf".into(), som: "leaf".into(), presence: "visible".into(), ..Default::default() };
+        for i in 0..depth {
+            node = FormNode { name: format!("n{i}"), som: format!("n{i}"), presence: "visible".into(), children: vec![node], ..Default::default() };
+        }
+        node
+    };
+    assert!(has_active_node(&build(64), "leaf", 0));
+    assert!(!has_active_node(&build(65), "leaf", 0));
+}
+
+/// What the FormCalc `script` calculates in a form whose root subform and page area have the
+/// attributes `root` and `page_area`, with `body` in the form and an `amount` of 99 on the page area.
+fn calculated(root: &str, page_area: &str, body: &str, script: &str) -> String {
+    let page_amount = amount_field(99);
+    let template = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform {root} layout="tb"><pageSet><pageArea {page_area}><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/>{page_amount}</pageArea></pageSet>{body}<field name="total" w="1in" h="0.3in"><ui><numericEdit/></ui><calculate><script>{script}</script></calculate></field></subform></template></xdp:xdp>"#
+    );
+    let mut s = crate::Session::new();
+    let id = s.open("totals.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert!(s.take_js_output(id).is_empty());
+    s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value.concat()
+}
+
+fn amount_field(value: u32) -> String {
+    format!(r#"<field name="amount" w="1in" h="0.3in"><ui><numericEdit/></ui><value><integer>{value}</integer></value></field>"#)
+}
+
+/// `open` and `close` around an `amount` of 10, of 20 and of 30.
+fn amounts(open: &str, close: &str) -> String {
+    [10, 20, 30].map(|value| format!("{open}{}{close}", amount_field(value))).concat()
+}
+
+/// `..name[*]` in FormCalc sees through the containers a template leaves nameless and its areas,
+/// but not named rows.
+#[test]
+fn formcalc_totals_add_nameless_rows_areas_and_subform_sets() {
+    let nameless = amounts(r#"<subform layout="tb">"#, "</subform>");
+    let cases = [
+        ("a set of nameless rows", format!("<subformSet>{nameless}</subformSet>"), "60"),
+        ("nameless rows", nameless, "60"),
+        ("nameless areas", amounts("<area>", "</area>"), "60"),
+        ("named areas", amounts(r#"<area name="box">"#, "</area>"), "60"),
+        ("named rows", amounts(r#"<subform name="row" layout="tb">"#, "</subform>"), "10"),
+    ];
+    for (what, body, expected) in cases {
+        assert_eq!(calculated(r#"name="form""#, r#"name="front""#, &body, "Sum($form..amount[*])"), expected, "{what}");
+    }
+}
+
+/// Whatever the form and its page area are called, the page area's fields are not in the total.
+#[test]
+fn formcalc_totals_leave_out_page_area_fields() {
+    for (root, page_area) in [(r#"name="form""#, ""), (r#"name="form""#, r#"name="form""#), ("", r#"name="front""#), ("", "")] {
+        for (open, close) in [(r#"<subform layout="tb">"#, "</subform>"), (r#"<area name="box">"#, "</area>")] {
+            let total = calculated(root, page_area, &amounts(open, close), "Sum($form..amount[*])");
+            assert_eq!(total, "60", "form {root:?}, page area {page_area:?}, rows in {open}");
+        }
+    }
+}
+
+#[test]
+fn formcalc_sees_through_nameless_exclusion_groups_only() {
+    let script = "Concat(Exists($form..amount[0]), Exists($form..amount[2]), Exists($form..amount[3]))";
+    for (open, expected) in [("<exclGroup>", "110"), (r#"<exclGroup name="">"#, "110"), (r#"<exclGroup name="group">"#, "100")] {
+        assert_eq!(calculated(r#"name="form""#, r#"name="front""#, &amounts(open, "</exclGroup>"), script), expected, "{open}");
+    }
+}

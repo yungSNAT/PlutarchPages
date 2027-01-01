@@ -18,21 +18,7 @@ pub(crate) fn fixture(n: usize) -> Vec<u8> {
         let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
     }
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    pdfcraft_testkit::Pdf::new().objs(objs).build()
 }
 
 fn fixture_with_rotation_and_user_unit(rotate: i64, user_unit: f64) -> Vec<u8> {
@@ -91,10 +77,7 @@ fn prepared_open_does_not_mutate_the_session_until_commit() {
 #[test]
 fn custom_image_stamp_keeps_displayed_orientation_on_rotated_pages() {
     let colours = [[240, 20, 20, 255], [20, 180, 20, 255], [20, 20, 240, 255], [230, 180, 20, 255]];
-    let image = image::RgbaImage::from_fn(80, 40, |x, y| image::Rgba(colours[usize::from(y >= 20) * 2 + usize::from(x >= 40)]));
-    let mut png = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let bytes = Arc::new(png.into_inner());
+    let bytes = quadrant_png();
     for degrees in [0, 90, 180, 270] {
         let (mut session, id) = session_with(1);
         session.apply(id, Edit::RotatePages { pages: vec![0], degrees }).unwrap();
@@ -174,7 +157,7 @@ fn displayed_rect(info: &pdfcraft_render::PageInfo, vx: f64, vy: f64, w: f64, h:
     ]
 }
 
-fn render_page(session: &Session, id: DocId) -> pdfcraft_render::RenderedPage {
+pub(crate) fn render_page(session: &Session, id: DocId) -> pdfcraft_render::RenderedPage {
     let doc = session.get(id).unwrap();
     let mut renderer = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), doc.config.clone());
     let rendered = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 2.0, ..Default::default() });
@@ -4083,20 +4066,7 @@ fn printing_keeps_hidden_layers_hidden() {
         b"<< /Type /OCG /Name (Layer A) >>".to_vec(),
         b"<< /Type /OCG /Name (Layer B) >>".to_vec(),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        pdf.extend_from_slice(o);
-        pdf.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let pdf = pdf_of_objects(&objs);
 
     // Red and green pixels on the first printed sheet.
     let printed = |s: &Session, id: DocId| {
@@ -5042,8 +5012,7 @@ fn flattening_fill_and_sign_is_refused_without_permission_to_change() {
 
 #[test]
 fn flattening_fill_and_sign_on_a_signed_file_stays_incremental() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let digital_id = test_digital_id();
     let mut s = Session::new().with_clock(|| 1_800_000_000);
     let id = s.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
     let opts = SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..SignOptions::default() };
@@ -5513,20 +5482,7 @@ fn links_from_urls_and_link_edits() {
     objs.push(b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>".to_vec());
     let body = b"BT /F1 12 Tf 20 100 Td (Visit www.example.org today) Tj ET";
     objs.push([format!("<< /Length {} >>\nstream\n", body.len()).into_bytes(), body.to_vec(), b"\nendstream".to_vec()].concat());
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let x = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offs {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("u.pdf", None, Arc::new(out), None).unwrap();
     let found = s.find_urls(id);
@@ -5564,20 +5520,7 @@ fn appearance_only_edit_preserves_gotor_action_semantics() {
         b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_vec(),
         b"<< /Type /Annot /Subtype /Link /Rect [10 10 80 30] /A << /S /GoToR /F (target.pdf) /D [2 /FitH 180] /NewWindow true >> >>".to_vec(),
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, object) in objects.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(object);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-    for offset in offsets {
-        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objects).build();
 
     let mut session = Session::new();
     let id = session.open("source.pdf", Some("/docs/source.pdf".into()), Arc::new(bytes), None).unwrap();
@@ -5812,8 +5755,7 @@ fn reading_colors_set_and_invalidated() {
 
 #[test]
 fn signing_saving_trusting_and_commenting_afterwards() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let digital_id = test_digital_id();
     // After the test certificate's start date (2026-10-02).
     let mut s = Session::new().with_clock(|| 1_800_000_000);
     let id = s.open("fixture.pdf", None, Arc::new(fixture(2)), None).unwrap();
@@ -5846,8 +5788,7 @@ fn signing_saving_trusting_and_commenting_afterwards() {
 
 #[test]
 fn validated_signatures_without_layers_keep_their_appearance() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let digital_id = test_digital_id();
     // After the test certificate's start date (2026-10-02).
     let mut s = Session::new().with_clock(|| 1_800_000_000);
     let id = s.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
@@ -5868,8 +5809,7 @@ fn validated_signatures_without_layers_keep_their_appearance() {
 
 #[test]
 fn signed_pages_render_trust_save_and_reopen() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let digital_id = test_digital_id();
     // After the test certificate's start date (2026-10-02).
     let mut s = Session::new().with_clock(|| 1_800_000_000);
     let id = s.open("fixture.pdf", None, Arc::new(fixture(1)), None).unwrap();
@@ -5899,8 +5839,7 @@ fn signed_pages_render_trust_save_and_reopen() {
 
 #[test]
 fn signed_documents_round_trip_behind_a_user_password() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let digital_id = test_digital_id();
     // After the test certificate's start date (2026-10-02).
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
     doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
@@ -6067,8 +6006,7 @@ fn printed_pixels(bytes: Vec<u8>) -> (u32, u32, Vec<u8>) {
 
 /// Validation belongs to viewer chrome, not to document artwork or export sources.
 fn assert_signature_artwork_survives_trust(mut cos: pdfcraft_cos::Document, expected_text: &[&str]) {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let identity = sign::pkcs12::open(&p12, "test").unwrap();
+    let identity = test_digital_id();
     let anchor = identity.chain.first().cloned().unwrap_or_else(|| identity.certificate.clone());
     let signed = Arc::new(sign_prepared(&mut cos, &identity, "D:20261002120000+01'00'"));
     let mut session = Session::new().with_clock(|| 1_800_000_000);
@@ -6175,8 +6113,7 @@ fn check_layered_round_trip(signed: Arc<Vec<u8>>, password: Option<&str>, anchor
 
 /// A trusted layered signature whose original appearance remains document artwork.
 fn trusted_layered_session() -> (Session, DocId) {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let id = sign::pkcs12::open(&p12, "test").unwrap();
+    let id = test_digital_id();
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     let mut doc = pdfcraft_cos::Document::open(Arc::new(layered_signable_fixture())).unwrap();
     let signed = Arc::new(sign_prepared(&mut doc, &id, "D:20261002120000+01'00'"));
@@ -6211,8 +6148,7 @@ fn saving_after_an_edit_keeps_the_baked_appearance() {
 
 #[test]
 fn real_layered_signatures_keep_their_original_appearance() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let id = sign::pkcs12::open(&p12, "test").unwrap();
+    let id = test_digital_id();
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     let date = "D:20261002120000+01'00'";
     let mut doc = pdfcraft_cos::Document::open(Arc::new(layered_signable_fixture())).unwrap();
@@ -6222,8 +6158,7 @@ fn real_layered_signatures_keep_their_original_appearance() {
 
 #[test]
 fn real_layered_signatures_round_trip_behind_a_user_password() {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let id = sign::pkcs12::open(&p12, "test").unwrap();
+    let id = test_digital_id();
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     let date = "D:20261002120000+01'00'";
     let mut doc = pdfcraft_cos::Document::open(Arc::new(layered_signable_fixture())).unwrap();
@@ -6337,10 +6272,14 @@ fn exported_text(s: &Session, id: DocId) -> String {
     export::Exporter::new(s.get(id).unwrap()).text_of(&[0]).unwrap()
 }
 
+fn test_digital_id() -> sign::pkcs12::DigitalId {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    sign::pkcs12::open(&p12, "test").unwrap()
+}
+
 /// The test identity and the certificate that makes it trusted.
 fn test_identity() -> (sign::pkcs12::DigitalId, sign::x509::Certificate) {
-    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
-    let id = sign::pkcs12::open(&p12, "test").unwrap();
+    let id = test_digital_id();
     let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
     (id, anchor)
 }
@@ -7033,19 +6972,7 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
         "<< >>".to_string(),
         format!("<< /S /JavaScript /JS ({helpers}) >>"),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    pdfcraft_testkit::Pdf::new().objs(objs).build()
 }
 
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
@@ -7752,21 +7679,7 @@ fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, obj) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(obj);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for offset in offsets {
-        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    pdfcraft_testkit::Pdf::new().objs(objs).build()
 }
 
 /// A printed form, 420 × 300 pt: a title, a label with a rule to write on, a box with a small
@@ -8131,18 +8044,7 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".into(),
     ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let pdf = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("c.pdf", None, Arc::new(pdf), None).unwrap();
     let d = s.get(id).unwrap();
@@ -8648,6 +8550,12 @@ fn static_xfa_forms_take_their_values_from_the_datasets_and_write_them_back() {
     assert!(!d2.info.warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "nothing was rewritten");
 }
 
+fn radio_data(bytes: Arc<Vec<u8>>, lang: &str) -> Option<String> {
+    let cos = pdfcraft_cos::Document::open(bytes).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+    data.text_at(&pdfcraft_xfa::som_to_path(lang)).map(str::to_owned)
+}
+
 /// A static XFA exclusion group laid out as a radio group with `/Opt [(1) (2)]` and on states
 /// named by position (`/0`, `/1`; ISO 32000-2 Table 230): the data's item `1` is the first
 /// button, not the second one's state `/1`, and a click stores the clicked button's item.
@@ -8655,11 +8563,6 @@ fn static_xfa_forms_take_their_values_from_the_datasets_and_write_them_back() {
 #[test]
 fn a_static_xfa_radio_group_with_numeric_items_keeps_the_picked_button() {
     let lang = "form1[0].page1[0].lang[0]";
-    let data_of = |bytes: Arc<Vec<u8>>| {
-        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
-        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
-        data.text_at(&pdfcraft_xfa::som_to_path(lang)).map(str::to_owned)
-    };
     let states = |s: &Session, id: DocId| {
         let f = s.get(id).unwrap().form.iter().find(|f| f.name == lang).unwrap().clone();
         (f.value.clone(), f.widgets.iter().map(|w| w.state.clone().unwrap_or_default()).collect::<Vec<_>>())
@@ -8676,7 +8579,7 @@ fn a_static_xfa_radio_group_with_numeric_items_keeps_the_picked_button() {
     for (state, item) in [("0", "1"), ("1", "2")] {
         s.apply(id, Edit::SetFieldValue { name: lang.into(), value: FieldValue::Radio(Some(state.into())) }).unwrap();
         let saved = s.save_bytes(id).unwrap();
-        assert_eq!(data_of(saved.clone()).as_deref(), Some(item), "clicked {state}");
+        assert_eq!(radio_data(saved.clone(), lang).as_deref(), Some(item), "clicked {state}");
         // Reopened, the same button is on and nothing is rewritten.
         let again = s.open("again.pdf", None, saved, None).unwrap();
         assert_eq!(states(&s, again).0, vec![state.to_string()], "clicked {state}");
@@ -8734,11 +8637,6 @@ fn stripping_xfa_takes_a_radio_items_pcon_as_the_fields_value() {
 #[test]
 fn a_radio_item_that_is_another_buttons_export_reopens_on_its_own_button() {
     let lang = "form1[0].page1[0].lang[0]";
-    let data_of = |bytes: Arc<Vec<u8>>| {
-        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
-        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
-        data.text_at(&pdfcraft_xfa::som_to_path(lang)).map(str::to_owned)
-    };
     let value = |s: &Session, id: DocId| s.get(id).unwrap().form.iter().find(|f| f.name == lang).unwrap().value.clone();
     let form = Arc::new(pdfcraft_xfa::fixtures::static_radio_shell_with_pcon("<form1><page1><lang/></page1></form1>", ["4", "1"]));
     let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -8746,7 +8644,7 @@ fn a_radio_item_that_is_another_buttons_export_reopens_on_its_own_button() {
         let id = s.open("blank.pdf", None, form.clone(), None).unwrap();
         s.apply(id, Edit::SetFieldValue { name: lang.into(), value: FieldValue::Radio(Some(state.into())) }).unwrap();
         let saved = s.save_bytes(id).unwrap();
-        assert_eq!(data_of(saved.clone()).as_deref(), Some(item), "clicked {state}");
+        assert_eq!(radio_data(saved.clone(), lang).as_deref(), Some(item), "clicked {state}");
         let again = s.open("again.pdf", None, saved, None).unwrap();
         assert_eq!(value(&s, again), [state], "clicked {state}");
         s.apply(again, Edit::XfaToStatic).unwrap();
@@ -8781,11 +8679,6 @@ fn a_radio_item_that_is_another_buttons_export_reopens_on_its_own_button() {
 #[test]
 fn a_radio_group_with_pcon_items_saves_and_reopens_the_clicked_button() {
     let lang = "form1[0].page1[0].lang[0]";
-    let data_of = |bytes: Arc<Vec<u8>>| {
-        let cos = pdfcraft_cos::Document::open(bytes).unwrap();
-        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
-        data.text_at(&pdfcraft_xfa::som_to_path(lang)).map(str::to_owned)
-    };
     let value = |s: &Session, id: DocId| s.get(id).unwrap().form.iter().find(|f| f.name == lang).unwrap().value.clone();
     let form = Arc::new(pdfcraft_xfa::fixtures::static_radio_shell_with_pcon("<form1><page1><lang/></page1></form1>", ["1", "2"]));
     let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -8793,7 +8686,7 @@ fn a_radio_group_with_pcon_items_saves_and_reopens_the_clicked_button() {
         let id = s.open("blank.pdf", None, form.clone(), None).unwrap();
         s.apply(id, Edit::SetFieldValue { name: lang.into(), value: FieldValue::Radio(Some(state.into())) }).unwrap();
         let saved = s.save_bytes(id).unwrap();
-        assert_eq!(data_of(saved.clone()).as_deref(), Some(item), "clicked {state}");
+        assert_eq!(radio_data(saved.clone(), lang).as_deref(), Some(item), "clicked {state}");
         let again = s.open("again.pdf", None, saved, None).unwrap();
         assert_eq!(value(&s, again), [state], "clicked {state}");
         assert!(!s.get(again).unwrap().info.warnings.iter().any(|w| w.contains("taken from this form's XFA data")), "clicked {state}");
@@ -10182,20 +10075,7 @@ fn comments_without_appearances_are_drawn_but_not_saved() {
         b"<< /Type /Annot /Subtype /FreeText /Rect [20 200 180 260] /Contents (Box) /DA (/Helv 10 Tf 0 0 1 rg) /Border [0 0 1] /C [.85 .47 .02] >>",
         b"<< /Type /Annot /Subtype /Ink /Rect [20 20 180 120] /InkList [[30 30 100 110 170 30]] /Border [0 0 4] /C [0 .6 0] >>",
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(o);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let original = Arc::new(bytes);
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("comments.pdf", None, original.clone(), None).expect("opens");
@@ -10232,20 +10112,7 @@ fn a_line_without_an_appearance_is_drawn_at_its_leader_length() {
         b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
         b"<< /Type /Annot /Subtype /Line /Rect [0 0 200 300] /L [40 100 160 100] /LL 30 /C [1 0 0] /BS << /W 4 >> >>",
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(o);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("line.pdf", None, Arc::new(bytes), None).expect("opens");
     let p = shown(&s, id, 0);
@@ -10269,20 +10136,7 @@ fn text_boxes_and_redaction_marks_without_appearances_show_their_outlines() {
         b"<< /Type /Annot /Subtype /FreeText /Rect [20 200 180 260] /Contents (Box) /DA (1 0 0 rg /Helv 10 Tf) >>",
         b"<< /Type /Annot /Subtype /Redact /Rect [20 20 180 120] /IC [0 0 0] /OC [0 0 1] >>",
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(o);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("outlines.pdf", None, Arc::new(bytes), None).expect("opens");
     let p = shown(&s, id, 0);
@@ -10337,18 +10191,7 @@ fn stamps_without_appearances() -> (Arc<Vec<u8>>, Vec<StampRect>) {
     objs.push("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 23 >>\nstream\n1 0 1 rg 0 0 10 10 re f\nendstream".into());
     let annots: Vec<String> = (4..own).map(|n| format!("{n} 0 R")).collect();
     objs[2] = format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", annots.join(" "));
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     (Arc::new(bytes), expected)
 }
 
@@ -10410,20 +10253,7 @@ fn free_text_without_appearance() -> Arc<Vec<u8>> {
         b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
         b"<< /Type /Annot /Subtype /FreeText /Rect [20 200 180 260] /Contents (Box) /DA (/Helv 10 Tf 0 0 1 rg) /Border [0 0 1] /C [.85 .47 .02] >>",
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        bytes.extend_from_slice(o);
-        bytes.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     Arc::new(bytes)
 }
 
@@ -10502,18 +10332,7 @@ fn adopting_page_only_fields_is_noted_as_a_repair() {
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (beta) /Rect [10 150 90 170] /P 3 0 R >>",  // 6
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",                                // 7
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("orphan.pdf", None, Arc::new(bytes), None).expect("opens");
     let doc = s.get(id).unwrap();
@@ -11164,20 +10983,7 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
         stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
         stream("/Type /XObject /Subtype /Form /BBox [0 0 200 300]", b""),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("form.pdf", None, Arc::new(out), None).unwrap();
     let d = s.get(id).unwrap();
@@ -11217,20 +11023,7 @@ fn copy_image_reads_the_globals_of_a_jbig2_picture() {
         ),
         stream("", &globals),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("scan.pdf", None, Arc::new(out), None).unwrap();
     let d = s.get(id).unwrap();
@@ -11288,20 +11081,7 @@ fn copy_image_copies_a_jbig2_picture_behind_another_filter() {
             &hex,
         ),
     ];
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-        out.extend_from_slice(o);
-        out.extend_from_slice(b"\nendobj\n");
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("scan.pdf", None, Arc::new(out), None).unwrap();
     let d = s.get(id).unwrap();
@@ -11372,19 +11152,7 @@ fn signed_field_named(len: usize) -> Vec<u8> {
 
 /// A PDF of `objs`, numbered from 1, with a cross-reference table.
 fn pdf_of(objs: &[String]) -> Vec<u8> {
-    let mut out = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = out.len();
-    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    out
+    pdfcraft_testkit::Pdf::new().objs(objs).build()
 }
 
 fn open_signed_field_named(len: usize) -> (Session, DocId) {
@@ -11516,18 +11284,7 @@ fn marking_a_figure_decorative_keeps_other_page_streams() {
         "<< /Type /StructElem /S /Figure /P 8 0 R /Pg 3 0 R /K 0 >>".into(),
         "<< /Nums [0 [9 0 R]] >>".into(),
     ];
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, body) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = bytes.len();
-    bytes.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for offset in offsets {
-        bytes.extend(format!("{offset:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
     assert_eq!(pdfcraft_edit::scan_markers(&doc).marks, vec![MarkKind::HeaderFooter]);
     let before = pdfcraft_edit::scan_markers(&doc);
@@ -12542,18 +12299,7 @@ fn a_later_field_script_reads_the_highlight_an_earlier_one_set() {
             objs.push(text(name, 220 - 30 * i, &format!("/AA << /C << /S /JavaScript /JS ({js}) >> >>")));
         }
         objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string());
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objs.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let out = pdfcraft_testkit::Pdf::new().objs(objs).build();
         Arc::new(out)
     };
     let seen = ("seen", "event.value = String\\(app.runtimeHighlight\\);");
@@ -12934,18 +12680,7 @@ fn a_page_truncated_for_forms_and_pictures_is_listed_once() {
         ));
     }
     objs[2] = format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources {resources} >>");
-    let mut bytes = b"%PDF-1.7\n".to_vec();
-    let mut offsets = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offsets.push(bytes.len());
-        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let xref = bytes.len();
-    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
-    for o in offsets {
-        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-    }
-    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let bytes = pdfcraft_testkit::Pdf::new().objs(objs).build();
     let mut s = Session::new();
     let id = s.open("both.pdf", None, Arc::new(bytes), None).unwrap();
     let doc = s.get(id).unwrap();
@@ -12957,11 +12692,15 @@ fn a_page_truncated_for_forms_and_pictures_is_listed_once() {
     assert_eq!(truncated, [0]);
 }
 
+fn white_png() -> Vec<u8> {
+    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+}
+
 /// Moving an added image, then rotating it, must keep the moved position.
 #[test]
 fn added_image_move_then_rotate_keeps_position() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -12977,8 +12716,7 @@ fn added_image_move_then_rotate_keeps_position() {
 /// Transforming an added image, then rotating it, must keep the moved position.
 #[test]
 fn added_image_transform_then_rotate_keeps_position() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -12995,8 +12733,7 @@ fn added_image_transform_then_rotate_keeps_position() {
 /// Moving an added image, then rotating by degrees, must keep the moved position.
 #[test]
 fn added_image_move_then_rotate_by_keeps_position() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     let rect = |s: &Session| s.get(id).unwrap().page_images(0)[0].rect;
@@ -13013,8 +12750,7 @@ fn added_image_move_then_rotate_by_keeps_position() {
 /// page image (dropping the PCAdded marker), so no empty shell remains in list_added.
 #[test]
 fn added_image_arrange_converts_to_ordinary_image() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 60.0]), name: "p1.png".into(), bytes: Arc::new(png.clone()) }).unwrap();
     s.apply(id, Edit::AddImage { page: 0, rect: Some([100.0, 100.0, 200.0, 200.0]), name: "p2.png".into(), bytes: Arc::new(png) }).unwrap();
@@ -13027,8 +12763,7 @@ fn added_image_arrange_converts_to_ordinary_image() {
 
 #[test]
 fn added_image_crop_then_move_keeps_crop() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 100.0, 100.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
     s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Crop([30.0, 30.0, 70.0, 70.0]) }).unwrap();
@@ -13039,8 +12774,7 @@ fn added_image_crop_then_move_keeps_crop() {
 
 #[test]
 fn added_image_move_and_transform_on_rotated_and_user_unit_pages() {
-    let img = craft_image_codecs::Image::from_u8(2, 2, craft_image_codecs::ChannelLayout::Rgb, vec![255u8; 12]).unwrap();
-    let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let png = white_png();
     let png_bytes = Arc::new(png);
 
     let cases = [(90, 1.0), (180, 1.0), (270, 1.0), (0, 2.0), (90, 2.0)];
@@ -14024,6 +13758,71 @@ fn saving_without_deleting_pages_stays_incremental() {
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     let saved = s.save_bytes(id).unwrap();
     assert!(saved.starts_with(original.as_slice()), "an edit that deletes nothing is still appended");
+}
+
+fn pdfa_header_fixture(catalog_extra: &str) -> Vec<u8> {
+    let raw = pdf_of_objects(&[
+        format!("<< /Type /Catalog /Pages 2 0 R{catalog_extra} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R >>".to_vec(),
+    ]);
+    let doc = pdfcraft_cos::Document::open(Arc::new(raw)).unwrap();
+    pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions { object_streams: false, ..Default::default() }).unwrap()
+}
+
+#[test]
+fn saving_after_converting_to_pdfa_rewrites_file_without_removed_actions() {
+    for extra in ["", " /OpenAction << /S /JavaScript /JS (app.alert('removed-pdfa-action')) >>"] {
+        let original = pdfa_header_fixture(extra);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("doc.pdf", None, Arc::new(original.clone()), None).unwrap();
+        s.apply(id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        assert!(!saved.starts_with(original.as_slice()), "a full rewrite, not an update appended to the old file");
+        assert!(!contains(&saved, b"removed-pdfa-action"), "a removed action must not remain in an earlier revision");
+        let reopened = pdfcraft_cos::Document::open(saved).unwrap();
+        assert!(pdfcraft_preflight::verify(&reopened, pdfcraft_preflight::Level::A2b).is_empty());
+    }
+}
+
+#[test]
+fn saving_after_a_batch_that_converts_to_pdfa_rewrites_the_file() {
+    let original = pdfa_header_fixture("");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("doc.pdf", None, Arc::new(original.clone()), None).unwrap();
+    let batch = Edit::Batch {
+        label: "Convert and rotate".into(),
+        edits: vec![
+            Edit::Batch { label: "Convert".into(), edits: vec![Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }] },
+            Edit::RotatePages { pages: vec![0], degrees: 90 },
+        ],
+    };
+    s.apply(id, batch).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(!saved.starts_with(original.as_slice()), "a full rewrite, not an update appended to the old file");
+}
+
+#[test]
+fn saving_after_converting_a_signed_file_with_compliant_header_stays_incremental() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let opts = || SignOptions { page: 0, rect: Some([20.0, 20.0, 160.0, 50.0]), ..SignOptions::default() };
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("clean.pdf", None, Arc::new(pdfa_header_fixture("")), None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    s.mark_signed(id, signed.clone(), None).unwrap();
+    s.apply(id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    assert!(saved.starts_with(signed.as_ref()), "the signed bytes stay an incremental update");
+    assert!(s.get(id).unwrap().is_signed());
+
+    // Removing a forbidden action or rewriting the header requires a full rewrite, so signed files refuse it.
+    for (name, bytes) in [("action.pdf", pdfa_header_fixture(" /OpenAction << /S /JavaScript /JS (app.alert(1)) >>")), ("plain.pdf", fixture(1))] {
+        let doc_id = s.open(name, None, Arc::new(bytes), None).unwrap();
+        let signed_bytes = s.sign(doc_id, &digital_id, opts()).unwrap();
+        s.mark_signed(doc_id, signed_bytes, None).unwrap();
+        assert!(matches!(s.apply(doc_id, Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b }), Err(EditError::SignedRewrite(_))));
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@ updates:
   - package-ecosystem: "cargo"
     directories:
       - "/"
+      - "/.github/mutation-score"
     schedule:
       interval: "daily"
       time: "06:00"

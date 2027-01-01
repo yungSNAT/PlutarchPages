@@ -1,10 +1,20 @@
+use super::bates::publish_new;
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, read_input, read_input_bytes, unused, write_atomic};
-use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
+use super::paths::{MAX_INPUT, child, read_input, read_input_bytes, read_input_bytes_within, unused, write_atomic};
+use super::{Arc, Automation, Edit, Path, Value, json};
+
+mod combine;
+
+#[cfg(test)]
+use combine::MAX_COMBINE_PATHS;
 
 /// The largest table, Markdown, email, HTML or Office file `doc_create` reads.
 const MAX_SOURCE: u64 = 256 << 20;
+/// Maximum images or files accepted in a single `doc_create` (`from: "images"`) or `doc_combine`.
+const MAX_IMAGE_INPUTS: usize = 10_000;
+/// Cumulative input limit for one image creation or combine job, 1 GiB.
+const MAX_TOTAL_INPUT_BYTES: u64 = 1_073_741_824;
 
 /// Read `path`, refusing it once it passes [`MAX_SOURCE`] bytes (never reading more than that).
 fn read_source(path: &Path) -> Result<Vec<u8>> {
@@ -29,12 +39,8 @@ impl Automation {
             }
             "images" => {
                 let resolution = a.opt_num("dpi")?.map_or(pdfcraft_engine::ImageResolution::Embedded, pdfcraft_engine::ImageResolution::Dpi);
-                let mut images = Vec::new();
-                for p in a.strs("paths")? {
-                    let path = self.resolve(p, false)?;
-                    let bytes = read_input(&path)?;
-                    images.push((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
-                }
+                let paths = a.strs("paths")?;
+                let images = self.read_image_inputs(&paths, MAX_IMAGE_INPUTS, MAX_TOTAL_INPUT_BYTES)?;
                 let name = if images.len() == 1 {
                     format!("{}.pdf", images[0].0.rsplit_once('.').map_or(images[0].0.as_str(), |(s, _)| s))
                 } else {
@@ -132,6 +138,23 @@ impl Automation {
             o.insert("notes".into(), json!(notes));
         }
         Ok(out)
+    }
+
+    fn read_image_inputs(&self, paths: &[&str], max_count: usize, max_bytes: u64) -> Result<Vec<(String, Vec<u8>)>> {
+        if paths.len() > max_count {
+            return Err(ToolError::InvalidArgs(format!("at most {max_count} images are allowed")));
+        }
+        let mut images = Vec::with_capacity(paths.len());
+        let mut total = 0u64;
+        for &p in paths {
+            let path = self.resolve(p, false)?;
+            let remaining = max_bytes.saturating_sub(total);
+            let bytes = read_input_bytes_within(&path, remaining.min(MAX_INPUT), "input exceeds 512 MiB, or the images together exceed 1 GiB")
+                .map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            total = total.saturating_add(bytes.len() as u64);
+            images.push((path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), bytes));
+        }
+        Ok(images)
     }
 
     /// Read Out Loud: speak `pages` (default: all, at most 50) of a document with the system's speech
@@ -347,11 +370,12 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                Ok((_, stem, pdf)) => {
-                    let target = unused(&dir, &stem);
-                    write_atomic(&target, &pdf)?;
-                    json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() })
-                }
+                // A file that can't be named or written is reported in its own entry too, and a name
+                // taken since `unused` looked is refused, not replaced.
+                Ok((_, stem, pdf)) => match unused(&dir, &stem).and_then(|target| publish_new(&target, &pdf).map(|()| target)) {
+                    Ok(target) => json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() }),
+                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                },
                 Err(e) => json!({ "path": p, "error": e }),
             });
         }
@@ -419,100 +443,6 @@ impl Automation {
         Ok(files)
     }
 
-    pub(crate) fn doc_combine(&mut self, a: &Args) -> Result<Value> {
-        let paths = a.strs("paths")?;
-        if paths.len() < 2 {
-            return Err(ToolError::InvalidArgs("combine needs at least two files".into()));
-        }
-        let ranges: Vec<Option<String>> = match a.get("pages") {
-            None | Some(Value::Null) => vec![None; paths.len()],
-            Some(Value::Array(v)) if v.len() == paths.len() => v
-                .iter()
-                .enumerate()
-                .map(|(index, value)| match value {
-                    Value::Null => Ok(None),
-                    Value::String(range) => Ok(Some(range.clone())),
-                    _ => Err(ToolError::InvalidArgs(format!("pages[{index}] must be a range string or null"))),
-                })
-                .collect::<Result<_>>()?,
-            Some(_) => return Err(ToolError::InvalidArgs("pages must list a range (or null) for each path".into())),
-        };
-        let passwords: Vec<Option<String>> = match a.get("passwords") {
-            None | Some(Value::Null) => vec![None; paths.len()],
-            Some(Value::Array(v)) if v.len() == paths.len() && v.iter().all(|x| x.is_string() || x.is_null()) => {
-                v.iter().map(|x| x.as_str().map(str::to_owned)).collect()
-            }
-            Some(_) => return Err(ToolError::InvalidArgs("passwords must list a password (or null) for each path".into())),
-        };
-        // Entries sharing a group number are one file split into parts placed apart.
-        let groups: Option<Vec<Option<u64>>> = match a.get("groups") {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(v)) if v.len() == paths.len() && v.iter().all(|x| x.is_u64() || x.is_null()) => {
-                Some(v.iter().map(Value::as_u64).collect())
-            }
-            Some(_) => return Err(ToolError::InvalidArgs("groups must list a number (or null) for each path".into())),
-        };
-        let field_conflicts = match a.opt_str("field_conflicts")? {
-            None | Some("rename") => pdfcraft_organize::FieldConflicts::Rename,
-            Some("merge") => pdfcraft_organize::FieldConflicts::Merge,
-            Some(other) => {
-                return Err(ToolError::InvalidArgs(format!("field_conflicts must be \"rename\" or \"merge\", not {other:?}")));
-            }
-        };
-        let mut sources: Vec<CombineSource> = Vec::new();
-        let mut firsts: Vec<(u64, PathBuf, usize)> = Vec::new();
-        for (i, (p, range)) in paths.into_iter().zip(ranges).enumerate() {
-            let path = self.resolve(p, false)?;
-            let group = groups.as_ref().and_then(|g| g.get(i).copied().flatten());
-            let first = group.and_then(|g| firsts.iter().find(|f| f.0 == g));
-            let bytes = match first {
-                Some((g, first_path, at)) => {
-                    if *first_path != path {
-                        return Err(ToolError::InvalidArgs(format!("groups[{i}]: group {g} is {}, not {}", first_path.display(), path.display())));
-                    }
-                    sources.get(*at).map(|s| s.1.clone()).ok_or_else(|| failed("group source missing"))?
-                }
-                None => {
-                    if let Some(g) = group {
-                        firsts.push((g, path.clone(), sources.len()));
-                    }
-                    let bytes = Arc::new(read_input(&path)?);
-                    // Images and text files are made into PDFs first (#569), as in the Combine files tab.
-                    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.session.as_pdf(&file_name, &bytes).map_err(failed)?
-                }
-            };
-            let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            sources.push((name, bytes, range));
-        }
-        let passwords: Vec<Option<&str>> = passwords.iter().map(Option::as_deref).collect();
-        let combined = match groups {
-            None => self.session.combine_unlocked_reporting(&sources, &passwords, field_conflicts),
-            Some(groups) => {
-                // A path without a group is a file of its own: give it a key no group uses.
-                let mut next = groups.iter().flatten().max().map_or(Some(0), |m| m.checked_add(1));
-                let mut keys = Vec::with_capacity(groups.len());
-                for g in &groups {
-                    keys.push(match g {
-                        Some(g) => *g,
-                        None => {
-                            let own = next.ok_or_else(|| ToolError::InvalidArgs("group numbers are too large".into()))?;
-                            next = own.checked_add(1);
-                            own
-                        }
-                    });
-                }
-                self.session.combine_grouped_reporting(&sources, &keys, &passwords, field_conflicts)
-            }
-        }
-        .map_err(failed)?;
-        let mut result = self.deliver(a, "Combined", combined.bytes)?;
-        if !combined.renamed_fields.is_empty() {
-            result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
-        }
-        Ok(result)
-    }
-
     pub(crate) fn doc_split(&mut self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let id = doc.id;
@@ -577,105 +507,4 @@ impl Automation {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use serde_json::json;
-
-    use crate::{Args, Automation, ToolError};
-
-    fn blank_pages(n: usize) -> Vec<u8> {
-        let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>");
-        let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 3 + i)).collect();
-        pdf = pdf.obj(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 200] >>", kids.join(" ")));
-        for _ in 0..n {
-            pdf = pdf.obj("<< /Type /Page /Parent 2 0 R >>");
-        }
-        pdf.build()
-    }
-
-    #[test]
-    fn assemble_validation_and_split_branches() {
-        let mut a = Automation::new();
-        assert!(matches!(a.doc_create(&Args(&json!({ "from": "text" }))), Err(ToolError::InvalidArgs(_))));
-        assert!(matches!(a.doc_create(&Args(&json!({ "from": "csv" }))), Err(ToolError::InvalidArgs(_))));
-
-        let doc = a.session.open("two.pdf", None, Arc::new(blank_pages(2)), None).unwrap();
-
-        // page_transition_set dimension, motion, direction
-        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "horizontal", "motion": "inward" })))
-            .unwrap();
-        a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "vertical" }))).unwrap();
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "dimension": "diag" }))).is_err());
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Split", "motion": "side" }))).is_err());
-        assert!(a.page_transition_set(&Args(&json!({ "doc": doc.0, "pages": [1], "style": "Wipe", "direction": "bad" }))).is_err());
-
-        // page_set_box margins + rect conflict
-        assert!(a.page_set_box(&Args(&json!({ "doc": doc.0, "page": 1, "margins": [1, 1, 1, 1], "rect": [0, 0, 100, 100] }))).is_err());
-
-        // insert_blank invalid dimensions
-        assert!(a.insert_blank(&Args(&json!({ "doc": doc.0, "width": 0.0, "height": 100.0 }))).is_err());
-
-        // doc_create_multiple mismatched pages array
-        assert!(a.doc_create_multiple(&Args(&json!({ "paths": ["a.pdf"], "pages": "bad" }))).is_err());
-
-        // doc_split error branches and `before` split
-        let dir = tempfile::tempdir().unwrap();
-        let out_dir = dir.path().to_string_lossy().into_owned();
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "max_mb": 0.0 }))).is_err());
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "bookmarks": true }))).is_err());
-        assert!(a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "every": 0 }))).is_err());
-        let split = a.doc_split(&Args(&json!({ "doc": doc.0, "out_dir": out_dir, "before": [2] }))).unwrap();
-        assert_eq!(split["files"].as_array().unwrap().len(), 2);
-    }
-}
-
-#[cfg(test)]
-mod cov_automation_tests {
-    use std::sync::Arc;
-
-    use serde_json::json;
-
-    use crate::{Args, Automation, ToolError};
-
-    #[test]
-    fn insert_blank_bounds_and_extract_separate_cleanup_and_existing_file() {
-        let mut a = Automation::new();
-        let bytes = pdfcraft_testkit::Pdf::new()
-            .obj("<< /Type /Catalog /Pages 2 0 R >>")
-            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
-            .build();
-        let doc = a.session.open("doc.pdf", None, Arc::new(bytes), None).unwrap();
-
-        let err = a.insert_blank(&Args(&json!({ "doc": doc.0, "at": 1, "width": 0.0, "height": 100.0 }))).unwrap_err();
-        assert!(matches!(err, ToolError::InvalidArgs(ref m) if m.contains("between 1 and 14400")), "{err:?}");
-
-        let dir = tempfile::tempdir().unwrap();
-        let existing_out = dir.path().join("existing");
-        std::fs::create_dir_all(&existing_out).unwrap();
-        let pre = existing_out.join("doc-page1.pdf");
-        std::fs::write(&pre, b"old").unwrap();
-        let files = a.extract_separate(doc, &[0], &existing_out.to_string_lossy(), "doc").unwrap();
-        assert_eq!(files.len(), 1);
-
-        // Failing on a second page removes newly created files and the newly created directory.
-        let new_dir = dir.path().join("fresh_dir");
-        assert!(a.extract_separate(doc, &[0, 99], &new_dir.to_string_lossy(), "doc").is_err());
-        assert!(!new_dir.exists());
-
-        // Failing in a pre-existing directory removes created files without removing the directory.
-        let kept_dir = dir.path().join("kept_dir");
-        std::fs::create_dir_all(&kept_dir).unwrap();
-        assert!(a.extract_separate(doc, &[0, 99], &kept_dir.to_string_lossy(), "doc").is_err());
-        assert!(kept_dir.exists());
-        assert!(!kept_dir.join("doc-page1.pdf").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn read_source_rejects_stream_exceeding_max_source() {
-        let err = super::read_source(std::path::Path::new("/dev/zero")).unwrap_err();
-        assert!(err.to_string().contains("larger than"), "{err}");
-    }
-}
+mod tests;

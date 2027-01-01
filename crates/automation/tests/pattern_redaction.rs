@@ -119,9 +119,9 @@ fn pattern_redaction_tools_remove_or_refuse_without_leaking_or_changing_undo() {
 #[test]
 fn pattern_redaction_vector_control_saves_reopens_and_preserves_outside_pixels() {
     let dir = tempfile::tempdir().unwrap();
-    // The guard's control: the cell is plain vectors and a paint outside the mark still uses it,
+    // The guard's control: the cell is one colour and a paint outside the mark still uses it,
     // so it is inspected and kept, not refused, and what that paint draws is unchanged.
-    let bytes = fixture(b"0.2 0.4 0.6 rg 40 120 15 15 re f 300 120 30 20 re f", true, true, true);
+    let bytes = fixture(b"0.2 0.4 0.6 rg 0 0 500 300 re f", false, true, true);
     std::fs::write(dir.path().join("vectors.pdf"), bytes).unwrap();
     let mut automation = Automation::new().with_root(dir.path()).unwrap().with_clock(|| 1_700_000_000);
     let id = tool(&mut automation, "doc_open", json!({"path": "vectors.pdf"}))["doc"].as_u64().unwrap();

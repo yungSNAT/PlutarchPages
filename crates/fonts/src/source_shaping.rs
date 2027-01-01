@@ -1927,9 +1927,20 @@ mod tests {
         out
     }
 
+    fn push(v: &mut Vec<u8>, w: u16) {
+        v.extend_from_slice(&w.to_be_bytes());
+    }
+
+    fn push_i(v: &mut Vec<u8>, w: i16) {
+        v.extend_from_slice(&w.to_be_bytes());
+    }
+
+    fn push_u16s(words: &[u16]) -> Vec<u8> {
+        words.iter().flat_map(|w| w.to_be_bytes()).collect()
+    }
+
     fn minimal_liga_gsub(first: u16, second: u16, lig: u16) -> Vec<u8> {
         let mut gsub = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
         for w in [1u16, 0, 10, 30, 44, 1] {
             push(&mut gsub, w);
         }
@@ -1946,8 +1957,6 @@ mod tests {
 
     fn minimal_thai_gpos(base: u16, mark1: u16, mark2: u16, base_x: i16, mkmk_flag: u16, mkmk_count: u16) -> Vec<u8> {
         let mut gpos = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
         let lookup_count = 1 + mkmk_count;
         let feature_list = 32u16;
         let lookup_list = feature_list + 14 + 6 + 4 + 2 * mkmk_count;
@@ -2112,7 +2121,6 @@ mod tests {
 
     fn minimal_transitive_liga_gsub(first: u16, second: u16, mid: u16, final_gid: u16, use_alternate: bool) -> Vec<u8> {
         let mut gsub = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
         for w in [1u16, 0, 10, 30, 46, 1] {
             push(&mut gsub, w);
         }
@@ -2143,7 +2151,6 @@ mod tests {
 
     fn aliased_liga_gsub(lookups: u16, sets: u16, ligs: u16, base: u16, lig: u16) -> Vec<u8> {
         let mut gsub = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
         for w in [1u16, 0, 10, 12, 14, 0, 0, lookups] {
             push(&mut gsub, w);
         }
@@ -2217,7 +2224,6 @@ mod tests {
 
     fn aliased_single_gsub(lookups: u16, subs: u16, ka: u16) -> Vec<u8> {
         let mut gsub = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
         for w in [1u16, 0, 10, 12, 14, 0, 0, lookups] {
             push(&mut gsub, w);
         }
@@ -2294,8 +2300,6 @@ mod tests {
         let [ka, sara_i] = [0, 1].map(|i| u16::try_from(thai.glyphs[i].id.to_u32()).unwrap());
 
         let mut gpos = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
         // Header (10) + ScriptList (38) + FeatureList (26) = 74
         for w in [1u16, 0, 10, 48, 74, 2] {
             push(&mut gpos, w);
@@ -2354,8 +2358,6 @@ mod tests {
         let l0 = u16_at(&gpos, 8) + u16_at(&gpos, u16_at(&gpos, 8) + 2);
         gpos[l0..l0 + 2].copy_from_slice(&5u16.to_be_bytes());
         gpos.truncate(l0 + 8 + 36);
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
         for w in [1u16, 4, 2, 6, 12] {
             push(&mut gpos, w);
         }
@@ -2404,8 +2406,6 @@ mod tests {
             let l0 = u16_at(&gpos, 8) + u16_at(&gpos, u16_at(&gpos, 8) + 2);
             gpos[l0..l0 + 2].copy_from_slice(&5u16.to_be_bytes());
             gpos.truncate(l0 + 8 + 36);
-            let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-            let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
             for w in [1u16, 4, 2, if comp0_on { 6 } else { 0 }, if comp1_on { 6 } else { 0 }] {
                 push(&mut gpos, w);
             }
@@ -2459,8 +2459,6 @@ mod tests {
         let unrelated = bases.pop().unwrap().1;
 
         let mut gpos = Vec::new();
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
         // Header (10) + ScriptList (20) + FeatureList (14) = 44
         for w in [1u16, 0, 10, 30, 44, 1] {
             push(&mut gpos, w);
@@ -2561,8 +2559,6 @@ mod tests {
         let l0 = u16_at(&gpos, 8) + u16_at(&gpos, u16_at(&gpos, 8) + 2);
         gpos[l0..l0 + 2].copy_from_slice(&5u16.to_be_bytes());
         gpos.truncate(l0 + 8);
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
         let marks = if sara_i < mai_ek { [(sara_i, 0i16), (mai_ek, -250i16)] } else { [(mai_ek, -250i16), (sara_i, 0i16)] };
         for w in [1u16, 12, 20, 1, 26, 48, 1, 2, marks[0].0, marks[1].0, 1, 1, mid_gid, 2, 0, 10, 0, 16] {
             push(&mut gpos, w);
@@ -2626,8 +2622,6 @@ mod tests {
         ]
         .map(|g| u16::try_from(g).unwrap());
         let [ka_adv, mid_adv] = [gid_adv(ka_gid), gid_adv(mid_gid)];
-        let push = |v: &mut Vec<u8>, w: u16| v.extend_from_slice(&w.to_be_bytes());
-        let push_i = |v: &mut Vec<u8>, w: i16| v.extend_from_slice(&w.to_be_bytes());
 
         let build_gdef = |cls: &[(u16, u16)], mcls: &[(u16, u16)], fset_gids: &[u16]| -> Vec<u8> {
             let mut out = Vec::new();
@@ -2891,7 +2885,6 @@ mod tests {
         use skrifa::raw::tables::layout::LookupFlag;
         use skrifa::raw::{FontData, FontRead as _};
 
-        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
         let inter = crate::script::INTER_REGULAR;
         assert!(draws_every_glyph(inter, &shape(inter, "a").unwrap()));
 
@@ -2972,7 +2965,6 @@ mod tests {
         use skrifa::raw::tables::gsub::SubstitutionLookup;
         use skrifa::raw::{FontData, FontRead as _};
 
-        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
         let inter = crate::script::INTER_REGULAR;
         let inter_face = FontRef::new(inter).unwrap();
 
@@ -3063,7 +3055,6 @@ mod tests {
         use skrifa::raw::tables::layout::{ChainedSequenceContext, SequenceContext};
         use skrifa::raw::{FontData, FontRead as _, ReadError};
 
-        let push_u16s = |words: &[u16]| -> Vec<u8> { words.iter().flat_map(|w| w.to_be_bytes()).collect() };
         let inter = crate::script::INTER_REGULAR;
 
         // Arabic GPOS traversal helpers: push_mark_records dup, push_feature_lookups & check_rule_sets limits,

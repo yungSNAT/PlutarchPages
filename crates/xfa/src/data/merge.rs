@@ -219,12 +219,8 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                     return Merged::Failed;
                 }
                 let name = qname(src, &n.range()).unwrap_or("value").to_string();
-                let (ct, _) = escape(content_type);
-                let attr = match xfa_prefix(n) {
-                    Some(p) => format!("{p}:contentType=\"{ct}\""),
-                    None => format!("xmlns:xfa=\"{XFA_DATA_NS}\" xfa:contentType=\"{ct}\""),
-                };
-                edits.push(Edit { start: n.range().start, end: n.range().end, text: format!("<{name} {attr}>{base64}</{name}>") });
+                let attrs = picture_attrs(n, content_type);
+                edits.push(Edit { start: n.range().start, end: n.range().end, text: format!("<{name}{attrs}>{base64}</{name}>") });
             }
             Op::Remove(path) => {
                 // The element at `path`, with the whitespace before it.
@@ -343,8 +339,9 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
-    // Nodes to add, per existing element they go into.
+    // Nodes to add, per existing element they go into (indexed in O(1) whilst preserving order).
     let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
+    let mut added_index: HashMap<crate::xml::NodeId, usize> = HashMap::new();
     let mut budget = NewNodes::new();
     for w in wants {
         let (escaped, dropped) = escape(&w.text);
@@ -442,13 +439,11 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if let Some(first) = rest.first_mut() {
                 first.1 = first.1.saturating_sub(have);
             }
-            let pos = match added.iter().position(|(id, _)| *id == node.id()) {
-                Some(p) => p,
-                None => {
-                    added.push((node.id(), Build::default()));
-                    added.len() - 1
-                }
-            };
+            let pos = *added_index.entry(node.id()).or_insert_with(|| {
+                let p = added.len();
+                added.push((node.id(), Build::default()));
+                p
+            });
             let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
             match built {
                 Some(b) => b.text = w.text.clone(),
@@ -471,6 +466,31 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),
         }
     }
+}
+
+/// Attributes for a rewritten picture data element: its own namespace declarations plus an
+/// `xfa:contentType` attribute bound to `XFA_DATA_NS` under a prefix not already in scope.
+fn picture_attrs(n: crate::xml::Node, content_type: &str) -> String {
+    let (ct, _) = escape(content_type);
+    let mut out = String::new();
+    for (prefix, uri) in n.own_namespaces() {
+        let (u, _) = escape(uri);
+        match prefix {
+            Some(p) => out.push_str(&format!(" xmlns:{p}=\"{u}\"")),
+            None => out.push_str(&format!(" xmlns=\"{u}\"")),
+        }
+    }
+    match xfa_prefix(n) {
+        Some(p) => out.push_str(&format!(" {p}:contentType=\"{ct}\"")),
+        None => {
+            let bound: std::collections::HashSet<&str> = n.namespaces().filter_map(|ns| ns.name()).collect();
+            // One more candidate than there are prefixes in scope, so one of them is free.
+            let mut candidates = std::iter::once("xfa".to_string()).chain((0..bound.len()).map(|k| format!("xfa{k}")));
+            let p = candidates.find(|p| !bound.contains(p.as_str())).unwrap_or_default();
+            out.push_str(&format!(" xmlns:{p}=\"{XFA_DATA_NS}\" {p}:contentType=\"{ct}\""));
+        }
+    }
+    out
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
@@ -505,7 +525,7 @@ pub(super) fn readable(text: &str, within: Within, warnings: &mut Vec<String>) -
 
 #[cfg(test)]
 mod cov_tests {
-    use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, readable, start_tag_end};
+    use super::{MAX_PACKET_WRITE, Merged, Op, Want, Within, merge, merge_all, readable, start_tag_end};
     use crate::MAX_XML_DEPTH;
     use crate::data::import::ImportNode;
 
@@ -609,5 +629,22 @@ mod cov_tests {
         assert!(edits.is_empty());
         assert!(bad_warnings.iter().any(|w| w.contains(super::STRUCTURED)));
         assert!(bad_warnings.iter().any(|w| w.contains("could not be added")));
+
+        // Op::Picture preserves element-local default and prefixed namespace declarations so the rewritten packet remains valid XML.
+        let pic_xml = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><p:photo xmlns="urn:d" xmlns:p="urn:p"/></xfa:data></xfa:datasets>"#;
+        let path = vec![("photo".to_string(), 0)];
+        let mut pic_warnings = Vec::new();
+        let picture = [Op::Picture(&path, "image/png", "AQID")];
+        let rewritten = merge_all(pic_xml, Within::Packet, &picture, &mut pic_warnings).unwrap();
+        assert!(pic_warnings.is_empty(), "{pic_warnings:?}");
+        assert!(rewritten.contains("xmlns=\"urn:d\"") && rewritten.contains("xmlns:p=\"urn:p\""), "{rewritten}");
+        assert!(readable(&rewritten, Within::Packet, &mut pic_warnings), "{rewritten}");
+
+        // Op::Picture picks a fresh prefix when `xfa` (and `xfa0`) are already bound to other URIs.
+        let clash_xml = r#"<datasets><data><photo xmlns:xfa="urn:other" xmlns:xfa0="urn:other0"/></data></datasets>"#;
+        let clash_out = merge_all(clash_xml, Within::Packet, &picture, &mut pic_warnings).unwrap();
+        assert!(pic_warnings.is_empty(), "{pic_warnings:?}");
+        assert!(clash_out.contains("xmlns:xfa1=") && clash_out.contains("xfa1:contentType=\"image/png\""), "{clash_out}");
+        assert!(readable(&clash_out, Within::Packet, &mut pic_warnings), "{clash_out}");
     }
 }

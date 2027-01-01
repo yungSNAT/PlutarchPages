@@ -49,6 +49,10 @@ pub struct Metrics {
     /// Glyph box in text space per unit of font size.
     pub ascent: f64,
     pub descent: f64,
+    /// Type 3 fonts: where each code's glyph draws by its `d1`, and where one that doesn't say may
+    /// by the font's `/FontBBox` ([`Metrics::glyph_boxes`]).
+    drawn: HashMap<u32, [f64; 4]>,
+    drawn_by_any: Option<[f64; 4]>,
     pub composite: bool,
     /// Type 3 glyphs use their own drawing procedures and cannot form a text clip.
     pub type3: bool,
@@ -464,7 +468,9 @@ const MAX_TYPE3_EXTENT: f64 = 1e6;
 /// names are chosen, since it "shall specify the complete character encoding" (Table 110); only a
 /// font without one has its first descriptions chosen. Reads at most [`MAX_TYPE3_GLYPHS`]
 /// descriptions within [`MAX_TYPE3_FONT_BYTES`], each charged to the reading's allowance too.
-fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option<([f64; 4], bool)> {
+/// The box of each code whose glyph declares one, or draws nothing but paths ([`painted_box`]), goes
+/// to `boxes`, all zero for one that draws nothing (which falls back to its advance box).
+fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>, boxes: &mut HashMap<u32, [f64; 4]>) -> Option<([f64; 4], bool)> {
     let procs = dict(doc, font.get(b"CharProcs"))?;
     let mut names: Vec<&[u8]> = Vec::new();
     // Whether every glyph that can be drawn is read; if not, the union may be short of them.
@@ -476,7 +482,15 @@ fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option
         complete = false;
     }
     let diffs = encoding.as_ref().and_then(|e| e.get(b"Differences")).map(|d| doc.resolve(d));
-    for name in diffs.as_deref().and_then(Object::as_array).into_iter().flatten().filter_map(Object::as_name) {
+    let mut codes: HashMap<&[u8], Vec<u32>> = HashMap::new();
+    let mut code = 0;
+    for item in diffs.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        if let Object::Int(n) = item {
+            code = u32::try_from(*n).unwrap_or(u32::MAX);
+        }
+        let Some(name) = item.as_name() else { continue };
+        codes.entry(name).or_default().push(code);
+        code = code.saturating_add(1);
         if procs.get(name).is_none() || names.contains(&name) {
             continue;
         }
@@ -486,17 +500,17 @@ fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option
         }
         names.push(name);
     }
-    let chosen: Vec<&Object> = if names.is_empty() {
+    let chosen: Vec<(&[u8], &Object)> = if names.is_empty() {
         complete = procs.len() <= MAX_TYPE3_GLYPHS;
-        procs.iter().take(MAX_TYPE3_GLYPHS).map(|(_, proc)| proc).collect()
+        procs.iter().take(MAX_TYPE3_GLYPHS).map(|(name, proc)| (name.as_slice(), proc)).collect()
     } else {
-        names.iter().filter_map(|n| procs.get(n)).collect()
+        names.iter().filter_map(|n| Some((*n, procs.get(n)?))).collect()
     };
     // What is left of the font's own total: the descriptions decode against the reading's
     // allowance, which charges them, and each within what is left of this.
     let mut left = MAX_TYPE3_FONT_BYTES;
     let mut union: Option<[f64; 4]> = None;
-    for proc in chosen {
+    for (name, proc) in chosen {
         let Object::Stream(s) = &*doc.resolve(proc) else { continue };
         // Once the reading's allowance is spent the rest go unread, before their parameters are
         // resolved.
@@ -526,12 +540,38 @@ fn type3_glyph_box(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Option
             }
             continue;
         };
-        if let Some([llx, lly, urx, ury]) = d1_box(&data) {
-            let r = [llx.min(urx), lly.min(ury), llx.max(urx), lly.max(ury)];
+        let declared = d1_box(&data).map(|[llx, lly, urx, ury]| [llx.min(urx), lly.min(ury), llx.max(urx), lly.max(ury)]);
+        // One with nothing but its `d0` or `d1`, such as a space, draws nothing.
+        let blank = is_blank_type3_glyph(&data);
+        let drawn = || declared.filter(|r| *r != [0.0; 4]).or_else(|| painted_box(&data));
+        if let Some(r) = if blank { Some([0.0; 4]) } else { drawn() } {
+            boxes.extend(codes.get(name).into_iter().flatten().map(|code| (*code, r)));
+        }
+        if let Some(r) = declared {
             union = Some(union.map_or(r, |u| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]));
         }
     }
     union.map(|u| (u, complete))
+}
+
+/// Whether a Type 3 glyph description holds only `wx wy d0` or `wx wy llx lly urx ury d1`.
+fn is_blank_type3_glyph(data: &[u8]) -> bool {
+    let mut lexer = pdfcraft_cos::Lexer::new(data, 0);
+    let mut count = 0_usize;
+    loop {
+        lexer.skip_ws();
+        let token = lexer.token();
+        if token.is_empty() {
+            return false;
+        }
+        if std::str::from_utf8(token).ok().and_then(|t| t.parse::<f64>().ok()).is_some_and(f64::is_finite) {
+            count += 1;
+            continue;
+        }
+        let ok = matches!((token, count), (b"d0", 2) | (b"d1", 6));
+        lexer.skip_ws();
+        return ok && lexer.token().is_empty() && lexer.pos >= data.len();
+    }
 }
 
 /// The glyph box `llx lly urx ury` of a glyph description that begins with `wx wy llx lly urx ury
@@ -547,10 +587,61 @@ fn d1_box(data: &[u8]) -> Option<[f64; 4]> {
     (lexer.token() == b"d1").then(|| [operands[2], operands[3], operands[4], operands[5]])
 }
 
+/// A box around the paths a glyph description draws, in glyph space, their strokes included; `None`
+/// when it draws anything else, or nothing.
+fn painted_box(data: &[u8]) -> Option<[f64; 4]> {
+    let mut lexer = pdfcraft_cos::Lexer::new(data, 0);
+    let mut operands: Vec<f64> = Vec::new();
+    // The current matrix and line width.
+    let mut state = ([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0);
+    let mut saved = Vec::new();
+    let mut path: Vec<(f64, f64)> = Vec::new();
+    let mut found: Option<[f64; 4]> = None;
+    loop {
+        lexer.skip_ws();
+        let token = lexer.token();
+        if token.is_empty() {
+            return found.filter(|_| lexer.pos >= data.len());
+        }
+        if let Some(v) = std::str::from_utf8(token).ok().and_then(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite()) {
+            operands.push(v);
+            continue;
+        }
+        let (m, width) = state;
+        let place = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+        match (token, &operands[..]) {
+            (b"m" | b"l", &[x, y]) => path.push(place(x, y)),
+            (b"c", &[a, b, c, d, x, y]) => path.extend([place(a, b), place(c, d), place(x, y)]),
+            (b"v" | b"y", &[a, b, x, y]) => path.extend([place(a, b), place(x, y)]),
+            (b"re", &[x, y, w, h]) => path.extend([place(x, y), place(x + w, y), place(x + w, y + h), place(x, y + h)]),
+            (b"cm", &[a, b, c, d, e, f]) => {
+                let (e, f) = place(e, f);
+                state.0 = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, e, f];
+            }
+            (b"w", &[w]) => state.1 = w,
+            (b"q", []) => saved.push(state),
+            (b"Q", []) => state = saved.pop()?,
+            (b"n", []) => path.clear(),
+            (b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*", []) => {
+                // As far as a corner of a stroke may reach, at the miter limit a page begins with.
+                let w = if width == 0.0 { 1.0 } else { 5.0 * width.abs() };
+                let pen = if matches!(token, b"f" | b"F" | b"f*") { 0.0 } else { w * m[..4].iter().map(|v| v * v).sum::<f64>().sqrt() };
+                for (x, y) in path.drain(..) {
+                    let b = found.unwrap_or([x, y, x, y]);
+                    found = Some([b[0].min(x - pen), b[1].min(y - pen), b[2].max(x + pen), b[3].max(y + pen)]);
+                }
+            }
+            (b"d0" | b"d1" | b"h" | b"W" | b"W*" | b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K", _) => {}
+            _ => return None,
+        }
+        operands.clear();
+    }
+}
+
 /// The lowest and highest text-space y of the glyph-space box `r` under a font matrix whose
 /// y column is `b`, `d`, `f` (§9.2.4): a flipped matrix (`d < 0`) turns the box over. `None`
 /// when the box has no height in text space or the numbers overflow; clamped to
-/// [`MAX_TYPE3_EXTENT`].
+/// [`MAX_TYPE3_EXTENT`]. With the matrix's x column, the same for x.
 fn text_y_extent(r: [f64; 4], b: f64, d: f64, f: f64) -> Option<(f64, f64)> {
     let ys = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map(|(x, y)| b * x + d * y + f);
     let lo = ys.iter().copied().fold(f64::INFINITY, f64::min);
@@ -576,6 +667,71 @@ struct Unicode {
     /// One bit per code below 65 536 that has an explicit entry; empty without any. A miss then skips the
     /// hash lookup. See [`bit_set_below_64k`].
     explicit_low: Vec<u64>,
+    /// Single-unit `bfrange` records indexed by output UTF-16 unit interval (wrap-around ranges split in two).
+    bmp_ranges: UnitIntervals,
+    /// Two-unit surrogate-pair `bfrange` records keyed by high surrogate, indexed by low-surrogate interval.
+    pair_ranges: HashMap<u16, UnitIntervals>,
+}
+
+/// Sorted `(start, end, range_idx)` intervals with prefix `max_end` for overlap queries.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct UnitIntervals {
+    spans: Vec<(u16, u16, usize)>,
+    max_end: Vec<u16>,
+}
+
+impl UnitIntervals {
+    fn from_spans(mut spans: Vec<(u16, u16, usize)>) -> Self {
+        spans.sort_unstable_by_key(|&(start, end, idx)| (start, end, idx));
+        let mut max_end = Vec::with_capacity(spans.len());
+        let mut hi = 0u16;
+        for &(_, end, _) in &spans {
+            hi = hi.max(end);
+            max_end.push(hi);
+        }
+        Self { spans, max_end }
+    }
+
+    fn visit(&self, lo: u16, hi: u16, mut f: impl FnMut(usize)) {
+        if lo > hi {
+            return;
+        }
+        let first = self.max_end.partition_point(|&m| m < lo);
+        let limit = self.spans.partition_point(|&(start, _, _)| start <= hi);
+        for &(_, end, idx) in &self.spans[first..limit] {
+            if end >= lo {
+                f(idx);
+            }
+        }
+    }
+}
+
+/// Appends the 1 or 2 `u16` intervals covered by `base..=base + width` (wrapping modulo 65 536).
+fn push_unit_intervals(out: &mut Vec<(u16, u16, usize)>, base: u16, width: u32, idx: usize) {
+    let span = width.min(u32::from(u16::MAX)) as u16;
+    let end = base.wrapping_add(span);
+    if base <= end {
+        out.push((base, end, idx));
+    } else {
+        out.push((base, u16::MAX, idx));
+        out.push((0, end, idx));
+    }
+}
+
+/// Builds the BMP and surrogate-pair interval indexes for `ranges`.
+fn range_indexes(ranges: &[BfRange]) -> (UnitIntervals, HashMap<u16, UnitIntervals>) {
+    let mut bmp = Vec::new();
+    let mut pairs: HashMap<u16, Vec<(u16, u16, usize)>> = HashMap::new();
+    for (idx, range) in ranges.iter().enumerate() {
+        let Some(width) = range.hi.checked_sub(range.lo) else { continue };
+        match &*range.units {
+            [base] => push_unit_intervals(&mut bmp, *base, width, idx),
+            [lead, last] => push_unit_intervals(pairs.entry(*lead).or_default(), *last, width, idx),
+            _ => {}
+        }
+    }
+    let pair_ranges = pairs.into_iter().map(|(lead, spans)| (lead, UnitIntervals::from_spans(spans))).collect();
+    (UnitIntervals::from_spans(bmp), pair_ranges)
 }
 
 /// A sequential `bfrange`: code `lo + k` (up to `hi`) maps to `units` with its last unit moved on by `k`.
@@ -912,6 +1068,8 @@ impl Metrics {
             // boxes, which this crate doesn't carry.
             ascent: 0.9,
             descent: -0.25,
+            drawn: HashMap::new(),
+            drawn_by_any: None,
             composite: false,
             type3: false,
             unicode: Unicode { encoding: (32..127u8).map(|c| (u32::from(c), char::from(c).to_string())).collect(), ..Unicode::default() },
@@ -1052,7 +1210,7 @@ impl Metrics {
             descriptor = dict(doc, font.get(b"FontDescriptor"));
             m.default = descriptor.as_ref().and_then(|d| d.get(b"MissingWidth")).and_then(|w| doc.resolve(w).as_f64()).unwrap_or(0.0);
             if subtype == b"Type3" {
-                if let [a, b, _, d, _, f] = nums(doc, font.get(b"FontMatrix"))[..] {
+                if let [a, b, c, d, e, f] = nums(doc, font.get(b"FontMatrix"))[..] {
                     m.scale = a;
                     // The glyphs' own boxes first: a bitmap font's `/FontBBox` is often all zero
                     // or one unit high, while each `d1` declares the box its glyph fills.
@@ -1063,9 +1221,16 @@ impl Metrics {
                     // A union cut short by a limit may miss glyphs that are drawn, so a nonzero
                     // `/FontBBox` comes first then; all zero, the partial union is still better
                     // than no box. A box with no height in text space gives way to the next.
-                    let glyphs = type3_glyph_box(doc, font, reads);
+                    let mut boxes = HashMap::new();
+                    let glyphs = type3_glyph_box(doc, font, reads, &mut boxes);
                     // All zero: no assumption about glyph sizes (Table 110).
                     let bbox = <[f64; 4]>::try_from(nums(doc, font.get(b"FontBBox"))).ok().filter(|r| r.iter().any(|&v| v != 0.0));
+                    let placed = |r: [f64; 4]| {
+                        let ((x0, x1), (y0, y1)) = (text_y_extent(r, a, c, e)?, text_y_extent(r, b, d, f)?);
+                        Some([x0, y0, x1, y1])
+                    };
+                    m.drawn = boxes.into_iter().filter_map(|(code, r)| Some((code, if r == [0.0; 4] { r } else { placed(r)? }))).collect();
+                    m.drawn_by_any = bbox.and_then(placed).or_else(|| placed(glyphs?.0));
                     let union = |complete: bool| glyphs.filter(|g| g.1 == complete).map(|(r, _)| (r, 0.0, 0.0));
                     let candidates = [union(true), bbox.map(|r| (r, 0.5, -0.1)), union(false)];
                     if let Some(((lo, hi), min_ascent, max_descent)) =
@@ -1157,6 +1322,15 @@ impl Metrics {
             },
             None => self.default * self.scale,
         }
+    }
+
+    /// Where the glyph of `code` lies, per unit of font size: its advance by the font's height and, for
+    /// a Type 3 glyph, which can draw anywhere, the box its description or `/FontBBox` gives (falling
+    /// back to its advance box when empty).
+    pub fn glyph_boxes(&self, code: u32) -> [[f64; 4]; 2] {
+        let width = self.width(code);
+        let own = [width.min(0.0), self.descent, width.max(0.0), self.ascent];
+        [own, self.drawn.get(&code).copied().or(self.drawn_by_any).filter(|r| *r != [0.0; 4]).unwrap_or(own)]
     }
 
     /// Whether [`Metrics::width`] of `code` is a width the font declares: a `/Widths` entry (or
@@ -1273,10 +1447,25 @@ impl Metrics {
                 keep(&mut reverse, ch, code);
             }
         }
-        for range in &self.unicode.ranges {
-            for &c in &wanted {
-                if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
-                    keep(&mut reverse, c, code);
+        for &ch in &wanted {
+            let mut visit = |idx: usize| {
+                if let Some(range) = self.unicode.ranges.get(idx)
+                    && let Some(code) = range.first_code(ch, |m| self.shows(m, ch))
+                {
+                    keep(&mut reverse, ch, code);
+                }
+            };
+            if ch == '\u{FFFD}' {
+                self.unicode.bmp_ranges.visit(0xD800, 0xDFFF, &mut visit);
+                self.unicode.bmp_ranges.visit(0xFFFD, 0xFFFD, &mut visit);
+            } else if let Ok(unit) = u16::try_from(u32::from(ch)) {
+                self.unicode.bmp_ranges.visit(unit, unit, &mut visit);
+            } else {
+                let v = u32::from(ch) - 0x1_0000;
+                let lead = 0xD800 + (v >> 10) as u16;
+                let low = 0xDC00 + (v & 0x3FF) as u16;
+                if let Some(index) = self.unicode.pair_ranges.get(&lead) {
+                    index.visit(low, low, &mut visit);
                 }
             }
         }
@@ -1544,6 +1733,7 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+    (out.bmp_ranges, out.pair_ranges) = range_indexes(&out.ranges);
 }
 
 /// A glyph name's text, by the Adobe Glyph List *algorithm* — the published naming rules, not
@@ -1913,8 +2103,6 @@ mod encoding_tests {
         Object::Dict(enc)
     }
 
-    /// The glyph list specification's hex forms: `uni` and groups of exactly four uppercase
-    /// digits, `u` and four to six.
     /// An indirect Type 0 subtype still selects the descendant's CID widths and two-byte codes.
     #[test]
     fn indirect_type0_subtype_keeps_cid_metrics() {
@@ -2283,6 +2471,134 @@ mod encoding_tests {
         // Non-Int/non-Name item inside /Differences is ignored.
         let (doc2, diff_font) = simple("Helvetica", None, Some(differences(vec![Object::Int(0x41), Object::Null, Object::name("B")])));
         assert_eq!(Metrics::from_dict(&doc2, &diff_font).decode(b"A"), "B");
+    }
+
+    fn reference_encode(m: &Metrics, text: &str) -> Option<Vec<u8>> {
+        if m.past_allowance && !text.is_empty() {
+            return None;
+        }
+        let wanted: HashSet<char> = text.chars().collect();
+        let mut reverse: HashMap<char, u32> = HashMap::new();
+        for &ch in &wanted {
+            if let Some(&code) = m.explicit_reverse.get(&ch) {
+                keep(&mut reverse, ch, code);
+            }
+        }
+        for range in &m.unicode.ranges {
+            for &c in &wanted {
+                if let Some(code) = range.first_code(c, |code| m.shows(code, c)) {
+                    keep(&mut reverse, c, code);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(text.len() * m.code_len);
+        for ch in text.chars() {
+            let code = *reverse.get(&ch)?;
+            let bytes = code.to_be_bytes();
+            out.extend_from_slice(&bytes[4 - m.code_len.clamp(1, 4)..]);
+        }
+        Some(out)
+    }
+
+    #[test]
+    fn unit_intervals_and_push_cover_wrap_full_and_touching_edges() {
+        let mut v = Vec::new();
+        push_unit_intervals(&mut v, 0x0041, 0, 0);
+        assert_eq!(v, vec![(0x0041, 0x0041, 0)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0x0041, 2, 1);
+        assert_eq!(v, vec![(0x0041, 0x0043, 1)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0xFFFE, 5, 2);
+        assert_eq!(v, vec![(0xFFFE, 0xFFFF, 2), (0, 0x0003, 2)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0x0041, 0x1_0000, 3);
+        assert_eq!(v, vec![(0x0041, 0xFFFF, 3), (0, 0x0040, 3)]);
+
+        v.clear();
+        push_unit_intervals(&mut v, 0, 0x1_0000, 4);
+        assert_eq!(v, vec![(0, 0xFFFF, 4)]);
+
+        let idx = UnitIntervals::from_spans(vec![(1, 3, 0), (2, 10, 1), (5, 7, 2), (10, 12, 3), (15, 20, 4)]);
+        let hits = |lo: u16, hi: u16| {
+            let mut got = Vec::new();
+            idx.visit(lo, hi, |i| got.push(i));
+            got
+        };
+        assert_eq!(hits(10, 10), vec![1, 3]);
+        assert_eq!(hits(4, 4), vec![1]);
+        assert_eq!(hits(0, 0), Vec::<usize>::new());
+        assert_eq!(hits(21, 30), Vec::<usize>::new());
+        assert_eq!(hits(12, 14), vec![3]);
+        assert_eq!(hits(10, 5), Vec::<usize>::new());
+
+        let ranges = vec![
+            BfRange { lo: 10, hi: 5, seq: 1, units: Box::new([0x0041]) }, // inverted, skipped
+            BfRange { lo: 0, hi: 2, seq: 2, units: Box::new([0x0041, 0x0042, 0x0043]) }, // 3 units, skipped
+            BfRange { lo: 0, hi: 1, seq: 3, units: Box::new([0x0050]) },
+            BfRange { lo: 0, hi: 2, seq: 4, units: Box::new([0xD83D, 0xFFFE]) }, // wrap-around low surrogate
+        ];
+        let (bmp, pairs) = range_indexes(&ranges);
+        assert_eq!(bmp.spans, vec![(0x0050, 0x0051, 2)]);
+        assert_eq!(pairs.get(&0xD83D).unwrap().spans, vec![(0, 0, 3), (0xFFFE, 0xFFFF, 3)]);
+    }
+
+    #[test]
+    fn metrics_encode_matches_linear_range_scan_across_edge_cases() {
+        let metrics_for = |cmap: &[u8]| {
+            let mut m = Metrics::fallback();
+            m.composite = true;
+            m.subset = false;
+            m.code_len = 2;
+            let mut u = Unicode::default();
+            parse_to_unicode_within(cmap, &mut u, usize::MAX);
+            m.unicode = u;
+            m
+        };
+
+        // Combined BMP, wrap-around 0xFFFF->0, overlapping lower-code priority, explicit_reverse, and surrogate pairs.
+        let combined = metrics_for(
+            b"7 beginbfrange \
+              <0010><0012><0041> \
+              <0200><0202><0041> \
+              <0300><0305><FFFE> \
+              <0400><0402><D83DDDFF> \
+              <0410><0420><D83DDDFF> \
+              <0430><0440><D841DC15> \
+              <0500><0502><0061> \
+              endbfrange",
+        );
+        let samples =
+            ["", "A", "ABC", "a", "\0\u{0003}\u{FFFE}", "\u{1F600}", "\u{20417}", "A\u{1F600}\0\u{20417}", "\u{1F601}", "\u{FFFD}", "\u{00E9}"];
+        for sample in samples {
+            assert_eq!(combined.encode(sample), reference_encode(&combined, sample), "mismatch for {sample:?}");
+        }
+        assert_eq!(combined.encode("A"), Some(vec![0x00, 0x10]));
+        assert_eq!(combined.encode("\u{1F600}"), Some(vec![0x04, 0x01]));
+        assert_eq!(combined.encode("\u{20417}"), Some(vec![0x04, 0x32]));
+        assert_eq!(combined.encode("\0\u{0003}\u{FFFE}"), Some(vec![0x03, 0x02, 0x03, 0x05, 0x03, 0x00]));
+        assert_eq!(combined.encode("\u{FFFD}"), None);
+
+        // U+FFFD via surrogate range only (0xD800..=0xDFFF).
+        let surr_only = metrics_for(b"1 beginbfrange <0100><0102><D800> endbfrange");
+        assert_eq!(surr_only.encode("\u{FFFD}"), reference_encode(&surr_only, "\u{FFFD}"));
+        assert_eq!(surr_only.encode("\u{FFFD}"), Some(vec![0x01, 0x00]));
+
+        // U+FFFD via 0xFFFD only (range ends right at 0xFFFD, disjoint from 0xD800..=0xDFFF).
+        let fffd_only = metrics_for(b"1 beginbfrange <0200><21FD><E000> endbfrange");
+        assert_eq!(fffd_only.encode("\u{FFFD}"), reference_encode(&fffd_only, "\u{FFFD}"));
+        assert_eq!(fffd_only.encode("\u{FFFD}"), Some(vec![0x21, 0xFD]));
+
+        // Refused read past allowance: non-empty returns None, empty still encodes.
+        let mut refused = metrics_for(b"1 beginbfrange <0010><0012><0041> endbfrange");
+        refused.past_allowance = true;
+        assert_eq!(refused.encode("A"), reference_encode(&refused, "A"));
+        assert_eq!(refused.encode("A"), None);
+        assert_eq!(refused.encode(""), reference_encode(&refused, ""));
+        assert_eq!(refused.encode(""), Some(Vec::new()));
     }
 }
 

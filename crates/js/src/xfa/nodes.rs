@@ -1,7 +1,7 @@
 use super::globals::{recalculate, relayout};
 use super::host::{HNode, XHost, host};
 use super::instances::{instance_manager, list_object};
-use super::model::{MAX_DEPTH, XfaEffect};
+use super::model::{MAX_DEPTH, MAX_NODES, XfaEffect, XfaKind};
 use super::props;
 use super::{
     Attribute, Context, JsObject, JsProxy, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, as_number, clip, error, function,
@@ -82,9 +82,27 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// Split a SOM string at periods that separate steps. Keep `\.` in a segment's spelling
+/// until it is matched against a node's name, so joining segments preserves the expression.
+/// The node-name reader also stops at the start of an index.
+pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Item = &str> {
+    let mut backslash = false;
+    expr.split(move |c| {
+        let separator = (split_indexes && c == '[') || (c == '.' && !backslash);
+        backslash = c == '\\';
+        separator
+    })
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
+    let mut remaining = MAX_SOM_VISITS;
+    resolve_som_within(h, from, expr, &mut remaining)
+}
+
+/// Like [`resolve_som`], sharing a caller-owned descendant visit budget across calls.
+pub(crate) fn resolve_som_within(h: &XHost, from: usize, expr: &str, remaining: &mut usize) -> Vec<usize> {
     let expr = expr.trim();
     if expr.is_empty() {
         return vec![from];
@@ -108,9 +126,16 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         depth += 1;
         let descend = rest.starts_with("..");
         rest = rest.trim_start_matches('.');
-        let end = rest.find(['.', '[']).unwrap_or(rest.len());
+        let end = som_segments(rest, true).next().map_or(rest.len(), str::len);
         let (name, after) = rest.split_at(end);
         let name = name.trim();
+        let unescaped;
+        let name = if name.contains(r"\.") {
+            unescaped = name.replace(r"\.", ".");
+            unescaped.as_str()
+        } else {
+            name
+        };
         let (index, after) = match after.strip_prefix('[') {
             Some(a) => {
                 let close = a.find(']').unwrap_or(a.len());
@@ -130,7 +155,14 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend {
+                        if *remaining == 0 {
+                            break;
+                        }
+                        descendant_instances_within(h, c, name, 0, remaining)
+                    } else {
+                        instances(h, c, name)
+                    };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -172,26 +204,60 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     cur
 }
 
-/// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
-/// order, to [`MAX_DEPTH`].
-pub(crate) fn descendants_named(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
-    let mut out = Vec::new();
+/// Total descendant nodes one SOM resolution or FormCalc `..` step may inspect.
+pub(crate) const MAX_SOM_VISITS: usize = MAX_NODES;
+
+/// The first live descendant named `name` and its siblings of that name, in document order. The
+/// children of a nameless container or an area count as its parent's (XFA 3.3 p. 95), but not when
+/// `name` is a class such as `#subform`, which counts true siblings only (p. 96).
+#[cfg(test)]
+pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+    let mut remaining = MAX_SOM_VISITS;
+    descendant_instances_within(h, from, name, depth, &mut remaining)
+}
+
+/// Like [`descendant_instances`], sharing a caller-owned node visit budget across calls.
+pub(crate) fn descendant_instances_within(h: &XHost, from: usize, name: &str, depth: usize, remaining: &mut usize) -> Vec<usize> {
+    let mut found = Vec::new();
+    gather_descendants(h, from, name, depth, remaining, &mut found);
+    found
+}
+
+/// Add to `found` what [`descendant_instances`] gives under `from`, visiting each node at most
+/// once. True when the matches belong to a named container, so that no sibling of `from` adds more.
+fn gather_descendants(h: &XHost, from: usize, name: &str, depth: usize, remaining: &mut usize, found: &mut Vec<usize>) -> bool {
     if depth > MAX_DEPTH {
-        return out;
+        return false;
     }
-    let Some(n) = h.nodes.get(from) else { return out };
-    for &c in n.children.iter() {
-        if let Some(k) = h.nodes.get(c)
-            && !k.gone
+    let Some(parent) = h.nodes.get(from) else { return false };
+    for &child in parent.children.iter() {
+        if *remaining == 0 {
+            break;
+        }
+        *remaining -= 1;
+        let Some(node) = h.nodes.get(child).filter(|n| !n.gone) else { continue };
+        if &*node.name == name {
+            found.push(child);
+            continue;
+        }
+        // The engine names a nameless container `#` and its class, but an exclusion group `group`.
+        // An area is seen through even with a name. A page area is not: it comes as an area
+        // without a `name` attribute.
+        let named = || node.props.attrs.iter().any(|(key, value)| key == "name" && **value == *node.name);
+        let transparent = !name.starts_with('#')
+            && match node.kind {
+                XfaKind::Area => &*node.name == "#area" || named(),
+                XfaKind::ExclGroup => !named(),
+                _ => node.name.starts_with('#'),
+            };
+        // Once a match is found, only its siblings are wanted: no named container is entered.
+        if (transparent || found.is_empty())
+            && (gather_descendants(h, child, name, depth + 1, remaining, found) || (!transparent && !found.is_empty()))
         {
-            if &*k.name == name {
-                out.push(c);
-            } else {
-                out.extend(descendants_named(h, c, name, depth + 1));
-            }
+            return true;
         }
     }
-    out
+    false
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows

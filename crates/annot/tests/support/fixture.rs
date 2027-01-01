@@ -38,11 +38,6 @@ pub enum Save {
 /// Every path, in the order tests report them.
 pub const ALL_SAVES: [Save; 3] = [Save::Incremental, Save::FullTable, Save::FullStreams];
 
-/// The paths whose output holds plain (uncompressed) objects, so raw-byte assertions can look at
-/// them. Object streams are Flate-compressed by `write_full`, so their bytes need decoding
-/// first; those cases are checked through the reopened document instead.
-pub const UNCOMPRESSED_SAVES: [Save; 2] = [Save::Incremental, Save::FullTable];
-
 /// Objects written as indirect objects plus a classic cross-reference table and trailer. The
 /// catalog is object 1, so `objs` starts with it.
 pub fn pdf(objs: &[&[u8]]) -> Vec<u8> {
@@ -204,10 +199,8 @@ pub fn name_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
 /// `pdfcraft-annot` keeps these private, so they are restated here from the standard: this is
 /// deliberately *not* read back from the crate, otherwise a wrong bit would be tested against
 /// itself.
-pub const FLAG_INVALID: i64 = 1 << 0; // bit 1
 pub const FLAG_HIDDEN: i64 = 1 << 1; // bit 2
 pub const FLAG_PRINT: i64 = 1 << 2; // bit 3
 pub const FLAG_NO_ZOOM: i64 = 1 << 3; // bit 4
 pub const FLAG_NO_ROTATE: i64 = 1 << 4; // bit 5
-pub const FLAG_NO_VIEW: i64 = 1 << 5; // bit 6
 pub const FLAG_READONLY: i64 = 1 << 7; // bit 8 (`/ReadOnly`, PdfCraft's Locked)

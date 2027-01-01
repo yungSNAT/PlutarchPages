@@ -36,11 +36,11 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
     })
 }
 
-/// Whether the edit, or any edit inside a batch, deletes pages.
-fn deletes_pages(edit: &Edit) -> bool {
+/// Whether the edit, or any edit inside a batch, must rewrite an unsigned file in full.
+fn requires_full_save_if_unsigned(edit: &Edit) -> bool {
     match edit {
-        Edit::DeletePages { .. } => true,
-        Edit::Batch { edits, .. } => edits.iter().any(deletes_pages),
+        Edit::DeletePages { .. } | Edit::ConvertPdfA { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(requires_full_save_if_unsigned),
         _ => false,
     }
 }
@@ -320,9 +320,10 @@ impl Session {
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
         // So does any edit to a file rebuilt from object headers: it has no chain to append to.
-        // Deleted pages remain in earlier incremental revisions (#3407), so rewrite
-        // unsigned files in full. Signed files must retain their signed bytes.
-        if !signed && deletes_pages(&edit) {
+        // Deleted pages (#3407) and content removed during PDF/A conversion (forbidden actions,
+        // multimedia annotations, unreadable objects) remain in earlier incremental revisions, so
+        // rewrite unsigned files in full. Signed files must retain their signed bytes.
+        if !signed && requires_full_save_if_unsigned(&edit) {
             next.require_full_save();
         }
         let rewrites = |c: &pdfcraft_cos::Document| c.full_save_required() || c.encryption_changed();
@@ -539,7 +540,12 @@ impl Session {
             for (field, value) in info_fields(&mut doc.info, &editor.cos) {
                 *field = value;
             }
-            doc.info.custom = pdfcraft_organize::custom_info(&editor.cos);
+            let (custom, more) = pdfcraft_organize::custom_info_within_limits(&editor.cos);
+            doc.info.custom = custom;
+            doc.info.warnings.retain(|w| w != pdfcraft_render::CUSTOM_INFO_LIMIT);
+            if more {
+                doc.info.warnings.push(pdfcraft_render::CUSTOM_INFO_LIMIT.into());
+            }
             doc.info.file_size = bytes.len();
             #[cfg(test)]
             check_refresh_panic();
@@ -897,6 +903,37 @@ mod editing_coverage_tests {
         for scope in [Scope::Metadata, Scope::Links, Scope::Content, Scope::Full] {
             assert!(Session::refresh_scoped(doc, scope).is_ok());
         }
+    }
+
+    /// The custom properties, and the warning that some are not listed, are the same after an edit
+    /// as when the edited file opens.
+    #[test]
+    fn custom_properties_left_out_are_reported_alike_after_an_edit_and_on_opening() {
+        let bytes = Arc::new(
+            pdfcraft_testkit::Pdf::new()
+                .obj("<< /Type /Catalog /Pages 2 0 R >>")
+                .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+                .obj("<< /Type /Page /Parent 2 0 R >>")
+                .build(),
+        );
+        let mut s = Session::new();
+        let id = s.open("custom.pdf", None, bytes, None).unwrap();
+        let set = |key: &str, value: &str| Edit::SetInfo { key: key.into(), value: value.into() };
+        s.apply(id, set("Big", &"x".repeat(1 << 20))).unwrap();
+        s.apply(id, set("Company", "Acme")).unwrap();
+        let edited = s.get(id).unwrap();
+        assert_eq!(edited.info.custom, [("Company".to_string(), "Acme".to_string())]);
+        assert_eq!(edited.info.warnings, [pdfcraft_render::CUSTOM_INFO_LIMIT], "once, after two edits");
+
+        let (custom, warnings, bytes) = (edited.info.custom.clone(), edited.info.warnings.clone(), edited.bytes.clone());
+        let again = s.open("again.pdf", None, bytes, None).unwrap();
+        let opened = &s.get(again).unwrap().info;
+        assert_eq!((&opened.custom, &opened.warnings), (&custom, &warnings));
+
+        s.apply(id, set("Big", "")).unwrap();
+        let edited = s.get(id).unwrap();
+        assert_eq!(edited.info.custom, custom);
+        assert!(edited.info.warnings.is_empty(), "{:?}", edited.info.warnings);
     }
 
     #[test]

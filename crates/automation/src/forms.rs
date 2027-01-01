@@ -480,9 +480,7 @@ impl Automation {
         };
         let r = a.get("rect").and_then(crate::json::numbers::<4>).ok_or_else(|| bad("rect must be 4 numbers"))?;
         // Top-left-origin points on the displayed page → user space.
-        let p = &doc.info.pages[page];
-        let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
-        let rect = [u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64];
+        let rect = crate::comments::rect_to_user(&doc.info.pages[page], r);
         if rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
             return Err(ToolError::InvalidArgs("rect is empty".into()));
         }
@@ -633,32 +631,25 @@ impl Automation {
             Some(r) => {
                 let page = f.widgets.first().and_then(|w| w.page).ok_or_else(|| failed(format!("{name} is not on a page")))?;
                 let p = doc.info.pages.get(page).ok_or_else(|| failed(format!("{name} is on page {}, which could not be read", page + 1)))?;
-                let (u0, u1) = (p.view_to_user(r[0] as f32, r[1] as f32), p.view_to_user(r[2] as f32, r[3] as f32));
-                Some((0, [u0[0].min(u1[0]) as f64, u0[1].min(u1[1]) as f64, u0[0].max(u1[0]) as f64, u0[1].max(u1[1]) as f64]))
+                Some((0, crate::comments::rect_to_user(p, r)))
             }
         };
-        Ok(FieldProps {
-            rect,
-            export_value: a
-                .opt_str("export_value")?
+        let widget_value = |key: &str| -> Result<Option<(usize, String)>> {
+            a.opt_str(key)?
                 .map(|value| -> Result<_> {
                     let index = a.opt_int("widget")?.unwrap_or(1);
                     let index =
                         usize::try_from(index).ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| bad("widget must be a positive 1-based index"))?;
                     Ok((index, value.to_owned()))
                 })
-                .transpose()?,
+                .transpose()
+        };
+        Ok(FieldProps {
+            rect,
+            export_value: widget_value("export_value")?,
             name: a.opt_str("name")?.map(str::to_owned),
             tooltip: a.opt_str("tooltip")?.map(str::to_owned),
-            caption: a
-                .opt_str("caption")?
-                .map(|caption| -> Result<_> {
-                    let wi = a.opt_int("widget")?.unwrap_or(1);
-                    let wi =
-                        usize::try_from(wi).ok().and_then(|wi| wi.checked_sub(1)).ok_or_else(|| bad("widget must be a positive 1-based index"))?;
-                    Ok((wi, caption.to_owned()))
-                })
-                .transpose()?,
+            caption: widget_value("caption")?,
             caption_all: None,
             signature_lock: None,
             signature_reasons: None,

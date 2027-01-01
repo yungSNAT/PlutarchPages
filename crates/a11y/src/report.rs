@@ -7,6 +7,18 @@
 
 use crate::{Category, Report, Status, Words};
 
+/// Shared by the checker report and the before-and-after review. Print keeps dark text even
+/// when the browser omits background colours. Platinum borders stay visible against the
+/// dark theme's status fills, where the gold rules would fall below 3:1.
+pub const REPORT_CSS: &str = "body{background:#E5E4E2;color:#000000}\
+    table{border-collapse:collapse;width:100%}\
+    th,td{border:1px solid #9B7735;text-align:start;vertical-align:top;overflow-wrap:anywhere}\
+    .Failed{color:#990024;font-weight:600}.Passed{color:#0F4B32}\
+    @media screen{th{background:#66023C;color:#E5E4E2}}\
+    @media screen and (prefers-color-scheme:dark){\
+    body{background:#000000;color:#E5E4E2}th,td{border-color:#E5E4E2}\
+    .Failed{background:#990024;color:#E5E4E2}.Passed{background:#0F4B32;color:#E5E4E2}}";
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -36,10 +48,10 @@ pub fn report_html(report: &Report, file_name: &str, date: &str, lang: &str, wor
     let title = esc(&words("Accessibility Report"));
     let mut h = String::new();
     h.push_str(&format!("<!doctype html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{title}</title>\n<style>\n", esc(lang)));
+    h.push_str(REPORT_CSS);
     h.push_str(
-        "body{font:14px/1.45 system-ui,sans-serif;margin:24px;color:#1d1d1f}h1{font-size:22px}h2{font-size:17px;margin-top:28px}\
-         table{border-collapse:collapse;width:100%}th,td{border:1px solid #ccc;padding:6px 8px;text-align:left;vertical-align:top}\
-         th{background:#f2f2f2}.Failed{color:#b3261e;font-weight:600}.Passed{color:#1e7b34}ul{margin:4px 0 0;padding-left:18px}\n",
+        "body{font:14px/1.45 system-ui,sans-serif;margin:24px}h1{font-size:22px}h2{font-size:17px;margin-top:28px}\
+         th,td{padding:6px 8px}ul{margin:4px 0 0;padding-left:18px}\n",
     );
     h.push_str(&format!("</style></head><body>\n<h1>{title}</h1>\n"));
     h.push_str(&format!("<p>{}: <b>{}</b><br>{}: {}</p>\n", esc(&words("Filename")), esc(file_name), esc(&words("Report created")), esc(date)));
@@ -90,6 +102,29 @@ pub fn report_html(report: &Report, file_name: &str, date: &str, lang: &str, wor
 mod tests {
     use super::*;
     use crate::{Rule, RuleResult, in_english};
+
+    #[test]
+    fn report_uses_the_palette_and_keeps_print_independent_of_dark_mode() {
+        let report = Report { results: Vec::new() };
+        let html = report_html(&report, "doc.pdf", "2026-01-01", "en", &in_english);
+        let css = html.split_once("<style>").unwrap().1.split_once("</style>").unwrap().0;
+        assert!(css.contains(REPORT_CSS));
+        let (print, screen) = css.split_once("@media screen{").unwrap();
+        let (light, dark) = screen.split_once("@media screen and (prefers-color-scheme:dark)").unwrap();
+        assert!(print.contains("body{background:#E5E4E2;color:#000000}"));
+        assert!(print.contains("border:1px solid #9B7735"));
+        assert!(print.contains(".Failed{color:#990024"));
+        assert!(print.contains(".Passed{color:#0F4B32"));
+        assert!(light.contains("th{background:#66023C;color:#E5E4E2}"));
+        assert!(dark.contains("body{background:#000000;color:#E5E4E2}"));
+        assert!(dark.contains("th,td{border-color:#E5E4E2}"));
+        assert!(dark.contains(".Failed{background:#990024;color:#E5E4E2}"));
+        assert!(dark.contains(".Passed{background:#0F4B32;color:#E5E4E2}"));
+        for part in css.split('#').skip(1) {
+            let hex = part.split([';', '}']).next().unwrap();
+            assert!(matches!(hex, "000000" | "E5E4E2" | "9B7735" | "66023C" | "990024" | "0F4B32"), "{hex}");
+        }
+    }
 
     #[test]
     fn summary_reports_skipped_when_no_failed_or_manual() {

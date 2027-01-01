@@ -45,7 +45,7 @@ pub(crate) mod type3_tables;
 pub mod user_regex;
 pub mod verify;
 
-pub use elsewhere::{Elsewhere, Place, Removed, Survivor, Survivors, survivors};
+pub use elsewhere::{Elsewhere, Place, Removed, Survivor, Survivors, forbid_survivors, survivors};
 pub use identification::{Claim, Identification};
 use interp::{Mode, Scope, process};
 pub use pattern_guard::PatternProblem;
@@ -286,6 +286,7 @@ pub struct Report {
     /// `/JBIG2Globals` they shared with something this removed, so those globals leave the file.
     pub images_restored: usize,
     pub paths_removed: usize,
+    /// Clip outlines cut at a mark's edge because they showed what lay under it.
     pub paths_clipped: usize,
     pub forms_rewritten: usize,
     pub forms_removed: usize,
@@ -1001,8 +1002,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     };
     // 0. Where each form XObject is drawn over the marks, on every page, so each such draw is
     // redacted with the marks of all of them (changes nothing).
+    let work_pages = pdfcraft_model::pages(doc);
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = work_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
         let mut budget = pdfcraft_cos::DecodeBudget::page();
         let (_, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1012,16 +1014,17 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let mut no_images = pdfcraft_cos::ImageBudget::with_work(0);
         let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut no_images);
         scope.page = pi;
+        scope.page_box = page.crop(doc);
         scope.shared = std::mem::take(&mut applying.shared);
         process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         applying.shared = std::mem::take(&mut scope.shared);
     }
     applying.shared.collect = false;
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = work_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
-        redact_page_content(doc, &mut applying, pi, &page, &rects).map_err(|e| e.on_page(pi + 1))?;
-        remove_page_annotations(doc, &mut applying, pi, &page, &rects, page_marks)?;
+        redact_page_content(doc, &mut applying, pi, page, &rects).map_err(|e| e.on_page(pi + 1))?;
+        remove_page_annotations(doc, &mut applying, pi, page, &rects, page_marks)?;
     }
     if applying.images.refused() > 0 {
         return Err(RedactError::ImagesPastAllowance);
@@ -1054,6 +1057,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         pages.dedup();
         return Err(RedactError::SharedForm(pages));
     }
+    let drawings = shared.tiles.drawings(doc);
     report.shared_redacted += write_image_copies(doc, shared.images, &shared.gone, &mut images)?;
 
     // 2b. Replies and pop-ups of a removed annotation can be listed on another page than their
@@ -1150,22 +1154,30 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     }
 
     // 4. The boxes.
+    let stamp_pages = pdfcraft_model::pages(doc);
     for (pi, content) in overlays {
         if !content.is_empty() {
-            report.overlays.push(pdfcraft_edit::stamp(doc, pi, "Redaction", content)?);
+            let page = stamp_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
+            report.overlays.push(pdfcraft_edit::stamp_page(doc, page, "Redaction", content)?);
         }
     }
 
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
-    interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
+    let borrowed = interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
+    // Likewise what a removed glyph drew with the page's resources.
+    if !borrowed.is_empty() {
+        interp::unlink_undrawn(doc)?;
+        retired.extend(borrowed);
+    }
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
 
     // 5. Verify: nothing readable may remain under a region.
+    let verify_pages = pdfcraft_model::pages(doc);
     let mut residue = 0;
     for &(pi, page_marks) in &groups {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let page = verify_pages.get(pi).ok_or(pdfcraft_edit::EditError::NoSuchPage(pi))?;
         let rects: Vec<[f64; 4]> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
         let mut budget = pdfcraft_cos::DecodeBudget::page();
         let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1177,6 +1189,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         // Verifying doesn't decode images: what clearing left is read as the page draws it.
         let mut images = pdfcraft_cos::ImageBudget::with_work(0);
         let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images);
+        scope.page_box = page.crop(doc);
         residue += process(doc, &mut scope, &original, &resources, pdfcraft_content::Matrix::IDENTITY).residue;
     }
     if residue > 0 {
@@ -1192,7 +1205,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     retired.extend(&doomed_xobjects);
     retired.extend(&gone);
     retired.extend(&gone_payloads);
-    let retired = interp::expand_accepted_refs(doc, retired);
+    let mut retired = interp::expand_accepted_refs(doc, retired);
     check_retired(doc, &retired)?;
     // The interpreter can remove a pattern's paint while another use keeps the cell reachable.
     // Inspect the finished selected pages, including rewritten Forms, and all pages if a removed
@@ -1200,7 +1213,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // `apply` runs on a copy, so the refusal leaves the caller's document as it was.
     let shared_appearance_possible = appearance_scan_limit
         || !removed_appearances.is_empty()
-            && pdfcraft_model::pages(doc).iter().enumerate().any(|(index, page)| {
+            && verify_pages.iter().enumerate().any(|(index, page)| {
                 !by_page.contains(&index)
                     && annots_of(doc, &page.dict).iter().any(|annotation| {
                         doc.resolve(annotation).as_dict().is_some_and(|dict| {
@@ -1209,14 +1222,18 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
                     })
             });
     let first_page = by_page.first().map_or(1, |p| p + 1);
-    let check_pages =
-        if shared_pattern_possible || shared_appearance_possible { (0..pdfcraft_model::pages(doc).len()).collect::<Vec<_>>() } else { by_page };
+    let check_pages = if shared_pattern_possible || shared_appearance_possible { (0..verify_pages.len()).collect::<Vec<_>>() } else { by_page };
     // A pruned pattern may also stay named by a /Pages node no page inherits from, or by one a
     // page with a broken /Parent link still reaches: then every page-tree node is inspected too.
     pattern_guard::check(doc, &check_pages, shared_pattern_possible || !pruned_patterns.is_empty())?;
     // Whatever reference keeps a pruned pattern in the file -- one no walk above follows -- the
     // full save would write it: prove it safe or refuse.
     pattern_guard::check_pruned_unreachable(doc, &pruned_patterns, first_page)?;
+    // Nor may a cell stay whose drawing showed under a mark, which has no text or image to tell it.
+    if !drawings.is_empty() {
+        check_retired(doc, &drawings)?;
+        retired.extend(drawings);
+    }
     // 6. The document's metadata must not keep what the pages no longer show (#2448).
     let scrubbed = metadata::scrub(doc, &removed_text, !removed_cut)?;
     report.metadata = scrubbed.removed;
@@ -1289,6 +1306,13 @@ fn redact_page_content(
         pruned_patterns,
         ..
     } = applying;
+    // A thumbnail is a picture of the page as it was.
+    if let Some(thumb) = page.dict.get(b"Thumb") {
+        retired.extend(thumb.as_ref());
+        doc.update_dict(page.obj, |d| {
+            d.remove(b"Thumb");
+        })?;
+    }
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
@@ -1297,6 +1321,7 @@ fn redact_page_content(
     let (out, mut budget) = {
         let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
         scope.page = pi;
+        scope.page_box = page.crop(doc);
         scope.shared = std::mem::take(shared);
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
@@ -1333,6 +1358,8 @@ fn redact_page_content(
     }
     doomed_xobjects.extend_from_slice(&out.doomed);
     retired_properties.extend(out.retired_properties);
+    pruned_patterns.extend(out.pruned_patterns);
+    report.patterns_removed += out.patterns_pruned;
     let mut new_list = list.clone();
     let mut changed = false;
     for (i, new) in out.streams.into_iter().enumerate() {
@@ -1399,7 +1426,8 @@ fn redact_page_content(
             },
             pi,
         )?;
-        interp::prune_extgstates(doc, &mut budget, &mut res, &out.replaced_ext_gstates, &cleaned_data)?;
+        interp::prune_named(doc, &mut budget, &mut res, (b"ExtGState", "gs"), &out.replaced_ext_gstates, &cleaned_data)?;
+        interp::prune_named(doc, &mut budget, &mut res, (b"Shading", "sh"), &out.replaced_shadings, &cleaned_data)?;
         // A pattern this page selected but no surviving paint draws leaves its resources, so
         // its cell -- a content stream this pass does not enter -- cannot stay in the file.
         // A Type 3 glyph without resources paints with patterns nobody tracked: keep them all.

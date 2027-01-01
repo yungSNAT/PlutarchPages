@@ -14,9 +14,33 @@ const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(10, 6);
 pub(crate) const FIELD_TEXT_INSET: f32 = FIELD_MARGIN.left as f32;
 /// Outer height of a single-line field, including its inset.
 const FIELD_MIN_HEIGHT: f32 = 30.0;
-/// Padding inside every modal.
+/// Padding at each side of every modal.
 const DIALOG_PAD_X: i8 = 20;
-const DIALOG_PAD_Y: i8 = 16;
+/// Where the bar of a dialog that scrolls is: in the padding beside the contents.
+const DIALOG_BAR_MARGIN: f32 = -12.0;
+/// Least room between a modal and each edge of the window.
+const DIALOG_GAP: f32 = 8.0;
+
+/// Padding inside every modal: thinner above and below in a very short window (the smallest one at
+/// 300% is 173 points high), where the contents need the room.
+fn dialog_pad(ctx: &egui::Context) -> egui::Margin {
+    egui::Margin::symmetric(DIALOG_PAD_X, (ctx.content_rect().height() * 0.05).min(16.0) as i8)
+}
+
+/// The most of a dialog's contents the window can show at once.
+fn dialog_room(ctx: &egui::Context) -> egui::Vec2 {
+    (ctx.content_rect().size() - dialog_pad(ctx).sum() - egui::Vec2::splat(2.0 * DIALOG_GAP)).max(egui::Vec2::ZERO)
+}
+
+/// `width`, or as much of it as the window has room for inside a dialog.
+pub fn dialog_width_within(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(dialog_room(ctx).x)
+}
+
+/// Make a dialog `width` wide, or as wide as the window has room for.
+pub fn dialog_width(ui: &mut egui::Ui, width: f32) {
+    ui.set_width(dialog_width_within(ui.ctx(), width));
+}
 
 fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     let t = Tokens::get(ctx);
@@ -24,7 +48,7 @@ fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
         .fill(t.card)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(DIALOG_PAD_X, DIALOG_PAD_Y))
+        .inner_margin(dialog_pad(ctx))
         .shadow(ctx.global_style().visuals.window_shadow)
 }
 
@@ -33,7 +57,170 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
     egui::Modal::new(egui::Id::unique(id)).frame(dialog_frame(ctx))
 }
 
-/// Show [`modal`], outline its controls, and remember the card rect for layout checks.
+/// Whether the window has room for dialog contents `width` wide.
+pub fn dialog_fits(ctx: &egui::Context, width: f32) -> bool {
+    dialog_room(ctx).x >= width
+}
+
+/// The key under which [`dialog_scroll`] tells the contents it draws the frame, and whether they were
+/// too wide for the window when it last drew them.
+fn too_wide_id() -> egui::Id {
+    egui::Id::unique("dialog-too-wide")
+}
+
+/// The key under which [`dialog_fit`] tells [`dialog_scroll`] that it drew a part for the first time.
+fn new_part_id() -> egui::Id {
+    egui::Id::unique("dialog-new-part")
+}
+
+/// Draw part of a dialog as usual or, once that has made the dialog too wide for the window, in a
+/// narrower way: `draw` is told which. What was measured decides, as a width that is enough for the
+/// words of one language is not for those of another. `shows` is what else its width depends on: it
+/// is measured afresh when that changes, as when the window does.
+#[track_caller]
+pub fn dialog_fit<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    draw: impl FnOnce(&mut egui::Ui, bool) -> egui::InnerResponse<R>,
+) -> egui::InnerResponse<R> {
+    /// The frame that last drew it, the room the dialog had, its width, and whether it was drawn
+    /// narrower.
+    type Last = (u64, f32, f32, bool);
+    // Where it is called too: another part can take its place in the dialog.
+    let id = ui.next_auto_id().with((std::panic::Location::caller(), crate::i18n::current().code(), shows));
+    let (frame, room) = (ui.ctx().cumulative_frame_nr(), dialog_room(ui.ctx()).x);
+    let too_wide = ui.data(|d| d.get_temp(too_wide_id())) == Some((frame, true));
+    let last = ui.data(|d| d.get_temp::<Last>(id)).filter(|last| last.0 + 1 >= frame && last.1 == room);
+    if last.is_none() {
+        ui.data_mut(|d| d.insert_temp(new_part_id(), ()));
+    }
+    let narrow = last.is_some_and(|(.., width, narrow)| narrow || too_wide && ui.cursor().left() + width > ui.max_rect().right());
+    let shown = draw(ui, narrow);
+    ui.data_mut(|d| d.insert_temp::<Last>(id, (frame, room, shown.response.rect.width(), narrow)));
+    shown
+}
+
+/// A row of a dialog that puts each of its widgets on a line of its own when the window has no room
+/// for it.
+#[track_caller]
+pub fn fitting_row<R>(ui: &mut egui::Ui, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    fitting_row_of(ui, (), row)
+}
+
+/// [`fitting_row`] whose width depends on `shows` too, as in [`dialog_fit`].
+#[track_caller]
+pub fn fitting_row_of<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    row: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    dialog_fit(ui, shows, |ui, narrow| if narrow { ui.vertical(row) } else { ui.horizontal(row) })
+}
+
+/// A grid of a dialog that puts each label above its control when the window has no room for it.
+/// `shows` is as in [`dialog_fit`].
+#[track_caller]
+pub fn fitting_grid<R>(
+    ui: &mut egui::Ui,
+    shows: impl std::hash::Hash + std::fmt::Debug,
+    grid: egui::Grid,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    // As deep as the grid puts them, so that the widgets keep their ids and the keyboard.
+    dialog_fit(ui, shows, |ui, narrow| if narrow { ui.scope(|ui| ui.vertical(contents).inner) } else { grid.show(ui, contents) })
+}
+
+/// A grid of a dialog that wraps the text of its columns at `column` when the window has no room for
+/// it.
+#[track_caller]
+pub fn capped_grid<R>(ui: &mut egui::Ui, grid: egui::Grid, column: f32, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    dialog_fit(ui, (), |ui, narrow| if narrow { grid.max_col_width(column) } else { grid }.show(ui, contents))
+}
+
+/// Lay the columns of a dialog `width` wide out side by side, or one below the other in a window
+/// without room for them.
+#[track_caller]
+pub fn dialog_columns<R>(ui: &mut egui::Ui, width: f32, columns: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let fits = dialog_fits(ui.ctx(), width);
+    dialog_fit(ui, (), |ui, narrow| if fits && !narrow { ui.horizontal_top(columns) } else { ui.vertical(columns) })
+}
+
+/// [`fitting_row`] of a dialog `width` wide: in a window without room for that dialog, every row has
+/// each widget on a line of its own.
+#[track_caller]
+pub fn dialog_row<R>(ui: &mut egui::Ui, width: f32, row: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if dialog_fits(ui.ctx(), width) { fitting_row(ui, row) } else { ui.vertical(row) }
+}
+
+/// Show the contents of the modal `id`, scrolling what the window has no room for, so that every
+/// control can be reached. `remeasure` forgets the size the contents had last frame.
+///
+/// The scroll area is always there, so a field keeps its id, and the keyboard, when the window
+/// changes size. It scrolls only the way the contents did not fit last frame.
+pub fn dialog_scroll<R>(ui: &mut egui::Ui, id: egui::Id, remeasure: bool, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    /// What the last frame drew: the frame, the size of the contents and the size shown.
+    type Last = (u64, egui::Vec2, egui::Vec2);
+    let last_id = id.with("dialog-scroll");
+    let last = ui.data(|d| d.get_temp::<Last>(last_id));
+    let content_size = last.filter(|_| !remeasure).map_or(egui::Vec2::ZERO, |last| last.1);
+    let frame = ui.ctx().cumulative_frame_nr();
+    let room = dialog_room(ui.ctx());
+    // Contents that fit up to the window's edges are left alone: some dialogs fill a short window
+    // themselves, and keep their buttons in view.
+    let fits = room + egui::Vec2::splat(2.0 * DIALOG_GAP + 0.5);
+    let scrolls = [content_size.x > fits.x, content_size.y > fits.y];
+    let opened = remeasure || last.is_none_or(|last| last.0 + 1 < frame);
+    // How often it was drawn at this width of the window. A grid starts from the columns it had
+    // before, so what the contents measure counts from the second time.
+    let drawn_id = last_id.with("drawn");
+    let drawn = ui.data(|d| d.get_temp::<(f32, u8)>(drawn_id)).filter(|drawn| !opened && drawn.0 == room.x).map_or(0, |drawn| drawn.1);
+    let too_wide = scrolls[0] && drawn >= 2;
+    let inner_margin = ui.spacing().scroll.bar_outer_margin;
+    // The thin bar is invisible until the pointer nears it, and nothing else would say that there
+    // is more below, here or in a list or settings that scroll inside the dialog.
+    ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
+    if scrolls.contains(&true) {
+        // It sits in the card's padding, clear of the controls.
+        ui.spacing_mut().scroll.bar_outer_margin = DIALOG_BAR_MARGIN;
+    }
+    // As large as the window allows, not as the modal was last frame: the window may have grown.
+    let mut area = egui::ScrollArea::new(scrolls)
+        .id_salt("dialog-scroll")
+        .max_width(room.x)
+        .max_height(room.y)
+        .min_scrolled_width(room.x)
+        .min_scrolled_height(room.y);
+    if opened {
+        // Start at the top, not where it was left.
+        area = area.scroll_offset(egui::Vec2::ZERO);
+    }
+    let shown = area.show(ui, |ui| {
+        ui.spacing_mut().scroll.bar_outer_margin = inner_margin;
+        ui.data_mut(|d| d.insert_temp(too_wide_id(), (frame, too_wide)));
+        contents(ui)
+    });
+    // A part that is new here has the columns of what it takes the place of: count again.
+    let drawn = if ui.data_mut(|d| d.remove_temp::<()>(new_part_id())).is_some() { 0 } else { drawn };
+    let size = ui.min_rect().size();
+    // Whether to scroll follows last frame's contents, and the modal is centred on the size it had
+    // last frame: draw again until both have settled.
+    let changed = |a: egui::Vec2, b: egui::Vec2| (a - b).abs().max_elem() > 0.5;
+    let unsettled = last.is_none_or(|last| changed(shown.content_size, last.1) || changed(size, last.2));
+    if shown.content_size.x > fits.x && !too_wide || unsettled && (1..4).contains(&drawn) {
+        // Without showing this one: its parts are being measured, or are now drawn narrower.
+        ui.ctx().request_discard("a dialog is too wide");
+    } else if unsettled {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| {
+        d.insert_temp::<Last>(last_id, (frame, shown.content_size, size));
+        d.insert_temp(drawn_id, (room.x, (drawn + 1).min(4)));
+    });
+    shown.inner
+}
+
+/// Show [`modal`], outline its controls, and remember the card rect for layout checks. Contents
+/// larger than the window scroll, so every control can be reached.
 pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     show_modal_sized(ctx, id, false, content)
 }
@@ -42,36 +229,86 @@ pub fn show_modal<R>(ctx: &egui::Context, id: &str, content: impl FnOnce(&mut eg
 /// from the height it had last frame: one modal id that shows different contents would
 /// otherwise keep the height of the previous ones, since rows that fill the height offered to
 /// them take all of it (#5118). The width stays, and the contents stay visible (no hidden
-/// sizing frame), so the control channel can inspect a dialog the frame it opens.
+/// sizing frame), so the control channel can inspect a dialog the frame it opens. A window that
+/// changes width does the same, as rows that were stacked in a narrow one made the dialog taller.
 pub fn show_modal_sized<R>(ctx: &egui::Context, id: &str, remeasure: bool, content: impl FnOnce(&mut egui::Ui) -> R) -> egui::ModalResponse<R> {
     let stored = egui::Id::unique(id);
-    if remeasure && let Some(mut state) = egui::AreaState::load(ctx, stored) {
+    let (width, width_id) = (ctx.content_rect().width(), stored.with("window-width"));
+    // Twice: the first time, contents that scrolled in the old window still have all the height of
+    // the new one to fill.
+    let left = match ctx.data(|d| d.get_temp::<(f32, u8)>(width_id)) {
+        Some((last, left)) if last == width => left,
+        Some(_) => 2,
+        None => 0,
+    };
+    ctx.data_mut(|d| d.insert_temp(width_id, (width, left.saturating_sub(1))));
+    let resized = left > 0;
+    if (remeasure || resized)
+        && let Some(mut state) = egui::AreaState::load(ctx, stored)
+    {
         state.size = state.size.map(|s| egui::vec2(s.x, 0.0));
         ctx.memory_mut(|m| m.areas_mut().set_state(egui::Modal::default_area(stored).layer(), state));
         // The card is centred on the height it ends with: draw once more at that height.
-        ctx.request_repaint();
+        if resized { ctx.request_discard("a dialog's window changed width") } else { ctx.request_repaint() }
     }
     modal(ctx, id).show(ctx, |ui| {
         begin_dialog(ui);
-        let inner = content(ui);
+        let inner = dialog_scroll(ui, stored, remeasure, content);
         // The frame's stroke sits outside this content rect; the stored card is the fill.
-        let card = ui.min_rect().expand2(egui::vec2(f32::from(DIALOG_PAD_X), f32::from(DIALOG_PAD_Y)));
+        let card = ui.min_rect() + dialog_pad(ctx);
         ui.ctx().data_mut(|d| d.insert_temp(stored.with("card"), card));
         inner
     })
 }
 
+/// Say that the controls in `ui` belong to the label `label`, for controls whose own names repeat
+/// from row to row, such as swatches.
+pub fn group_labelled_by(ui: &egui::Ui, label: egui::Id) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(egui::accesskit::Role::Group);
+        node.push_labelled_by(label.accesskit_id());
+    });
+}
+
+/// A scroll area as wide as its dialog.
+pub trait DialogArea {
+    /// Show it with its bar in the card's padding, clear of the controls.
+    fn show_beside<R>(self, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R;
+}
+
+impl DialogArea for egui::ScrollArea {
+    fn show_beside<R>(self, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let margin = std::mem::replace(&mut ui.spacing_mut().scroll.bar_outer_margin, DIALOG_BAR_MARGIN);
+        let shown = self.show(ui, |ui| {
+            ui.spacing_mut().scroll.bar_outer_margin = margin;
+            contents(ui)
+        });
+        ui.spacing_mut().scroll.bar_outer_margin = margin;
+        shown.inner
+    }
+}
+
+/// `area` beside its bar, at most `height` high, and less when the window has no room for that, what is
+/// above it and a row of buttons below: the dialog would scroll as well, with 2 bars side by side.
+pub fn dialog_list<R>(ui: &mut egui::Ui, area: egui::ScrollArea, height: f32, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    /// The space above the buttons and the buttons.
+    const BELOW: f32 = 52.0;
+    let above = ui.cursor().top() - ui.min_rect().top();
+    let height = (dialog_room(ui.ctx()).y - above - BELOW).clamp(40.0, height);
+    area.max_height(height).min_scrolled_height(height).show_beside(ui, contents)
+}
+
 /// Outlined controls at a shared 30-point height, with a focus stroke and 4-point corners.
 ///
-/// Dialog fills match the theme's field colour, so radio buttons, check boxes, combo boxes
-/// and number fields need the border or they disappear into the card.
+/// Dialog fills match the theme's field colour, so combo boxes and number fields need the border
+/// or they disappear into the card.
 pub fn begin_dialog(ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_stroke = Stroke::new(1.0, t.border);
     w.inactive.weak_bg_fill = t.field;
-    // Slider rails and check-box interiors use the plain fill.
-    w.inactive.bg_fill = t.hover;
+    // Slider rails use the plain fill.
+    w.inactive.bg_fill = t.divider;
     w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         state.corner_radius = CornerRadius::same(4);
@@ -149,6 +386,16 @@ pub fn block(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::multiline(text).margin(egui::Margin::symmetric(10, 6))
 }
 
+/// An error in words: the red cross of a failure, then `text` at `size`, wrapped.
+pub fn problem(ui: &mut egui::Ui, text: impl Into<String>, size: f32) -> Response {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal_top(|ui| {
+        icons::status(ui, "circle-x", size + 3.0, t.danger);
+        ui.add(egui::Label::new(egui::RichText::new(text).font(theme::regular(size)).color(t.danger)).wrap())
+    })
+    .inner
+}
+
 /// One line that stays within `max_width`, cut on a character boundary with an ellipsis.
 /// Only the first 160 characters are measured, so a huge name cannot lay out thousands of candidates.
 pub(crate) fn fit_line(text: &str, max_width: f32, mut width_of: impl FnMut(&str) -> f32) -> String {
@@ -193,9 +440,8 @@ pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     let press = theme::Press::track(ui, &resp);
     let well = rect.shrink2(vec2(2.0, 9.0));
     if active {
-        if press.down > 0.01 {
-            ui.painter().rect_filled(well, CornerRadius::same(6), t.pressed.gamma_multiply(press.down));
-        }
+        let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
+        ui.painter().rect(well, CornerRadius::same(6), fill, press.edge(&t, Stroke::NONE), egui::StrokeKind::Inside);
     } else {
         press.wash(ui, well, 6, false);
     }
@@ -203,7 +449,7 @@ pub fn mode_tab(ui: &mut egui::Ui, label: &str, active: bool) -> Response {
     ui.painter().text(body.center(), Align2::CENTER_CENTER, label, font, if active { t.text } else { t.text_muted });
     if active {
         let r = Rect::from_min_max(rect.left_bottom() + vec2(10.0, -2.0), rect.right_bottom() - vec2(10.0, 0.0));
-        ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, t.accent);
+        ui.painter().rect_filled(r, CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, t.mark);
     }
     theme::hand(resp)
 }
@@ -231,16 +477,15 @@ pub fn pill_button_marked(ui: &mut egui::Ui, label: &str, primary: bool, marked:
     let w = label_galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(vec2(w + 26.0, 28.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    let press = theme::Press::track(ui, &resp);
-    let (fill, stroke) = if primary {
-        (press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)), Stroke::NONE)
-    } else {
-        (press.fill(t.card, t.hover, t.pressed), Stroke::new(1.0, t.border))
-    };
+    let mut press = theme::Press::track(ui, &resp);
+    // A marked pill has the ring below instead.
+    press.focus &= !marked;
+    let (fill, stroke) =
+        if primary { press.accent(&t) } else { (press.fill(t.card, t.hover, t.pressed), press.edge(&t, Stroke::new(1.0, t.border))) };
     ui.painter().rect(rect, CornerRadius::same(14), fill, stroke, egui::StrokeKind::Inside);
     if marked {
         resp.request_focus();
-        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(16), Stroke::new(2.0, t.accent_text), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(16), Stroke::new(2.0, t.mark), egui::StrokeKind::Outside);
     }
     let body = rect.translate(press.offset());
     ui.painter().galley(body.center() - label_galley.size() / 2.0, label_galley, text_color);
@@ -275,8 +520,7 @@ pub fn search_box(ui: &mut egui::Ui, placeholder: &str, width: f32) -> Response 
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), placeholder));
     let press = theme::Press::track(ui, &resp);
     let fill = press.fill(t.field, t.hover, t.pressed);
-    let edge = t.border.lerp_to_gamma(t.text_muted, press.hover * 0.35);
-    ui.painter().rect(rect, CornerRadius::same(16), fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(16), fill, press.edge(&t, Stroke::new(1.0, t.border)), egui::StrokeKind::Inside);
     icons::paint(ui, Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(16.0, 16.0)), "search", 15.0, t.text_muted);
     let shortcut = crate::commands::command_shortcut_label(ui.ctx(), "view.palette");
     let shortcut = ui.painter().layout_no_wrap(shortcut, theme::regular(11.5), t.text_faint);
@@ -353,34 +597,31 @@ pub fn typing_into(field: &Response) -> bool {
 }
 
 /// The box of a checkbox or the circle of a radio button. egui draws it with the widgets' visuals
-/// and has no style of its own for it, so it is set in a scope around the widget, keeping what
-/// the caller set (dialogs and the search panel already outline theirs):
-/// - an outline, darker on hover;
-/// - on the light theme, the plain fill (`Tokens::hover`), as dialogs have: the field colour is
-///   the panels' white, so the box would vanish;
+/// and has no style of its own for it, so it is set for this widget alone, keeping what the
+/// caller set (dialogs and the search panel already outline theirs), and never in a ui of its
+/// own, whose first widget can't wrap to a new line in a row that wraps:
+/// - an outline, darker on hover, round the plain field colour;
 /// - for a checkbox, a corner radius small enough to keep the box square.
 fn toggle<'a>(widget: impl egui::Widget + 'a, radius: Option<u8>) -> impl egui::Widget + 'a {
     move |ui: &mut egui::Ui| {
-        ui.scope(|ui| {
-            let t = Tokens::get(ui.ctx());
-            let w = &mut ui.visuals_mut().widgets;
-            if let Some(radius) = radius {
-                for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                    v.corner_radius = CornerRadius::same(radius);
-                }
+        let callers = ui.style().clone();
+        let t = Tokens::get(ui.ctx());
+        let w = &mut ui.visuals_mut().widgets;
+        if let Some(radius) = radius {
+            for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                v.corner_radius = CornerRadius::same(radius);
             }
-            if !t.dark() && w.inactive.bg_fill == t.field {
-                w.inactive.bg_fill = t.hover;
-            }
-            if w.inactive.bg_stroke.is_empty() {
-                w.inactive.bg_stroke = Stroke::new(1.0, t.border);
-            }
-            if w.hovered.bg_stroke.is_empty() {
-                w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
-            }
-            ui.add(widget)
-        })
-        .inner
+        }
+        w.inactive.bg_fill = t.field;
+        if w.inactive.bg_stroke.is_empty() {
+            w.inactive.bg_stroke = Stroke::new(1.0, t.border);
+        }
+        if w.hovered.bg_stroke.is_empty() {
+            w.hovered.bg_stroke = Stroke::new(1.0, t.text_muted);
+        }
+        let response = ui.add(widget);
+        ui.set_style(callers);
+        response
     }
 }
 
@@ -627,8 +868,12 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
     let Some(p) = &app.progress_notice else { return false };
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
-    // The same inverted card as the toast.
-    let (fill, text) = if t.dark() { (theme::PLATINUM, Color32::BLACK) } else { (Color32::BLACK, theme::PLATINUM) };
+    // The same inverted card as the toast, with a bar and a rail that read on it.
+    let (fill, text, bar, rail) = if t.dark() {
+        (theme::PLATINUM, Color32::BLACK, theme::DARK_GOLD, Color32::BLACK)
+    } else {
+        (Color32::BLACK, theme::PLATINUM, theme::BRIGHT_GOLD, theme::SLATE)
+    };
     let fraction = if p.fraction.is_finite() { p.fraction.clamp(0.0, 1.0) } else { 0.0 };
     let animated = crate::motion::animated(ctx);
     let shown = ctx.animate_value_with_time(egui::Id::unique("progress-notice-bar"), fraction, if animated { 0.3 } else { 0.0 });
@@ -645,7 +890,7 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&p.label).color(text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(egui::RichText::new(format!("{:.0}%", shown * 100.0)).font(theme::medium(12.0)).color(text.gamma_multiply(0.7)));
+                        ui.label(egui::RichText::new(format!("{:.0}%", shown * 100.0)).font(theme::medium(12.0)).color(text));
                     });
                 });
                 ui.add_space(6.0);
@@ -657,20 +902,16 @@ pub fn progress_notice(app: &PdfCraftApp, ctx: &egui::Context) -> bool {
                     info
                 });
                 let painter = ui.painter();
-                painter.rect_filled(track, CornerRadius::same(3), text.gamma_multiply(0.18));
+                painter.rect_filled(track, CornerRadius::same(3), rail);
                 let done = Rect::from_min_size(track.min, vec2(track.width() * shown, track.height()));
                 if done.width() > 0.5 {
-                    painter.rect_filled(done, CornerRadius::same(3), t.accent);
-                    // A soft light sweeping along the filled part says the job is alive between
-                    // updates.
+                    painter.rect_filled(done, CornerRadius::same(3), bar);
+                    // A light sweeping along the filled part says the job is alive between updates.
                     if animated {
-                        let band = 48.0;
+                        let band = 16.0;
                         let x = done.left() - band + ((now * 160.0) % f64::from(done.width() + band)) as f32;
-                        let clip = painter.with_clip_rect(done);
-                        for (i, a) in [0.10_f32, 0.22, 0.10].into_iter().enumerate() {
-                            let r = Rect::from_min_size(egui::pos2(x + i as f32 * band / 3.0, done.top()), vec2(band / 3.0, done.height()));
-                            clip.rect_filled(r, CornerRadius::ZERO, Color32::WHITE.gamma_multiply(a));
-                        }
+                        let light = Rect::from_min_size(egui::pos2(x, done.top()), vec2(band, done.height()));
+                        painter.with_clip_rect(done).rect_filled(light, CornerRadius::ZERO, Color32::BLACK);
                     }
                 }
                 if p.cancellable {
@@ -723,9 +964,7 @@ pub fn split_pill(ui: &mut egui::Ui, icon: &str, label: &str, more: &str) -> (Re
     let arrow_press = theme::Press::track(ui, &arrow);
     for (r, press, corners) in [(main_rect, main_press, left), (more_rect, arrow_press, right)] {
         let fill = press.fill(Color32::TRANSPARENT, t.hover, t.pressed);
-        if fill.a() > 0 {
-            ui.painter().rect_filled(r.shrink(1.2), corners, fill);
-        }
+        ui.painter().rect(r, corners, fill, press.edge(&t, Stroke::NONE), egui::StrokeKind::Inside);
     }
     let body = rect.translate(main_press.offset());
     let more_body = more_rect.translate(arrow_press.offset());
@@ -745,13 +984,10 @@ pub fn icon_pill(ui: &mut egui::Ui, icon: &str, label: &str, primary: bool) -> R
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let press = theme::Press::track(ui, &resp);
     let (fill, stroke, text) = if primary {
-        (
-            press.fill(t.accent, t.accent.lerp_to_gamma(theme::PLATINUM, 0.14), t.accent.lerp_to_gamma(Color32::BLACK, 0.22)),
-            Stroke::NONE,
-            theme::PLATINUM,
-        )
+        let (fill, line) = press.accent(&t);
+        (fill, line, theme::PLATINUM)
     } else {
-        (press.fill(t.card, t.hover, t.pressed), Stroke::new(1.0, t.border), t.text)
+        (press.fill(t.card, t.hover, t.pressed), press.edge(&t, Stroke::new(1.0, t.border)), t.text)
     };
     ui.painter().rect(rect, CornerRadius::same(15), fill, stroke, egui::StrokeKind::Inside);
     let body = rect.translate(press.offset());
@@ -764,6 +1000,69 @@ pub fn icon_pill(ui: &mut egui::Ui, icon: &str, label: &str, primary: bool) -> R
 mod tests {
     use super::*;
     use egui::Pos2;
+
+    /// Draw the dialog `id` at 480 by 520 until its bar has faded in. Returns whether it asked to be
+    /// drawn again after the first frame, its card and its bar, if it scrolls.
+    fn draw_dialog(ctx: &egui::Context, id: &str, contents: impl Fn(&mut egui::Ui)) -> (bool, Rect, Option<Rect>) {
+        let (mut again, mut card, mut bar) = (false, Rect::NOTHING, None);
+        for frame in 0..30 {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 520.0)));
+            let output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| {
+                card = show_modal(ui.ctx(), id, &contents).response.rect;
+            });
+            if frame == 0 {
+                again = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero();
+            }
+            bar = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(bar) if bar.fill.a() > 0 && bar.rect.size().min_elem() < 10.0 && bar.rect.size().max_elem() > 100.0 => {
+                    Some(bar.rect)
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+        }
+        (again, card, bar)
+    }
+
+    #[test]
+    fn a_dialog_scrolls_only_what_the_window_has_no_room_for() {
+        let ctx = egui::Context::default();
+        let sized = |x, y| move |ui: &mut egui::Ui| drop(ui.allocate_exact_size(vec2(x, y), Sense::hover()));
+        // The window less the padding, 20 at each side and 16 above and below, and half a point.
+        let (_, card, bar) = draw_dialog(&ctx, "fits", sized(440.5, 488.5));
+        assert_eq!(bar, None);
+        assert_eq!(card.size(), vec2(482.5, 522.5), "the padding and a border of 1 point are around the contents");
+        assert!(draw_dialog(&ctx, "wide", sized(441.0, 10.0)).2.is_some());
+
+        let (_, card, bar) = draw_dialog(&ctx, "tall", sized(200.0, 600.0));
+        let bar = bar.expect("a bar that shows");
+        assert!(bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "the bar is in the padding: {bar:?} in {card:?}");
+        assert!(!draw_dialog(&ctx, "tall", sized(200.0, 600.0)).0, "nothing changed");
+        // As much of it shows as before, and only the next frame knows that all of it now fits.
+        let (again, _, bar) = draw_dialog(&ctx, "tall", sized(200.0, 480.0));
+        assert!(bar.is_none() && again);
+    }
+
+    /// The settings of Print and the list of keyboard shortcuts scroll inside their dialog, which
+    /// itself fits: their bar shows too, as more is below.
+    #[test]
+    fn what_scrolls_inside_a_dialog_shows_that_there_is_more() {
+        let list = |height| {
+            move |ui: &mut egui::Ui| {
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.allocate_exact_size(vec2(200.0, height), Sense::hover()));
+            }
+        };
+        let ctx = egui::Context::default();
+        assert!(draw_dialog(&ctx, "more below", list(300.0)).2.is_some());
+        assert_eq!(draw_dialog(&ctx, "all of it", list(150.0)).2, None);
+
+        // A list as wide as its dialog has its bar in the padding.
+        let (_, card, bar) = draw_dialog(&ctx, "a list", |ui| {
+            dialog_list(ui, egui::ScrollArea::vertical(), 460.0, |ui| ui.allocate_exact_size(vec2(200.0, 900.0), Sense::hover()));
+        });
+        let bar = bar.expect("a bar that shows");
+        assert!(bar.left() >= card.right() - 20.0 && bar.right() <= card.right(), "{bar:?} in {card:?}");
+    }
 
     #[test]
     fn search_placeholder_never_overlaps_the_shortcut() {
@@ -796,6 +1095,43 @@ mod tests {
             }
         }
         crate::i18n::set_current(previous);
+    }
+
+    /// The progress card inverts the theme, as the toast does, so the accent wouldn't show on it.
+    #[test]
+    fn the_progress_card_reads_in_both_themes() {
+        for kind in [theme::ThemeKind::Light, theme::ThemeKind::Dark] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, kind);
+            let mut app = PdfCraftApp::new();
+            app.progress_notice = Some(ProgressNotice { label: "Optimising".into(), fraction: 0.5, cancellable: true });
+            // The first frame only sizes the card, and the next ones fade it in.
+            let frame = |time: f64| {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+                ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), ..Default::default() }, |ui| {
+                    progress_notice(&app, ui.ctx());
+                })
+            };
+            for n in 0..20 {
+                frame(f64::from(n) * 0.1).drop_without_applying_deltas();
+            }
+            let output = frame(2.0);
+            let fills: Vec<Color32> =
+                output.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect();
+            let inks: Vec<Color32> = output
+                .shapes
+                .iter()
+                .filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.job.sections[0].format.color) } else { None })
+                .collect();
+            output.drop_without_applying_deltas();
+            let [card, rail, bar, ..] = fills[..] else { panic!("{kind:?}: {fills:?}") };
+            assert_eq!(card, Tokens::for_kind(kind).text, "{kind:?}: the card inverts the theme");
+            assert!(theme::contrast(rail, card) >= 3.0, "{kind:?}: {rail:?} on {card:?}");
+            assert!(theme::contrast(bar, rail) >= 3.0, "{kind:?}: {bar:?} on {rail:?}");
+            assert!(theme::contrast(bar, card) >= 3.0, "{kind:?}: {bar:?} on {card:?}");
+            assert_eq!(inks.len(), 3, "the job, its percentage and Cancel");
+            assert!(inks.iter().all(|c| theme::contrast(*c, card) >= 4.5), "{kind:?}: {inks:?} on {card:?}");
+        }
     }
 
     /// View ▸ Page display mixes radio buttons and checkboxes. With the theme's 6 px widget radius
@@ -833,9 +1169,9 @@ mod tests {
             let radius = r.nw.max(r.ne).max(r.sw).max(r.se);
             assert!(f32::from(radius) <= side / 4.0, "{kind:?}: a {side} px box with corner radius {radius} looks like a radio button");
             for (what, fill, edge) in [("checkbox", boxes[0].fill, boxes[0].stroke), ("radio button", circles[0].fill, circles[0].stroke)] {
-                assert!(fill != t.panel && fill != t.card, "{kind:?}: an unselected {what} is filled like the panel behind it");
+                assert_eq!(fill, t.field, "{kind:?}: an unselected {what} is empty, not greyed out");
                 assert!(
-                    edge.width >= 1.0 && edge.color != t.panel && edge.color != t.card,
+                    edge.width >= 1.0 && theme::contrast(edge.color, t.panel) >= 3.0,
                     "{kind:?}: an unselected {what} needs an outline, got {edge:?}"
                 );
             }
@@ -1037,7 +1373,17 @@ mod tests {
         let mut text = String::new();
         let mut height = 0.0;
         ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))), ..Default::default() }, |ui| {
+            let t = Tokens::get(ui.ctx());
             begin_dialog(ui);
+            let v = ui.visuals();
+            let w = &v.widgets;
+            assert_eq!(w.inactive.bg_stroke, Stroke::new(1.0, t.border));
+            assert_eq!(w.inactive.weak_bg_fill, t.field);
+            assert_eq!(w.inactive.bg_fill, t.divider);
+            assert_eq!(w.hovered.bg_stroke, Stroke::new(1.0, t.text_muted));
+            assert_eq!(w.inactive.corner_radius, CornerRadius::same(4));
+            assert_eq!(v.selection.stroke, Stroke::new(1.5, t.accent_text));
+            assert_eq!(ui.spacing().interact_size.y, FIELD_MIN_HEIGHT);
             height = ui.add(line(&mut text)).rect.height();
         })
         .drop_without_applying_deltas();

@@ -65,7 +65,7 @@ mod ui;
 use audit::audit;
 use check::{check, check_one};
 use commands::{combine, edit, extract, info, render, split, text};
-use options::{OptionSpec, flag, validate_options};
+use options::{OptionSpec, flag_for, validate_options};
 #[cfg(feature = "mcp")]
 use run::mcp;
 use run::{automation, print_output, run, tools};
@@ -84,10 +84,10 @@ pdfcraft-cli edit   <in.pdf> --out out.pdf [--rotate 1,3:90] [--delete 2,4] [--m
 pdfcraft-cli combine <a.pdf> <b.pdf> … --out combined.pdf
 pdfcraft-cli extract <in.pdf> --pages 1,3,5-8 --out out.pdf    (pages and ranges, in the order given)
 pdfcraft-cli split   <in.pdf> (--every N | --before 3,7) [--out-dir DIR]
-pdfcraft-cli check  <files or dirs…> [--timeout 20] [--dpi 36] [--json out.json]
+pdfcraft-cli check  <files or dirs…> [--timeout 20] [--dpi 36] [--json out.json] [--fail-on-error]
 pdfcraft-cli audit  <file.pdf> [--password PW]            report redaction risks (fails on covered text, unapplied marks or unreferenced text)
                    [--before ORIGINAL.pdf [--before-password PW]]  also count the original's, and print 'leaks: N before -> M after'
-                   [--report json] [--forbid TEXT ...]    content-free JSON report with SHA-256 hashes; --forbid fails if TEXT remains anywhere
+                   [--report json] [--forbid TEXT ...]    content-free JSON report with SHA-256 hashes; --forbid checks page text and document objects (fails closed on earlier revisions or undecodable streams; compressed containers are not unpacked)
 pdfcraft-cli batch <files or dirs...> --steps convert,ocr,optimize --out-dir DIR
                       [--recursive] [--root DIR] [--stop-on-error]
                       [--ppi 150] [--quality 60] [--dpi 300] [--language en] [--ocr-all-pages]

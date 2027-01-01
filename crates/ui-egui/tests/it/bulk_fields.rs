@@ -84,15 +84,15 @@ fn shared_properties_preserve_mixed_values_and_undo_the_whole_change() {
     h.get_by_label("Shared Field Properties");
     h.get_by_label("2 fields selected");
     assert!(h.state().bulk_field_props.as_ref().unwrap().required.mixed);
-    h.get_by_label("Required").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Required").click();
     h.run_steps(4);
     h.state_mut().bulk_field_props.as_mut().unwrap().required.value = true;
     h.get_by_label("Appearance").click();
     h.run_steps(4);
     // Below the fold of the dialog's scroll area with the roomier rows (#487).
-    h.get_by_label("Line Thickness:").scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Line Thickness:").scroll_to_me();
     h.run_steps(4);
-    h.get_by_label("Line Thickness:").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Line Thickness:").click();
     h.run_steps(4);
     assert!(h.state().bulk_field_props.as_ref().unwrap().width.apply, "thickness click enables the property");
     h.state_mut().bulk_field_props.as_mut().unwrap().width.value = 4.0;
@@ -137,6 +137,18 @@ fn visiting_shared_property_tabs_without_changes_does_not_dirty_the_document() {
     assert_eq!(bytes(&h), before);
     assert!(!doc(&h).dirty);
     assert!(doc(&h).can_undo().is_none());
+}
+
+/// Both colour rows offer 'No color' and the same swatches: the group around them says which is which.
+#[test]
+fn shared_colour_rows_say_which_colour_they_set() {
+    let mut h = harness();
+    select(&mut h, &["alpha", "beta"]);
+    h.get_by_label("Appearance").click();
+    h.run_steps(4);
+    for row in ["Border Color:", "Fill Color:"] {
+        h.get_by_role_and_label(egui::accesskit::Role::Group, row);
+    }
 }
 
 #[test]

@@ -37,12 +37,7 @@ pub(crate) fn refuse_undrawable_thai(free_text: bool, text: &str) -> Result<(), 
     }
 }
 
-/// Format a number for content streams and DA strings.
-pub(crate) fn n(v: f64) -> String {
-    let s = format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v });
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
-}
+pub(crate) use pdfcraft_fonts::content_number as n;
 
 // ── edits ───────────────────────────────────────────────────────────────────────────────────
 

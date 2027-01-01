@@ -49,6 +49,25 @@ fn cli_form_fill_batch_writes_a_pdf_per_row_and_fails_when_a_row_does() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("Cy"), "the flattened value is page text");
 }
 
+/// A password may be any text, `--root` too, and the real `--root` still confines the run.
+#[test]
+fn cli_form_fill_batch_takes_a_password_that_reads_as_the_root_option() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let dir = sandbox.path().join("root");
+    std::fs::create_dir(&dir).unwrap();
+    form(&dir);
+    std::fs::write(dir.join("rows.csv"), "Name\nAda\n").unwrap();
+    let fill = |out_dir: &str| {
+        cli(&dir, &["form-fill-batch", "form.pdf", "--password", "--root", "--root", ".", "--data", "rows.csv", "--out-dir", out_dir])
+    };
+    let out = fill("out");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(dir.join("out/form-1.pdf").exists());
+    let outside = fill("../outside");
+    assert!(!outside.status.success(), "{}", String::from_utf8_lossy(&outside.stdout));
+    assert!(!sandbox.path().join("outside").exists());
+}
+
 /// The tool through `run --script`, as an agent's script calls it.
 #[test]
 fn run_script_fills_a_form_per_row() {

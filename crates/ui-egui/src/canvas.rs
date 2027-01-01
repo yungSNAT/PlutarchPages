@@ -1681,7 +1681,8 @@ fn paint_page_surface(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFra
                 let now = ui.input(|inp| inp.time);
                 let since = *view.waiting_since.entry(i).or_insert(now);
                 let msg = if now - since > 6.0 { "Still rendering — this page is unusually complex…" } else { "Rendering…" };
-                painter.text(r.center(), Align2::CENTER_CENTER, tl!(msg), theme::regular(12.0), t.text_faint);
+                // On the paper, whatever the theme.
+                painter.text(r.center(), Align2::CENTER_CENTER, tl!(msg), theme::regular(12.0), theme::ink_on(paper));
             }
         }
         if tiled && r.intersects(visible) {
@@ -1830,7 +1831,7 @@ fn draw_page(ui: &mut egui::Ui, view: &mut DocView, frame: &mut PageFrame<'_>, i
         view.move_background.paint(painter, &xf, i, info, &view.content, pointer);
     }
     if view.show_page_gaps {
-        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(0.5, t.border.gamma_multiply(0.8)), egui::StrokeKind::Outside);
+        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(0.5, t.border), egui::StrokeKind::Outside);
     }
 
     let slot = PageSlot { i, r, xf };
@@ -2325,11 +2326,24 @@ fn draw_pages(
 }
 
 /// A zoom the fit mode changed keeps the page at the top of the view in place, or, just after a
-/// find step, the match in the middle of the view (`avail` is the view's size).
-fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old_zoom: f32) {
+/// find step, the match in the middle of the view (`avail` is the view's size). Whilst a script
+/// works or asks (`scripted`), a new zoom or height keeps the current page current: the script is
+/// dropped with its page, which a resize must not change.
+fn anchor_zoom_change(view: &mut DocView, avail: Vec2, old: (f32, f32), scripted: bool) {
     let avail_width = avail.x;
-    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (view.zoom - old_zoom).abs() > 1e-4 {
+    let (old_zoom, old_height) = old;
+    let zoomed = (view.zoom - old_zoom).abs() > 1e-4;
+    if view.shown && view.zoom_anchor.is_none() && view.goto.is_none() && view.goto_point.is_none() && (zoomed || scripted && avail.y != old_height) {
         let prev_viewport = view.viewport_screen;
+        if scripted && let Some((page, r)) = view.screen_rects.iter().find(|(p, _)| *p == view.current) {
+            // The page's point nearest the middle of the view goes to the middle, or the nearest to it
+            // that shows the page whole or fills the view with it: either keeps the page current,
+            // whatever shows above, below or beside it.
+            let f = (r.clamp(prev_viewport.center()) - r.min) / r.size().max(Vec2::splat(1.0));
+            let half = (avail.y / 2.0 / (r.height() * view.zoom / old_zoom)).min(0.5);
+            view.zoom_anchor = Some((*page, f.x, f.y.clamp(half, 1.0 - half), avail / 2.0));
+            return;
+        }
         let top_y = prev_viewport.min.y;
         let anchor = view
             .screen_rects
@@ -3344,6 +3358,16 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let keys = app.page_keys;
     let organize_zoom = app.organize_zoom;
     let invert_middle = app.invert_middle_drag;
+    #[cfg(not(target_arch = "wasm32"))]
+    let scripted = app.script_pending.as_ref().is_some_and(|p| {
+        // The halves of a comparison move together, and a script's half leads only once it asks.
+        let (id, key) = (app.views[index].id, app.views[index].view_key());
+        let on_screen = |id| app.views_on_screen().iter().any(|&i| app.views[i].id == id);
+        let compared = app.compare.as_ref().is_some_and(|c| c.side_by_side && [c.old, c.new].contains(&id) && on_screen(c.old) && on_screen(c.new));
+        p.asks_from(key) || !compared && p.started_from(key)
+    });
+    #[cfg(target_arch = "wasm32")]
+    let scripted = false;
     let view = &mut app.views[index];
     if view.organize {
         // One remembered grid size for every document, kept in the settings.
@@ -3354,11 +3378,11 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     }
 
     let avail = ui.available_rect_before_wrap();
+    let old = (view.zoom, view.viewport_h);
     view.viewport_w = avail.width();
     view.viewport_h = avail.height();
-    let old_zoom = view.zoom;
     view.fit_zoom(info);
-    anchor_zoom_change(view, avail.size(), old_zoom);
+    anchor_zoom_change(view, avail.size(), old, scripted);
 
     // Pinch / ctrl+scroll zoom, anchored on the current page.
     let zoom_delta = crate::motion::zoom_delta(ui.ctx());

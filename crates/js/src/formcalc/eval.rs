@@ -1,8 +1,8 @@
 use super::ast::{Expr, Stmt};
 use super::value::{Val, is_numeric_text};
 use super::{
-    CALLS_TOO_DEEP, Flow, Func, HashMap, HashSet, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, Message, MessageButtons, MessageIcon, R, Rc,
-    TOO_DEEP, XfaEffect, child_named, clip, descendants_named, instances, reset_names, resolve_som,
+    CALLS_TOO_DEEP, Flow, Func, HashMap, Interp, LIST_TOO_LONG, LOOPED_TOO_MUCH, MAX_LIST, MAX_SOM_VISITS, Message, MessageButtons, MessageIcon, R,
+    RAN_TOO_LONG, Rc, TOO_DEEP, XfaEffect, child_named, clip, instances, reset_names, resolve_som, resolve_som_within,
 };
 
 impl Interp<'_> {
@@ -40,11 +40,7 @@ impl Interp<'_> {
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
-                let mut out = Vec::new();
-                let mut seen = HashSet::new();
-                for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
-                }
+                let out = self.descend(self.nodes_list(&b), name)?;
                 match out.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),
@@ -126,11 +122,11 @@ impl Interp<'_> {
                 Ok(Val::Num(v))
             }
             _ => {
-                let ord = match (&a, &b) {
+                let ord = match (self.scalar(&a), self.scalar(&b)) {
                     (Val::Null, Val::Null) => Some(std::cmp::Ordering::Equal),
                     (Val::Null, _) | (_, Val::Null) => None,
                     (Val::Str(s), Val::Str(t)) => Some(s.cmp(t)),
-                    _ => self.to_num(&a).partial_cmp(&self.to_num(&b)),
+                    (x, y) => self.to_num(x).partial_cmp(&self.to_num(y)),
                 };
                 let r = match (op, ord) {
                     ("==", Some(o)) => o.is_eq(),
@@ -206,6 +202,12 @@ impl Interp<'_> {
         Ok(self.to_num(&v))
     }
 
+    /// Numeric argument with null kept distinct from zero.
+    pub(super) fn arg_num_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<f64>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_num(&v)) })
+    }
+
     /// `moveInstance`'s 2 places, as JavaScript reads them: `None` unless there are exactly 2 and
     /// each is a number or numeric text at least 0, where `to_num` would read null or other text
     /// as 0.
@@ -226,21 +228,28 @@ impl Interp<'_> {
         Ok(self.to_str(&v))
     }
 
-    /// Every value the arguments hold, lists flattened, nulls left out.
-    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
-        self.arg_values_keeping(args, false)
+    /// String argument with null kept distinct from a literal empty string.
+    pub(super) fn arg_str_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<String>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_str(&v)) })
     }
 
-    /// [`Self::arg_values`]; `objects` keeps form objects (fields, subforms) as themselves, so
-    /// `Count(row[*])` counts rows rather than filled-in values.
-    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool) -> R<Vec<Val>> {
+    /// Every value the arguments hold, lists flattened, nulls left out.
+    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
+        self.arg_values_keeping(args, false, false)
+    }
+
+    /// [`Self::arg_values`]; `objects` keeps form objects themselves (for `Count`), and `nulls`
+    /// preserves missing values and their positions (for `NPV`).
+    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool, nulls: bool) -> R<Vec<Val>> {
         let mut out = Vec::new();
         for a in args {
             let v = self.eval(a)?;
             let v = if objects { v } else { self.take(v)? };
             match v {
-                Val::List(items) => out.extend(items.into_iter().filter(|x| !matches!(x, Val::Null))),
-                Val::Null => {}
+                Val::List(items) if nulls && items.is_empty() => out.push(Val::Null),
+                Val::List(items) => out.extend(items.into_iter().filter(|x| nulls || !matches!(x, Val::Null))),
+                Val::Null if !nulls => {}
                 other => out.push(other),
             }
             if out.len() > MAX_LIST {
@@ -325,8 +334,7 @@ impl Interp<'_> {
             Val::Xfa => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
-                    let found = resolve_som(self.h, self.h.current, &s);
-                    Ok(self.set_val(found, m == "resolvenodes"))
+                    self.resolve(self.h.current, &s, m == "resolvenodes")
                 }
                 "recalculate" => {
                     self.h.push(XfaEffect::Recalculate);
@@ -341,8 +349,7 @@ impl Interp<'_> {
             Val::Node(i) => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
                     let s = self.arg_str(args, 0)?;
-                    let found = resolve_som(self.h, i, &s);
-                    Ok(self.set_val(found, m == "resolvenodes"))
+                    self.resolve(i, &s, m == "resolvenodes")
                 }
                 "recalculate" => {
                     self.h.push(XfaEffect::Recalculate);
@@ -382,6 +389,17 @@ impl Interp<'_> {
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),
         }
+    }
+
+    /// `resolveNodes` (`all`) or `resolveNode` from `from`. Like [`Self::descend`], a search that
+    /// needs more visits than [`MAX_SOM_VISITS`] is an error, never a short list.
+    fn resolve(&self, from: usize, expr: &str, all: bool) -> R<Val> {
+        let mut remaining = MAX_SOM_VISITS + 1;
+        let found = resolve_som_within(self.h, from, expr, &mut remaining);
+        if remaining == 0 {
+            return Err(RAN_TOO_LONG.into());
+        }
+        Ok(self.set_val(found, all))
     }
 
     fn set_val(&self, found: Vec<usize>, many: bool) -> Val {
@@ -605,7 +623,7 @@ impl Interp<'_> {
                 Ok((Flow::Next, None))
             }
             Stmt::Foreach { var, list, body } => {
-                let items = self.arg_values_keeping(list, true)?;
+                let items = self.arg_values_keeping(list, true, false)?;
                 self.declare(var, Val::Null);
                 for it in items {
                     self.iterate()?;

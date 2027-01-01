@@ -9,6 +9,7 @@ use pdfcraft_engine::DocId;
 use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrPage, OcrSettings, OutputMode};
 
 use crate::theme::{self, Tokens};
+use crate::widgets::DialogArea as _;
 use crate::{PdfCraftApp, widgets};
 
 /// Which pages to read.
@@ -23,13 +24,19 @@ impl OcrPages {
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, from: &mut usize, to: &mut usize, pages: usize) {
         widgets::radio_value(ui, self, Self::All, tl!("All pages"));
         widgets::radio_value(ui, self, Self::Current, tl!("Current page"));
-        ui.horizontal(|ui| {
+        let mut range = |ui: &mut egui::Ui| {
             let start = widgets::radio_value(ui, self, Self::Range, tl!("From"));
             let enabled = *self == Self::Range;
             ui.add_enabled(enabled, egui::DragValue::new(from).range(1..=pages)).labelled_by(start.id);
             let end = ui.label(tl!("to"));
             ui.add_enabled(enabled, egui::DragValue::new(to).range(1..=pages)).labelled_by(end.id);
-        });
+        };
+        // A row that wraps takes the widgets themselves: a row of their own inside it never wraps.
+        if ui.layout().main_wrap {
+            range(ui);
+        } else {
+            ui.horizontal(range);
+        }
     }
 }
 
@@ -94,6 +101,16 @@ impl Default for OcrDraft {
 }
 
 impl OcrDraft {
+    /// Only an explicit all-pages request may send the engine an empty list.
+    pub(super) fn selected_pages(&self, current: usize) -> Option<Vec<usize>> {
+        match self.pages {
+            OcrPages::All => Some(Vec::new()),
+            OcrPages::Current => Some(vec![current]),
+            OcrPages::Range if self.from == 0 || self.from > self.to => None,
+            OcrPages::Range => Some((self.from - 1..self.to).collect()),
+        }
+    }
+
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
         OcrSettings {
@@ -266,7 +283,7 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
     ui.add_space(8.0);
     let group = |ui: &mut egui::Ui, title: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
         ui.label(egui::RichText::new(tl!(title)).font(theme::semibold(13.0)));
-        egui::Frame::new().fill(t.hover).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+        t.note_frame(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
         });
@@ -282,10 +299,10 @@ pub(crate) fn body(ui: &mut egui::Ui, app: &mut PdfCraftApp, t: &Tokens) -> (boo
         // instead of growing frame by frame, as Preferences does.
         .min_scrolled_height(max)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
+        .show_beside(ui, |ui| {
             group(ui, "Pages", &mut |ui| d.pages.controls(ui, &mut d.from, &mut d.to, pages));
             group(ui, "Settings", &mut |ui| {
-                egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                widgets::fitting_grid(ui, (), egui::Grid::new("ocr-settings").num_columns(2).spacing([12.0, 8.0]), |ui| {
                     let label = ui.label(tl!("Document language"));
                     let name = LANGUAGES.iter().find(|l| l.0 == d.language).map_or("English", |l| l.1);
                     let combo = craft_ui::ComboBox::from_id_salt("ocr-language").selected_text(tl!(name)).width(220.0).show_ui(ui, |ui| {
@@ -457,18 +474,35 @@ impl PdfCraftApp {
             self.notify(why);
             return;
         }
+        if self.ocr_draft.output_mode == OutputMode::EditableText && self.show_unfinished_review(id) {
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         if self.web_models_missing(self.ocr_draft.engine) {
             return;
         }
         let d = &self.ocr_draft;
-        let pages: Vec<usize> = match d.pages {
-            OcrPages::All => Vec::new(),
-            OcrPages::Current => vec![self.views[vi].current],
-            OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
+        let Some(pages) = d.selected_pages(self.views[vi].current) else {
+            self.notify_tr("No pages selected");
+            return;
         };
         let settings = d.settings();
         self.start_ocr_pages(id, &pages, settings, false);
+    }
+
+    /// Bring a review that is neither accepted nor rejected forward: the words read for `id` would
+    /// replace it, and its corrections with it. False when there is none.
+    fn show_unfinished_review(&mut self, id: DocId) -> bool {
+        if !self.ocr_verify.has_reading() {
+            return false;
+        }
+        self.ocr_verify.open = true;
+        self.notify_tr(if self.ocr_verify.holds_reading_of(id) {
+            "Review the recognition, then Accept to write the editable document"
+        } else {
+            "Accept or reject the OCR review of the other document before running OCR here"
+        });
+        true
     }
 
     /// Edit on a scanned page: like Acrobat's "Converting scanned page to Editable Text and
@@ -576,6 +610,10 @@ impl PdfCraftApp {
             None
         };
         let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        if job.pages.is_empty() {
+            self.notify_tr("No pages selected");
+            return;
+        }
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
         let progress = Arc::new(Mutex::new(OcrProgress { total: job.pages.len(), ..Default::default() }));
@@ -966,6 +1004,10 @@ impl PdfCraftApp {
         // invisible layer here. It opens in the OCR Verify screen, whose Accept produces the
         // editable document (a NEW file) the choice promises.
         if editable && !automatic {
+            // The OCR screen may have read something of its own whilst this ran.
+            if self.show_unfinished_review(doc) {
+                return;
+            }
             self.ocr_verify.load(doc, guard, found);
             self.ocr_verify.open = true;
             self.notify_tr("Review the recognition, then Accept to write the editable document");
@@ -1615,13 +1657,22 @@ mod tests {
         };
         let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
         let guard = app.session.ocr_guard(id).unwrap();
-        let progress = Arc::new(Mutex::new(OcrProgress { total: 1, done: 1, result: Some(Ok(vec![page])), cancel: false }));
+        let run = || {
+            let progress = Arc::new(Mutex::new(OcrProgress { total: 1, done: 1, result: Some(Ok(vec![page.clone()])), cancel: false }));
+            Some(OcrRun { doc: id, progress, guard: guard.clone(), automatic: None, editable: true })
+        };
         app.ocr_draft.output_mode = pdfcraft_engine::ocr::OutputMode::EditableText;
-        app.ocr_run = Some(OcrRun { doc: id, progress, guard, automatic: None, editable: true });
+        app.ocr_run = run();
         app.poll_ocr();
         assert!(app.ocr_run.is_none(), "the run is over");
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
+        // Words read whilst that review is open do not replace its corrections.
+        assert!(app.ocr_verify.correct((0, 0), "corrected"));
+        app.ocr_run = run();
+        app.poll_ocr();
+        assert!(app.ocr_run.is_none());
+        assert_eq!(app.ocr_verify.text_of((0, 0)), Some("corrected"));
     }
 }

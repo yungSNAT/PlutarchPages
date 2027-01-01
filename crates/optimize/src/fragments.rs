@@ -21,14 +21,11 @@
 use pdfcraft_content::{Matrix, Op, parse, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ImageBudget, ObjRef, Object, Stream};
 
-use crate::images::{components, content_bytes, decodable, page_resources, pixels, resample};
+use crate::images::{MAX_PIXELS, components, content_bytes, decodable, page_resources, pixels, resample};
 use crate::{OptimizeError, Report, Stage};
 
 /// Fewest stacked images treated as fragments of one picture.
 pub const MIN_FRAGMENTS: usize = 4;
-
-/// Most pixels a merged image may have (memory).
-const MAX_PIXELS: u64 = 80_000_000;
 
 /// Content operators a page's search for runs may read per content operator of the page, and at
 /// least. A run that is not one picture is searched again from each of its groups, so without a

@@ -208,7 +208,7 @@ fn mouse_click_on_a_date_fields_calendar_keeps_it_open() {
     let (heading, picked) = next_month(&h);
     let p = field(&h, "due").center();
     mouse_click(&mut h, p);
-    let next = h.get_by_label("›").rect().center();
+    let next = h.get_by_label("Next month").rect().center();
     mouse_click(&mut h, next);
     assert_eq!(focus(&h).as_deref(), Some("due"), "a click on the calendar's next month leaves the field open");
     h.get_by_label(&heading);
@@ -224,7 +224,7 @@ fn touch_tap_on_a_date_fields_calendar_keeps_it_open() {
     let (heading, picked) = next_month(&h);
     let p = field(&h, "due").center();
     touch_tap(&mut h, p);
-    let next = h.get_by_label("›").rect().center();
+    let next = h.get_by_label("Next month").rect().center();
     touch_tap(&mut h, next);
     assert_eq!(focus(&h).as_deref(), Some("due"), "a tap on the calendar's next month leaves the field open, as a click does");
     h.get_by_label(&heading);

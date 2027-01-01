@@ -45,3 +45,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Office 文件使用 LibreOffice（26.2.5 或更高版本），HTML 和网页使用 Chrome 或 Edge，每次都在全新的私有配置文件中运行。本地 HTML 在关闭脚本和网络的情况下打开。PlutarchPages 不会对这些程序进行沙盒隔离：请只转换您信任的文件。
 	Web address (http or https)	网址（http 或 https）
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	页面会在已安装的 Chrome 或 Edge 的全新私有窗口中打开并打印为 PDF。请只打开您信任的页面：公共页面仍可能重定向到或加载您自己网络上的地址。
+	All releases are listed at {page}.	所有版本列在 {page}。
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	已应用 {n} 个密文标记。多处使用的图像或表单共有 {shared} 处已按所有位置的标记进行密文处理。保存以从文件中删除内容。
+	Check for updates when PlutarchPages starts	启动 PlutarchPages 时检查更新
+	Installing update…	正在安装更新…
+	Line ending at the end	终点的线条端点
+	Line ending at the start	起点的线条端点
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	PlutarchPages 的检查未发现 {level} 方面的问题。这不是验证工具的结果。
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	PlutarchPages 的检查现在未发现 {level} 方面的问题。这不是验证工具的结果。保存以保留更改。
+	Restart to Update	重新启动以更新
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	由于文档超出导出限制，第 {pages} 页的文本或图像已被略去。
+	The update could not be installed: {reason}	无法安装更新：{reason}
+	{app} updated to {version}.	{app} 已更新到 {version}。
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} 使用启动器中选择的版本，因此不会自行更新。
+@plural	then {n} more action|then {n} more actions	然后还有 {n} 个动作
+@plural	{n} match|{n} matches	{n} 个匹配项
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	另有 {n} 条来自表单脚本的消息已被略去。
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} 个粘贴的书签指向此文档最后一页之后，因此没有目标位置。

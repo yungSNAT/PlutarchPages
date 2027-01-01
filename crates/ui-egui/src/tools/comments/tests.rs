@@ -394,6 +394,7 @@ fn other_colour_opens_the_picker_inside_the_quick_bar_fill_popup() {
     use egui_kittest::kittest::Queryable;
     let prefs = CommentPrefs::default();
     let fill_label = if prefs.style(CommentTool::Rectangle).fill.is_some() { "Fill colour" } else { "Fill colour: none" };
+    let outline = prefs.style(CommentTool::Rectangle).color;
     let mut h = egui_kittest::Harness::new_ui_state(
         |ui, prefs: &mut CommentPrefs| {
             let _ = quick_bar_controls(ui, CommentTool::Rectangle, prefs);
@@ -410,7 +411,33 @@ fn other_colour_opens_the_picker_inside_the_quick_bar_fill_popup() {
     h.get_by_label("Apply").click();
     h.run();
     assert!(h.query_by_label("No fill").is_none(), "applying a colour closes the popup");
-    assert!(h.state().style(CommentTool::Rectangle).fill.is_some());
+    let style = h.state().style(CommentTool::Rectangle);
+    assert!(style.fill.is_some());
+    assert_eq!(style.color, outline, "the fill's picker leaves the outline alone");
+}
+
+#[test]
+fn other_colour_opens_the_picker_inside_the_border_colour_popup() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = egui_kittest::Harness::new_ui_state(
+        |ui, picked: &mut Option<Option<Rgb>>| {
+            if let Some(choice) = border_colour_button(ui, Some([0.2, 0.4, 0.6]), [0.0; 3]) {
+                *picked = Some(choice);
+            }
+        },
+        None,
+    );
+    h.ctx.set_fonts(theme::font_definitions());
+    h.run();
+    h.get_by_label("Border colour").click();
+    h.run();
+    h.get_by_label("Other colour…").click();
+    h.run();
+    assert!(h.query_by_label("Apply").is_some(), "the popup stays open with the picker showing");
+    h.get_by_label("Apply").click();
+    h.run();
+    assert!(h.query_by_label("Same as text").is_none(), "applying a colour closes the popup");
+    assert!(matches!(h.state(), Some(Some(_))), "the picked colour reaches the border");
 }
 
 #[test]
@@ -907,4 +934,15 @@ fn insert_text_icon_is_distinct_from_edit_text_and_matches_its_command() {
     assert_ne!(insert, edit, "adjacent tools need distinct icons");
     assert_eq!(insert, command, "the annotation toolbar and command use the same icon");
     assert!(crate::widgets::icons::exists(insert));
+}
+
+#[test]
+fn status_badges_use_palette_colours_for_each_review_state() {
+    let t = theme::Tokens::for_kind(theme::ThemeKind::Light);
+    assert_eq!(super::menu::status_badge(&t, "Accepted"), Some(("thumbs-up", "Accepted", theme::RHODESIAN_GREEN, theme::PLATINUM)));
+    assert_eq!(super::menu::status_badge(&t, "Rejected"), Some(("thumbs-down", "Rejected", Color32::BLACK, theme::RED)));
+    assert_eq!(super::menu::status_badge(&t, "Cancelled"), Some(("circle-x", "Cancelled", Color32::TRANSPARENT, t.text_muted)));
+    assert_eq!(super::menu::status_badge(&t, "Completed"), Some(("check", "Completed", theme::RHODESIAN_GREEN, theme::PLATINUM)));
+    assert_eq!(super::menu::status_badge(&t, "None"), Some(("minus", "None", Color32::TRANSPARENT, t.text_muted)));
+    assert_eq!(super::menu::status_badge(&t, "Unknown"), None);
 }

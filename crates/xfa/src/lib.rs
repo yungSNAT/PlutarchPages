@@ -120,6 +120,9 @@ pub enum XfaError {
     Malformed(String),
     #[error("{0}")]
     TooLarge(String),
+    /// A form with password fields can't be written without what was typed in them.
+    #[error("typed passwords could not be removed from the form's XFA data: {0}")]
+    Passwords(String),
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
 }

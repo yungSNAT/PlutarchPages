@@ -1,6 +1,6 @@
 use super::options::{
-    COMBINE_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, flag, needs_value, positional,
-    validate_options,
+    COMBINE_OPTIONS, EXTRACT_OPTIONS, INFO_OPTIONS, RENDER_OPTIONS, SPLIT_OPTIONS, TEXT_OPTIONS, can_be_path_value, flag_for, needs_value,
+    positional, validate_options,
 };
 use super::{Arc, CliError, ImageFormat, PageRenderer, Path, PathBuf, RenderConfig, RenderRequest, RequestKind, Write, inspect, stdout_line};
 
@@ -26,7 +26,7 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
     validate_options("info", args, INFO_OPTIONS)?;
     let path = *positional(args, INFO_OPTIONS).first().ok_or("info: missing file")?;
     let bytes = read(path)?;
-    let password = flag(args, "--password");
+    let password = flag_for(args, INFO_OPTIONS, "--password");
     // The document as the app opens it: the notes about damage repaired while opening, which the
     // app shows in Document Properties, and for a dynamic XFA form the laid-out pages and fields.
     // Inspection runs none of the document's scripts: an XFA form's initialize and calculate
@@ -93,6 +93,21 @@ pub(crate) fn info(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Refuse encrypted files whose permissions cannot be established or forbid copying before handing
+/// bytes to the renderer (fail closed, #568, #603, #1645).
+fn check_copy_permission(command: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>, deny_msg: &str) -> Result<(), CliError> {
+    match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
+        Ok(doc) if doc.permissions().is_some_and(|p| !p.copy()) => Err(deny_msg.into()),
+        Ok(_) => Ok(()),
+        Err(pdfcraft_cos::CosError::NeedsPassword) => Err(format!("{command}: this document needs a password; pass --password <password>").into()),
+        Err(pdfcraft_cos::CosError::WrongPassword) => Err(format!("{command}: the password is wrong").into()),
+        Err(e) if matches!(e, pdfcraft_cos::CosError::Security(_)) || bytes.windows(8).any(|w| w == b"/Encrypt") => {
+            Err(format!("{command}: can't check this encrypted document's permissions ({e})").into())
+        }
+        Err(_) => Ok(()),
+    }
+}
+
 pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
     validate_options("text", args, TEXT_OPTIONS)?;
     let path = *positional(args, TEXT_OPTIONS).first().ok_or("text: missing file")?;
@@ -112,18 +127,14 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
             options.next();
         }
     }
-    let password = flag(args, "--password");
+    let password = flag_for(args, TEXT_OPTIONS, "--password");
     let mut bytes = read(path)?;
-    // An encrypted file whose permissions can't be established is refused rather than handed to
-    // the renderer, which authenticates on its own (fail closed, #568, #603).
-    match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
-        Err(pdfcraft_cos::CosError::NeedsPassword) => return Err("text: this document needs a password; pass --password <password>".into()),
-        Err(pdfcraft_cos::CosError::WrongPassword) => return Err("text: the password is wrong".into()),
-        Err(e) if matches!(e, pdfcraft_cos::CosError::Security(_)) || bytes.windows(8).any(|w| w == b"/Encrypt") => {
-            return Err(format!("text: can't check this encrypted document's permissions ({e})").into());
-        }
-        _ => {}
-    }
+    check_copy_permission(
+        "text",
+        &bytes,
+        password,
+        "text: the document's permissions don't allow copying its text; pass the owner password with --password to extract it",
+    )?;
     // The renderer takes only the user password of R2–R4 files; `Session::open` takes either.
     // Worked out from the file as read: `bytes` may become the session's display copy below.
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
@@ -319,13 +330,24 @@ fn write_pdf(out: &Path, bytes: &[u8]) -> Result<(), CliError> {
     write_atomically(out, bytes, StagingName::SuffixThenTag).map_err(|e| format!("{}: {e}", out.display()).into())
 }
 
+/// Write a report or a screenshot to `out`: through a staging file, as [`write_pdf`] does, when that
+/// is a regular file or doesn't exist yet. Anything else at the name (`/dev/stdout`, `/dev/null`, a
+/// named pipe, a shell's `>(...)`, a symbolic link) is written through, never replaced by a file.
+pub(crate) fn write_report(out: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use pdfcraft_platform::staging::{StagingName, write_atomically};
+    if std::fs::symlink_metadata(out).is_ok_and(|m| !m.is_file()) {
+        return std::fs::write(out, bytes);
+    }
+    write_atomically(out, bytes, StagingName::SuffixThenTag)
+}
+
 fn file_stem(path: &str) -> String {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
 pub(crate) fn combine(args: &[String]) -> Result<(), CliError> {
     validate_options("combine", args, COMBINE_OPTIONS)?;
-    let out = flag(args, "--out").ok_or("combine: missing --out")?;
+    let out = flag_for(args, COMBINE_OPTIONS, "--out").ok_or("combine: missing --out")?;
     let inputs = positional(args, COMBINE_OPTIONS);
     if inputs.len() < 2 {
         return Err("combine: give at least two input files".into());
@@ -338,10 +360,10 @@ pub(crate) fn combine(args: &[String]) -> Result<(), CliError> {
 pub(crate) fn extract(args: &[String]) -> Result<(), CliError> {
     validate_options("extract", args, EXTRACT_OPTIONS)?;
     let path = *positional(args, EXTRACT_OPTIONS).first().ok_or("extract: missing file")?;
-    let out = flag(args, "--out").ok_or("extract: missing --out")?;
-    let pages = page_list(flag(args, "--pages").ok_or("extract: missing --pages")?)?;
+    let out = flag_for(args, EXTRACT_OPTIONS, "--out").ok_or("extract: missing --out")?;
+    let pages = page_list(flag_for(args, EXTRACT_OPTIONS, "--pages").ok_or("extract: missing --pages")?)?;
     let mut session = pdfcraft_engine::Session::new();
-    let id = session.open(path, None, read(path)?, flag(args, "--password")).map_err(|e| e.to_string())?;
+    let id = session.open(path, None, read(path)?, flag_for(args, EXTRACT_OPTIONS, "--password")).map_err(|e| e.to_string())?;
     let bytes = session.extract(id, &pages).map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &bytes)
 }
@@ -350,7 +372,7 @@ pub(crate) fn split(args: &[String]) -> Result<(), CliError> {
     validate_options("split", args, SPLIT_OPTIONS)?;
     use pdfcraft_engine::SplitBy;
     let path = *positional(args, SPLIT_OPTIONS).first().ok_or("split: missing file")?;
-    let by = match (flag(args, "--every"), flag(args, "--before")) {
+    let by = match (flag_for(args, SPLIT_OPTIONS, "--every"), flag_for(args, SPLIT_OPTIONS, "--before")) {
         (Some(n), None) => {
             // A count the splitter cannot hold is refused here, before the file is opened,
             // rather than silently clamped to 1 further down.
@@ -364,9 +386,9 @@ pub(crate) fn split(args: &[String]) -> Result<(), CliError> {
         (None, Some(list)) => SplitBy::Before(page_list(list)?),
         _ => return Err("split: give either --every N or --before PAGES".into()),
     };
-    let dir = PathBuf::from(flag(args, "--out-dir").unwrap_or("."));
+    let dir = PathBuf::from(flag_for(args, SPLIT_OPTIONS, "--out-dir").unwrap_or("."));
     let mut session = pdfcraft_engine::Session::new();
-    let id = session.open(path, None, read(path)?, flag(args, "--password")).map_err(|e| e.to_string())?;
+    let id = session.open(path, None, read(path)?, flag_for(args, SPLIT_OPTIONS, "--password")).map_err(|e| e.to_string())?;
     let stem = file_stem(path);
     let parts = session.split(id, &by).map_err(|e| e.to_string())?;
     // An output folder that does not exist yet is created (#249); one that can't be is reported
@@ -395,11 +417,15 @@ pub(crate) fn parse_dpi(value: &str) -> Result<f32, String> {
 pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
     validate_options("render", args, RENDER_OPTIONS)?;
     let path = *positional(args, RENDER_OPTIONS).first().ok_or("render: missing file")?;
-    let page: usize =
-        flag(args, "--page").unwrap_or("1").parse().ok().filter(|page| *page > 0).ok_or("bad --page: expected a positive page number")?;
+    let page: usize = flag_for(args, RENDER_OPTIONS, "--page")
+        .unwrap_or("1")
+        .parse()
+        .ok()
+        .filter(|page| *page > 0)
+        .ok_or("bad --page: expected a positive page number")?;
     let page_index = page - 1;
-    let dpi = parse_dpi(flag(args, "--dpi").unwrap_or("96"))?;
-    let out = flag(args, "--out").ok_or("render: missing --out (.png, .jpg, .tif or .pam)")?;
+    let dpi = parse_dpi(flag_for(args, RENDER_OPTIONS, "--dpi").unwrap_or("96"))?;
+    let out = flag_for(args, RENDER_OPTIONS, "--out").ok_or("render: missing --out (.png, .jpg, .tif or .pam)")?;
     // The file is what its name says (#248): a `.png` used to get a netpbm PAM stream.
     let format = match Path::new(out).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => Some(ImageFormat::Png),
@@ -412,7 +438,13 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
     // of named-layer signatures (here with no trusted certificates); the CLI must agree with it
     // (and with independent viewers), while keeping the file it reads intact.
     let bytes = read(path)?;
-    let password = flag(args, "--password");
+    let password = flag_for(args, RENDER_OPTIONS, "--password");
+    check_copy_permission(
+        "render",
+        &bytes,
+        password,
+        "render: the document's permissions don't allow copying its pages as images; pass the owner password with --password to render it",
+    )?;
     // The renderer takes only the user password of R2–R4 files; `Session::open` and the display
     // copy take either.
     let render_password = pdfcraft_engine::render_password_for(bytes.clone(), password);
@@ -476,4 +508,62 @@ pub(crate) fn render(args: &[String]) -> Result<(), CliError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_permission_tests {
+    use super::check_copy_permission;
+    use std::sync::Arc;
+
+    #[test]
+    fn check_copy_permission_fails_closed_across_encryption_and_permission_states() {
+        let deny = "render: copying denied";
+        let plain = pdfcraft_engine::Session::new().create_from_text("t", "hi").unwrap();
+        assert!(check_copy_permission("render", &plain, None, deny).is_ok());
+
+        // Plain non-encrypted malformed bytes pass through to the downstream parser/renderer error.
+        assert!(check_copy_permission("render", &Arc::new(b"not a pdf".to_vec()), None, deny).is_ok());
+
+        // Malformed file containing raw /Encrypt fails closed via the /Encrypt marker check.
+        let raw_encrypt = Arc::new(b"%PDF-1.4\n/Encrypt".to_vec());
+        let err = check_copy_permission("render", &raw_encrypt, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: can't check this encrypted document's permissions"), "{err}");
+        let err = check_copy_permission("text", &raw_encrypt, None, "text: copying denied").unwrap_err();
+        assert!(err.to_string().contains("text: can't check this encrypted document's permissions"), "{err}");
+
+        // Valid trailer using hex-escaped /#45ncrypt triggers CosError::Security without literal "/Encrypt".
+        let hex_encrypt = Arc::new(
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+              2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n\
+              3 0 obj\n<< /Filter /UnknownHandler /V 9 >>\nendobj\n\
+              trailer\n<< /Root 1 0 R /#45ncrypt 3 0 R >>\n%%EOF\n"
+                .to_vec(),
+        );
+        let err = check_copy_permission("render", &hex_encrypt, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: can't check this encrypted document's permissions"), "{err}");
+
+        // Encrypted copy-restricted PDF: missing password, wrong password, user password and owner password.
+        let mut doc = pdfcraft_cos::Document::open(plain).unwrap();
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "openme",
+            owner_password: "boss",
+            permissions: 0,
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        let protected = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+
+        let err = check_copy_permission("render", &protected, None, deny).unwrap_err();
+        assert!(err.to_string().contains("render: this document needs a password"), "{err}");
+
+        let err = check_copy_permission("render", &protected, Some("wrong"), deny).unwrap_err();
+        assert!(err.to_string().contains("render: the password is wrong"), "{err}");
+
+        let err = check_copy_permission("render", &protected, Some("openme"), deny).unwrap_err();
+        assert_eq!(err.to_string(), deny);
+
+        assert!(check_copy_permission("render", &protected, Some("boss"), deny).is_ok());
+    }
 }

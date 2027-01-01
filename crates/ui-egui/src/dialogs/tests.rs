@@ -5,6 +5,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
+use crate::pageboxes::Range;
 use crate::{Dialog, PdfCraftApp};
 use pdfcraft_engine::{Edit, PageOrientation, PageParity};
 
@@ -102,5 +103,45 @@ fn preferences_scroll_preserves_disabled_animation() {
         let settled = h.get_by_label("Scroll target").rect().top();
         assert!((before - settled).abs() > 50.0, "the target must scroll: {before} -> {settled}");
         assert_eq!((early - settled).abs() > 1.0, animated, "animated: {animated}, early: {early}, settled: {settled}");
+    }
+}
+
+/// The page choice that 4 dialogs share: choosing From, or editing either end, picks a run of pages.
+#[test]
+fn a_run_of_pages_follows_its_boxes_in_every_dialog_that_asks() {
+    type Chosen = fn(&PdfCraftApp) -> Range;
+    let dialogs: [(&str, Chosen); 4] = [
+        ("page.boxes", |app| app.boxes_draft.range),
+        ("prepress.marks", |app| app.printer_marks_draft.range),
+        ("prepress.convert_colors", |app| app.convert_colours_draft.range),
+        ("prepress.hairlines", |app| app.hairlines_draft.range),
+    ];
+    for (command, chosen) in dialogs {
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 900.0)).build_eframe(|_| {
+            let mut app = PdfCraftApp::new();
+            app.set_option("language", "en").unwrap();
+            let bytes = app.session.create_blank(200.0, 300.0, 6).unwrap();
+            app.open_bytes("pages.pdf", None, bytes.to_vec()).unwrap();
+            app
+        });
+        h.run_steps(2);
+        assert!(h.state_mut().execute(command));
+        h.run_steps(4);
+        let radio = |h: &mut Harness<'_, PdfCraftApp>, label: &str, want: Range| {
+            h.get_by_role_and_label(Role::RadioButton, label).click();
+            h.run_steps(3);
+            assert_eq!(chosen(h.state()), want, "{command}: {label}");
+        };
+        let edit = |h: &mut Harness<'_, PdfCraftApp>, label: &str, page: f64, want: Range| {
+            h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(page);
+            h.run_steps(3);
+            assert_eq!(chosen(h.state()), want, "{command}: {label} {page}");
+        };
+        radio(&mut h, "From", Range::Pages(1, 6));
+        edit(&mut h, "From", 5.0, Range::Pages(5, 6));
+        edit(&mut h, "to", 2.0, Range::Pages(2, 5));
+        radio(&mut h, "Current page (1)", Range::Current);
+        edit(&mut h, "to", 3.0, Range::Pages(1, 3));
+        radio(&mut h, "All", Range::All);
     }
 }

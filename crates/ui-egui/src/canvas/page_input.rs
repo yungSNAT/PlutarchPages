@@ -13,7 +13,7 @@ use crate::page_cursor::{Layer, Subject};
 use crate::page_keys::PageKeys;
 use crate::page_pointer::PagePointer;
 use crate::page_router::{Owner, PagePress, top};
-use crate::theme::{self, Tokens};
+use crate::theme;
 use crate::{QuickTool, comments, icons};
 
 /// What the page's tools did with the pointer this frame.
@@ -1118,11 +1118,12 @@ pub(super) fn page_overlays(ui: &mut egui::Ui, view: &mut DocView, frame: &mut P
         if !sr.is_finite() {
             continue;
         }
-        // Pages stay white, so the light theme's status colours in either theme.
-        let (icon, color) = crate::sign_ui::signature_status_style(&Tokens::for_kind(theme::ThemeKind::Light), badge.status);
+        let (icon, color) = crate::sign_ui::signature_status_style(badge.status);
+        // Platinum outer halo keeps the green valid border readable over black paper too.
+        painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(3.0, theme::PLATINUM), egui::StrokeKind::Outside);
         painter.rect_stroke(sr, CornerRadius::same(2), Stroke::new(1.5, color), egui::StrokeKind::Outside);
         if let Some(mark) = verdict_mark_rect(sr, r, mark_anchor(&xf, info, i, badge.rect)) {
-            icons::paint(ui, mark, icon, mark.width() * MARK_ICON_SHARE, color);
+            icons::paint_status(ui, mark, icon, mark.width() * MARK_ICON_SHARE, color);
         }
         // The whole widget answers the pointer, so a field too small for a mark still says its
         // verdict; only where it is on the page, though. Overlapping widgets paint in order, so

@@ -36,7 +36,6 @@
 	Convert Office files, HTML files and web pages with installed programs	Convertir les fichiers Office, les fichiers HTML et les pages web avec les programmes installés
 	Converted to grayscale: {ops} colours, {images} images, {forms} forms; {left} left as they were	Converti en niveaux de gris : {ops} couleurs, {images} images, {forms} formulaires ; {left} laissés tels quels
 	Create PDF from web page	Créer un PDF à partir d’une page web
-	Discard external cross-references	Supprimer les renvois externes
 	Discard form submission, import and reset actions	Supprimer les actions d’envoi, d’importation et de réinitialisation de formulaire
 	External converters	Convertisseurs externes
 	External converters are off. Turn them on in Preferences to use your installed Chrome or Edge.	Les convertisseurs externes sont désactivés. Activez-les dans les Préférences pour utiliser votre Chrome ou Edge installé.
@@ -45,3 +44,20 @@
 	Uses LibreOffice (26.2.5 or later) for Office files and Chrome or Edge for HTML and web pages, each in a fresh private profile. Local HTML opens with scripts and network off. These programs are not sandboxed by PlutarchPages: convert only files you trust.	Utilise LibreOffice (26.2.5 ou plus récent) pour les fichiers Office, et Chrome ou Edge pour le HTML et les pages web, chacun dans un nouveau profil privé. Le HTML local s’ouvre sans scripts ni réseau. PlutarchPages n’isole pas ces programmes : ne convertissez que des fichiers de confiance.
 	Web address (http or https)	Adresse web (http ou https)
 	The page opens in a fresh, private window of your installed Chrome or Edge and is printed to PDF. Open only pages you trust: a public page can still redirect to or load addresses on your own network.	La page s’ouvre dans une nouvelle fenêtre privée de votre Chrome ou Edge installé et est imprimée en PDF. N’ouvrez que des pages de confiance : une page publique peut tout de même rediriger vers des adresses de votre propre réseau ou les charger.
+	All releases are listed at {page}.	Toutes les versions sont listées à la page {page}.
+	Applied {n} redaction marks. {shared} appearances of images or forms used in more than one place were redacted with the marks from all of them. Save to remove the content from the file.	{n} marques de biffure appliquées. {shared} occurrences d'images ou de formulaires utilisés à plusieurs endroits ont été biffées avec les marques de tous ces endroits. Enregistrez pour supprimer le contenu du fichier.
+	Check for updates when PlutarchPages starts	Rechercher les mises à jour au démarrage de PlutarchPages
+	Installing update…	Installation de la mise à jour…
+	Line ending at the end	Extrémité de ligne à la fin
+	Line ending at the start	Extrémité de ligne au début
+	PlutarchPages' checks found no problems for {level}. This is not a validator result.	Les vérifications de PlutarchPages n'ont trouvé aucun problème pour {level}. Ce n'est pas le résultat d'un validateur.
+	PlutarchPages' checks now find no problems for {level}. This is not a validator result. Save to keep the changes.	Les vérifications de PlutarchPages ne trouvent plus aucun problème pour {level}. Ce n'est pas le résultat d'un validateur. Enregistrez pour conserver les modifications.
+	Restart to Update	Redémarrer pour mettre à jour
+	Text or images were left out on pages {pages} because the document exceeds the export limits.	Du texte ou des images ont été omis aux pages {pages}, car le document dépasse les limites d'exportation.
+	The update could not be installed: {reason}	Impossible d'installer la mise à jour : {reason}
+	{app} updated to {version}.	{app} a été mis à jour vers la version {version}.
+	{app} {version} follows the version chosen in the launcher, so it does not update itself.	{app} {version} suit la version choisie dans le launcher et ne se met donc pas à jour lui-même.
+@plural	then {n} more action|then {n} more actions	puis {n} autre action|puis {n} autres actions
+@plural	{n} match|{n} matches	{n} correspondance|{n} correspondances
+@plural	{n} more message from the form's scripts was left out.|{n} more messages from the form's scripts were left out.	{n} autre message des scripts du formulaire a été omis.|{n} autres messages des scripts du formulaire ont été omis.
+@plural	{n} pasted bookmark points past the last page of this document and has no destination.|{n} pasted bookmarks point past the last page of this document and have no destination.	{n} signet collé pointe au-delà de la dernière page de ce document et n'a pas de destination.|{n} signets collés pointent au-delà de la dernière page de ce document et n'ont pas de destination.

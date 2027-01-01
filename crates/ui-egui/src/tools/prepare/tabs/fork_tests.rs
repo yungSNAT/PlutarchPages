@@ -109,7 +109,7 @@ fn a_range_starts_at_0_to_100_and_each_end_can_be_left_open() {
     h.run_steps(2);
     assert_eq!(h.state().validate, Validate::Range { min: Some(0.0), max: Some(100.0) });
 
-    h.get_by_label("From:").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "From:").click();
     h.run_steps(2);
     assert_eq!(h.state().validate, Validate::Range { min: None, max: Some(100.0) });
 

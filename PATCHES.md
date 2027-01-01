@@ -171,15 +171,22 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
   `cfg(not(unix))` block, so Clippy's `needless_bool` (from Rust 1.100) passes on Windows. Upstream's
   copy, from #977, fails the Windows gate on it. Take upstream's version at the next merge only if
   it has fixed this; otherwise keep this one.
-- Mermaid colour scheme: `crates/ui-egui/src/theme.rs` holds every interface colour, and
-  `chrome_literals_stay_in_the_theme` fails when a merge brings a colour literal back. The catalogue
-  hues in `crates/engine/src/catalog.rs`, the app icon and `UPDATE_APP`'s accent follow it. The test
-  only sees hexadecimal literals: decimal ones such as `from_rgb(230, 126, 34)` on chrome need
-  searching by hand when upstream moves or adds a control. `cargo xtask fork-check` flags a line with
+- Mermaid colour scheme: `crates/ui-egui/src/theme.rs` holds every interface colour, each an exact
+  palette colour in both themes (`every_token_is_a_palette_colour`). `Press` never blends 2 colours:
+  it adds a line under the pointer, a ring for the keyboard and a bar on what is selected, and
+  `icons::status` draws a verdict on a ground of its own. Upstream's `lerp_to_gamma` washes and
+  `gamma_multiply` lines go to those at a merge. `chrome_literals_stay_in_the_theme` and
+  `interface_colours_are_never_blended` fail when a merge brings a colour literal or a blend back. The
+  catalogue hues in `crates/engine/src/catalog.rs`, the app icon and `UPDATE_APP`'s accent follow the
+  scheme. The tests see hexadecimal literals and `from_gray`: other decimal ones such as
+  `from_rgb(230, 126, 34)` on chrome need searching by hand when upstream moves or adds a control. `cargo xtask fork-check` flags a line with
   a named colour, such as `Color32::WHITE`, that `xtask/baselines/named-colours.txt` doesn't list; a
   line it lists can still move onto chrome, so look at the controls upstream moves. Text over a page
-  sits on `ON_PAGE_LABEL` (St Patrick's blue) chips, not the lavender selection colour, so
-  `crates/ui-egui/tests/it/prepare.rs` expects that fill on a selected name tag; keep it at a merge.
+  sits on `ON_PAGE_LABEL` (NHS blue) chips, so `crates/ui-egui/tests/it/prepare.rs` expects that fill
+  on a selected name tag; keep it at a merge.
+  The Windows PDF file icon and the macOS installer picture keep to the palette too: 2 tests in
+  `xtask/src/icons.rs` check their SVGs (including the linked `pdfcraft.svg`), the icon's ICO
+  entries and flat areas, and the installer TIFF's indexed tags and 8-colour `ColorMap`.
 - Brand: no ArtCraft name or logos (`AGENTS.md` section 1.2). Upstream merges add them back, in new
   files too. `cargo xtask fork-check` finds the name in paths, app code, packaging, `.github/` and
   the xtask; trademark-licensed assets still need a search.
@@ -320,6 +327,9 @@ Upstream's tests for these were changed to assert the fork's behaviour. Keep the
 - `windows-it-nextest.yml` is this fork's own: on demand, and on a pull request that changes it, it
   runs ui-egui's `it` tests 6 times under nextest on a GPU-less `windows-latest`, so a test that
   crashes its process fails by name.
+- `pr-mutation.yml` is this fork's own: on a pull request that changes Rust code, it runs
+  cargo-mutants on the changed lines of each changed workspace package, one job per package, and
+  never saves a Rust cache.
 - SonarCloud: `.sonarcloud.properties` excludes `vendor/` for the automatic analysis, and 7 hash lines
   carry `NOSONAR` for rust:S4790: 6 MD5 lines in `vendor/craft-pdf/src/crypt.rs` and the RIPEMD-160 line in
   `crates/sign/src/keys.rs`. A merge that changes those lines drops the marker, so add it back.

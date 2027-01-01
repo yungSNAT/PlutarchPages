@@ -109,7 +109,7 @@ fn heading(ui: &mut egui::Ui, t: &Tokens, key: SortKey, sort: Option<(SortKey, b
     if being_dragged || response.is_pointer_button_down_on() {
         ui.painter().rect_filled(rect, CornerRadius::same(4), t.pressed);
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(4), t.hover);
+        ui.painter().rect(rect, CornerRadius::same(4), t.hover, Stroke::new(1.0, t.text_muted), egui::StrokeKind::Inside);
     }
     let colour = if arrow.is_some() { t.text } else { t.text_muted };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), theme::medium(12.5), colour);
@@ -233,10 +233,12 @@ fn table_body(ui: &mut egui::Ui, context: TableBody<'_>) {
                             // The range field and how many pages it takes.
                             SortKey::Pages => {
                                 crate::widgets::begin_dialog(ui);
-                                let edit = ui.add_enabled(
-                                    f.problem.is_none(),
-                                    crate::widgets::line(&mut f.range).frame(egui::Frame::NONE).hint_text(tl!("All pages")).desired_width(88.0),
-                                );
+                                let edit = ui
+                                    .add_enabled(
+                                        f.problem.is_none(),
+                                        crate::widgets::line(&mut f.range).frame(egui::Frame::NONE).hint_text(tl!("All pages")).desired_width(88.0),
+                                    )
+                                    .accessible_name(format!("{}: {}", f.name, tl!("Pages")));
                                 // A visible field on plain and striped rows alike; red when the range is wrong.
                                 let border = if check.is_err() { Stroke::new(1.5, ERROR) } else { Stroke::new(1.0, t.border) };
                                 ui.painter().rect_stroke(edit.rect, CornerRadius::same(4), border, egui::StrokeKind::Inside);
@@ -258,7 +260,7 @@ fn table_body(ui: &mut egui::Ui, context: TableBody<'_>) {
                                     (Ok(k), _) => crate::i18n::fmt(tl!("{k} of {n}"), &[("k", &k.to_string()), ("n", &f.pages.to_string())]),
                                     (Err(_), _) => crate::i18n::fmt(tl!("? of {n}"), &[("n", &f.pages.to_string())]),
                                 };
-                                ui.label(egui::RichText::new(count).small().color(if check.is_err() { t.danger } else { t.text_faint }));
+                                ui.label(egui::RichText::new(count).small().color(if check.is_err() { t.danger } else { t.text_muted }));
                             }
                             SortKey::Size => {
                                 ui.label(egui::RichText::new(crate::panels::human_size(f.bytes.len())).color(t.text_muted));
@@ -300,7 +302,7 @@ fn table_body(ui: &mut egui::Ui, context: TableBody<'_>) {
                                     (None, None) => return,
                                 };
                                 let all = errors.iter().chain(&warnings).cloned().collect::<Vec<_>>().join("\n");
-                                ui.add(icons::image(icon, 15.0, colour));
+                                icons::status(ui, icon, 16.0, colour);
                                 if f.lock.is_some() {
                                     let link = ui.add(egui::Link::new(egui::RichText::new(tl!("Unlock…")).color(t.accent_text))).on_hover_text(
                                         match f.lock {

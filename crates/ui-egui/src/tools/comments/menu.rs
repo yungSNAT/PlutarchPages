@@ -241,10 +241,10 @@ fn rgb_of(c: Color32) -> Rgb {
 fn swatch(ui: &mut egui::Ui, c: Rgb, on: bool, tooltip: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
-    ui.painter().circle_filled(r.center(), 9.0, color32(c));
-    ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, Color32::from_black_alpha(40)));
+    let t = theme::Tokens::get(ui.ctx());
+    ui.painter().circle(r.center(), 9.0, color32(c), Stroke::new(1.0, t.border));
     if on || resp.hovered() {
-        ui.painter().circle_stroke(r.center(), 11.0, Stroke::new(1.5, theme::Tokens::get(ui.ctx()).accent_text));
+        ui.painter().circle_stroke(r.center(), 11.0, Stroke::new(1.5, t.accent_text));
     }
     resp.on_hover_text(tooltip)
 }
@@ -253,7 +253,7 @@ fn swatch(ui: &mut egui::Ui, c: Rgb, on: bool, tooltip: &str) -> egui::Response 
 fn other_colour_swatch(ui: &mut egui::Ui, open: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
     let ink = ui.visuals().widgets.inactive.fg_stroke.color;
-    ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, ink.gamma_multiply(0.6)));
+    ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, ink));
     let c = r.center();
     for d in [vec2(4.5, 0.0), vec2(0.0, 4.5)] {
         ui.painter().line_segment([c - d, c + d], Stroke::new(1.5, ink));
@@ -344,7 +344,7 @@ pub fn fill_picker(ui: &mut egui::Ui, current: Option<Rgb>) -> Option<Option<Rgb
 pub(crate) fn quick_bar_colour(ui: &mut egui::Ui, current: Rgb) -> Option<Rgb> {
     let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     ui.painter().circle_filled(r.center(), 9.0, color32(current));
-    ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, Color32::from_black_alpha(50)));
+    ui.painter().circle_stroke(r.center(), 9.0, Stroke::new(1.0, theme::Tokens::get(ui.ctx()).border));
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Colour")));
     let resp = resp.on_hover_text(tl!("Colour"));
     let mut picked = None;
@@ -381,9 +381,9 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
     egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_min_width(180.0);
         let mut percent = (style.opacity * 100.0).round();
-        ui.label(egui::RichText::new(tl!("Opacity")).font(theme::semibold(12.0)));
+        let name = ui.label(egui::RichText::new(tl!("Opacity")).font(theme::semibold(12.0)));
         // The whole comment's: its fill and text take it too.
-        if ui.add(egui::Slider::new(&mut percent, 10.0..=100.0).step_by(5.0).suffix(" %")).changed() {
+        if ui.add(egui::Slider::new(&mut percent, 10.0..=100.0).step_by(5.0).suffix(" %")).labelled_by(name.id).changed() {
             prefs.set_opacity(tool, percent / 100.0);
             prefs.set_part_opacity(tool, None, None);
         }
@@ -393,8 +393,8 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
         egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_min_width(180.0);
             let mut w = style.width;
-            ui.label(egui::RichText::new(tl!("Line thickness")).font(theme::semibold(12.0)));
-            if ui.add(egui::Slider::new(&mut w, tool.min_width()..=super::MAX_LINE_WIDTH).step_by(0.5).suffix(" pt")).changed() {
+            let name = ui.label(egui::RichText::new(tl!("Line thickness")).font(theme::semibold(12.0)));
+            if ui.add(egui::Slider::new(&mut w, tool.min_width()..=super::MAX_LINE_WIDTH).step_by(0.5).suffix(" pt")).labelled_by(name.id).changed() {
                 prefs.set_width(tool, w);
             }
         });
@@ -410,12 +410,12 @@ pub(crate) fn border_colour_button(ui: &mut egui::Ui, current: Option<Rgb>, text
     let sq = Rect::from_center_size(r.center(), vec2(15.0, 15.0));
     ui.painter().rect_stroke(sq, 1.0, Stroke::new(3.0, color32(current.unwrap_or(text))), egui::StrokeKind::Inside);
     if resp.hovered() {
-        ui.painter().rect_stroke(r.shrink(2.0), 4.0, Stroke::new(1.0, Color32::from_black_alpha(40)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.shrink(2.0), 4.0, Stroke::new(1.0, theme::Tokens::get(ui.ctx()).text_muted), egui::StrokeKind::Inside);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Border colour")));
     let resp = resp.on_hover_text(tl!("Border colour"));
     let mut picked = None;
-    egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).show(|ui| {
+    egui::Popup::menu(&resp).align(egui::RectAlign::RIGHT_START).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.label(egui::RichText::new(tl!("Border colour")).font(theme::semibold(12.0)));
         if ui.add(egui::Button::new(tl!("Same as text")).selected(current.is_none())).clicked() {
             picked = Some(None);
@@ -434,7 +434,7 @@ pub(crate) fn border_colour_button(ui: &mut egui::Ui, current: Option<Rgb>, text
 fn fill_button(ui: &mut egui::Ui, fill: Option<Rgb>) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let sq = Rect::from_center_size(r.center(), vec2(16.0, 16.0));
-    let edge = Stroke::new(1.0, Color32::from_black_alpha(90));
+    let edge = Stroke::new(1.0, theme::Tokens::get(ui.ctx()).text_muted);
     match fill {
         Some(c) => {
             ui.painter().rect_filled(sq, 2.0, color32(c));
@@ -445,7 +445,7 @@ fn fill_button(ui: &mut egui::Ui, fill: Option<Rgb>) -> egui::Response {
     }
     ui.painter().rect_stroke(sq, 2.0, edge, egui::StrokeKind::Inside);
     if resp.hovered() {
-        ui.painter().rect_stroke(r.shrink(2.0), 6.0, Stroke::new(1.0, Color32::from_black_alpha(40)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(r.shrink(2.0), 6.0, Stroke::new(1.0, theme::Tokens::get(ui.ctx()).text_muted), egui::StrokeKind::Inside);
     }
     let label = match fill {
         Some(_) => tl!("Fill colour"),
@@ -455,15 +455,17 @@ fn fill_button(ui: &mut egui::Ui, fill: Option<Rgb>) -> egui::Response {
     resp.on_hover_text(label)
 }
 
-/// Status badge icon and label for a review state name.
-pub fn status_badge(t: &theme::Tokens, state: &str) -> Option<(&'static str, &'static str, Color32)> {
+/// Status badge icon, label, fill and icon colour for a review state name: platinum on green for a
+/// pass, red on black for a rejection and no fill for the rest.
+pub fn status_badge(t: &theme::Tokens, state: &str) -> Option<(&'static str, &'static str, Color32, Color32)> {
+    let plain = Color32::TRANSPARENT;
     match state {
-        "Accepted" => Some(("thumbs-up", "Accepted", t.success)),
-        "Rejected" => Some(("thumbs-down", "Rejected", t.danger)),
-        "Cancelled" => Some(("circle-x", "Cancelled", t.text_faint)),
-        "Completed" => Some(("check", "Completed", t.success)),
+        "Accepted" => Some(("thumbs-up", "Accepted", theme::RHODESIAN_GREEN, theme::PLATINUM)),
+        "Rejected" => Some(("thumbs-down", "Rejected", Color32::BLACK, theme::RED)),
+        "Cancelled" => Some(("circle-x", "Cancelled", plain, t.text_muted)),
+        "Completed" => Some(("check", "Completed", theme::RHODESIAN_GREEN, theme::PLATINUM)),
         // A status set back to None stays shown: None is a state (ISO 32000-2 Table 174).
-        "None" => Some(("minus", "None", t.text_faint)),
+        "None" => Some(("minus", "None", plain, t.text_muted)),
         _ => None,
     }
 }

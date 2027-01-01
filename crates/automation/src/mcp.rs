@@ -272,7 +272,6 @@ fn search_tools(args: &Value) -> Result<Value, String> {
     if !(args.is_object() || args.is_null()) {
         return Err(format!("{TOOL_SEARCH} takes an object with optional query, category and name"));
     }
-    check_keys(TOOL_SEARCH, args, &["query", "category", "name"])?;
     let text = |key: &str| match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.trim())),
@@ -308,7 +307,6 @@ fn search_tools(args: &Value) -> Result<Value, String> {
 /// `tool_call`: the tool name and its arguments from the meta tool's own arguments.
 fn unwrap_tool_call(args: &Value) -> Result<(String, Value), String> {
     let Some(obj) = args.as_object() else { return Err(format!("{TOOL_CALL} needs an object with name and arguments")) };
-    check_keys(TOOL_CALL, args, &["name", "arguments"])?;
     let name = obj
         .get("name")
         .and_then(Value::as_str)
@@ -683,5 +681,13 @@ mod tests {
         assert!(uris.contains(&format!("pdfcraft://doc/{}/page/1/image", d50.0).as_str()));
         assert!(uris.contains(&format!("pdfcraft://doc/{}/page/50/image", d50.0).as_str()));
         assert_eq!(uris.iter().filter(|u| u.starts_with(&format!("pdfcraft://doc/{}/page/", d50.0))).count(), 50);
+
+        // `with_compact(true)` limits `tools/list` to the compact core set plus discovery tools.
+        let mut compact = McpServer::new(Automation::new()).with_compact(true);
+        let reply = compact.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        let names: Vec<&str> = parsed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"tool_search") && names.contains(&"tool_call"));
+        assert_eq!(names.len(), super::COMPACT_CORE_TOOLS.len() + 2);
     }
 }

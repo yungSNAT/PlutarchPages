@@ -28,9 +28,9 @@ fn tool_card(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &Tokens, g: &'static c
     let press = theme::Press::track(ui, &resp);
     card_lift(ui, t, rect, press);
     let fill = press.fill(t.card, t.hover, t.pressed);
-    ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(1.0, t.divider), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, CornerRadius::same(10), fill, press.edge(t, Stroke::new(1.0, t.divider)), egui::StrokeKind::Inside);
     let body = rect.translate(press.offset());
-    let color = theme::readable(egui::Color32::from_rgb(g.hue[0], g.hue[1], g.hue[2]), t.card, t.text);
+    let color = t.tool_tint(g.hue);
     icons::paint(ui, Rect::from_min_size(body.min + vec2(14.0, 14.0), vec2(22.0, 22.0)), g.icon, 21.0, color);
 
     let mut unpin_clicked = false;
@@ -128,7 +128,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                             rect,
                             CornerRadius::same(10),
                             press.fill(t.pasteboard, t.hover, t.pressed),
-                            Stroke::new(1.0, t.divider),
+                            press.edge(&t, Stroke::new(1.0, t.text_muted)),
                             egui::StrokeKind::Inside,
                         );
                         let body = rect.translate(press.offset());

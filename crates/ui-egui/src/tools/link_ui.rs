@@ -201,12 +201,7 @@ pub(crate) fn paint(painter: &egui::Painter, xf: &PageXform, page: usize, info: 
     for l in links.iter().filter(|l| l.page == page) {
         let r = screen_rect(xf, info, page, l.rect);
         let selected = view.links.selected == Some((page, l.index));
-        painter.rect_stroke(
-            r,
-            CornerRadius::ZERO,
-            Stroke::new(if selected { 2.0 } else { 1.0 }, LINK.gamma_multiply(if selected { 1.0 } else { 0.6 })),
-            egui::StrokeKind::Outside,
-        );
+        painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(if selected { 2.0 } else { 1.0 }, LINK), egui::StrokeKind::Outside);
     }
     if let (Some((dp, start)), Some(p)) = (view.links.drag, pointer)
         && dp == page
@@ -314,28 +309,34 @@ impl PdfCraftApp {
 
 /// Link Properties. Returns (apply, cancel).
 pub(crate) fn body(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, t: &Tokens) -> (bool, bool) {
-    ui.set_width(460.0);
+    crate::widgets::dialog_width(ui, 460.0);
     ui.label(egui::RichText::new(if d.index.is_some() { tl!("Link Properties") } else { tl!("Create Link") }).font(theme::semibold(18.0)));
     ui.add_space(8.0);
     widgets::section_title(ui, tl!("Link Appearance"));
     egui::Grid::new("link-appearance").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tl!("Link Type:"));
+        let name = ui.label(tl!("Link Type:"));
         craft_ui::ComboBox::from_id_salt("link-type")
             .selected_text(if d.style.visible { tl!("Visible Rectangle") } else { tl!("Invisible Rectangle") })
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut d.style.visible, true, tl!("Visible Rectangle"));
                 ui.selectable_value(&mut d.style.visible, false, tl!("Invisible Rectangle"));
-            });
+            })
+            .response
+            .labelled_by(name.id);
         ui.end_row();
-        ui.label(tl!("Highlight Style:"));
-        craft_ui::ComboBox::from_id_salt("link-hl").selected_text(tl!(d.style.highlight.label())).show_ui(ui, |ui| {
-            for h in LinkHighlight::ALL {
-                ui.selectable_value(&mut d.style.highlight, h, tl!(h.label()));
-            }
-        });
+        let name = ui.label(tl!("Highlight Style:"));
+        craft_ui::ComboBox::from_id_salt("link-hl")
+            .selected_text(tl!(d.style.highlight.label()))
+            .show_ui(ui, |ui| {
+                for h in LinkHighlight::ALL {
+                    ui.selectable_value(&mut d.style.highlight, h, tl!(h.label()));
+                }
+            })
+            .response
+            .labelled_by(name.id);
         ui.end_row();
         if d.style.visible {
-            ui.label(tl!("Line Thickness:"));
+            let name = ui.label(tl!("Line Thickness:"));
             craft_ui::ComboBox::from_id_salt("link-w")
                 .selected_text(if d.style.width <= 1.0 {
                     tl!("Thin")
@@ -348,9 +349,11 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, t: &Token
                     ui.selectable_value(&mut d.style.width, 1.0, tl!("Thin"));
                     ui.selectable_value(&mut d.style.width, 2.0, tl!("Medium"));
                     ui.selectable_value(&mut d.style.width, 3.0, tl!("Thick"));
-                });
+                })
+                .response
+                .labelled_by(name.id);
             ui.end_row();
-            ui.label(tl!("Line Style:"));
+            let name = ui.label(tl!("Line Style:"));
             let mut style = if d.style.dashed {
                 1
             } else if d.style.underline {
@@ -358,11 +361,15 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, t: &Token
             } else {
                 0
             };
-            craft_ui::ComboBox::from_id_salt("link-s").selected_text(tl!(["Solid", "Dashed", "Underline"][style])).show_ui(ui, |ui| {
-                for (k, l) in ["Solid", "Dashed", "Underline"].iter().enumerate() {
-                    ui.selectable_value(&mut style, k, tl!(l));
-                }
-            });
+            craft_ui::ComboBox::from_id_salt("link-s")
+                .selected_text(tl!(["Solid", "Dashed", "Underline"][style]))
+                .show_ui(ui, |ui| {
+                    for (k, l) in ["Solid", "Dashed", "Underline"].iter().enumerate() {
+                        ui.selectable_value(&mut style, k, tl!(l));
+                    }
+                })
+                .response
+                .labelled_by(name.id);
             d.style.dashed = style == 1;
             d.style.underline = style == 2;
             ui.end_row();
@@ -389,8 +396,8 @@ pub(crate) fn body(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize, t: &Token
         ui.add_enabled_ui(!d.web, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                ui.label(tl!("Page"));
-                ui.add(egui::DragValue::new(&mut d.target).range(1..=pages.max(1)));
+                let name = ui.label(tl!("Page"));
+                ui.add(egui::DragValue::new(&mut d.target).range(1..=pages.max(1))).labelled_by(name.id);
                 ui.label(crate::i18n::fmt(tl!("of {name}"), &[("name", &pages.to_string())]));
             });
             ui.horizontal(|ui| {
