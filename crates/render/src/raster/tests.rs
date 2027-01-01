@@ -12014,3 +12014,20 @@ fn a_to_unicode_cmap_reads_its_mappings_past_a_token_it_cannot_parse() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod fork_tests;
+
+#[test]
+fn an_oversize_refusal_suggests_a_dpi_that_the_page_accepts() {
+    let refusal = |side: f32, scale: f32| {
+        let mut renderer =
+            PageRenderer::new_inline(allocation_budget_page(side, side, ""), RenderConfig { reject_oversize: true, ..Default::default() });
+        renderer.render(RenderRequest { scale, ..Default::default() }).error.expect("oversize render is refused")
+    };
+    for side in [612.0, 1_000.0, 14_400.0] {
+        let error = refusal(side, 100.0);
+        let dpi: f32 = error.strip_suffix(" DPI)").and_then(|e| e.rsplit(' ').next()).expect("a DPI").parse().expect("a whole number");
+        assert_eq!(effective_scale(side, side, dpi / 72.0), dpi / 72.0, "{error}");
+        assert!(effective_scale(side, side, (dpi + 1.0) / 72.0) < (dpi + 1.0) / 72.0, "{error}");
+    }
+    // Below 1 DPI the scale alone is clearer than '0 DPI'.
+    assert!(!refusal(10_000_000.0, 1.0).contains("DPI"));
+}
