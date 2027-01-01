@@ -7,7 +7,7 @@ macOS, Windows, Linux, FreeBSD and the web, generates a validated repository sou
 SBOM (`pdfcraft-v<version>.spdx.json`; excludes optional build inputs fetched separately such as
 `craft-fonts`, `craft-i18n` and OCR models), signs every file with Sigstore, records build
 provenance and SBOM attestations bound to `refs/tags/v<version>`, and creates a **draft** GitHub
-Release named `PlutarchPages v<version>`. Nobody sees a draft until a maintainer publishes it.
+Release named `PlutarchPages v<version>`. The `publish` job then checks the draft and publishes it.
 
 The workflow builds the packages without platform certificates (no Authenticode or Developer ID
 signing, no notarisation). What it adds is a Sigstore bundle per file, a validated SPDX-2.3 SBOM,
@@ -51,27 +51,31 @@ This is the sequence for cutting a release.
    tagged commit with the notes generated from the merged PRs, then attests provenance and the SBOM.
    Versions with a pre-release suffix (`-rc.1`) are marked as pre-releases. The Windows x64 install
    test uploads `windows-install-stage-log` even on failure; re-run failed jobs if a runner flakes.
-5. **Check the draft** before publishing:
+5. **The draft is checked and published.** The `publish` job runs `packaging/release_publish.rs`,
+   which stops at the first failed check and leaves the draft unpublished:
+   - the tag is annotated, signed and on the built commit;
    - the asset names match the previous release's, apart from the version (64 assets: 30 packages,
-     `pdfcraft-v<v>.spdx.json`, `SHA256SUMS.txt` and their 32 `.sigstore.json` bundles; up from 62
-     before the SBOM was added);
-   - `sha256sum --strict -c SHA256SUMS.txt` passes in a directory holding the downloaded assets;
-   - `gh attestation verify <file> --repo yungSNAT/PlutarchPages --source-ref refs/tags/v<v>` passes
-     for sample packages, `SHA256SUMS.txt` and `pdfcraft-v<v>.spdx.json`;
-   - `gh attestation verify <package> --repo yungSNAT/PlutarchPages --source-ref refs/tags/v<v> --predicate-type https://spdx.dev/Document/v2.3`
-     passes for sample packages.
+     `pdfcraft-v<v>.spdx.json`, `SHA256SUMS.txt` and their 32 `.sigstore.json` bundles);
+   - `SHA256SUMS.txt` lists every package and the SBOM, and `sha256sum --strict -c` passes;
+   - every file has `release.yml`'s provenance attestation for `refs/tags/v<v>`, and every package
+     has the SBOM attestation.
 
-   If the attestation step failed, re-run the `draft` job before publishing: the draft then exists
-   without attestations.
-6. **Publish** the draft in the GitHub UI, or through the API. In the API, send `tag_name` with
-   `draft=false` in the same request. Sending `draft=false` alone renamed the v0.24.0 release to
-   `untagged-…` and created a stray tag of that name, which then had to be repaired.
-7. **VirusTotal.** Publishing starts `.github/workflows/virustotal.yml`, which uploads each file and
-   links the reports in the release notes. To run it by hand for a published tag, use
+   Immutable releases are on, so a published release keeps its files and tag. Make the dry run in
+   'Test runs' below before you push the tag. To add notes, put `release-notes/v<version>.md` in the
+   version bump pull request. Its text goes before the generated notes.
+6. **If the `publish` job fails,** fix the cause and re-run it. If the attestation step failed,
+   re-run the `draft` job first. A deliberate change to the package list fails the name check, so
+   make the other checks by hand and publish that release yourself. Through the API, send `tag_name`
+   with `draft=false` in the same request. Sending `draft=false` alone renamed the v0.24.0 release to
+   `untagged-…` and created a stray tag of that name. If the job fails after publishing, the release
+   is already public.
+7. **VirusTotal.** `release.yml` starts `.github/workflows/virustotal.yml` once the release is
+   published, and so does publishing by hand. It uploads each file and links the reports in the
+   release notes. To run it by hand for a published tag, use
    *Actions ▸ VirusTotal ▸ Run workflow* with the `tag` input.
 
-Re-running the tag workflow before you publish rebuilds the same draft and replaces its assets.
-Once the draft is published, the workflow refuses to touch that version again, so bump it first.
+Re-running the tag workflow whilst the release is still a draft rebuilds it and replaces its assets.
+Once it is published, the workflow refuses to touch that version again, so bump it first.
 
 **Test runs:** a push to a `ryan/release-*` branch, a manual run (*Actions ▸ Release ▸ Run workflow*)
 on any branch and the nightly schedule are **dry runs**. They build and test the same packages but
