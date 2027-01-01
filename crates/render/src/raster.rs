@@ -490,9 +490,12 @@ fn render_page_with_caches<'a>(
             None => {
                 let scale = effective_scale(w, h, req.scale);
                 if config.reject_oversize && (!(req.scale.is_finite() && req.scale > 0.0) || req.scale > scale) {
+                    // Rounded down, so the renderer accepts the DPI it suggests.
+                    let dpi = (f64::from(scale) * 72.0).floor();
+                    let dpi = if dpi >= 1.0 { format!(", {dpi} DPI") } else { String::new() };
                     return Err((
                         format!(
-                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale})",
+                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale}{dpi})",
                             req.page.saturating_add(1),
                             req_scale = req.scale
                         ),
