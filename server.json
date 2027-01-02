@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.yungSNAT/plutarch-pages",
+  "title": "PlutarchPages",
+  "description": "Inspect, search and edit local PDFs over stdio with optional folder limits in PdfCraft.",
+  "websiteUrl": "https://github.com/yungSNAT/PlutarchPages/blob/main/docs/mcp.md",
+  "repository": {
+    "url": "https://github.com/yungSNAT/PlutarchPages",
+    "source": "github"
+  },
+  "version": "0.24.6"
+}
