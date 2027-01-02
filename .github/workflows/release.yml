@@ -7,7 +7,9 @@ name: Release
 # the same packages and SBOM and drafts nothing. A manual run is a dry run too, and `targets` limits
 # it to the packages being worked on, as each full run takes 300 to 700 runner-minutes (macOS
 # counted at 10). Before tagging a release, make one full dry run of the commit: a push to
-# `ryan/release-*`, or a manual run with `targets` empty.
+# `ryan/release-*`, or a manual run with `targets` empty. To overlap a full build with CI, set
+# prepare_release on main. Only a verified tag on that commit can reuse the files that UTC day.
+# Re-run all jobs on the tag to force a fresh build.
 on:
   # A nightly dry run on main: every release build, nothing signed or released
   # (craft-common-actions release.yml `dry-run`). Finds release-only breakage before release day.
@@ -26,6 +28,10 @@ on:
         description: "Build only these: windows linux macos riscv64 freebsd web (linux includes Flatpak and Arch; empty: all)"
         type: string
         default: ""
+      prepare_release:
+        description: "Prepare all packages on main for a signed tag today (UTC). Leave version and targets empty."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,9 +50,10 @@ jobs:
   version:
     name: version
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
-      actions: read # Find ci.yml's runs for this commit.
+      actions: read
+      attestations: read
       contents: read
     outputs:
       version: ${{ steps.resolve.outputs.version }}
@@ -54,7 +61,11 @@ jobs:
       prerelease: ${{ steps.resolve.outputs.prerelease }}
       i18n: ${{ steps.resolve.outputs.i18n }}
       # The selected targets, separated by spaces.
-      targets: ${{ steps.resolve.outputs.targets }}
+      targets: ${{ steps.route.outputs.targets }}
+      bundle: ${{ steps.route.outputs.bundle }}
+      source: ${{ steps.restore.outputs.run }}
+      digest: ${{ steps.restore.outputs.digest }}
+      tag: ${{ steps.restore.outputs.tag }}
     steps:
       # A push to a v* tag builds and drafts only a commit whose ci.yml run on a push to main
       # passed, so an untested commit can't reach a release. Every build job needs this one. Dry
@@ -65,13 +76,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$GITHUB_SHA" --jq .total_count)
-          if [ "$passed" -lt 1 ]; then
+          if [[ ! "$passed" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::$GITHUB_SHA has no passing ci.yml run on main. Tag a commit from main once its CI passes, or rerun this workflow after it does."
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Only prepare a complete main build with its declared version
+        if: inputs.prepare_release && (github.ref != 'refs/heads/main' || inputs.version != '' || inputs.targets != '' || github.run_attempt != '1')
+        run: |
+          echo "::error::Prepare a new full run on main without version or target overrides."
+          exit 1
       - id: resolve
         shell: bash
         env:
@@ -116,6 +132,43 @@ jobs:
             echo "i18n=$i18n"
             echo "targets=${targets[*]}"
           } >>"$GITHUB_OUTPUT"
+      - name: Check release reuse rules offline
+        run: bash packaging/test-prepared-release.sh
+      - name: Verify a prepared main build for this signed tag
+        id: restore
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.run_attempt == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          BUILD_DATE: ${{ steps.resolve.outputs.date }}
+        run: |
+          if ! timeout 6m bash packaging/prepared-release.sh; then
+            echo "::notice::No verified main build for this tag. Building all packages."
+          fi
+      - name: Stage verified files in this tag run
+        id: stage
+        timeout-minutes: 5
+        if: steps.restore.outputs.run != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checked-release
+          path: ${{ runner.temp }}/checked/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+      - name: Select staged files or the normal build
+        id: route
+        env:
+          BUNDLE: ${{ steps.stage.outputs.artifact-id }}
+          STAGED: ${{ steps.stage.outcome }}
+          TARGETS: ${{ steps.resolve.outputs.targets }}
+        run: |
+          if [[ "$STAGED" == success && "$BUNDLE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "bundle=$BUNDLE" >>"$GITHUB_OUTPUT"
+          else
+            echo "targets=$TARGETS" >>"$GITHUB_OUTPUT"
+          fi
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -863,6 +916,7 @@ jobs:
   # Generates a repository source-tree SPDX-2.3 SBOM on dry runs and releases alike.
   sbom:
     name: Generate SPDX SBOM
+    if: needs.version.outputs.bundle == ''
     needs: [version]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -901,6 +955,8 @@ jobs:
   # A run limited by `targets` skips it, as its build jobs are skipped.
   assets:
     name: Check the package list
+    outputs:
+      checksums: ${{ steps.fingerprint.outputs.checksums }}
     needs: [version, windows, windows-install, linux, macos, flatpak, arch, linux-riscv64, freebsd, web, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -942,9 +998,58 @@ jobs:
           wc -l <"$RUNNER_TEMP/built"
           test -s "../sbom/pdfcraft-v${VERSION}.spdx.json"
 
+      - name: Fingerprint the checked files
+        id: fingerprint
+        if: inputs.prepare_release
+        shell: bash
+        run: |
+          export LC_ALL=C
+          {
+            echo 'checksums<<END'
+            sha256sum -- artifacts/* sbom/*
+            echo 'END'
+          } >>"$GITHUB_OUTPUT"
+
+  # Only this opt-in job can attest a main build. It cannot create a release.
+  prepare:
+    name: Attest the checked main build
+    needs: [version, assets]
+    if: github.event_name == 'workflow_dispatch' && inputs.prepare_release && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Bind the file hashes to this build
+        env:
+          CHECKSUMS: ${{ needs.assets.outputs.checksums }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD_DATE: ${{ needs.version.outputs.date }}
+        run: |
+          test -n "$CHECKSUMS"
+          printf '%s\n' "$CHECKSUMS" >SHA256SUMS.txt
+          digest=$(sha256sum SHA256SUMS.txt | cut -d' ' -f1)
+          printf '%s %s %s %s %s %s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$VERSION" "$BUILD_DATE" "$digest" >receipt.txt
+          sha256sum receipt.txt >>SHA256SUMS.txt
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prepared-release
+          path: receipt.txt
+          if-no-files-found: error
+          retention-days: 1
+
   draft:
     name: Draft GitHub release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && !failure() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.version.result == 'success' &&
+      ((needs.version.outputs.bundle == '' && needs.assets.result == 'success' && needs.sbom.result == 'success') ||
+       (needs.version.outputs.bundle != '' && needs.assets.result == 'skipped' && needs.sbom.result == 'skipped'))
     needs: [version, assets, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -954,14 +1059,45 @@ jobs:
       id-token: write # Obtain the OIDC identity that signs the release assets and attestations.
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.version.outputs.bundle == ''
         with:
           pattern: release-*
           path: artifacts
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.version.outputs.bundle == ''
         with:
           name: sbom
           path: sbom
+      - name: Download verified packages from this tag run
+        if: needs.version.outputs.bundle != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.version.outputs.bundle }}
+          digest-mismatch: error
+      - name: Recheck the tag and staged bytes before signing
+        if: needs.version.outputs.bundle != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.version.outputs.digest }}
+          SOURCE: ${{ needs.version.outputs.source }}
+          TAG_OBJECT: ${{ needs.version.outputs.tag }}
+        run: |
+          export LC_ALL=C
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)
+          [[ "$tag" == "$TAG_OBJECT" && "$SOURCE" =~ ^[1-9][0-9]*$ ]]
+          # A retry of the signing job alone retains the outputs of the first preflight.
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE" | jq -e --arg sha "$GITHUB_SHA" '
+            .head_sha == $sha and .head_branch == "main" and .run_attempt == 1 and
+            .status == "completed" and .conclusion == "success" and
+            ((now - (.created_at | fromdateiso8601)) | . >= 0 and . < 86400)' >/dev/null; then
+            echo "::error::The prepared build is no longer valid. Re-run all jobs to rebuild."
+            exit 1
+          fi
+          actual=$(sha256sum -- artifacts/* sbom/* | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$DIGEST" ]]
+          echo "Verified build https://github.com/$GITHUB_REPOSITORY/actions/runs/$SOURCE at $GITHUB_SHA (SHA-256 $DIGEST)." >>"$GITHUB_STEP_SUMMARY"
       - name: Install Cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign assets and create or replace the draft
